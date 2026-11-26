@@ -82,3 +82,69 @@ mod tests {
         assert_ne!(new_id("dec"), new_id("dec"));
     }
 }
+
+/// Whether repo path `path` falls under `pat`: a plain prefix
+/// (`src/pay` matches `src/pay/x.rs`) or a glob with `*` (within one
+/// segment) and `**` (any depth).
+pub fn path_matches(pat: &str, path: &str) -> bool {
+    let pat = pat.trim_end_matches('/');
+    if !pat.contains('*') {
+        return path == pat
+            || (path.len() > pat.len()
+                && path.starts_with(pat)
+                && path.as_bytes()[pat.len()] == b'/')
+            || pat.is_empty();
+    }
+    glob(pat.as_bytes(), path.as_bytes()) || glob(format!("{pat}/**").as_bytes(), path.as_bytes())
+}
+
+fn glob(p: &[u8], s: &[u8]) -> bool {
+    match p.first() {
+        None => s.is_empty(),
+        Some(b'*') if p.get(1) == Some(&b'*') => {
+            let rest = p[2..].strip_prefix(b"/").unwrap_or(&p[2..]);
+            if rest.is_empty() {
+                return true;
+            }
+            (0..=s.len()).any(|i| (i == 0 || s[i - 1] == b'/') && glob(rest, &s[i..]))
+                || glob(rest, s)
+        }
+        Some(b'*') => (0..=s.len())
+            .take_while(|&i| i == 0 || s[i - 1] != b'/')
+            .any(|i| glob(&p[1..], &s[i..])),
+        Some(&c) => s.first() == Some(&c) && glob(&p[1..], &s[1..]),
+    }
+}
+
+/// Run git in `root`; stdout on success.
+pub fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::path_matches;
+
+    #[test]
+    fn matches() {
+        assert!(path_matches("src/pay", "src/pay/ledger.rs"));
+        assert!(path_matches("src/pay/", "src/pay/ledger.rs"));
+        assert!(!path_matches("src/pay", "src/payroll.rs"));
+        assert!(path_matches("src/*.rs", "src/a.rs"));
+        assert!(!path_matches("src/*.rs", "src/x/a.rs"));
+        assert!(path_matches("**/migrations", "db/migrations/001.sql"));
+        assert!(path_matches("crates/**/lib.rs", "crates/a/src/lib.rs"));
+        assert!(path_matches("crates/*", "crates/a/src/lib.rs"));
+        assert!(path_matches("", "x"));
+    }
+}

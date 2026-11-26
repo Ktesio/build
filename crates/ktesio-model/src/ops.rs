@@ -88,6 +88,10 @@ pub struct RecallArgs {
     pub full: bool,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Hybrid search over records; resolved to ids by the index before
+    /// this function sees the args.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -209,6 +213,12 @@ pub struct RecordArgs {
     #[serde(default)]
     pub supersedes: Vec<String>,
     #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
     pub confidence: Option<f64>,
     #[serde(default)]
     pub leash: Option<u32>,
@@ -231,6 +241,9 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         created: String::new(),
         links: a.links,
         supersedes: a.supersedes,
+        paths: a.paths,
+        tags: a.tags,
+        subject: a.subject.trim().to_string(),
         confidence: a.confidence,
         leash: a.leash,
     };
@@ -268,6 +281,9 @@ mod tests {
                 body: format!("{title} body\nsecond line"),
                 links: vec![],
                 supersedes: sup,
+                paths: vec![],
+                tags: vec![],
+                subject: String::new(),
                 confidence,
                 leash,
             },
@@ -362,6 +378,9 @@ mod tests {
                 body: String::new(),
                 links: vec!["depends_on:int-aaaaaa".into()],
                 supersedes: vec![],
+                paths: vec![],
+                tags: vec![],
+                subject: String::new(),
                 confidence: None,
                 leash: None,
             },

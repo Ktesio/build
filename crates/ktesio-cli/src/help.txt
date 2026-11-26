@@ -1,8 +1,8 @@
 ktesio: memory, context, routing and verification for AI coding hosts.
 
 Skills (Claude Code: /name, Codex: $name)            ships
-  kb-help      what to run next, or when stuck        M0 (now)
-  kb-sync      update the graph after edits or pull   M1
+  kb-help      what to run next, or when stuck        M0
+  kb-sync      update the graph after edits or pull   M1 (now)
   kb-shape     new product or big feature -> intents  M2
   kb-build     any unit of work: plan, run, verify    M2
   kb-check     find stale or contradictory records    M2
@@ -14,10 +14,14 @@ Commands
   ktesio init [--host auto|claude|codex[,..]] [--yes] [--dry-run]
   ktesio doctor               host capability matrix and fallbacks
   ktesio status               host, tiers, open assumptions/questions, findings
-  ktesio recall [ID..] [--kind K] [--full] [--limit N]
+  ktesio recall [ID..] [--kind K] [--text Q] [--full] [--limit N]
   ktesio record KIND --title T [--link REL:ID].. [--supersedes ID]..
+                [--path P].. [--tag T].. [--subject S]
                 [--confidence 0-1 --leash N]  < body
-  ktesio mcp                  MCP server on stdio (tools: status, recall, record)
+  ktesio sync [--full]        update the index from changed files and records
+  ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
+                              the context a task needs, cut to the tier budget
+  ktesio mcp                  MCP server on stdio (status recall record sync pack)
 
 Kinds: intent decision contract assumption question lesson control
 Output is JSON when piped or with --json. Exit: 0 ok, 1 check failed,

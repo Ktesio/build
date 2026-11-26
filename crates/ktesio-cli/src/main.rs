@@ -68,19 +68,40 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 })
                 .transpose()?;
             let full = a.flag("full");
-            let ids = a.rest()?;
+            let text = a.value("text")?;
+            let mut ids = a.rest()?;
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
-            let out = model::recall(
-                &repo,
-                RecallArgs {
-                    ids,
-                    kind,
-                    full,
-                    limit,
-                },
-                cfg.budgets.reply,
-            )?;
+            if let Some(t) = &text {
+                let mut store = ktesio_store::Store::open(&repo.root)?;
+                ktesio_index::sync(&repo, &cfg, &mut store, false)?;
+                let m = ktesio_index::model(&store, &cfg, false).ok();
+                ids.extend(ktesio_context::recall_text(
+                    &store,
+                    m.as_ref(),
+                    t,
+                    limit.unwrap_or(10),
+                )?);
+            }
+            let out = if text.is_some() && ids.is_empty() {
+                model::RecallOut {
+                    records: vec![],
+                    missing: vec![],
+                    more: 0,
+                }
+            } else {
+                model::recall(
+                    &repo,
+                    RecallArgs {
+                        ids,
+                        kind,
+                        full,
+                        limit,
+                        text: None,
+                    },
+                    cfg.budgets.reply,
+                )?
+            };
             emit(json, &out, || human_recall(&out))?;
             0
         }
@@ -90,6 +111,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 .ok_or_else(|| Error::usage("--title is required"))?;
             let supersedes = a.values("supersedes")?;
             let links = a.values("link")?;
+            let paths = a.values("path")?;
+            let tags = a.values("tag")?;
+            let subject = a.value("subject")?.unwrap_or_default();
             let confidence = a
                 .value("confidence")?
                 .map(|v| {
@@ -122,11 +146,73 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     body,
                     links,
                     supersedes,
+                    paths,
+                    tags,
+                    subject,
                     confidence,
                     leash,
                 },
             )?;
             emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;
+            0
+        }
+        "sync" => {
+            let full = a.flag("full");
+            a.done()?;
+            let repo = Repo::discover(&cwd)?;
+            let cfg = Config::load(&repo.root)?;
+            let mut store = ktesio_store::Store::open(&repo.root)?;
+            let out = ktesio_index::sync(&repo, &cfg, &mut store, full)?;
+            emit(json, &out, || {
+                let mut s = format!(
+                    "synced {} changed, {} removed · {} symbols · {} edges · {} new vectors · {} records · {} ms\nembeddings {}\n",
+                    out.files,
+                    out.removed,
+                    out.symbols,
+                    out.edges,
+                    out.embedded,
+                    out.records,
+                    out.ms,
+                    out.embeddings
+                );
+                if !out.affected.is_empty() {
+                    s.push_str(&format!("affected  {}\n", out.affected.join(" ")));
+                }
+                s
+            })?;
+            0
+        }
+        "pack" => {
+            let files = a.values("file")?;
+            let ids = a.values("id")?;
+            let tier = a.value("tier")?;
+            let task = a.rest()?.join(" ");
+            let repo = Repo::discover(&cwd)?;
+            let cfg = Config::load(&repo.root)?;
+            let mut store = ktesio_store::Store::open(&repo.root)?;
+            let out = ktesio_context::pack(
+                &repo,
+                &cfg,
+                &mut store,
+                ktesio_context::PackArgs {
+                    task,
+                    files,
+                    ids,
+                    tier,
+                },
+            )?;
+            emit(json, &out, || {
+                format!(
+                    "{}\n-- ~{} tokens (estimated) of {} · {} records · {} files · {} ms{}\n",
+                    out.pack.trim_end(),
+                    out.tokens,
+                    out.budget,
+                    out.ids.len(),
+                    out.files.len(),
+                    out.ms,
+                    if out.cached { " · cached" } else { "" }
+                )
+            })?;
             0
         }
         other => {

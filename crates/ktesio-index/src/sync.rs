@@ -1,0 +1,647 @@
+//! `sync`: bring the cache in step with the working tree and `.ktesio/`.
+//!
+//! Driven by size and mtime, then content hash, so unchanged files cost a
+//! `stat`. Changed files are parsed in parallel; symbols, module edges,
+//! records and embeddings are updated in one transaction. No model work:
+//! summaries come from doc comments and signatures.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use ktesio_embed::{Model, Vector, split_ident};
+use ktesio_model::{Config, Kind, Repo, git, path_matches};
+use ktesio_store::rusqlite::params;
+use ktesio_store::{Result, Store};
+use rayon::prelude::*;
+use serde::Serialize;
+use xxhash_rust::xxh3::xxh3_64;
+
+use crate::extract::{self, FileInfo, tok_hash};
+
+/// Folders never indexed: dependencies, build output, caches.
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    "vendor",
+    "third_party",
+    "dist",
+    "build",
+    "target",
+    "out",
+    ".git",
+    ".ktesio",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "coverage",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    "Pods",
+    "bin",
+    "obj",
+];
+
+/// Generated-file suffixes.
+const SKIP_SUFFIX: &[&str] = &[
+    ".min.js",
+    ".min.css",
+    ".pb.go",
+    "_pb2.py",
+    ".g.cs",
+    ".designer.cs",
+    ".generated.ts",
+    ".bundle.js",
+];
+
+/// Names too generic to link modules by.
+const GENERIC: &[&str] = &[
+    "new", "default", "from", "into", "get", "set", "run", "main", "init", "test", "len", "data",
+    "value", "name", "type", "error", "result", "self", "this", "index", "item", "list", "map",
+    "key", "next", "push", "pop", "clone", "copy", "update", "create", "delete", "read", "write",
+    "open", "close", "start", "stop", "call", "apply", "parse", "format", "load", "save", "handle",
+    "build", "render", "props", "state", "string", "number", "object",
+];
+
+const AMBIGUOUS: usize = 8;
+
+#[derive(Debug, Default, Serialize)]
+pub struct SyncOut {
+    /// Files parsed because they changed.
+    pub files: usize,
+    pub removed: usize,
+    pub symbols: u64,
+    pub edges: u64,
+    /// New vectors computed (cached vectors are reused).
+    pub embedded: usize,
+    /// Records added, changed or removed.
+    pub records: usize,
+    /// Active records whose paths cover a changed file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub affected: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synced: Option<String>,
+    pub embeddings: String,
+    pub ms: u64,
+}
+
+pub fn skipped(path: &str, extra: &[String]) -> bool {
+    path.split('/')
+        .rev()
+        .skip(1)
+        .any(|seg| SKIP_DIRS.contains(&seg) || (seg.starts_with('.') && seg.len() > 1))
+        || SKIP_SUFFIX.iter().any(|s| path.ends_with(s))
+        || extra.iter().any(|p| path_matches(p, path))
+}
+
+fn indexable(path: &str) -> bool {
+    crate::lang::Lang::for_path(path).is_some()
+        || path.ends_with(".css")
+        || path.ends_with(".scss")
+        || path.ends_with(".less")
+}
+
+/// Repo files to index: tracked plus untracked-not-ignored, from git when
+/// available, else a plain walk.
+pub fn list_files(root: &Path, extra: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]) {
+        Some(s) => s
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => {
+            let mut v = Vec::new();
+            walk(root, root, &mut v);
+            v
+        }
+    };
+    out.retain(|p| indexable(p) && !skipped(p, extra));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            if !SKIP_DIRS.contains(&name.as_ref()) && !name.starts_with('.') {
+                walk(root, &p, out);
+            }
+        } else if ft.is_file() {
+            if let Ok(rel) = p.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+fn mtime(m: &fs::Metadata) -> i64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Load the embedding model named in config. Fetching is attempted at most
+/// once an hour, so an offline machine pays nothing on later syncs.
+pub fn model(store: &Store, cfg: &Config, may_fetch: bool) -> std::result::Result<Model, String> {
+    let store = &store.conn;
+    let spec = cfg.index.model.trim();
+    if spec.is_empty() || spec == "off" {
+        return Err("off in ktesio.toml".into());
+    }
+    let last: i64 = store
+        .query_row("SELECT v FROM meta WHERE k='embed_try'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let fetch = may_fetch && now_secs() - last > 3600;
+    match ktesio_embed::open(spec, fetch) {
+        Ok(m) => Ok(m),
+        Err(e) => {
+            if fetch {
+                let _ = store.execute(
+                    "INSERT INTO meta(k, v) VALUES('embed_try', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                    [now_secs().to_string()],
+                );
+            }
+            Err(e.0)
+        }
+    }
+}
+
+struct Parsed {
+    path: String,
+    hash: i64,
+    size: i64,
+    mtime: i64,
+    info: Option<FileInfo>,
+}
+
+pub fn sym_text(name: &str, kind: &str, sig: &str, doc: &str, path: &str) -> String {
+    let stem = path.rsplit('/').next().unwrap_or(path);
+    format!(
+        "{} {kind} {sig} {doc} {}",
+        split_ident(name),
+        split_ident(stem)
+    )
+}
+
+fn tokens_blob(t: &[u32]) -> Vec<u8> {
+    t.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn blob_tokens(b: &[u8]) -> Vec<u32> {
+    b.chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+/// Sync the cache. `full` re-parses every file.
+pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<SyncOut> {
+    let t0 = Instant::now();
+    let root = &repo.root;
+    let mut out = SyncOut::default();
+    let max = cfg.index.max_file_kb as u64 * 1024;
+
+    // 1. What is on disk.
+    let paths = list_files(root, &cfg.index.skip);
+    let known: HashMap<String, (i64, i64, i64, i64)> = {
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT path, id, size, mtime, hash FROM files")?;
+        st.query_map([], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        })?
+        .collect::<std::result::Result<_, _>>()?
+    };
+    let on_disk: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let removed: Vec<(String, i64)> = known
+        .iter()
+        .filter(|(p, _)| !on_disk.contains(p.as_str()))
+        .map(|(p, v)| (p.clone(), v.0))
+        .collect();
+
+    // 2. Stat, then hash, then parse only what changed (in parallel).
+    let parsed: Vec<Parsed> = paths
+        .par_iter()
+        .filter_map(|p| {
+            let meta = fs::metadata(root.join(p)).ok()?;
+            let (size, mt) = (meta.len() as i64, mtime(&meta));
+            let prev = known.get(p);
+            if !full && prev.is_some_and(|k| k.1 == size && k.2 == mt) {
+                return None;
+            }
+            if meta.len() > max {
+                return None;
+            }
+            let bytes = fs::read(root.join(p)).ok()?;
+            let hash = xxh3_64(&bytes) as i64;
+            if !full && prev.is_some_and(|k| k.3 == hash) {
+                return Some(Parsed {
+                    path: p.clone(),
+                    hash,
+                    size,
+                    mtime: mt,
+                    info: None,
+                });
+            }
+            let src = String::from_utf8_lossy(&bytes);
+            let info = if extract::is_generated(&src) {
+                Some(FileInfo {
+                    lang: "generated",
+                    ..Default::default()
+                })
+            } else {
+                extract::extract(p, &src)
+            };
+            Some(Parsed {
+                path: p.clone(),
+                hash,
+                size,
+                mtime: mt,
+                info: Some(info.unwrap_or_default()),
+            })
+        })
+        .collect();
+
+    let changed: Vec<&Parsed> = parsed.iter().filter(|p| p.info.is_some()).collect();
+    out.files = changed.len();
+    out.removed = removed.len();
+    let mut changed_paths: Vec<&str> = changed.iter().map(|p| p.path.as_str()).collect();
+    changed_paths.extend(removed.iter().map(|(p, _)| p.as_str()));
+
+    // Load (or fetch, once) the model before taking the write lock.
+    let model = model(store, cfg, true);
+    let tx = store
+        .conn
+        .transaction_with_behavior(ktesio_store::rusqlite::TransactionBehavior::Immediate)?;
+    {
+        // mtime-only changes.
+        let mut touch = tx.prepare_cached("UPDATE files SET mtime=?2, size=?3 WHERE path=?1")?;
+        for p in parsed.iter().filter(|p| p.info.is_none()) {
+            touch.execute(params![p.path, p.mtime, p.size])?;
+        }
+        let mut del_fts = tx.prepare_cached(
+            "DELETE FROM sym_fts WHERE rowid IN (SELECT id FROM syms WHERE file=?1)",
+        )?;
+        let mut del_syms = tx.prepare_cached("DELETE FROM syms WHERE file=?1")?;
+        let mut del_file = tx.prepare_cached("DELETE FROM files WHERE id=?1")?;
+        for (_, id) in &removed {
+            del_fts.execute([id])?;
+            del_syms.execute([id])?;
+            del_file.execute([id])?;
+        }
+        let mut up_file = tx.prepare_cached(
+            "INSERT INTO files(path, hash, size, mtime, lang, lines, doc, tokens, eh)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
+             ON CONFLICT(path) DO UPDATE SET hash=excluded.hash, size=excluded.size,
+               mtime=excluded.mtime, lang=excluded.lang, lines=excluded.lines,
+               doc=excluded.doc, tokens=excluded.tokens, eh=NULL
+             RETURNING id",
+        )?;
+        let mut ins_sym = tx.prepare_cached(
+            "INSERT INTO syms(file, name, kind, sig, line, exported, doc, eh)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL) RETURNING id",
+        )?;
+        let mut ins_fts = tx.prepare_cached("INSERT INTO sym_fts(rowid, words) VALUES(?1, ?2)")?;
+        for p in &changed {
+            let info = p.info.as_ref().expect("changed");
+            if let Some(k) = known.get(&p.path) {
+                del_fts.execute([k.0])?;
+                del_syms.execute([k.0])?;
+            }
+            let fid: i64 = up_file.query_row(
+                params![
+                    p.path,
+                    p.hash,
+                    p.size,
+                    p.mtime,
+                    info.lang,
+                    info.lines,
+                    info.doc,
+                    tokens_blob(&info.tokens)
+                ],
+                |r| r.get(0),
+            )?;
+            for s in &info.syms {
+                let sid: i64 = ins_sym.query_row(
+                    params![fid, s.name, s.kind, s.sig, s.line, s.exported, s.doc],
+                    |r| r.get(0),
+                )?;
+                let words = format!(
+                    "{} {}",
+                    s.name,
+                    sym_text(&s.name, &s.kind, &s.sig, &s.doc, &p.path)
+                );
+                ins_fts.execute(params![sid, words])?;
+            }
+        }
+    }
+
+    // 3. Module edges, recomputed when any file changed.
+    if !changed_paths.is_empty() {
+        tx.execute("DELETE FROM edges", [])?;
+        let mut defs: HashMap<u32, Vec<i64>> = HashMap::new();
+        {
+            let mut st = tx.prepare(
+                "SELECT DISTINCT file, name FROM syms WHERE exported=1 AND kind != 'module'",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (f, name) = row?;
+                if name.contains("::") || name.contains('.') || name.len() < 3 {
+                    continue;
+                }
+                if GENERIC.contains(&name.to_ascii_lowercase().as_str()) {
+                    continue;
+                }
+                let v = defs.entry(tok_hash(&name)).or_default();
+                if !v.contains(&f) {
+                    v.push(f);
+                }
+            }
+        }
+        defs.retain(|_, v| v.len() <= AMBIGUOUS);
+        let files: Vec<(i64, Vec<u32>)> = {
+            let mut st = tx.prepare("SELECT id, tokens FROM files")?;
+            st.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, blob_tokens(&r.get::<_, Vec<u8>>(1)?)))
+            })?
+            .collect::<std::result::Result<_, _>>()?
+        };
+        let edges: Vec<(i64, i64, i64)> = files
+            .par_iter()
+            .flat_map_iter(|(f, toks)| {
+                let mut w: HashMap<i64, i64> = HashMap::new();
+                for t in toks {
+                    if let Some(gs) = defs.get(t) {
+                        for g in gs {
+                            if g != f {
+                                *w.entry(*g).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+                w.into_iter().map(move |(g, n)| (*f, g, n))
+            })
+            .collect();
+        let mut ins = tx.prepare_cached("INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3)")?;
+        for (a, b, w) in edges {
+            ins.execute(params![a, b, w])?;
+        }
+    }
+
+    // 4. Records: copy .ktesio/ into the cache for search and walks.
+    let (records, _bad) = repo
+        .load(&Kind::ALL)
+        .map_err(|e| ktesio_store::Error(e.to_string()))?;
+    let gone: HashSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    {
+        let have: HashMap<String, (i64, i64)> = {
+            let mut st = tx.prepare("SELECT id, rid, hash FROM recs")?;
+            st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        let mut seen = HashSet::new();
+        let mut del = tx.prepare_cached("DELETE FROM recs WHERE rid=?1")?;
+        let mut del_fts = tx.prepare_cached("DELETE FROM rec_fts WHERE rowid=?1")?;
+        let mut ins = tx.prepare_cached(
+            "INSERT INTO recs(id, kind, title, body, paths, tags, links, active, hash, eh)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL) RETURNING rid",
+        )?;
+        let mut ins_fts = tx.prepare_cached("INSERT INTO rec_fts(rowid, words) VALUES(?1, ?2)")?;
+        for r in &records {
+            let m = &r.meta;
+            let active = !gone.contains(m.id.as_str());
+            let paths = serde_json::to_string(&m.paths).unwrap_or_default();
+            let tags = serde_json::to_string(&m.tags).unwrap_or_default();
+            let links = serde_json::to_string(&m.links).unwrap_or_default();
+            let h = xxh3_64(
+                format!(
+                    "{}\0{}\0{}\0{paths}\0{tags}\0{links}\0{active}\0{}",
+                    m.title,
+                    r.body,
+                    m.subject,
+                    m.kind.as_str()
+                )
+                .as_bytes(),
+            ) as i64;
+            seen.insert(m.id.clone());
+            if let Some((rid, oh)) = have.get(&m.id) {
+                if *oh == h {
+                    continue;
+                }
+                del.execute([rid])?;
+                del_fts.execute([rid])?;
+            }
+            let rid: i64 = ins.query_row(
+                params![
+                    m.id,
+                    m.kind.as_str(),
+                    m.title,
+                    r.body,
+                    paths,
+                    tags,
+                    links,
+                    active,
+                    h
+                ],
+                |row| row.get(0),
+            )?;
+            ins_fts.execute(params![
+                rid,
+                format!(
+                    "{} {} {} {} {}",
+                    m.id,
+                    m.title,
+                    m.subject,
+                    r.body,
+                    m.paths.join(" ")
+                )
+            ])?;
+            out.records += 1;
+        }
+        for (id, (rid, _)) in &have {
+            if !seen.contains(id) {
+                del.execute([rid])?;
+                del_fts.execute([rid])?;
+                out.records += 1;
+            }
+        }
+        for r in &records {
+            if gone.contains(r.meta.id.as_str()) {
+                continue;
+            }
+            if r.meta
+                .paths
+                .iter()
+                .any(|pat| changed_paths.iter().any(|p| path_matches(pat, p)))
+            {
+                out.affected.push(r.meta.id.clone());
+            }
+        }
+    }
+
+    // 5. Embeddings for exported symbols, module summaries and records.
+    out.embeddings = match &model {
+        Err(e) => format!("off ({e})"),
+        Ok(m) => {
+            out.embedded = embed_pending(&tx, m)?;
+            format!("on ({})", cfg.index.model)
+        }
+    };
+
+    let head = git(root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string());
+    if let Some(h) = &head {
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES('synced', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            [h],
+        )?;
+    }
+    tx.commit()?;
+    if out.files + out.removed + out.records + out.embedded > 0 {
+        store.bump_generation()?;
+    }
+    if let Some(h) = &head {
+        let _ = fs::write(root.join(".ktesio/cache/synced"), h);
+    }
+    out.synced = head;
+    let (_, syms, edges, _) = store.counts()?;
+    out.symbols = syms;
+    out.edges = edges;
+    out.ms = t0.elapsed().as_millis() as u64;
+    Ok(out)
+}
+
+/// Compute vectors for rows whose text hash has none yet. Returns how many
+/// new vectors were computed.
+fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result<usize> {
+    let salt = xxh3_64(m.id.as_bytes());
+    let h = |t: &str| (xxh3_64(t.as_bytes()) ^ salt) as i64;
+    // (table, rowid, text)
+    let mut todo: Vec<(&'static str, i64, String)> = Vec::new();
+    {
+        let mut st = conn.prepare(
+            "SELECT s.id, s.name, s.kind, s.sig, s.doc, f.path FROM syms s JOIN files f ON f.id=s.file
+             WHERE s.exported=1 AND s.eh IS NULL",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                sym_text(
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                    &r.get::<_, String>(3)?,
+                    &r.get::<_, String>(4)?,
+                    &r.get::<_, String>(5)?,
+                ),
+            ))
+        })?;
+        for row in rows {
+            let (id, t) = row?;
+            todo.push(("syms", id, t));
+        }
+        let mut st = conn.prepare(
+            "SELECT f.id, f.path, f.doc, (SELECT group_concat(name, ' ') FROM
+               (SELECT name FROM syms WHERE file=f.id AND exported=1 LIMIT 24))
+             FROM files f WHERE f.eh IS NULL",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                format!(
+                    "{} {} {}",
+                    split_ident(&r.get::<_, String>(1)?.replace('/', " ")),
+                    r.get::<_, String>(2)?,
+                    split_ident(&r.get::<_, Option<String>>(3)?.unwrap_or_default())
+                ),
+            ))
+        })?;
+        for row in rows {
+            let (id, t) = row?;
+            todo.push(("files", id, t));
+        }
+        let mut st =
+            conn.prepare("SELECT rid, title, body FROM recs WHERE eh IS NULL AND active=1")?;
+        let rows = st.query_map([], |r| {
+            let body: String = r.get(2)?;
+            let cut: String = body.chars().take(600).collect();
+            Ok((
+                r.get::<_, i64>(0)?,
+                format!("{} {cut}", r.get::<_, String>(1)?),
+            ))
+        })?;
+        for row in rows {
+            let (id, t) = row?;
+            todo.push(("recs", id, t));
+        }
+    }
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    let have: HashSet<i64> = {
+        let mut st = conn.prepare("SELECT h FROM emb")?;
+        st.query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?
+    };
+    let hashes: Vec<i64> = todo.iter().map(|(_, _, t)| h(t)).collect();
+    let fresh: Vec<(i64, Vec<u8>)> = todo
+        .par_iter()
+        .zip(hashes.par_iter())
+        .filter(|(_, hh)| !have.contains(hh))
+        .filter_map(|((_, _, t), hh)| m.embed(t).map(|v| (*hh, Vector::quantize(&v))))
+        .collect();
+    let mut ins = conn.prepare_cached("INSERT OR IGNORE INTO emb(h, v) VALUES(?1, ?2)")?;
+    let mut n = 0;
+    for (hh, v) in &fresh {
+        n += ins.execute(params![hh, v])?;
+    }
+    for ((table, id, _), hh) in todo.iter().zip(&hashes) {
+        let key = if *table == "recs" { "rid" } else { "id" };
+        conn.prepare_cached(&format!("UPDATE {table} SET eh=?2 WHERE {key}=?1"))?
+            .execute(params![id, hh])?;
+    }
+    // Drop vectors nothing points at any more.
+    conn.execute(
+        "DELETE FROM emb WHERE h NOT IN (SELECT eh FROM syms WHERE eh IS NOT NULL
+           UNION SELECT eh FROM files WHERE eh IS NOT NULL UNION SELECT eh FROM recs WHERE eh IS NOT NULL)",
+        [],
+    )?;
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips() {
+        assert!(skipped("node_modules/x/a.js", &[]));
+        assert!(skipped("web/dist/a.js", &[]));
+        assert!(skipped("a/.hidden/b.rs", &[]));
+        assert!(skipped("app.min.js", &[]));
+        assert!(!skipped("src/lib.rs", &[]));
+        assert!(skipped("src/gen/x.rs", &["src/gen".into()]));
+    }
+}

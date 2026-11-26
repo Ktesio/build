@@ -262,3 +262,73 @@ fn mcp_over_stdio() {
     assert_eq!(status["host"], "codex");
     assert_eq!(status["open"]["questions"], 1);
 }
+
+#[test]
+fn sync_pack_and_recall_text() {
+    let s = Sandbox::new("pack");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let src = s.repo().join("src/pay");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("ledger.rs"),
+        "//! Double-entry ledger.\n\n/// Post a transfer between two accounts.\npub fn post_transfer(from: u64, to: u64, cents: i64) -> Result<(), Error> { todo!() }\nfn helper() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.repo().join("src/api.rs"),
+        "pub fn handle_payment() { post_transfer(1, 2, 3); }\n",
+    )
+    .unwrap();
+    let d = s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "Amounts are integer cents",
+            "--path",
+            "src/pay",
+            "--subject",
+            "money-type",
+            "--json",
+        ],
+        "Never use floats for money; store i64 cents.",
+    );
+    let dec = d["id"].as_str().unwrap().to_string();
+
+    let out = s.json(&["sync", "--json"], "");
+    assert_eq!(out["files"], 2);
+    assert!(out["embeddings"].as_str().unwrap().starts_with("off"));
+    assert_eq!(out["edges"], 1, "api.rs uses ledger.rs");
+    let again = s.json(&["sync", "--json"], "");
+    assert_eq!(
+        (again["files"].as_u64(), again["records"].as_u64()),
+        (Some(0), Some(0))
+    );
+
+    // A task naming the ledger gets the decision without being told its id.
+    let p = s.json(&["pack", "Add refunds to post_transfer", "--json"], "");
+    let ids: Vec<&str> = p["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&dec.as_str()), "{p}");
+    let text = p["pack"].as_str().unwrap();
+    assert!(text.contains("pub fn post_transfer"), "{text}");
+    assert!(
+        text.contains("src/api.rs"),
+        "neighbour module listed: {text}"
+    );
+    assert!(p["tokens"].as_u64().unwrap() <= 12_000);
+    let p2 = s.json(&["pack", "Add refunds to post_transfer", "--json"], "");
+    assert_eq!(p2["cached"], true);
+
+    let r = s.json(&["recall", "--text", "floats for money", "--json"], "");
+    assert_eq!(r["records"][0]["id"], dec.as_str());
+
+    // Editing a covered file marks the decision affected.
+    std::fs::write(src.join("ledger.rs"), "pub fn post_transfer() {}\n").unwrap();
+    let out = s.json(&["sync", "--json"], "");
+    assert_eq!(out["affected"][0], dec.as_str());
+}

@@ -17,6 +17,38 @@ pub struct Config {
     pub budgets: Budgets,
     #[serde(default)]
     pub tiers: BTreeMap<String, Tiers>,
+    #[serde(default, skip_serializing_if = "Index::is_default")]
+    pub index: Index,
+}
+
+/// `[index]`: what the code indexer reads and how it embeds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Index {
+    /// Embedding model: a hub name (`org/name`), a local folder, or `off`.
+    pub model: String,
+    /// Extra paths or globs to skip, on top of .gitignore and the built-ins.
+    pub skip: Vec<String>,
+    /// Files larger than this are skipped.
+    pub max_file_kb: u32,
+}
+
+pub const DEFAULT_MODEL: &str = "minishlab/potion-base-8M";
+
+impl Default for Index {
+    fn default() -> Self {
+        Index {
+            model: DEFAULT_MODEL.into(),
+            skip: Vec::new(),
+            max_file_kb: 1024,
+        }
+    }
+}
+
+impl Index {
+    fn is_default(&self) -> bool {
+        *self == Index::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

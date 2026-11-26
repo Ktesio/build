@@ -9,5 +9,8 @@ repository.workspace = true
 
 [dependencies]
 ktesio-model.workspace = true
+ktesio-store.workspace = true
+ktesio-index.workspace = true
+ktesio-context.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -102,6 +102,17 @@ pub struct Meta {
     /// links; the old file is never edited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<String>,
+    /// Repo paths (prefixes, `*` globs allowed) this record applies to.
+    /// Packs for tasks touching them include it; check flags it when they change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Risk and topic tags, e.g. `money`, `security`, `migration`, `public-api`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// What a decision settles, as a short key; two active decisions on one
+    /// subject are a contradiction.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
     /// Assumptions only: 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
@@ -202,6 +213,22 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
         .find(|s| !valid_id(s) || **s == meta.id)
     {
         return bad(format!("supersedes {s:?} is not another record id"));
+    }
+    if let Some(p) = meta
+        .paths
+        .iter()
+        .find(|p| p.is_empty() || p.starts_with('/') || p.contains("..") || p.contains('\\'))
+    {
+        return bad(format!(
+            "path {p:?} must be repo-relative with / separators"
+        ));
+    }
+    if let Some(t) = meta
+        .tags
+        .iter()
+        .find(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        return bad(format!("tag {t:?} must be [a-z0-9-]"));
     }
     let is_asm = meta.kind == Kind::Assumption;
     match (is_asm, meta.confidence, meta.leash) {
@@ -363,6 +390,9 @@ mod tests {
             created: "2026-11-26".into(),
             links: vec!["depends_on:int-xyz789".into()],
             supersedes: vec![],
+            paths: vec![],
+            tags: vec![],
+            subject: String::new(),
             confidence: None,
             leash: None,
         }

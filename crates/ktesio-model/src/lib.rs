@@ -11,13 +11,13 @@ mod ops;
 mod record;
 mod util;
 
-pub use config::{Budgets, CONFIG_FILE, Config, Tier, Tiers};
+pub use config::{Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Index, Tier, Tiers};
 pub use error::{Error, Result};
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusOut, recall, record, status,
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
-pub use util::{est_tokens, new_id, today};
+pub use util::{est_tokens, git, new_id, path_matches, today};
 
 /// Version of this build, shared by every crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

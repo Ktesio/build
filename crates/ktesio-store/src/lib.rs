@@ -1,0 +1,259 @@
+//! The rebuildable cache at `.ktesio/cache/index.db`: files, symbols,
+//! module edges, record copies, full-text search (FTS5) and quantized
+//! vectors. Git holds the truth; deleting this file loses nothing but time.
+//!
+//! Vectors are keyed by the hash of the text they embed, so a re-parsed file
+//! whose symbols did not change re-embeds nothing.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub use rusqlite;
+
+pub const DB_FILE: &str = "index.db";
+/// Bump when the schema changes; an old cache is dropped and rebuilt.
+const SCHEMA: i64 = 3;
+
+#[derive(Debug)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error(format!("index: {e}"))
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error(format!("index: {e}"))
+    }
+}
+
+impl From<Error> for ktesio_model::Error {
+    fn from(e: Error) -> Self {
+        ktesio_model::Error::env(e.0)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub struct Store {
+    pub conn: Connection,
+    pub path: PathBuf,
+}
+
+const DDL: &str = r#"
+CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE files(
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, hash INTEGER NOT NULL,
+  size INTEGER NOT NULL, mtime INTEGER NOT NULL, lang TEXT NOT NULL,
+  lines INTEGER NOT NULL, doc TEXT NOT NULL, tokens BLOB NOT NULL, eh INTEGER);
+CREATE TABLE syms(
+  id INTEGER PRIMARY KEY, file INTEGER NOT NULL, name TEXT NOT NULL,
+  kind TEXT NOT NULL, sig TEXT NOT NULL, line INTEGER NOT NULL,
+  exported INTEGER NOT NULL, doc TEXT NOT NULL, eh INTEGER);
+CREATE INDEX syms_file ON syms(file);
+CREATE INDEX syms_name ON syms(name);
+CREATE TABLE edges(src INTEGER NOT NULL, dst INTEGER NOT NULL, w INTEGER NOT NULL,
+  PRIMARY KEY(src, dst)) WITHOUT ROWID;
+CREATE INDEX edges_dst ON edges(dst);
+CREATE TABLE recs(
+  rid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL, paths TEXT NOT NULL, tags TEXT NOT NULL,
+  links TEXT NOT NULL, active INTEGER NOT NULL, hash INTEGER NOT NULL, eh INTEGER);
+CREATE TABLE emb(h INTEGER PRIMARY KEY, v BLOB NOT NULL);
+CREATE TABLE packs(key INTEGER PRIMARY KEY, out TEXT NOT NULL);
+CREATE TABLE outcomes(
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, task TEXT NOT NULL, kind TEXT NOT NULL,
+  tier TEXT NOT NULL, pass INTEGER NOT NULL, first_try INTEGER NOT NULL,
+  tokens INTEGER NOT NULL, estimated INTEGER NOT NULL, ms INTEGER NOT NULL,
+  retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL);
+CREATE VIRTUAL TABLE sym_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
+CREATE VIRTUAL TABLE rec_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
+"#;
+
+impl Store {
+    /// Open (or create) the cache under `root/.ktesio/cache/`.
+    pub fn open(root: &Path) -> Result<Store> {
+        let dir = root.join(".ktesio/cache");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(DB_FILE);
+        let conn = Connection::open(&path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
+             PRAGMA mmap_size=268435456; PRAGMA cache_size=-32000;",
+        )?;
+        let mut s = Store { conn, path };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    /// An in-memory store, for tests.
+    pub fn memory() -> Result<Store> {
+        let conn = Connection::open_in_memory()?;
+        let mut s = Store {
+            conn,
+            path: PathBuf::from(":memory:"),
+        };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let v: Option<i64> = self
+            .conn
+            .query_row("SELECT v FROM meta WHERE k='schema'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .unwrap_or(None)
+            .and_then(|s| s.parse().ok());
+        if v == Some(SCHEMA) {
+            return Ok(());
+        }
+        // Rebuildable cache: drop everything and start over.
+        let tx = self.conn.transaction()?;
+        let names: Vec<(String, String)> = {
+            let mut st = tx.prepare(
+                "SELECT type, name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%'",
+            )?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for (t, n) in names {
+            tx.execute_batch(&format!("DROP {} IF EXISTS \"{n}\";", t.to_uppercase()))?;
+        }
+        tx.execute_batch(DDL)?;
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES('schema', ?1)",
+            [SCHEMA.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn meta(&self, k: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, k: &str, v: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(k, v) VALUES(?1, ?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            params![k, v],
+        )?;
+        Ok(())
+    }
+
+    /// Generation counter: bumped on every sync that changed something, so
+    /// cached packs keyed on it never go stale.
+    pub fn generation(&self) -> Result<u64> {
+        Ok(self.meta("gen")?.and_then(|s| s.parse().ok()).unwrap_or(0))
+    }
+
+    pub fn bump_generation(&self) -> Result<u64> {
+        let g = self.generation()? + 1;
+        self.set_meta("gen", &g.to_string())?;
+        self.conn.execute("DELETE FROM packs", [])?;
+        Ok(g)
+    }
+
+    pub fn counts(&self) -> Result<(u64, u64, u64, u64)> {
+        let c = |t: &str| -> Result<u64> {
+            let n: i64 = self
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))?;
+            Ok(n as u64)
+        };
+        Ok((c("files")?, c("syms")?, c("edges")?, c("emb")?))
+    }
+
+    pub fn cached_pack(&self, key: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT out FROM packs WHERE key=?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn put_pack(&self, key: i64, out: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO packs(key, out) VALUES(?1, ?2)",
+            params![key, out],
+        )?;
+        Ok(())
+    }
+}
+
+/// Build an FTS5 MATCH expression from free text: distinct words of 2+
+/// characters, quoted and OR-ed. `None` when nothing is left.
+pub fn fts_query(text: &str, max_terms: usize) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut terms = Vec::new();
+    for w in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+    {
+        let w = w.to_lowercase();
+        if STOP.contains(&w.as_str()) || !seen.insert(w.clone()) {
+            continue;
+        }
+        terms.push(format!("\"{w}\""));
+        if terms.len() >= max_terms {
+            break;
+        }
+    }
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// Words too common to rank on.
+pub const STOP: &[&str] = &[
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "is", "it", "be", "as",
+    "at", "by", "we", "so", "do", "if", "add", "make", "use", "new", "fix", "this", "that", "from",
+    "into", "when", "should", "can", "all", "any", "our", "its", "not", "but", "are", "was",
+    "will", "has", "have", "get", "set",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_and_rebuilds() {
+        let s = Store::memory().unwrap();
+        assert_eq!(s.generation().unwrap(), 0);
+        s.bump_generation().unwrap();
+        assert_eq!(s.generation().unwrap(), 1);
+        s.conn
+            .execute(
+                "INSERT INTO sym_fts(rowid, words) VALUES(7, 'parse config file')",
+                [],
+            )
+            .unwrap();
+        let q = fts_query("Parse the CONFIG", 8).unwrap();
+        assert_eq!(q, "\"parse\" OR \"config\"");
+        let id: i64 = s
+            .conn
+            .query_row(
+                "SELECT rowid FROM sym_fts WHERE sym_fts MATCH ?1",
+                [q],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(id, 7);
+        s.conn
+            .execute("DELETE FROM sym_fts WHERE rowid=7", [])
+            .unwrap();
+        assert_eq!(s.counts().unwrap(), (0, 0, 0, 0));
+        assert!(fts_query("a to the", 8).is_none());
+    }
+}

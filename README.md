@@ -2,7 +2,7 @@
 
 Memory, context, routing and verification for AI coding hosts. Ktesio is not an agent loop: Claude Code, Codex and others run the conversation, and Ktesio supplies a living model of the project, small context packs, the cheapest model tier that can do each task, and verification instead of document gates.
 
-Status: **M0, the skeleton.** One binary, `ktesio`, with `init`, `doctor`, `mcp`, `status`, `recall` and `record`, the MCP tools `status`, `recall` and `record`, and the `kb-help` skill. Private until the first release.
+Status: **M1, index and recall.** One binary, `ktesio`, with `init`, `doctor`, `mcp`, `status`, `recall`, `record`, `sync` and `pack`; the MCP tools `status`, `recall`, `record`, `sync` and `pack`; the `kb-help` and `kb-sync` skills. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
 
 ## Install and set up a repo
 
@@ -27,7 +27,10 @@ ktesio init [--host auto|claude|codex[,..]] [--yes] [--dry-run]
 ktesio doctor [--json]
 ktesio status [--json]
 ktesio recall [ID..] [--kind K] [--full] [--limit N] [--json]
-ktesio record KIND --title T [--link REL:ID].. [--supersedes ID].. [--confidence 0-1 --leash N] < body
+ktesio record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--confidence 0-1 --leash N] < body
+ktesio sync [--full]
+ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
+ktesio recall --text "query"
 ktesio mcp
 ```
 
@@ -57,6 +60,14 @@ Kinds and id prefixes: intent `int`, decision `dec`, contract `con`, assumption 
 
 Inside a host, `init` never prompts: user-level files are skipped unless you pass `--yes`.
 
+## The index and context packs
+
+`ktesio sync` keeps a rebuildable cache in `.ktesio/cache/index.db` (SQLite): every file's symbols with signatures and doc lines (tree-sitter; Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C#, Kotlin, Vue and Svelte script blocks, CSS/SCSS design tokens), module edges, a copy of the records, FTS5 full-text search and quantized vectors. Unchanged files cost a `stat`; vectors are keyed by the hash of their text, so nothing is embedded twice. Vendored, generated and git-ignored files are skipped.
+
+Embeddings run locally inside the binary: static [model2vec](https://github.com/MinishLab/model2vec) embeddings (default `minishlab/potion-base-8M`), fetched once per machine with `curl` into the user cache folder and converted to a compact file. No ONNX runtime, no network at query time. Set `[index] model = "off"` or a local folder in `ktesio.toml`; without a model, search falls back to full-text plus graph walks and `ktesio doctor` says so.
+
+`ktesio pack` (MCP `pack`) gives an agent the slice of the project its task needs: the intent, records whose `paths` cover the touched code, linked records, signatures of the files in scope, the modules that use them or that they use, and hybrid search hits, cut to the tier's token budget (4k / 12k / 30k by default). Repo-wide controls, lessons and decisions come first so the host's prompt cache reuses that prefix. Each pack lists the records it included. Packs are cached until the index changes.
+
 ## Budgets (checked in CI)
 
 | Budget | Limit | Where |
@@ -65,12 +76,17 @@ Inside a host, `init` never prompts: user-level files are skipped unless you pas
 | Each skill or agent file | < 1,200 tokens (estimated) | `crates/ktesio-cli/tests/budgets.rs` |
 | All 9 tool schemas | < 1,500 tokens (estimated) | same |
 | One tool reply | < 2,000 tokens unless asked for more | `ktesio.toml` `budgets.reply` |
+| Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 
 ## Layout
 
 ```
 crates/ktesio-model   record types, .ktesio/ format, ktesio.toml, the M0 operations
 crates/ktesio-hosts   host and model detection, installers, capability tables
+crates/ktesio-store   the SQLite cache: files, symbols, edges, records, FTS5, vectors
+crates/ktesio-index   tree-sitter extraction and incremental sync
+crates/ktesio-embed   local static embeddings, model fetch and conversion
+crates/ktesio-context context packs and hybrid search
 crates/ktesio-mcp     MCP server over stdio
 crates/ktesio-cli     the ktesio binary
 packages/             skills and agent definitions, one source for every host
