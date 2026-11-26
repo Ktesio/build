@@ -13,6 +13,6 @@ balanced = { model = "sonnet", effort = "medium" }
 deep = { model = "opus", effort = "high" }
 
 [tiers.codex]
-fast = { model = "glm-5.3-flash", effort = "low" }
-balanced = { model = "glm-5.3-flash", effort = "medium" }
-deep = { model = "glm-5.3-flash", effort = "high" }
+fast = { model = "default", effort = "low" }
+balanced = { model = "default", effort = "medium" }
+deep = { model = "default", effort = "high" }

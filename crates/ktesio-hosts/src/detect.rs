@@ -73,13 +73,55 @@ impl Env {
             .or_else(|| self.home.as_ref().map(|h| h.join(dir)))
     }
 
-    /// Which host is running this process, from its env markers.
+    /// Which host is running this process, from its env markers. When
+    /// hosts are nested (Codex started from Claude Code, or the reverse) both
+    /// sets of markers are inherited, so the nearest host ancestor process
+    /// decides.
     pub fn active(&self) -> Option<Host> {
-        ACTIVE
-            .iter()
-            .find(|(_, v)| self.var(v).is_some())
-            .map(|(h, _)| *h)
+        let marked: Vec<Host> = Host::ALL
+            .into_iter()
+            .filter(|h| ACTIVE.iter().any(|(x, v)| x == h && self.var(v).is_some()))
+            .collect();
+        match marked.as_slice() {
+            [] => None,
+            [h] => Some(*h),
+            // Codex's sandbox blocks `ps`; CODEX_SANDBOX is set only on
+            // commands Codex itself runs, so it marks Codex as innermost.
+            _ => nearest_host_ancestor()
+                .or_else(|| self.var("CODEX_SANDBOX").map(|_| Host::Codex))
+                .or(Some(marked[0])),
+        }
     }
+}
+
+/// Walk up the parent processes (at most 16) to the first one named like a
+/// host binary. Only runs when markers are ambiguous.
+fn nearest_host_ancestor() -> Option<Host> {
+    let mut pid = std::process::id();
+    for _ in 0..16 {
+        let out = Command::new("ps")
+            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let line = String::from_utf8_lossy(&out.stdout);
+        let line = line.trim();
+        let (ppid, comm) = line.split_once(char::is_whitespace)?;
+        let name = Path::new(comm.trim())
+            .file_name()?
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if pid != std::process::id() {
+            if let Some(h) = Host::ALL
+                .into_iter()
+                .find(|h| name == h.bin() || name.starts_with(&format!("{}-", h.bin())))
+            {
+                return Some(h);
+            }
+        }
+        pid = ppid.trim().parse().ok().filter(|p: &u32| *p > 1)?;
+    }
+    None
 }
 
 fn is_exec(p: &Path) -> bool {
@@ -158,7 +200,7 @@ pub fn detect(root: &Path, env: &Env) -> Vec<Detected> {
 }
 
 /// Default tier map for a host, from what the environment shows.
-pub fn tiers_for(h: Host, env: &Env) -> Tiers {
+pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
     match h {
         // Claude Code resolves these aliases to the newest model of each
         // family, including on Bedrock and Vertex.
@@ -167,21 +209,14 @@ pub fn tiers_for(h: Host, env: &Env) -> Tiers {
             balanced: Tier::new("sonnet", "medium"),
             deep: Tier::new("opus", "high"),
         },
-        // Codex: the user's configured model, with effort doing the tiering.
-        // `default` leaves the model to Codex.
-        Host::Codex => {
-            let model = env
-                .host_home(h)
-                .and_then(|d| std::fs::read_to_string(d.join("config.toml")).ok())
-                .and_then(|t| t.parse::<toml::Table>().ok())
-                .and_then(|t| t.get("model").and_then(|m| m.as_str()).map(str::to_string))
-                .unwrap_or_else(|| "default".into());
-            Tiers {
-                fast: Tier::new(&model, "low"),
-                balanced: Tier::new(&model, "medium"),
-                deep: Tier::new(&model, "high"),
-            }
-        }
+        // Codex: tiers differ by effort and leave the model to Codex, so
+        // ktesio.toml carries no machine-specific model names into git.
+        // Set a model per tier in ktesio.toml to pin one.
+        Host::Codex => Tiers {
+            fast: Tier::new("default", "low"),
+            balanced: Tier::new("default", "medium"),
+            deep: Tier::new("default", "high"),
+        },
     }
 }
 
@@ -264,7 +299,7 @@ mod tests {
         let det = detect(&d.join("repo"), &env);
         assert!(det[0].active && det[0].repo && det[0].found());
         assert!(!det[1].active && det[1].home.is_some() && det[1].found());
-        assert_eq!(tiers_for(Host::Codex, &env).deep.model, "gpt-x");
+        assert_eq!(tiers_for(Host::Codex, &env).deep.model, "default");
         assert!(!codex_trusted(&d.join("repo"), &env));
         let _ = fs::remove_dir_all(&d);
     }

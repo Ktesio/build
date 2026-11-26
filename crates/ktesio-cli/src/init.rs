@@ -107,7 +107,9 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     let found = hosts::detect(&root, &env);
     let picked = pick_hosts(&host_arg, &found)?;
     let (_cfg, ops) = hosts::plan(&root, &picked, &env)?;
-    let allow_user = yes || (!dry && !json && ask_user_level(&ops));
+    // Never prompt inside an agent host: hosts run commands in a PTY, so a
+    // prompt would look interactive and hang the agent.
+    let allow_user = yes || (!dry && !json && env.active().is_none() && ask_user_level(&ops));
     let steps = hosts::apply(&ops, dry, allow_user)?;
 
     let out = Out {

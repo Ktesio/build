@@ -53,7 +53,9 @@ Body in Markdown.
 
 Kinds and id prefixes: intent `int`, decision `dec`, contract `con`, assumption `asm` (needs `confidence` and `leash`), question `qst`, lesson `les`, control `ctl`. Ids are random, so records made on different branches never collide. `.ktesio/cache/` is git-ignored and rebuildable.
 
-`ktesio.toml` maps the fast, balanced and deep tiers to each host's model and effort, and holds the token budgets.
+`ktesio.toml` maps the fast, balanced and deep tiers to each host's model and effort, and holds the token budgets. Codex tiers default to `model = "default"` (Codex's own model, tiered by effort), so no machine-specific model name is committed.
+
+Inside a host, `init` never prompts: user-level files are skipped unless you pass `--yes`.
 
 ## Budgets (checked in CI)
 

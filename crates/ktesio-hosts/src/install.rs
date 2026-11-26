@@ -189,7 +189,14 @@ fn codex_toml(root: &Path) -> Result<Op> {
                 .eq(MCP_ARGS.iter().map(|s| Some(*s)))
         })
         .unwrap_or(false);
-    if cmd_ok && args_ok {
+    // Codex exec runs with approval policy "never" and then refuses MCP
+    // calls that need approval. Ktesio's tools only read records or write
+    // inside .ktesio/, so they are pre-approved.
+    let approve_ok = cur
+        .and_then(|t| t.get("default_tools_approval_mode"))
+        .and_then(|v| v.as_str())
+        == Some("approve");
+    if cmd_ok && args_ok && approve_ok {
         return Ok(Op::File {
             rel: rel.into(),
             abs,
@@ -208,6 +215,7 @@ fn codex_toml(root: &Path) -> Result<Op> {
     let mut t = Table::new();
     t["command"] = value(MCP_CMD);
     t["args"] = value(MCP_ARGS.iter().copied().collect::<Array>());
+    t["default_tools_approval_mode"] = value("approve");
     servers.insert("ktesio", Item::Table(t));
     Ok(file(root, rel, doc.to_string()))
 }

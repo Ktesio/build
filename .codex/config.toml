@@ -1,3 +1,4 @@
 [mcp_servers.ktesio]
 command = "ktesio"
 args = ["mcp"]
+default_tools_approval_mode = "approve"

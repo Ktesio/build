@@ -116,6 +116,16 @@ fn init_is_idempotent_and_merges() {
     assert_eq!(mcp["mcpServers"]["ktesio"]["args"][0], "mcp");
     assert!(std::fs::read_link(s.repo().join(".claude/skills/kb-help")).is_ok());
     assert!(s.repo().join(".claude/skills/kb-help/SKILL.md").is_file());
+    let codex = std::fs::read_to_string(s.repo().join(".codex/config.toml")).unwrap();
+    assert!(
+        codex.contains("default_tools_approval_mode = \"approve\""),
+        "codex exec needs pre-approved tools"
+    );
+    let cfg = std::fs::read_to_string(s.repo().join("ktesio.toml")).unwrap();
+    assert!(
+        cfg.contains("fast = { model = \"default\", effort = \"low\" }"),
+        "no machine model names in git"
+    );
 
     let again = s.json(&["init", "--host", "claude,codex", "--yes"], "");
     for (p, st) in states(&again) {
