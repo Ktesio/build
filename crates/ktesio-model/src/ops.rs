@@ -92,6 +92,51 @@ pub struct RecallArgs {
     /// this function sees the args.
     #[serde(default)]
     pub text: Option<String>,
+    /// Walk the record graph from this id (links both ways).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Follow only this link type (implements, depends_on, touches, verified_by, supersedes).
+    #[serde(default)]
+    pub edge: Option<String>,
+    /// Hops from `from`; default 2, at most 4.
+    #[serde(default)]
+    pub depth: Option<u32>,
+}
+
+/// Ids reachable from `from` within `depth` hops over record links and
+/// supersedes edges, in either direction. Nearest first, `from` included.
+pub fn walk(all: &[Record], from: &str, edge: Option<&str>, depth: u32) -> Vec<String> {
+    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in all {
+        let a = r.meta.id.as_str();
+        let links = r.meta.links.iter().filter_map(|l| l.split_once(':'));
+        let sup = r.meta.supersedes.iter().map(|s| ("supersedes", s.as_str()));
+        for (rel, b) in links.chain(sup) {
+            if edge.is_none_or(|e| e == rel) {
+                adj.entry(a).or_default().push(b);
+                adj.entry(b).or_default().push(a);
+            }
+        }
+    }
+    let mut seen: Vec<String> = vec![from.to_string()];
+    let mut frontier = vec![from];
+    for _ in 0..depth.min(4) {
+        let mut next = Vec::new();
+        for n in frontier {
+            for &m in adj.get(n).map(Vec::as_slice).unwrap_or(&[]) {
+                if !seen.iter().any(|s| s == m) {
+                    seen.push(m.to_string());
+                    next.push(m);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        next.sort_unstable();
+        frontier = next;
+    }
+    seen
 }
 
 #[derive(Debug, Serialize)]
@@ -161,6 +206,17 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
     let limit = args.limit.unwrap_or(20).max(1);
     let (all, _bad) = repo.load(&Kind::ALL)?;
     let gone: HashSet<String> = superseded(&all).into_iter().map(str::to_string).collect();
+    let mut args = args;
+    if let Some(f) = args.from.take() {
+        if !all.iter().any(|r| r.meta.id == f) {
+            return Err(Error::usage(format!("unknown record {f}")));
+        }
+        for id in walk(&all, &f, args.edge.as_deref(), args.depth.unwrap_or(2)) {
+            if !args.ids.contains(&id) {
+                args.ids.push(id);
+            }
+        }
+    }
     let mut missing = Vec::new();
     let picked: Vec<Record> = if args.ids.is_empty() {
         all.into_iter()

@@ -127,11 +127,13 @@ name = "ktesio-cli"
 version = "0.0.1"
 dependencies = [
  "ktesio-context",
+ "ktesio-guard",
  "ktesio-hosts",
  "ktesio-index",
  "ktesio-mcp",
  "ktesio-model",
  "ktesio-store",
+ "ktesio-verify",
  "serde",
  "serde_json",
 ]
@@ -206,9 +208,11 @@ name = "ktesio-mcp"
 version = "0.0.1"
 dependencies = [
  "ktesio-context",
+ "ktesio-guard",
  "ktesio-index",
  "ktesio-model",
  "ktesio-store",
+ "ktesio-verify",
  "serde",
  "serde_json",
 ]

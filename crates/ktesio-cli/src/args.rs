@@ -32,6 +32,9 @@ const VALUED: &[&str] = &[
     "since",
     "scope",
     "tokens",
+    "edge",
+    "depth",
+    "note",
 ];
 
 impl Args {

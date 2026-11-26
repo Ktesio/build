@@ -19,10 +19,14 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 /// CI holds all tools under 1,500 tokens (estimated).
 pub const TOOLS: &str = r#"[
 {"name":"status","description":"Ktesio repo state: host, tier models, last sync, open assumptions and questions, findings.","inputSchema":{"type":"object","properties":{}}},
-{"name":"recall","description":"Get Ktesio records by id, active records by kind, or by text search. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"text":{"type":"string"},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
+{"name":"recall","description":"Get Ktesio records by id, active records by kind, by text search, or by walking links from an id. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"text":{"type":"string"},"from":{"type":"string"},"edge":{"type":"string"},"depth":{"type":"integer"},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
 {"name":"record","description":"Write a Ktesio record; returns id and path. Assumptions need confidence (0-1) and leash (tasks that may build on it).","inputSchema":{"type":"object","properties":{"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"title":{"type":"string"},"body":{"type":"string"},"links":{"type":"array","items":{"type":"string"},"description":"rel:id, rel one of implements, depends_on, touches, verified_by"},"supersedes":{"type":"array","items":{"type":"string"}},"paths":{"type":"array","items":{"type":"string"},"description":"repo paths it applies to"},"tags":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"confidence":{"type":"number"},"leash":{"type":"integer"}},"required":["kind","title","body"]}},
 {"name":"sync","description":"Update the Ktesio index from changed files and records. Returns counts and affected record ids.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"}}}},
-{"name":"pack","description":"Context pack for a task: the records, signatures and neighbours it needs, cut to the tier budget. Call before reading code.","inputSchema":{"type":"object","properties":{"task":{"type":"string","description":"record id or task text"},"files":{"type":"array","items":{"type":"string"}},"ids":{"type":"array","items":{"type":"string"}},"tier":{"enum":["fast","balanced","deep"]}}}}
+{"name":"pack","description":"Context pack for a task: the records, signatures and neighbours it needs, cut to the tier budget. Call before reading code.","inputSchema":{"type":"object","properties":{"task":{"type":"string","description":"record id or task text"},"files":{"type":"array","items":{"type":"string"}},"ids":{"type":"array","items":{"type":"string"}},"tier":{"enum":["fast","balanced","deep"]}}}},
+{"name":"plan","description":"Plan a slice: tier, model and run line per task, parallel groups, and the cost of being wrong for each call (ask/probe/assume). Writes assumptions; returns at most 3 asks as one card.","inputSchema":{"type":"object","properties":{"intent":{"type":"string"},"tasks":{"type":"array","items":{"type":"object","properties":{"goal":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"check":{"type":"string"},"depends":{"type":"array","items":{"type":"integer"}},"kind":{"type":"string"},"acs":{"type":"array","items":{"type":"string"}}},"required":["goal"]}},"calls":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"confidence":{"type":"number"},"depends":{"type":"array","items":{"type":"integer"}},"direction":{"type":"boolean"},"tags":{"type":"array","items":{"type":"string"}},"recommend":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["text"]}},"triage":{"type":"array","items":{"type":"object","properties":{"task":{"type":"integer"},"tier":{"type":"string"},"effort":{"type":"string"},"kind":{"type":"string"}}}},"slice":{"type":"string"},"tokens":{"type":"integer"}}}},
+{"name":"verify","description":"Run the task check, repo tests/types/lint, acceptance-check links and controls. On pass with commit, commits the task with Ktesio trailers. Returns next: done, retry, escalate or stop.","inputSchema":{"type":"object","properties":{"task":{"type":"string","description":"task id or text"},"commit":{"type":"boolean"},"tokens":{"type":"integer"}},"required":["task"]}},
+{"name":"check","description":"Drift between records and code: invalid files, broken links, contradictions, missing paths, stale records, spent leashes.","inputSchema":{"type":"object","properties":{"scope":{"enum":["touched","all"]}}}},
+{"name":"digest","description":"One screen since the last digest: commits built, assumptions to settle, drift, questions, cost by tier. With accept or reject (an assumption id), settles it; reject lists or reverts its commits.","inputSchema":{"type":"object","properties":{"since":{"type":"string"},"peek":{"type":"boolean"},"accept":{"type":"string"},"reject":{"type":"string"},"note":{"type":"string"},"revert":{"type":"boolean"}}}}
 ]"#;
 
 /// Session state: the repo is found and its config read on first use.
@@ -154,10 +158,65 @@ impl Server {
                 let store = open_store(&mut self.store, repo)?;
                 serde_json::to_value(ktesio_context::pack(repo, cfg, store, a)?)
             }
+            "plan" => {
+                let a = serde_json::from_value(args).map_err(bad)?;
+                let store = open_store(&mut self.store, repo)?;
+                ktesio_index::sync(repo, cfg, store, false)?;
+                serde_json::to_value(ktesio_guard::plan(repo, cfg, store, host.as_deref(), a)?)
+            }
+            "verify" => {
+                let a = serde_json::from_value(args).map_err(bad)?;
+                let store = open_store(&mut self.store, repo)?;
+                serde_json::to_value(ktesio_verify::verify(repo, cfg, store, host.as_deref(), a)?)
+            }
+            "check" => {
+                let a = serde_json::from_value(args).map_err(bad)?;
+                let store = open_store(&mut self.store, repo)?;
+                serde_json::to_value(ktesio_verify::check(repo, cfg, store, a)?)
+            }
+            "digest" => {
+                let a: DigestIn = serde_json::from_value(args).map_err(bad)?;
+                let store = open_store(&mut self.store, repo)?;
+                return digest_or_settle(repo, cfg, store, a);
+            }
             _ => return Err(Error::usage(format!("unknown tool: {name}"))),
         };
         v.map_err(|e| Error::env(e.to_string()))
     }
+}
+
+/// The digest tool's arguments: a digest, or settling one assumption.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestIn {
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub peek: bool,
+    #[serde(default)]
+    pub accept: Option<String>,
+    #[serde(default)]
+    pub reject: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub revert: bool,
+}
+
+/// Shared by the MCP tool and the CLI's digest, accept and reject.
+pub fn digest_or_settle(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestIn) -> model::Result<Value> {
+    let v = match (a.accept, a.reject) {
+        (Some(_), Some(_)) => return Err(Error::usage("digest: accept or reject, not both")),
+        (Some(id), None) => serde_json::to_value(ktesio_verify::accept(repo, &id, &a.note)?),
+        (None, Some(id)) => serde_json::to_value(ktesio_verify::reject(repo, store, &id, &a.note, a.revert)?),
+        (None, None) => serde_json::to_value(ktesio_verify::digest(
+            repo,
+            cfg,
+            store,
+            ktesio_verify::DigestArgs { since: a.since, peek: a.peek },
+        )?),
+    };
+    v.map_err(|e| Error::env(e.to_string()))
 }
 
 fn open_store<'a>(slot: &'a mut Option<Store>, repo: &Repo) -> model::Result<&'a mut Store> {
@@ -234,7 +293,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["status", "recall", "record", "sync", "pack"]);
+        assert_eq!(names, ["status", "recall", "record", "sync", "pack", "plan", "verify", "check", "digest"]);
     }
 
     #[test]
