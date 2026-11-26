@@ -25,6 +25,16 @@ const VALUED: &[&str] = &[
     "file",
     "id",
     "tier",
+    "check",
+    "severity",
+    "ref",
+    "from",
+    "since",
+    "scope",
+    "tokens",
+    "edge",
+    "depth",
+    "note",
 ];
 
 impl Args {

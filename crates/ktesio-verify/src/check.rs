@@ -1,0 +1,260 @@
+//! Drift between records and code: invalid files, broken links,
+//! contradictions, paths that no longer exist, records whose code changed
+//! after they were written, and spent leashes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use ktesio_model::{Config, Kind, Record, Repo, Result, git, path_matches};
+use ktesio_store::Store;
+use serde::{Deserialize, Serialize};
+
+use crate::{changed_files, st};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckArgs {
+    /// `touched` (default): records covering changed files, plus the cheap
+    /// whole-repo checks. `all`: every record against git history.
+    #[serde(default)]
+    pub scope: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Finding {
+    pub kind: &'static str,
+    /// `error` fails the check; `warn` is for a person to look at.
+    pub severity: &'static str,
+    pub id: String,
+    pub msg: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CheckOut {
+    pub ok: bool,
+    pub scope: String,
+    pub records: usize,
+    pub findings: Vec<Finding>,
+    pub ms: u64,
+}
+
+fn f(kind: &'static str, severity: &'static str, id: &str, msg: String) -> Finding {
+    Finding {
+        kind,
+        severity,
+        id: id.to_string(),
+        msg,
+    }
+}
+
+/// Active records: those no other record supersedes.
+pub(crate) fn active(records: &[Record]) -> Vec<&Record> {
+    let gone: BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    records
+        .iter()
+        .filter(|r| !gone.contains(r.meta.id.as_str()))
+        .collect()
+}
+
+/// (used, leash) for each active assumption.
+pub(crate) fn leashes(store: &Store, recs: &[&Record]) -> Result<Vec<(String, i64, i64)>> {
+    let mut q = store
+        .conn
+        .prepare_cached("SELECT count(*) FROM asm_uses WHERE asm=?1")
+        .map_err(st)?;
+    let mut v = Vec::new();
+    for r in recs.iter().filter(|r| r.meta.kind == Kind::Assumption) {
+        let used: i64 = q.query_row([&r.meta.id], |x| x.get(0)).map_err(st)?;
+        v.push((r.meta.id.clone(), used, r.meta.leash.unwrap_or(1) as i64));
+    }
+    Ok(v)
+}
+
+pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Result<CheckOut> {
+    let t0 = Instant::now();
+    let all = a.scope == "all";
+    // Keep the cache in step first; it is incremental and usually a no-op.
+    ktesio_index::sync(repo, cfg, store, false)?;
+    let (records, bad) = repo.load(&Kind::ALL)?;
+    let mut out = CheckOut {
+        scope: if all { "all".into() } else { "touched".into() },
+        records: records.len(),
+        ..Default::default()
+    };
+    for (path, why) in &bad {
+        out.findings
+            .push(f("invalid", "error", path, format!("{path}: {why}")));
+    }
+    let ids: BTreeSet<&str> = records.iter().map(|r| r.meta.id.as_str()).collect();
+    for r in &records {
+        let refs = r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.split_once(':').map(|x| x.1))
+            .chain(r.meta.supersedes.iter().map(String::as_str));
+        for id in refs {
+            if !ids.contains(id) {
+                out.findings.push(f(
+                    "broken-link",
+                    "error",
+                    &r.meta.id,
+                    format!("{} links to {id}, which does not exist", r.meta.id),
+                ));
+            }
+        }
+    }
+    let act = active(&records);
+    let mut subjects: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for r in act.iter().filter(|r| {
+        matches!(r.meta.kind, Kind::Decision | Kind::Contract) && !r.meta.subject.is_empty()
+    }) {
+        subjects
+            .entry(r.meta.subject.to_ascii_lowercase())
+            .or_default()
+            .push(&r.meta.id);
+    }
+    for (s, v) in subjects.iter().filter(|(_, v)| v.len() > 1) {
+        out.findings.push(f(
+            "contradiction",
+            "error",
+            v[0],
+            format!(
+                "{} all settle {s:?}; supersede the older ones",
+                v.join(", ")
+            ),
+        ));
+    }
+    for (id, used, leash) in leashes(store, &act)? {
+        if used >= leash {
+            let title = act
+                .iter()
+                .find(|r| r.meta.id == id)
+                .map(|r| r.meta.title.as_str())
+                .unwrap_or("");
+            out.findings.push(f(
+                "leash",
+                "warn",
+                &id,
+                format!("assumption {id} ({title}) has used its leash ({used}/{leash}); accept or reject it"),
+            ));
+        }
+    }
+
+    // Paths: gone and stale.
+    let indexed: Vec<String> = {
+        let mut q = store
+            .conn
+            .prepare_cached("SELECT path FROM files")
+            .map_err(st)?;
+        q.query_map([], |r| r.get(0))
+            .map_err(st)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(st)?
+    };
+    let changed = changed_files(repo);
+    let with_paths: Vec<&&Record> = act
+        .iter()
+        .filter(|r| !r.meta.paths.is_empty() && r.meta.kind != Kind::Question)
+        .collect();
+    // Last change day per file since the oldest record, in one git call.
+    let last: BTreeMap<String, String> = if all {
+        let oldest = with_paths
+            .iter()
+            .map(|r| r.meta.created.as_str())
+            .filter(|c| !c.is_empty())
+            .min()
+            .unwrap_or("");
+        let mut m = BTreeMap::new();
+        if !oldest.is_empty() {
+            let since = format!("--since={oldest}");
+            if let Some(log) = git(
+                &repo.root,
+                &["log", &since, "--name-only", "--format=\x01%cs"],
+            ) {
+                let mut day = "";
+                for l in log.lines() {
+                    if let Some(d) = l.strip_prefix('\x01') {
+                        day = d;
+                    } else if !l.is_empty() {
+                        m.entry(l.to_string()).or_insert_with(|| day.to_string());
+                    }
+                }
+            }
+        }
+        m
+    } else {
+        BTreeMap::new()
+    };
+    for r in with_paths {
+        let covers_changed: Vec<&String> = changed
+            .iter()
+            .filter(|c| r.meta.paths.iter().any(|p| path_matches(p, c)))
+            .collect();
+        if !all && covers_changed.is_empty() {
+            continue;
+        }
+        for p in &r.meta.paths {
+            let live = indexed.iter().any(|x| path_matches(p, x))
+                || (!p.contains('*') && repo.root.join(p).exists());
+            if !live {
+                out.findings.push(f(
+                    "gone",
+                    "warn",
+                    &r.meta.id,
+                    format!("{} names {p}, which matches no file", r.meta.id),
+                ));
+            }
+        }
+        if !matches!(
+            r.meta.kind,
+            Kind::Decision | Kind::Contract | Kind::Control | Kind::Assumption
+        ) {
+            continue;
+        }
+        // A record written or changed alongside the code is current by definition.
+        let fresh = changed.contains(&r.path);
+        let mut hit: Vec<String> = if fresh {
+            Vec::new()
+        } else {
+            covers_changed.iter().map(|s| s.to_string()).collect()
+        };
+        if all {
+            hit.extend(
+                last.iter()
+                    .filter(|(p, d)| {
+                        d.as_str() > r.meta.created.as_str()
+                            && r.meta.paths.iter().any(|x| path_matches(x, p))
+                    })
+                    .map(|(p, _)| p.clone()),
+            );
+        }
+        hit.sort();
+        hit.dedup();
+        if !hit.is_empty() {
+            let shown: Vec<&str> = hit.iter().take(3).map(String::as_str).collect();
+            let more = if hit.len() > 3 {
+                format!(" and {} more", hit.len() - 3)
+            } else {
+                String::new()
+            };
+            out.findings.push(f(
+                "stale",
+                "warn",
+                &r.meta.id,
+                format!(
+                    "{} ({}) covers changed code: {}{more}; is it still true?",
+                    r.meta.id,
+                    r.meta.title,
+                    shown.join(", ")
+                ),
+            ));
+        }
+    }
+    out.ok = !out.findings.iter().any(|x| x.severity == "error");
+    out.ms = t0.elapsed().as_millis() as u64;
+    Ok(out)
+}

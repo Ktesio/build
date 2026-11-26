@@ -127,13 +127,16 @@ name = "ktesio-cli"
 version = "0.0.1"
 dependencies = [
  "ktesio-context",
+ "ktesio-guard",
  "ktesio-hosts",
  "ktesio-index",
  "ktesio-mcp",
  "ktesio-model",
  "ktesio-store",
+ "ktesio-verify",
  "serde",
  "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -154,6 +157,16 @@ name = "ktesio-embed"
 version = "0.0.1"
 dependencies = [
  "memmap2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ktesio-guard"
+version = "0.0.1"
+dependencies = [
+ "ktesio-model",
+ "ktesio-store",
  "serde",
  "serde_json",
 ]
@@ -196,9 +209,11 @@ name = "ktesio-mcp"
 version = "0.0.1"
 dependencies = [
  "ktesio-context",
+ "ktesio-guard",
  "ktesio-index",
  "ktesio-model",
  "ktesio-store",
+ "ktesio-verify",
  "serde",
  "serde_json",
 ]
@@ -220,6 +235,19 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ktesio-verify"
+version = "0.0.1"
+dependencies = [
+ "ktesio-guard",
+ "ktesio-index",
+ "ktesio-model",
+ "ktesio-store",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]

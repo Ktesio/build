@@ -134,7 +134,9 @@ fn fts(store: &Store, table: &str, q: &str, k: usize) -> Result<Vec<i64>> {
 }
 
 /// Brute-force cosine over quantized vectors. `sql` selects (id, vector).
-fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize) -> Result<Vec<i64>> {
+/// Hits more than `band` below the best one are dropped, so a query that
+/// matches one record well does not drag in every other one.
+fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize, band: f32) -> Result<Vec<i64>> {
     let mut st = store.conn.prepare_cached(sql).map_err(st_err)?;
     let mut rows = st.query([]).map_err(st_err)?;
     let mut best: Vec<(f32, i64)> = Vec::with_capacity(k + 1);
@@ -148,9 +150,10 @@ fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize) -> Result<Vec<i64>> {
             best.truncate(k);
         }
     }
+    let top = best.first().map_or(0.0, |b| b.0);
     Ok(best
         .into_iter()
-        .filter(|(s, _)| *s > 0.2)
+        .filter(|(s, _)| *s > 0.25 && *s >= top - band)
         .map(|(_, id)| id)
         .collect())
 }
@@ -173,6 +176,7 @@ pub fn search_records(
             "SELECT r.rid, e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.active=1",
             &qv,
             k * 2,
+            0.12,
         )?);
     }
     Ok(rrf(&lists).into_iter().take(k).map(|(id, _)| id).collect())
@@ -448,12 +452,14 @@ fn build(
                 "SELECT s.id, e.v FROM syms s JOIN emb e ON e.h=s.eh",
                 qv,
                 40,
+                0.25,
             )?);
             file_hits = vsearch(
                 store,
                 "SELECT f.id, e.v FROM files f JOIN emb e ON e.h=f.eh",
                 qv,
                 8,
+                0.2,
             )?;
         }
         sym_hits = rrf(&lists).into_iter().take(30).map(|(id, _)| id).collect();

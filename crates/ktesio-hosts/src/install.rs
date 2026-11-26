@@ -24,6 +24,26 @@ pub const SKILLS: &[(&str, &str)] = &[
         "kb-sync",
         include_str!("../../../packages/skills/kb-sync/SKILL.md"),
     ),
+    (
+        "kb-shape",
+        include_str!("../../../packages/skills/kb-shape/SKILL.md"),
+    ),
+    (
+        "kb-build",
+        include_str!("../../../packages/skills/kb-build/SKILL.md"),
+    ),
+    (
+        "kb-check",
+        include_str!("../../../packages/skills/kb-check/SKILL.md"),
+    ),
+    (
+        "kb-digest",
+        include_str!("../../../packages/skills/kb-digest/SKILL.md"),
+    ),
+    (
+        "kb-migrate",
+        include_str!("../../../packages/skills/kb-migrate/SKILL.md"),
+    ),
 ];
 
 /// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.

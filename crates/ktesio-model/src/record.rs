@@ -15,9 +15,10 @@ pub const RELS: &[&str] = &["implements", "depends_on", "touches", "verified_by"
 const MAX_TITLE: usize = 120;
 const MAX_BODY: usize = 8 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    #[default]
     Intent,
     Decision,
     Contract,
@@ -113,6 +114,18 @@ pub struct Meta {
     /// subject are a contradiction.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subject: String,
+    /// Where an imported record came from: `path#hash`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// Work item in an issue tracker, e.g. `LIN-123`, `#45`, `AB#678`.
+    #[serde(default, skip_serializing_if = "String::is_empty", rename = "ref")]
+    pub tracker: String,
+    /// Controls only: the command verify runs to enforce it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub check: String,
+    /// Controls only: `error` (fails verify) or `warn`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub severity: String,
     /// Assumptions only: 0..=1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
@@ -229,6 +242,12 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
         .find(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
     {
         return bad(format!("tag {t:?} must be [a-z0-9-]"));
+    }
+    if !matches!(meta.severity.as_str(), "" | "error" | "warn") {
+        return bad("severity must be error or warn".into());
+    }
+    if meta.kind != Kind::Control && !(meta.check.is_empty() && meta.severity.is_empty()) {
+        return bad("check and severity are for controls only".into());
     }
     let is_asm = meta.kind == Kind::Assumption;
     match (is_asm, meta.confidence, meta.leash) {
@@ -393,6 +412,10 @@ mod tests {
             paths: vec![],
             tags: vec![],
             subject: String::new(),
+            source: String::new(),
+            tracker: String::new(),
+            check: String::new(),
+            severity: String::new(),
             confidence: None,
             leash: None,
         }
