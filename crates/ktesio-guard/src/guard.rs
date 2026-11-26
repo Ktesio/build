@@ -17,6 +17,8 @@ pub enum Policy {
     Probe,
     /// Put it on the slice's one question card.
     Ask,
+    /// An active decision already answers it.
+    Settled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

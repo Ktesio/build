@@ -332,3 +332,107 @@ fn sync_pack_and_recall_text() {
     let out = s.json(&["sync", "--json"], "");
     assert_eq!(out["affected"][0], dec.as_str());
 }
+
+/// M2 done-when: a second feature reuses the first one's decisions without
+/// being told their ids, and a wrong assumption rolls back exactly its commits.
+#[test]
+fn second_feature_reuses_decisions() {
+    let s = Sandbox::new("m2");
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_ktesio")).parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = [("PATH", path.as_str())];
+    let sh = |args: &[&str]| {
+        let o = s.run(args, "", &env);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&o.stderr),
+            String::from_utf8_lossy(&o.stdout)
+        );
+        serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null)
+    };
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(s.repo()).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    std::fs::remove_dir_all(s.repo().join(".git")).unwrap();
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "T"]);
+    sh(&["init", "--host", "claude", "--json"]);
+    std::fs::create_dir_all(s.repo().join("src/pay")).unwrap();
+    std::fs::write(s.repo().join("src/pay/ledger.rs"), "pub fn post_transfer(cents: i64) {}\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "start"]);
+
+    // Feature 1: the planner assumes integer cents; verify commits with trailers.
+    let plan1 = serde_json::json!({
+        "tasks": [{"goal": "Add transfer fees to post_transfer", "files": ["src/pay/ledger.rs"], "check": "test -f src/pay/ledger.rs"}],
+        "calls": [{"text": "Store amounts as integer cents", "confidence": 0.9, "recommend": "Store amounts as integer cents"}]
+    });
+    let p1 = {
+        let o = s.run(&["plan", "--json"], &plan1.to_string(), &env);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    assert_eq!(p1["calls"][0]["policy"], "assume", "{p1}");
+    let asm = p1["calls"][0]["id"].as_str().unwrap().to_string();
+    let t1 = p1["tasks"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(p1["tasks"][0]["assumptions"][0], asm.as_str());
+    std::fs::write(s.repo().join("src/pay/ledger.rs"), "pub fn post_transfer(cents: i64, fee: i64) {}\n").unwrap();
+    let v1 = sh(&["verify", &t1, "--commit", "--json"]);
+    assert_eq!((v1["pass"].as_bool(), v1["next"].as_str()), (Some(true), Some("done")), "{v1}");
+    let body = git(&["log", "-1", "--format=%B"]);
+    assert!(body.contains(&format!("Ktesio-Task: {t1}")) && body.contains(&format!("Ktesio-Assumption: {asm}")), "{body}");
+
+    let d = sh(&["digest", "--peek", "--json"]);
+    assert_eq!(d["waiting"][0]["id"], asm.as_str(), "{d}");
+    assert_eq!(d["built"].as_array().unwrap().len(), 1);
+    let acc = sh(&["accept", &asm, "--json"]);
+    let dec = acc["id"].as_str().unwrap().to_string();
+    assert!(dec.starts_with("dec-"));
+
+    // Feature 2 never names dec: plan settles the same call from it, and
+    // the task and its pack carry it.
+    let plan2 = serde_json::json!({
+        "tasks": [{"goal": "Add refunds that post through post_transfer", "files": ["src/pay/ledger.rs", "src/pay/refund.rs"]}],
+        "calls": [
+            {"text": "Should refund amounts be stored as integer cents?", "confidence": 0.6},
+            {"text": "Refunds post as negative transfers", "confidence": 0.9, "recommend": "Refunds post as negative transfers"}
+        ]
+    });
+    let p2 = {
+        let o = s.run(&["plan", "--json"], &plan2.to_string(), &env);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    assert_eq!(p2["calls"][0]["policy"], "settled", "{p2}");
+    assert_eq!(p2["calls"][0]["id"], dec.as_str());
+    assert_eq!(p2["tasks"][0]["decisions"][0], dec.as_str(), "{p2}");
+    let pk = sh(&["pack", "Add refunds that post through post_transfer", "--file", "src/pay/ledger.rs", "--json"]);
+    assert!(pk["ids"].as_array().unwrap().iter().any(|i| i == dec.as_str()), "{pk}");
+
+    // The second assumption turns out wrong: reject reverts exactly its commit.
+    let asm2 = p2["calls"][1]["id"].as_str().unwrap().to_string();
+    let t2 = p2["tasks"][0]["id"].as_str().unwrap().to_string();
+    std::fs::write(s.repo().join("src/pay/refund.rs"), "pub fn refund(cents: i64) { super::ledger::post_transfer(-cents, 0) }\n").unwrap();
+    let v2 = sh(&["verify", &t2, "--commit", "--json"]);
+    assert_eq!(v2["pass"], true, "{v2}");
+    let rj = sh(&["reject", &asm2, "--note", "Refunds are their own entry type", "--revert", "--json"]);
+    assert_eq!(rj["commits"].as_array().unwrap().len(), 1, "{rj}");
+    assert_eq!(rj["reverted"], true);
+    assert!(!s.repo().join("src/pay/refund.rs").exists());
+    assert!(s.repo().join("src/pay/ledger.rs").exists());
+    assert!(s.repo().join(format!(".ktesio/assumptions/{asm2}.md")).exists(), "records survive the revert");
+    assert!(git(&["log", "-1", "--format=%B"]).contains(&format!("Ktesio-Rejected: {asm2}")));
+
+    let c = sh(&["check", "--all", "--json"]);
+    assert_eq!(c["ok"], true, "{c}");
+    let d = sh(&["digest", "--json"]);
+    assert!(d["waiting"].as_array().unwrap().is_empty(), "{d}");
+    assert!(d["wasted_share"].as_f64().unwrap() > 0.0, "{d}");
+}

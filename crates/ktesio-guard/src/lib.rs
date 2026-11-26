@@ -10,7 +10,7 @@ mod route;
 
 use std::collections::{BTreeSet, HashMap};
 
-use ktesio_model::{Config, Error, Kind, RecordArgs, Repo, Result, path_matches, valid_id};
+use ktesio_model::{Config, Error, Kind, Record, RecordArgs, Repo, Result, path_matches, valid_id};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,9 @@ pub struct TaskOut {
     pub needs_triage: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assumptions: Vec<String>,
+    /// Active decisions and contracts covering the task's files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -273,12 +276,29 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
     let mut asks: Vec<(usize, &CallIn, CallScore)> = Vec::new();
     let mut task_asms: HashMap<usize, Vec<String>> = HashMap::new();
     let mut ledger = Vec::new();
+    let settled_by: Vec<&Record> = records
+        .iter()
+        .filter(|r| matches!(r.meta.kind, Kind::Decision | Kind::Contract) && !gone.contains(r.meta.id.as_str()))
+        .collect();
     for (ci, c) in a.calls.iter().enumerate() {
         let gated: Vec<usize> = if c.depends.is_empty() { (0..a.tasks.len()).collect() } else { c.depends.clone() };
         let files: Vec<String> = gated.iter().filter_map(|i| a.tasks.get(*i)).flat_map(|t| t.files.clone()).collect();
         let mut tags: BTreeSet<String> = tags_for(cfg, &rec_tags, &files);
         tags.extend(c.tags.iter().cloned());
-        let sc = score_call(cfg, c, gated.len(), &tags);
+        let mut sc = score_call(cfg, c, gated.len(), &tags);
+        if let Some(d) = settled(&settled_by, &c.text, &files) {
+            sc.policy = Policy::Settled;
+            sc.why.push(format!("settled by {} ({})", d.meta.id, d.meta.title));
+            calls.push(CallOut {
+                text: c.text.clone(),
+                policy: sc.policy,
+                cost: sc.cost,
+                leash: None,
+                id: d.meta.id.clone(),
+                why: sc.why,
+            });
+            continue;
+        }
         let mut out = CallOut {
             text: c.text.clone(),
             policy: sc.policy,
@@ -420,7 +440,13 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
             ],
         )
         .map_err(st)?;
+        let decisions: Vec<String> = settled_by
+            .iter()
+            .filter(|d| t.files.iter().any(|f| d.meta.paths.iter().any(|p| path_matches(p, f.trim_start_matches("./")))))
+            .map(|d| d.meta.id.clone())
+            .collect();
         tasks.push(TaskOut {
+            decisions,
             id,
             goal: t.goal.clone(),
             kind,
@@ -444,6 +470,41 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
         card,
         ledger,
     })
+}
+
+fn words(s: &str) -> BTreeSet<String> {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| w.len() >= 3 && !ktesio_store::STOP.contains(&w.as_str()))
+        .map(|w| if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w })
+        .collect()
+}
+
+/// An active decision that already answers a call: its subject is named in
+/// the call, or it covers the call's files (or all files) and shares most of
+/// the call's words.
+fn settled<'a>(decs: &[&'a Record], text: &str, files: &[String]) -> Option<&'a Record> {
+    let cw = words(text);
+    if cw.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &Record)> = None;
+    for d in decs {
+        let sw = words(&d.meta.subject.replace(['-', '_'], " "));
+        if !sw.is_empty() && sw.iter().all(|w| cw.contains(w)) {
+            return Some(d);
+        }
+        let covers = d.meta.paths.is_empty() || files.iter().any(|f| d.meta.paths.iter().any(|p| path_matches(p, f)));
+        if !covers {
+            continue;
+        }
+        let dw = words(&format!("{} {}", d.meta.title, d.meta.subject));
+        let n = cw.intersection(&dw).count();
+        if n >= 2 && n * 2 >= cw.len() && best.is_none_or(|b| n > b.0) {
+            best = Some((n, d));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 fn json<T: Serialize>(v: &T) -> String {

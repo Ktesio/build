@@ -323,16 +323,32 @@ pub fn reject(repo: &Repo, store: &mut Store, asm: &str, note: &str, revert: boo
     }
     let mut reverted = false;
     if revert && !commits.is_empty() {
-        let mut args: Vec<&str> = vec!["revert", "--no-edit"];
+        // Revert the code, keep the records: memory of what was tried and
+        // why it was rejected must survive the rollback.
+        let mut args: Vec<&str> = vec!["revert", "--no-commit"];
         args.extend(commits.iter().map(String::as_str));
-        if git(&repo.root, &args).is_none() {
+        let fail = |what: &str| {
             let _ = git(&repo.root, &["revert", "--abort"]);
-            return Err(Error::env(format!(
-                "git revert failed (conflict?); decision {} is written; revert by hand: git revert {}",
+            Error::env(format!(
+                "{what} failed (conflict?); decision {} is written; revert by hand: git revert {}",
                 d.meta.id,
                 commits.join(" ")
-            )));
+            ))
+        };
+        if git(&repo.root, &args).is_none() {
+            return Err(fail("git revert"));
         }
+        if git(&repo.root, &["cat-file", "-e", "HEAD:.ktesio"]).is_some() {
+            git(&repo.root, &["checkout", "HEAD", "--", ".ktesio"]).ok_or_else(|| fail("restoring .ktesio"))?;
+        }
+        git(&repo.root, &["add", "--", ".ktesio"]).ok_or_else(|| fail("git add"))?;
+        let short: Vec<&str> = commits.iter().map(|c| &c[..c.len().min(12)]).collect();
+        let msg = format!(
+            "Revert work built on rejected assumption {asm}\n\nReverts {}.\n\nKtesio-Rejected: {asm}\nKtesio-Decision: {}\n",
+            short.join(", "),
+            d.meta.id
+        );
+        git(&repo.root, &["commit", "-q", "-m", &msg]).ok_or_else(|| fail("git commit"))?;
         reverted = true;
     }
     Ok(SettleOut {
