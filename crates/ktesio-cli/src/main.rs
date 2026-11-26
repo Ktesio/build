@@ -114,6 +114,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let paths = a.values("path")?;
             let tags = a.values("tag")?;
             let subject = a.value("subject")?.unwrap_or_default();
+            let a_check = a.value("check")?.unwrap_or_default();
+            let a_sev = a.value("severity")?.unwrap_or_default();
+            let a_ref = a.value("ref")?.unwrap_or_default();
             let confidence = a
                 .value("confidence")?
                 .map(|v| {
@@ -151,6 +154,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     subject,
                     confidence,
                     leash,
+                    check: a_check,
+                    severity: a_sev,
+                    tracker: a_ref,
+                    ..Default::default()
                 },
             )?;
             emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;

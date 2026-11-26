@@ -1,0 +1,364 @@
+//! The one screen a person reads after a run, and the two answers it asks
+//! for: accept an assumption (it becomes a decision) or reject it (a
+//! decision records why, and the commits built on it are listed or reverted).
+
+use std::time::Instant;
+
+use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, git};
+use ktesio_store::Store;
+use ktesio_store::rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use crate::check::{CheckArgs, active, check, leashes};
+use crate::{now, st};
+
+const DIGEST_KEY: &str = "digest_at";
+const WEEK: i64 = 7 * 86_400;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestArgs {
+    /// Unix seconds or `YYYY-MM-DD`; default: the last digest, or a week.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Show without moving the "last digest" mark.
+    #[serde(default)]
+    pub peek: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Built {
+    pub sha: String,
+    pub subject: String,
+    pub task: String,
+    pub assumptions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Waiting {
+    pub id: String,
+    pub title: String,
+    pub confidence: f64,
+    pub used: i64,
+    pub leash: i64,
+    pub commits: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TierCost {
+    pub tier: String,
+    pub tasks: i64,
+    pub first_try: i64,
+    pub tokens: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DigestOut {
+    pub since: i64,
+    pub built: Vec<Built>,
+    pub waiting: Vec<Waiting>,
+    pub drift: Vec<String>,
+    pub questions: Vec<(String, String)>,
+    pub cost: Vec<TierCost>,
+    /// Planning tokens over all tokens.
+    pub planning_share: f64,
+    /// Tokens spent on work later rolled back, over all tokens.
+    pub wasted_share: f64,
+    /// True when any token count is an estimate.
+    pub estimated: bool,
+    pub text: String,
+    pub ms: u64,
+}
+
+fn parse_since(s: &str) -> Result<i64> {
+    if let Ok(n) = s.parse::<i64>() {
+        return Ok(n);
+    }
+    let p: Vec<i64> = s.split('-').filter_map(|x| x.parse().ok()).collect();
+    if p.len() != 3 {
+        return Err(Error::usage(format!("since: {s:?} is not unix seconds or YYYY-MM-DD")));
+    }
+    // Days from civil (Howard Hinnant).
+    let (y, m, d) = (if p[1] <= 2 { p[0] - 1 } else { p[0] }, p[1], p[2]);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Ok((era * 146_097 + doe - 719_468) * 86_400)
+}
+
+fn trailer<'a>(body: &'a str, key: &str) -> Vec<&'a str> {
+    body.lines().filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':'))).map(str::trim).collect()
+}
+
+/// Commits since `since` that carry Ktesio trailers.
+fn built(repo: &Repo, since: i64) -> Vec<Built> {
+    let s = format!("--since=@{since}");
+    let Some(log) = git(&repo.root, &["log", &s, "-F", "--grep=Ktesio-Task:", "--format=%h%x1f%s%x1f%b%x1e"]) else {
+        return Vec::new();
+    };
+    log.split('\x1e')
+        .filter_map(|c| {
+            let mut it = c.trim_start_matches('\n').splitn(3, '\x1f');
+            let sha = it.next()?.trim().to_string();
+            let subject = it.next()?.to_string();
+            let body = it.next().unwrap_or("");
+            (!sha.is_empty()).then(|| Built {
+                sha,
+                subject,
+                task: trailer(body, "Ktesio-Task").first().map(|s| s.to_string()).unwrap_or_default(),
+                assumptions: trailer(body, "Ktesio-Assumption").into_iter().map(str::to_string).collect(),
+            })
+        })
+        .collect()
+}
+
+/// Commits built on an assumption, newest first: (sha, subject).
+pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
+    let grep = format!("--grep=Ktesio-Assumption: {asm}");
+    git(&repo.root, &["log", "-F", &grep, "--format=%H%x1f%s"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\x1f').map(|(a, b)| (a.to_string(), b.to_string())))
+        .collect()
+}
+
+pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Result<DigestOut> {
+    let t0 = Instant::now();
+    let since = match &a.since {
+        Some(s) => parse_since(s)?,
+        None => store.meta(DIGEST_KEY)?.and_then(|v| v.parse().ok()).unwrap_or(now() - WEEK),
+    };
+    let mut out = DigestOut {
+        since,
+        built: built(repo, since),
+        ..Default::default()
+    };
+    let drift = check(repo, cfg, store, CheckArgs { scope: "touched".into() })?;
+    out.drift = drift.findings.iter().filter(|f| f.kind != "leash").map(|f| f.msg.clone()).collect();
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let act = active(&records);
+    for (id, used, leash) in leashes(store, &act)? {
+        let r = act.iter().find(|r| r.meta.id == id).expect("active");
+        out.waiting.push(Waiting {
+            commits: rollback_list(repo, &id).len(),
+            title: r.meta.title.clone(),
+            confidence: r.meta.confidence.unwrap_or(0.0),
+            id,
+            used,
+            leash,
+        });
+    }
+    out.waiting.sort_by(|a, b| (b.used * 100 / b.leash.max(1)).cmp(&(a.used * 100 / a.leash.max(1))).then(a.id.cmp(&b.id)));
+    out.questions = act.iter().filter(|r| r.meta.kind == Kind::Question).map(|r| (r.meta.id.clone(), r.meta.title.clone())).collect();
+    {
+        let mut q = store
+            .conn
+            .prepare_cached(
+                "SELECT tier, count(*), sum(first_try), sum(tokens), max(estimated) FROM outcomes WHERE at>=?1 GROUP BY tier",
+            )
+            .map_err(st)?;
+        let rows = q
+            .query_map([since], |r| {
+                Ok((
+                    TierCost {
+                        tier: r.get(0)?,
+                        tasks: r.get(1)?,
+                        first_try: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                        tokens: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    },
+                    r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+                ))
+            })
+            .map_err(st)?;
+        for row in rows {
+            let (c, est) = row.map_err(st)?;
+            out.estimated |= est;
+            out.cost.push(c);
+        }
+        out.cost.sort_by_key(|c| ktesio_guard::rank(&c.tier));
+    }
+    let task_tokens: i64 = out.cost.iter().map(|c| c.tokens).sum();
+    let planning: i64 = store
+        .conn
+        .query_row("SELECT coalesce(sum(planning_tokens), 0) FROM slices WHERE at>=?1", [since], |r| r.get(0))
+        .map_err(st)?;
+    let wasted: i64 = store
+        .conn
+        .query_row("SELECT coalesce(sum(tokens), 0) FROM outcomes WHERE at>=?1 AND wasted=1", [since], |r| r.get(0))
+        .map_err(st)?;
+    let total = (task_tokens + planning).max(1) as f64;
+    out.planning_share = planning as f64 / total;
+    out.wasted_share = wasted as f64 / total;
+    out.text = render(&out);
+    if !a.peek {
+        store.set_meta(DIGEST_KEY, &now().to_string())?;
+    }
+    out.ms = t0.elapsed().as_millis() as u64;
+    Ok(out)
+}
+
+fn render(d: &DigestOut) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("Built: {} commit(s)\n", d.built.len()));
+    for b in d.built.iter().take(10) {
+        s.push_str(&format!("  {} {}\n", b.sha, b.subject));
+    }
+    if d.built.len() > 10 {
+        s.push_str(&format!("  ... {} more\n", d.built.len() - 10));
+    }
+    if !d.waiting.is_empty() {
+        s.push_str("Assumptions to settle (accept or reject):\n");
+        for w in &d.waiting {
+            s.push_str(&format!(
+                "  {} {} (conf {:.1}, leash {}/{}, {} commit(s))\n",
+                w.id, w.title, w.confidence, w.used, w.leash, w.commits
+            ));
+        }
+    }
+    if !d.drift.is_empty() {
+        s.push_str("Drift:\n");
+        for x in d.drift.iter().take(5) {
+            s.push_str(&format!("  {x}\n"));
+        }
+    }
+    if !d.questions.is_empty() {
+        s.push_str("Open questions:\n");
+        for (id, t) in d.questions.iter().take(5) {
+            s.push_str(&format!("  {id} {t}\n"));
+        }
+    }
+    if !d.cost.is_empty() {
+        let est = if d.estimated { " (estimates)" } else { "" };
+        s.push_str(&format!("Cost by tier{est}:\n"));
+        for c in &d.cost {
+            s.push_str(&format!("  {:<9} {} task(s), {} first try, {} tokens\n", c.tier, c.tasks, c.first_try, c.tokens));
+        }
+        s.push_str(&format!(
+            "  planning {:.0}%, rolled back {:.0}%\n",
+            d.planning_share * 100.0,
+            d.wasted_share * 100.0
+        ));
+    }
+    s
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SettleOut {
+    /// The decision written.
+    pub id: String,
+    pub path: String,
+    /// Commits built on the assumption, newest first.
+    pub commits: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reverted: bool,
+}
+
+fn settle(repo: &Repo, asm: &str, title: String, note: &str) -> Result<(ktesio_model::Record, ktesio_model::Record)> {
+    let Some(r) = repo.get(asm)? else {
+        return Err(Error::usage(format!("unknown assumption {asm}")));
+    };
+    if r.meta.kind != Kind::Assumption {
+        return Err(Error::usage(format!("{asm} is not an assumption")));
+    }
+    let (records, _) = repo.load(&Kind::ALL)?;
+    if let Some(by) = records.iter().find(|x| x.meta.supersedes.iter().any(|s| s == asm)) {
+        return Err(Error::usage(format!("{asm} is already settled by {}", by.meta.id)));
+    }
+    let mut body = r.body.clone();
+    if !note.trim().is_empty() {
+        body = format!("{}\n\n{}", note.trim(), body);
+    }
+    let meta = Meta {
+        id: String::new(),
+        kind: Kind::Decision,
+        title,
+        created: String::new(),
+        links: r.meta.links.clone(),
+        supersedes: vec![asm.to_string()],
+        paths: r.meta.paths.clone(),
+        tags: r.meta.tags.clone(),
+        subject: r.meta.subject.clone(),
+        source: String::new(),
+        tracker: r.meta.tracker.clone(),
+        check: String::new(),
+        severity: String::new(),
+        confidence: None,
+        leash: None,
+    };
+    let d = repo.create(meta, &body)?;
+    Ok((r, d))
+}
+
+/// The assumption holds: it becomes a decision that supersedes it.
+pub fn accept(repo: &Repo, asm: &str, note: &str) -> Result<SettleOut> {
+    let r = repo.get(asm)?.map(|r| r.meta.title).unwrap_or_default();
+    let (_, d) = settle(repo, asm, r, note)?;
+    Ok(SettleOut {
+        id: d.meta.id,
+        path: d.path,
+        commits: rollback_list(repo, asm).into_iter().map(|c| c.0).collect(),
+        reverted: false,
+    })
+}
+
+/// The assumption was wrong: a "Rejected:" decision records why, the
+/// commits built on it are listed (or reverted, newest first), and their
+/// outcomes count as wasted.
+pub fn reject(repo: &Repo, store: &mut Store, asm: &str, note: &str, revert: bool) -> Result<SettleOut> {
+    let title = repo.get(asm)?.map(|r| format!("Rejected: {}", r.meta.title)).unwrap_or_default();
+    let commits: Vec<String> = rollback_list(repo, asm).into_iter().map(|c| c.0).collect();
+    if revert && !commits.is_empty() {
+        let dirty = git(&repo.root, &["status", "--porcelain", "--untracked-files=no"]).unwrap_or_default();
+        if !dirty.trim().is_empty() {
+            return Err(Error::usage("the working tree has changes; commit or stash them before reverting"));
+        }
+    }
+    let (_, d) = settle(repo, asm, title, note)?;
+    {
+        let mut q = store.conn.prepare_cached("UPDATE outcomes SET wasted=1 WHERE sha=?1").map_err(st)?;
+        for c in &commits {
+            q.execute(params![c]).map_err(st)?;
+        }
+    }
+    let mut reverted = false;
+    if revert && !commits.is_empty() {
+        let mut args: Vec<&str> = vec!["revert", "--no-edit"];
+        args.extend(commits.iter().map(String::as_str));
+        if git(&repo.root, &args).is_none() {
+            let _ = git(&repo.root, &["revert", "--abort"]);
+            return Err(Error::env(format!(
+                "git revert failed (conflict?); decision {} is written; revert by hand: git revert {}",
+                d.meta.id,
+                commits.join(" ")
+            )));
+        }
+        reverted = true;
+    }
+    Ok(SettleOut {
+        id: d.meta.id,
+        path: d.path,
+        commits,
+        reverted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        assert_eq!(parse_since("2026-11-26").unwrap(), 1_795_651_200);
+        assert_eq!(parse_since("1970-01-01").unwrap(), 0);
+        assert_eq!(parse_since("123").unwrap(), 123);
+        assert!(parse_since("soon").is_err());
+    }
+
+    #[test]
+    fn trailers() {
+        let b = "x\n\nKtesio-Task: tsk-1\nKtesio-Assumption: asm-a\nKtesio-Assumption: asm-b\n";
+        assert_eq!(trailer(b, "Ktesio-Task"), ["tsk-1"]);
+        assert_eq!(trailer(b, "Ktesio-Assumption"), ["asm-a", "asm-b"]);
+    }
+}

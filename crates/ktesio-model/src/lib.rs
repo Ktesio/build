@@ -11,7 +11,10 @@ mod ops;
 mod record;
 mod util;
 
-pub use config::{Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Index, Tier, Tiers};
+pub use config::{
+    Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Guard, Index, Tier, Tiers, Trackers, Verify,
+    VerifyRule,
+};
 pub use error::{Error, Result};
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusOut, recall, record, status,

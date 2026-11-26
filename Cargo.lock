@@ -159,6 +159,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktesio-guard"
+version = "0.0.1"
+dependencies = [
+ "ktesio-model",
+ "ktesio-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ktesio-hosts"
 version = "0.0.1"
 dependencies = [
@@ -220,6 +230,19 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ktesio-verify"
+version = "0.0.1"
+dependencies = [
+ "ktesio-guard",
+ "ktesio-index",
+ "ktesio-model",
+ "ktesio-store",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]

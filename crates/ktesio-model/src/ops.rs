@@ -201,7 +201,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordArgs {
     pub kind: Kind,
@@ -218,6 +218,14 @@ pub struct RecordArgs {
     pub tags: Vec<String>,
     #[serde(default)]
     pub subject: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, rename = "ref")]
+    pub tracker: String,
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub severity: String,
     #[serde(default)]
     pub confidence: Option<f64>,
     #[serde(default)]
@@ -244,6 +252,10 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         paths: a.paths,
         tags: a.tags,
         subject: a.subject.trim().to_string(),
+        source: a.source,
+        tracker: a.tracker,
+        check: a.check,
+        severity: a.severity,
         confidence: a.confidence,
         leash: a.leash,
     };
@@ -281,11 +293,9 @@ mod tests {
                 body: format!("{title} body\nsecond line"),
                 links: vec![],
                 supersedes: sup,
-                paths: vec![],
-                tags: vec![],
-                subject: String::new(),
                 confidence,
                 leash,
+                ..Default::default()
             },
         )
         .unwrap()
@@ -378,11 +388,7 @@ mod tests {
                 body: String::new(),
                 links: vec!["depends_on:int-aaaaaa".into()],
                 supersedes: vec![],
-                paths: vec![],
-                tags: vec![],
-                subject: String::new(),
-                confidence: None,
-                leash: None,
+                ..Default::default()
             },
         );
         assert!(matches!(r, Err(Error::Usage(m)) if m.contains("unknown record")));

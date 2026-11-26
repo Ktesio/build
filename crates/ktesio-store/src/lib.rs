@@ -13,7 +13,7 @@ pub use rusqlite;
 
 pub const DB_FILE: &str = "index.db";
 /// Bump when the schema changes; an old cache is dropped and rebuilt.
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -49,8 +49,9 @@ pub struct Store {
     pub path: PathBuf,
 }
 
-const DDL: &str = r#"
-CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
+/// The index: derived from git and the working tree, dropped and rebuilt
+/// whenever its schema changes.
+const INDEX_DDL: &str = r#"
 CREATE TABLE files(
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, hash INTEGER NOT NULL,
   size INTEGER NOT NULL, mtime INTEGER NOT NULL, lang TEXT NOT NULL,
@@ -70,15 +71,35 @@ CREATE TABLE recs(
   links TEXT NOT NULL, active INTEGER NOT NULL, hash INTEGER NOT NULL, eh INTEGER);
 CREATE TABLE emb(h INTEGER PRIMARY KEY, v BLOB NOT NULL);
 CREATE TABLE packs(key INTEGER PRIMARY KEY, out TEXT NOT NULL);
-CREATE TABLE outcomes(
-  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, task TEXT NOT NULL, kind TEXT NOT NULL,
-  tier TEXT NOT NULL, pass INTEGER NOT NULL, first_try INTEGER NOT NULL,
-  tokens INTEGER NOT NULL, estimated INTEGER NOT NULL, ms INTEGER NOT NULL,
-  retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL);
 CREATE VIRTUAL TABLE sym_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
 CREATE VIRTUAL TABLE rec_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
 "#;
 
+const INDEX_TABLES: &[&str] = &["files", "syms", "edges", "recs", "emb", "packs", "sym_fts", "rec_fts"];
+
+/// Run state: slices, tasks, outcomes, leash use. Not derivable, so it is
+/// never dropped; tables and columns are only ever added.
+const STATE_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS outcomes(
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, task TEXT NOT NULL, kind TEXT NOT NULL,
+  tier TEXT NOT NULL, pass INTEGER NOT NULL, first_try INTEGER NOT NULL,
+  tokens INTEGER NOT NULL, estimated INTEGER NOT NULL, ms INTEGER NOT NULL,
+  retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL,
+  wasted INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS slices(
+  id TEXT PRIMARY KEY, intent TEXT NOT NULL, at INTEGER NOT NULL, base TEXT NOT NULL,
+  status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS tasks(
+  id TEXT PRIMARY KEY, slice TEXT NOT NULL, idx INTEGER NOT NULL, goal TEXT NOT NULL,
+  files TEXT NOT NULL, chk TEXT NOT NULL, depends TEXT NOT NULL, kind TEXT NOT NULL,
+  tier TEXT NOT NULL, asms TEXT NOT NULL, acs TEXT NOT NULL, grp INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS tasks_slice ON tasks(slice);
+CREATE TABLE IF NOT EXISTS asm_uses(asm TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(asm, task)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS verify_cache(key INTEGER PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS triage(kind TEXT PRIMARY KEY, tier TEXT NOT NULL, effort TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+"#;
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
     pub fn open(root: &Path) -> Result<Store> {
@@ -108,34 +129,39 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<()> {
+        self.conn.execute_batch(STATE_DDL)?;
+        // Additive state migrations for caches made by earlier builds.
+        for (t, c, decl) in [
+            ("outcomes", "wasted", "INTEGER NOT NULL DEFAULT 0"),
+            ("outcomes", "host", "TEXT NOT NULL DEFAULT ''"),
+            ("outcomes", "model", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let has: bool = self
+                .conn
+                .prepare(&format!("SELECT 1 FROM pragma_table_info('{t}') WHERE name=?1"))?
+                .exists([c])?;
+            if !has {
+                self.conn.execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {decl};"))?;
+            }
+        }
         let v: Option<i64> = self
-            .conn
-            .query_row("SELECT v FROM meta WHERE k='schema'", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()
+            .meta("schema")
             .unwrap_or(None)
             .and_then(|s| s.parse().ok());
         if v == Some(SCHEMA) {
             return Ok(());
         }
-        // Rebuildable cache: drop everything and start over.
+        // The index is rebuildable: drop it and start over. State stays.
         let tx = self.conn.transaction()?;
-        let names: Vec<(String, String)> = {
-            let mut st = tx.prepare(
-                "SELECT type, name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%'",
-            )?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<std::result::Result<_, _>>()?
-        };
-        for (t, n) in names {
-            tx.execute_batch(&format!("DROP {} IF EXISTS \"{n}\";", t.to_uppercase()))?;
+        for t in INDEX_TABLES {
+            tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{t}\";"))?;
         }
-        tx.execute_batch(DDL)?;
+        tx.execute_batch(INDEX_DDL)?;
         tx.execute(
-            "INSERT INTO meta(k, v) VALUES('schema', ?1)",
+            "INSERT INTO meta(k, v) VALUES('schema', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             [SCHEMA.to_string()],
         )?;
+        tx.execute("DELETE FROM meta WHERE k IN ('gen', 'synced')", [])?;
         tx.commit()?;
         Ok(())
     }

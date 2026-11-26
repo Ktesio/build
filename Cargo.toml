@@ -17,6 +17,8 @@ ktesio-store = { path = "crates/ktesio-store" }
 ktesio-index = { path = "crates/ktesio-index" }
 ktesio-embed = { path = "crates/ktesio-embed" }
 ktesio-context = { path = "crates/ktesio-context" }
+ktesio-guard = { path = "crates/ktesio-guard" }
+ktesio-verify = { path = "crates/ktesio-verify" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "display"] }

@@ -19,6 +19,89 @@ pub struct Config {
     pub tiers: BTreeMap<String, Tiers>,
     #[serde(default, skip_serializing_if = "Index::is_default")]
     pub index: Index,
+    #[serde(default)]
+    pub verify: Verify,
+    #[serde(default)]
+    pub guard: Guard,
+    #[serde(default)]
+    pub trackers: Trackers,
+}
+
+/// `[verify]`: what "done" runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Verify {
+    /// Commands run in order; empty means detected from the repo
+    /// (Cargo, npm, Python, Go). Each must exit 0.
+    pub commands: Vec<String>,
+    /// Acceptance checks on an intent must each be referenced by a test
+    /// (`int-xxxxxx#ac1` in a test file).
+    pub require_ac_tests: bool,
+    pub timeout_s: u64,
+    /// Per-path rules: required test levels and a coverage floor.
+    pub rules: Vec<VerifyRule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyRule {
+    pub path: String,
+    /// Names of required levels, each mapped to a command in `levels`.
+    #[serde(default)]
+    pub require: Vec<String>,
+    /// level name -> command, e.g. integration = "cargo test --test it".
+    #[serde(default)]
+    pub levels: BTreeMap<String, String>,
+    /// Minimum line coverage (percent) printed by `coverage`.
+    #[serde(default)]
+    pub coverage: Option<f64>,
+    /// Command whose output ends with the coverage percentage.
+    #[serde(default)]
+    pub coverage_cmd: String,
+}
+
+impl Default for Verify {
+    fn default() -> Self {
+        Verify {
+            commands: Vec::new(),
+            require_ac_tests: true,
+            timeout_s: 900,
+            rules: Vec::new(),
+        }
+    }
+}
+
+/// `[guard]`: the ask / probe / assume dial.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Guard {
+    /// Tasks that may build on a costly assumption before its branch pauses.
+    pub leash: u32,
+    /// Tags that always ask, whatever the confidence.
+    pub always_ask: Vec<String>,
+    /// tag -> paths: code under these paths carries the tag.
+    pub risk: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Guard {
+    fn default() -> Self {
+        Guard {
+            leash: 2,
+            always_ask: Vec::new(),
+            risk: BTreeMap::new(),
+        }
+    }
+}
+
+/// `[trackers]`: commit trailers and PRs. Every behaviour is off until set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Trackers {
+    /// Add the intent's `ref` as a trailer, in `trailer` format ({ref}).
+    pub trailers: bool,
+    pub trailer: String,
+    /// Open the slice's PR at slice end (never merges).
+    pub pr: bool,
 }
 
 /// `[index]`: what the code indexer reads and how it embeds.

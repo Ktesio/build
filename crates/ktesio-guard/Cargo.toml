@@ -1,0 +1,14 @@
+[package]
+name = "ktesio-guard"
+description = "Slice planning: routing, cost-of-being-wrong scoring, leashes, question cards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ktesio-model.workspace = true
+ktesio-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
