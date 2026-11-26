@@ -9,6 +9,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use ktesio_model::{self as model, Config, Error, Repo};
+use ktesio_store::Store;
 use serde_json::{Value, json};
 
 /// Protocol versions this server speaks, newest first.
@@ -18,8 +19,10 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 /// CI holds all tools under 1,500 tokens (estimated).
 pub const TOOLS: &str = r#"[
 {"name":"status","description":"Ktesio repo state: host, tier models, last sync, open assumptions and questions, findings.","inputSchema":{"type":"object","properties":{}}},
-{"name":"recall","description":"Get Ktesio records by id, or active records by kind. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
-{"name":"record","description":"Write a Ktesio record; returns id and path. Assumptions need confidence (0-1) and leash (tasks that may build on it).","inputSchema":{"type":"object","properties":{"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"title":{"type":"string"},"body":{"type":"string"},"links":{"type":"array","items":{"type":"string"},"description":"rel:id, rel one of implements, depends_on, touches, verified_by"},"supersedes":{"type":"array","items":{"type":"string"}},"confidence":{"type":"number"},"leash":{"type":"integer"}},"required":["kind","title","body"]}}
+{"name":"recall","description":"Get Ktesio records by id, active records by kind, or by text search. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"text":{"type":"string"},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
+{"name":"record","description":"Write a Ktesio record; returns id and path. Assumptions need confidence (0-1) and leash (tasks that may build on it).","inputSchema":{"type":"object","properties":{"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"title":{"type":"string"},"body":{"type":"string"},"links":{"type":"array","items":{"type":"string"},"description":"rel:id, rel one of implements, depends_on, touches, verified_by"},"supersedes":{"type":"array","items":{"type":"string"}},"paths":{"type":"array","items":{"type":"string"},"description":"repo paths it applies to"},"tags":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"confidence":{"type":"number"},"leash":{"type":"integer"}},"required":["kind","title","body"]}},
+{"name":"sync","description":"Update the Ktesio index from changed files and records. Returns counts and affected record ids.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"}}}},
+{"name":"pack","description":"Context pack for a task: the records, signatures and neighbours it needs, cut to the tier budget. Call before reading code.","inputSchema":{"type":"object","properties":{"task":{"type":"string","description":"record id or task text"},"files":{"type":"array","items":{"type":"string"}},"ids":{"type":"array","items":{"type":"string"}},"tier":{"enum":["fast","balanced","deep"]}}}}
 ]"#;
 
 /// Session state: the repo is found and its config read on first use.
@@ -27,6 +30,7 @@ pub struct Server {
     cwd: PathBuf,
     client: Option<String>,
     repo: Option<(Repo, Config)>,
+    store: Option<Store>,
 }
 
 impl Server {
@@ -35,6 +39,7 @@ impl Server {
             cwd,
             client: None,
             repo: None,
+            store: None,
         }
     }
 
@@ -116,21 +121,50 @@ impl Server {
     pub fn run(&mut self, name: &str, args: Value) -> model::Result<Value> {
         let bad = |e: serde_json::Error| Error::usage(format!("{name}: {e}"));
         let host = self.host();
-        let (repo, cfg) = self.repo()?;
+        self.repo()?;
+        let (repo, cfg) = self.repo.as_ref().expect("loaded");
         let v = match name {
             "status" => serde_json::to_value(model::status(repo, cfg, host.as_deref())?),
             "recall" => {
-                let a = serde_json::from_value(args).map_err(bad)?;
+                let mut a: model::RecallArgs = serde_json::from_value(args).map_err(bad)?;
+                if let Some(t) = a.text.take() {
+                    let store = open_store(&mut self.store, repo)?;
+                    ktesio_index::sync(repo, cfg, store, false)?;
+                    let m = ktesio_index::model(store, cfg, false).ok();
+                    let found =
+                        ktesio_context::recall_text(store, m.as_ref(), &t, a.limit.unwrap_or(10))?;
+                    a.ids.extend(found);
+                    if a.ids.is_empty() {
+                        return Ok(serde_json::json!({ "records": [] }));
+                    }
+                }
                 serde_json::to_value(model::recall(repo, a, cfg.budgets.reply)?)
             }
             "record" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
                 serde_json::to_value(model::record(repo, a)?)
             }
+            "sync" => {
+                let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
+                let store = open_store(&mut self.store, repo)?;
+                serde_json::to_value(ktesio_index::sync(repo, cfg, store, full)?)
+            }
+            "pack" => {
+                let a = serde_json::from_value(args).map_err(bad)?;
+                let store = open_store(&mut self.store, repo)?;
+                serde_json::to_value(ktesio_context::pack(repo, cfg, store, a)?)
+            }
             _ => return Err(Error::usage(format!("unknown tool: {name}"))),
         };
         v.map_err(|e| Error::env(e.to_string()))
     }
+}
+
+fn open_store<'a>(slot: &'a mut Option<Store>, repo: &Repo) -> model::Result<&'a mut Store> {
+    if slot.is_none() {
+        *slot = Some(Store::open(&repo.root)?);
+    }
+    Ok(slot.as_mut().expect("set above"))
 }
 
 fn ktesio_hosts_active() -> Option<String> {
@@ -200,7 +234,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["status", "recall", "record"]);
+        assert_eq!(names, ["status", "recall", "record", "sync", "pack"]);
     }
 
     #[test]

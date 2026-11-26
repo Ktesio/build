@@ -142,12 +142,9 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         ),
     });
     k.push(mcp_selftest(cwd));
-    k.push(row(
-        "embeddings",
-        State::No,
-        "arrive in M1",
-        "recall by id and kind only",
-    ));
+    if let (Some(r), Some(c)) = (&repo, &cfg) {
+        index_rows(r, c, &mut k);
+    }
 
     // --- Hosts: configured ones plus any detected on this machine.
     let found = hosts::detect(&root, &env);
@@ -429,4 +426,57 @@ fn human(o: &Out) -> String {
         "\nproblems found (exit 3)\n"
     });
     s
+}
+
+/// Index and embedding rows. Opening the cache is cheap; no sync runs here.
+fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
+    let db = repo.root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
+    if !db.is_file() {
+        k.push(row(
+            "index",
+            State::No,
+            "no index yet",
+            "run `ktesio sync` (pack also syncs on first use)",
+        ));
+        return;
+    }
+    match ktesio_store::Store::open(&repo.root) {
+        Ok(st) => {
+            let (f, s, e, v) = st.counts().unwrap_or_default();
+            let synced = st
+                .meta("synced")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "no commit".into());
+            k.push(row(
+                "index",
+                State::Yes,
+                format!(
+                    "{f} files, {s} symbols, {e} edges, {v} vectors; synced {}",
+                    &synced[..synced.len().min(12)]
+                ),
+                "",
+            ));
+            k.push(match ktesio_index::model(&st, cfg, false) {
+                Ok(m) => row(
+                    "embeddings",
+                    State::Yes,
+                    format!("{} ({} dims, local)", cfg.index.model, m.dim()),
+                    "",
+                ),
+                Err(e) => row(
+                    "embeddings",
+                    State::No,
+                    e,
+                    "search uses full-text plus graph walks; `ktesio sync` fetches the model once when online",
+                ),
+            });
+        }
+        Err(e) => k.push(row(
+            "index",
+            State::No,
+            e.0,
+            "delete .ktesio/cache/ and run `ktesio sync`",
+        )),
+    }
 }

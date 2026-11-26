@@ -18,6 +18,13 @@ const VALUED: &[&str] = &[
     "link",
     "confidence",
     "leash",
+    "path",
+    "tag",
+    "subject",
+    "text",
+    "file",
+    "id",
+    "tier",
 ];
 
 impl Args {

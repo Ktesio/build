@@ -15,10 +15,16 @@ pub const MCP_CMD: &str = "ktesio";
 pub const MCP_ARGS: &[&str] = &["mcp"];
 
 /// Skills, one source in packages/, installed to `.agents/skills/<name>/`.
-pub const SKILLS: &[(&str, &str)] = &[(
-    "kb-help",
-    include_str!("../../../packages/skills/kb-help/SKILL.md"),
-)];
+pub const SKILLS: &[(&str, &str)] = &[
+    (
+        "kb-help",
+        include_str!("../../../packages/skills/kb-help/SKILL.md"),
+    ),
+    (
+        "kb-sync",
+        include_str!("../../../packages/skills/kb-sync/SKILL.md"),
+    ),
+];
 
 /// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.
 pub const AGENTS: &[(&str, Option<&str>, &str)] = &[

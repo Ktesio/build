@@ -26,3 +26,5 @@ jobs:
       - run: cargo build --release --locked
       - name: Cold start budget (< 20 ms)
         run: python3 scripts/cold-start.py target/release/ktesio
+      - name: Context pack budget on a 100k-line repo (< 1 s)
+        run: python3 scripts/bench-pack.py target/release/ktesio
