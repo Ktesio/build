@@ -340,7 +340,10 @@ fn second_feature_reuses_decisions() {
     let s = Sandbox::new("m2");
     let path = format!(
         "{}:{}",
-        Path::new(env!("CARGO_BIN_EXE_ktesio")).parent().unwrap().display(),
+        Path::new(env!("CARGO_BIN_EXE_ktesio"))
+            .parent()
+            .unwrap()
+            .display(),
         std::env::var("PATH").unwrap_or_default()
     );
     let env = [("PATH", path.as_str())];
@@ -355,8 +358,16 @@ fn second_feature_reuses_decisions() {
         serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null)
     };
     let git = |args: &[&str]| {
-        let o = Command::new("git").args(args).current_dir(s.repo()).output().unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(s.repo())
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     std::fs::remove_dir_all(s.repo().join(".git")).unwrap();
@@ -365,7 +376,11 @@ fn second_feature_reuses_decisions() {
     git(&["config", "user.name", "T"]);
     sh(&["init", "--host", "claude", "--json"]);
     std::fs::create_dir_all(s.repo().join("src/pay")).unwrap();
-    std::fs::write(s.repo().join("src/pay/ledger.rs"), "pub fn post_transfer(cents: i64) {}\n").unwrap();
+    std::fs::write(
+        s.repo().join("src/pay/ledger.rs"),
+        "pub fn post_transfer(cents: i64) {}\n",
+    )
+    .unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-qm", "start"]);
 
@@ -383,11 +398,23 @@ fn second_feature_reuses_decisions() {
     let asm = p1["calls"][0]["id"].as_str().unwrap().to_string();
     let t1 = p1["tasks"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(p1["tasks"][0]["assumptions"][0], asm.as_str());
-    std::fs::write(s.repo().join("src/pay/ledger.rs"), "pub fn post_transfer(cents: i64, fee: i64) {}\n").unwrap();
+    std::fs::write(
+        s.repo().join("src/pay/ledger.rs"),
+        "pub fn post_transfer(cents: i64, fee: i64) {}\n",
+    )
+    .unwrap();
     let v1 = sh(&["verify", &t1, "--commit", "--json"]);
-    assert_eq!((v1["pass"].as_bool(), v1["next"].as_str()), (Some(true), Some("done")), "{v1}");
+    assert_eq!(
+        (v1["pass"].as_bool(), v1["next"].as_str()),
+        (Some(true), Some("done")),
+        "{v1}"
+    );
     let body = git(&["log", "-1", "--format=%B"]);
-    assert!(body.contains(&format!("Ktesio-Task: {t1}")) && body.contains(&format!("Ktesio-Assumption: {asm}")), "{body}");
+    assert!(
+        body.contains(&format!("Ktesio-Task: {t1}"))
+            && body.contains(&format!("Ktesio-Assumption: {asm}")),
+        "{body}"
+    );
 
     let d = sh(&["digest", "--peek", "--json"]);
     assert_eq!(d["waiting"][0]["id"], asm.as_str(), "{d}");
@@ -413,21 +440,50 @@ fn second_feature_reuses_decisions() {
     assert_eq!(p2["calls"][0]["policy"], "settled", "{p2}");
     assert_eq!(p2["calls"][0]["id"], dec.as_str());
     assert_eq!(p2["tasks"][0]["decisions"][0], dec.as_str(), "{p2}");
-    let pk = sh(&["pack", "Add refunds that post through post_transfer", "--file", "src/pay/ledger.rs", "--json"]);
-    assert!(pk["ids"].as_array().unwrap().iter().any(|i| i == dec.as_str()), "{pk}");
+    let pk = sh(&[
+        "pack",
+        "Add refunds that post through post_transfer",
+        "--file",
+        "src/pay/ledger.rs",
+        "--json",
+    ]);
+    assert!(
+        pk["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i == dec.as_str()),
+        "{pk}"
+    );
 
     // The second assumption turns out wrong: reject reverts exactly its commit.
     let asm2 = p2["calls"][1]["id"].as_str().unwrap().to_string();
     let t2 = p2["tasks"][0]["id"].as_str().unwrap().to_string();
-    std::fs::write(s.repo().join("src/pay/refund.rs"), "pub fn refund(cents: i64) { super::ledger::post_transfer(-cents, 0) }\n").unwrap();
+    std::fs::write(
+        s.repo().join("src/pay/refund.rs"),
+        "pub fn refund(cents: i64) { super::ledger::post_transfer(-cents, 0) }\n",
+    )
+    .unwrap();
     let v2 = sh(&["verify", &t2, "--commit", "--json"]);
     assert_eq!(v2["pass"], true, "{v2}");
-    let rj = sh(&["reject", &asm2, "--note", "Refunds are their own entry type", "--revert", "--json"]);
+    let rj = sh(&[
+        "reject",
+        &asm2,
+        "--note",
+        "Refunds are their own entry type",
+        "--revert",
+        "--json",
+    ]);
     assert_eq!(rj["commits"].as_array().unwrap().len(), 1, "{rj}");
     assert_eq!(rj["reverted"], true);
     assert!(!s.repo().join("src/pay/refund.rs").exists());
     assert!(s.repo().join("src/pay/ledger.rs").exists());
-    assert!(s.repo().join(format!(".ktesio/assumptions/{asm2}.md")).exists(), "records survive the revert");
+    assert!(
+        s.repo()
+            .join(format!(".ktesio/assumptions/{asm2}.md"))
+            .exists(),
+        "records survive the revert"
+    );
     assert!(git(&["log", "-1", "--format=%B"]).contains(&format!("Ktesio-Rejected: {asm2}")));
 
     let c = sh(&["check", "--all", "--json"]);
@@ -435,4 +491,51 @@ fn second_feature_reuses_decisions() {
     let d = sh(&["digest", "--json"]);
     assert!(d["waiting"].as_array().unwrap().is_empty(), "{d}");
     assert!(d["wasted_share"].as_f64().unwrap() > 0.0, "{d}");
+}
+
+#[test]
+fn import_speckit_is_idempotent() {
+    let s = Sandbox::new("import");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    std::fs::create_dir_all(r.join(".specify/memory")).unwrap();
+    std::fs::create_dir_all(r.join(".specify/templates")).unwrap();
+    std::fs::create_dir_all(r.join("specs/001-csv/contracts")).unwrap();
+    std::fs::write(
+        r.join(".specify/memory/constitution.md"),
+        "# Constitution\n\n## Core Principles\n\n### I. Library first\nEvery feature starts as a library.\nLibraries are tested alone.\n\n### II. Test first\nTests are written before code.\nRed, green, refactor.\n",
+    )
+    .unwrap();
+    let spec = "# Feature Specification: CSV export\n\n## User Scenarios & Testing\n\nUsers export rows as CSV.\n\n### Acceptance Scenarios\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n";
+    std::fs::write(r.join("specs/001-csv/spec.md"), spec).unwrap();
+    std::fs::write(
+        r.join("specs/001-csv/contracts/export.yaml"),
+        "openapi: 3.0.0\npaths: {}\n",
+    )
+    .unwrap();
+    let dry = s.json(&["import", "--dry-run", "--json"], "");
+    assert_eq!(dry["from"], "speckit");
+    assert_eq!(dry["counts"]["decision:new"], 2, "{dry}");
+    assert_eq!(dry["counts"]["intent:new"], 1);
+    assert_eq!(dry["counts"]["contract:new"], 1);
+    assert_eq!(dry["scaffolding"][0], ".specify/templates");
+    s.json(&["import", "--json"], "");
+    let again = s.json(&["import", "--json"], "");
+    assert_eq!(again["counts"]["intent:same"], 1, "{again}");
+    std::fs::write(
+        r.join("specs/001-csv/spec.md"),
+        spec.replace("a CSV downloads", "a CSV with headers downloads"),
+    )
+    .unwrap();
+    let changed = s.json(&["import", "--json"], "");
+    assert_eq!(changed["counts"]["intent:changed"], 1, "{changed}");
+    let intents = s.json(&["recall", "--kind", "intent", "--full", "--json"], "");
+    let recs = intents["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 1, "the old intent is superseded");
+    assert!(
+        recs[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("ac1: Given rows, When export, Then a CSV with headers downloads")
+    );
 }

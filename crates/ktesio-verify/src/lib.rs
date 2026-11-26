@@ -93,7 +93,10 @@ pub fn changed_files(repo: &Repo) -> Vec<String> {
     }
     if v.is_empty() {
         // No HEAD yet: everything staged or not counts.
-        if let Some(out) = git(&repo.root, &["ls-files", "--cached", "--others", "--exclude-standard"]) {
+        if let Some(out) = git(
+            &repo.root,
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+        ) {
             v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
         }
     }
@@ -123,7 +126,11 @@ fn cut(out: &str) -> String {
         .copied()
         .filter(|l| {
             let x = l.to_ascii_lowercase();
-            x.contains("error") || x.contains("fail") || x.contains("panic") || x.contains("assert") || x.contains("expected")
+            x.contains("error")
+                || x.contains("fail")
+                || x.contains("panic")
+                || x.contains("assert")
+                || x.contains("expected")
         })
         .collect();
     let pick: Vec<&str> = if key.len() >= 3 {
@@ -138,23 +145,48 @@ fn cut(out: &str) -> String {
 pub fn lenses(files: &[String], tags: &BTreeSet<String>) -> Review {
     let mut l = vec!["correctness", "adversarial"];
     let risky = tags.iter().any(|t| {
-        matches!(t.as_str(), "security" | "auth" | "money" | "payment" | "migration" | "public-api" | "schema")
+        matches!(
+            t.as_str(),
+            "security" | "auth" | "money" | "payment" | "migration" | "public-api" | "schema"
+        )
     });
     let deps = files.iter().any(|f| {
         let n = f.rsplit('/').next().unwrap_or(f);
-        matches!(n, "Cargo.toml" | "package.json" | "go.mod" | "pyproject.toml" | "build.gradle" | "pom.xml")
-            || n.starts_with("requirements")
+        matches!(
+            n,
+            "Cargo.toml"
+                | "package.json"
+                | "go.mod"
+                | "pyproject.toml"
+                | "build.gradle"
+                | "pom.xml"
+        ) || n.starts_with("requirements")
             || n.ends_with(".csproj")
     });
     let sensitive = files.iter().any(|f| {
         let x = f.to_ascii_lowercase();
-        ["auth", "login", "token", "crypto", "secret", "password", "session", "permission"].iter().any(|w| x.contains(w))
+        [
+            "auth",
+            "login",
+            "token",
+            "crypto",
+            "secret",
+            "password",
+            "session",
+            "permission",
+        ]
+        .iter()
+        .any(|w| x.contains(w))
     });
     if risky || deps || sensitive {
         l.push("security");
     }
     let ui = files.iter().any(|f| {
-        [".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html", ".swift", ".kt", ".dart"].iter().any(|e| f.ends_with(e))
+        [
+            ".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html", ".swift", ".kt", ".dart",
+        ]
+        .iter()
+        .any(|e| f.ends_with(e))
             || f.contains("locales/")
             || f.contains("i18n/")
             || f.ends_with(".strings")
@@ -187,7 +219,13 @@ fn conventional(repo: &Repo) -> bool {
         .iter()
         .filter(|s| {
             let head = s.split(':').next().unwrap_or("");
-            s.contains(": ") && head.len() <= 20 && head.trim_end_matches('!').split('(').next().is_some_and(|t| t.chars().all(|c| c.is_ascii_lowercase()))
+            s.contains(": ")
+                && head.len() <= 20
+                && head
+                    .trim_end_matches('!')
+                    .split('(')
+                    .next()
+                    .is_some_and(|t| t.chars().all(|c| c.is_ascii_lowercase()))
         })
         .count();
     conv * 10 >= subjects.len() * 6
@@ -205,7 +243,10 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
             _ => "feat",
         };
         let mut c = subject.chars();
-        let lower = c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default();
+        let lower = c
+            .next()
+            .map(|f| f.to_lowercase().collect::<String>() + c.as_str())
+            .unwrap_or_default();
         subject = format!("{p}: {lower}");
     }
     if subject.len() > 72 {
@@ -215,7 +256,10 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
         }
         subject = format!("{}...", &subject[..e]);
     }
-    let mut m = format!("{subject}\n\nKtesio-Task: {}\nKtesio-Slice: {}\n", t.id, t.slice);
+    let mut m = format!(
+        "{subject}\n\nKtesio-Task: {}\nKtesio-Slice: {}\n",
+        t.id, t.slice
+    );
     if !t.intent.is_empty() {
         m.push_str(&format!("Ktesio-Intent: {}\n", t.intent));
     }
@@ -223,7 +267,11 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
         m.push_str(&format!("Ktesio-Assumption: {a}\n"));
     }
     if cfg.trackers.trailers && !intent_ref.is_empty() {
-        let f = if cfg.trackers.trailer.is_empty() { "Refs {ref}" } else { cfg.trackers.trailer.as_str() };
+        let f = if cfg.trackers.trailer.is_empty() {
+            "Refs {ref}"
+        } else {
+            cfg.trackers.trailer.as_str()
+        };
         m.push_str(&f.replace("{ref}", intent_ref));
         m.push('\n');
     }
@@ -239,10 +287,20 @@ pub fn estimate_tokens(tier: &str) -> u64 {
     }
 }
 
-pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, a: VerifyArgs) -> Result<VerifyOut> {
+pub fn verify(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    host: Option<&str>,
+    a: VerifyArgs,
+) -> Result<VerifyOut> {
     let t0 = Instant::now();
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
-    let planned = if is_id { ktesio_guard::task(store, &a.task)? } else { None };
+    let planned = if is_id {
+        ktesio_guard::task(store, &a.task)?
+    } else {
+        None
+    };
     if is_id && planned.is_none() {
         return Err(Error::usage(format!("unknown task {}", a.task)));
     }
@@ -260,9 +318,18 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
     };
     let files = changed_files(repo);
     let (records, _) = repo.load(&Kind::ALL)?;
-    let gone: BTreeSet<&str> = records.iter().flat_map(|r| r.meta.supersedes.iter().map(String::as_str)).collect();
-    let active: Vec<&ktesio_model::Record> = records.iter().filter(|r| !gone.contains(r.meta.id.as_str())).collect();
-    let rec_tags: Vec<(Vec<String>, Vec<String>)> = active.iter().map(|r| (r.meta.paths.clone(), r.meta.tags.clone())).collect();
+    let gone: BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let active: Vec<&ktesio_model::Record> = records
+        .iter()
+        .filter(|r| !gone.contains(r.meta.id.as_str()))
+        .collect();
+    let rec_tags: Vec<(Vec<String>, Vec<String>)> = active
+        .iter()
+        .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
+        .collect();
     let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, &files);
     tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
     out.review = lenses(&files, &tags);
@@ -273,14 +340,23 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
         if gone.contains(asm.as_str()) {
             continue; // confirmed or rejected; a rejected one was superseded too
         }
-        let Some(r) = records.iter().find(|r| r.meta.id == *asm) else { continue };
+        let Some(r) = records.iter().find(|r| r.meta.id == *asm) else {
+            continue;
+        };
         let leash = r.meta.leash.unwrap_or(1) as i64;
         let used: i64 = store
             .conn
-            .query_row("SELECT count(*) FROM asm_uses WHERE asm=?1 AND task != ?2", params![asm, t.id], |x| x.get(0))
+            .query_row(
+                "SELECT count(*) FROM asm_uses WHERE asm=?1 AND task != ?2",
+                params![asm, t.id],
+                |x| x.get(0),
+            )
             .map_err(st)?;
         if used >= leash {
-            failure = format!("paused: assumption {asm} ({}) has used its leash of {leash}; accept or reject it (`ktesio digest`)", r.meta.title);
+            failure = format!(
+                "paused: assumption {asm} ({}) has used its leash of {leash}; accept or reject it (`ktesio digest`)",
+                r.meta.title
+            );
             out.next = "stop".into();
         }
     }
@@ -290,7 +366,11 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
     if !t.check.trim().is_empty() {
         cmds.push(t.check.trim().to_string());
     }
-    let repo_cmds = if cfg.verify.commands.is_empty() { detect_commands(&repo.root) } else { cfg.verify.commands.clone() };
+    let repo_cmds = if cfg.verify.commands.is_empty() {
+        detect_commands(&repo.root)
+    } else {
+        cfg.verify.commands.clone()
+    };
     for c in repo_cmds {
         if !cmds.contains(&c) {
             cmds.push(c);
@@ -298,7 +378,11 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
     }
     // Per-path rules: required levels.
     for rule in &cfg.verify.rules {
-        if !files.iter().chain(&t.files).any(|f| path_matches(&rule.path, f)) {
+        if !files
+            .iter()
+            .chain(&t.files)
+            .any(|f| path_matches(&rule.path, f))
+        {
             continue;
         }
         for lvl in &rule.require {
@@ -307,7 +391,10 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
                 Some(_) => {}
                 None => {
                     if failure.is_empty() {
-                        failure = format!("{}: level {lvl:?} is required but has no command in [verify.rules] levels", rule.path);
+                        failure = format!(
+                            "{}: level {lvl:?} is required but has no command in [verify.rules] levels",
+                            rule.path
+                        );
                     }
                 }
             }
@@ -316,19 +403,42 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
     let key_base = tree_key(repo, &files);
     if failure.is_empty() {
         if cmds.is_empty() {
-            out.flags.push("no test, type or lint command found; set [verify] commands in ktesio.toml".into());
+            out.flags.push(
+                "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
+            );
         }
         for c in &cmds {
             let key = xxh3_64(format!("{key_base}\0{c}").as_bytes()) as i64;
-            let hit: bool = store.conn.prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1").map_err(st)?.exists([key]).map_err(st)?;
+            let hit: bool = store
+                .conn
+                .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
+                .map_err(st)?
+                .exists([key])
+                .map_err(st)?;
             if hit {
-                out.ran.push(Ran { cmd: c.clone(), ok: true, ms: 0, cached: true });
+                out.ran.push(Ran {
+                    cmd: c.clone(),
+                    ok: true,
+                    ms: 0,
+                    cached: true,
+                });
                 continue;
             }
             let (ok, ms, text) = run_cmd(&repo.root, c, cfg.verify.timeout_s)?;
-            out.ran.push(Ran { cmd: c.clone(), ok, ms, cached: false });
+            out.ran.push(Ran {
+                cmd: c.clone(),
+                ok,
+                ms,
+                cached: false,
+            });
             if ok {
-                store.conn.execute("INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)", params![key, now()]).map_err(st)?;
+                store
+                    .conn
+                    .execute(
+                        "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
+                        params![key, now()],
+                    )
+                    .map_err(st)?;
             } else {
                 failure = format!("$ {c}\n{}", cut(&text));
                 break;
@@ -338,12 +448,23 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
     // Coverage floors.
     if failure.is_empty() {
         for rule in &cfg.verify.rules {
-            let (Some(floor), false) = (rule.coverage, rule.coverage_cmd.is_empty()) else { continue };
-            if !files.iter().chain(&t.files).any(|f| path_matches(&rule.path, f)) {
+            let (Some(floor), false) = (rule.coverage, rule.coverage_cmd.is_empty()) else {
+                continue;
+            };
+            if !files
+                .iter()
+                .chain(&t.files)
+                .any(|f| path_matches(&rule.path, f))
+            {
                 continue;
             }
             let (ok, ms, text) = run_cmd(&repo.root, &rule.coverage_cmd, cfg.verify.timeout_s)?;
-            out.ran.push(Ran { cmd: rule.coverage_cmd.clone(), ok, ms, cached: false });
+            out.ran.push(Ran {
+                cmd: rule.coverage_cmd.clone(),
+                ok,
+                ms,
+                cached: false,
+            });
             let pct = text
                 .split(|c: char| c.is_whitespace())
                 .filter_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<f64>().ok()))
@@ -351,7 +472,10 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
             match pct {
                 Some(p) if p + 1e-9 >= floor => {}
                 Some(p) => {
-                    failure = format!("{}: coverage {p:.1}% is under the {floor:.1}% floor", rule.path);
+                    failure = format!(
+                        "{}: coverage {p:.1}% is under the {floor:.1}% floor",
+                        rule.path
+                    );
                     break;
                 }
                 None => {
@@ -362,11 +486,16 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
         }
     }
     // Acceptance checks must each be referenced by a test.
-    if failure.is_empty() && cfg.verify.require_ac_tests && !t.intent.is_empty() && !t.acs.is_empty() {
+    if failure.is_empty()
+        && cfg.verify.require_ac_tests
+        && !t.intent.is_empty()
+        && !t.acs.is_empty()
+    {
         let mut missing = Vec::new();
         for ac in &t.acs {
             let needle = format!("{}#{ac}", t.intent);
-            let found = git(&repo.root, &["grep", "-l", "-F", "--untracked", &needle]).is_some_and(|o| !o.trim().is_empty());
+            let found = git(&repo.root, &["grep", "-l", "-F", "--untracked", &needle])
+                .is_some_and(|o| !o.trim().is_empty());
             if !found {
                 missing.push(needle);
             }
@@ -380,37 +509,81 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
     }
     // Controls in scope.
     if failure.is_empty() {
-        for c in active.iter().filter(|r| r.meta.kind == Kind::Control && !r.meta.check.is_empty()) {
-            let applies = c.meta.paths.is_empty() || files.iter().chain(&t.files).any(|f| c.meta.paths.iter().any(|p| path_matches(p, f)));
+        for c in active
+            .iter()
+            .filter(|r| r.meta.kind == Kind::Control && !r.meta.check.is_empty())
+        {
+            let applies = c.meta.paths.is_empty()
+                || files
+                    .iter()
+                    .chain(&t.files)
+                    .any(|f| c.meta.paths.iter().any(|p| path_matches(p, f)));
             if !applies {
                 continue;
             }
             let key = xxh3_64(format!("{key_base}\0{}", c.meta.check).as_bytes()) as i64;
-            let hit: bool = store.conn.prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1").map_err(st)?.exists([key]).map_err(st)?;
+            let hit: bool = store
+                .conn
+                .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
+                .map_err(st)?
+                .exists([key])
+                .map_err(st)?;
             if hit {
-                out.ran.push(Ran { cmd: c.meta.check.clone(), ok: true, ms: 0, cached: true });
+                out.ran.push(Ran {
+                    cmd: c.meta.check.clone(),
+                    ok: true,
+                    ms: 0,
+                    cached: true,
+                });
                 continue;
             }
             let (ok, ms, text) = run_cmd(&repo.root, &c.meta.check, cfg.verify.timeout_s)?;
-            out.ran.push(Ran { cmd: c.meta.check.clone(), ok, ms, cached: false });
+            out.ran.push(Ran {
+                cmd: c.meta.check.clone(),
+                ok,
+                ms,
+                cached: false,
+            });
             if ok {
-                store.conn.execute("INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)", params![key, now()]).map_err(st)?;
+                store
+                    .conn
+                    .execute(
+                        "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
+                        params![key, now()],
+                    )
+                    .map_err(st)?;
             } else if c.meta.severity == "warn" {
-                out.flags.push(format!("control {} ({}) failed (warn)", c.meta.id, c.meta.title));
+                out.flags.push(format!(
+                    "control {} ({}) failed (warn)",
+                    c.meta.id, c.meta.title
+                ));
             } else {
-                failure = format!("control {} ({}) failed\n$ {}\n{}", c.meta.id, c.meta.title, c.meta.check, cut(&text));
+                failure = format!(
+                    "control {} ({}) failed\n$ {}\n{}",
+                    c.meta.id,
+                    c.meta.title,
+                    c.meta.check,
+                    cut(&text)
+                );
                 break;
             }
         }
     }
     // Flags: contracts and copy touched.
     for r in active.iter().filter(|r| r.meta.kind == Kind::Contract) {
-        if files.iter().any(|f| r.meta.paths.iter().any(|p| path_matches(p, f))) {
-            out.flags.push(format!("contract {} ({}) covers changed code: check its consumers", r.meta.id, r.meta.title));
+        if files
+            .iter()
+            .any(|f| r.meta.paths.iter().any(|p| path_matches(p, f)))
+        {
+            out.flags.push(format!(
+                "contract {} ({}) covers changed code: check its consumers",
+                r.meta.id, r.meta.title
+            ));
         }
     }
     if out.review.lenses.contains(&"copy") {
-        out.flags.push("user-facing files changed: confirm the copy matches the intent".into());
+        out.flags
+            .push("user-facing files changed: confirm the copy matches the intent".into());
     }
 
     out.pass = failure.is_empty();
@@ -425,10 +598,13 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
             let intent_ref = if t.intent.is_empty() {
                 String::new()
             } else {
-                repo.get(&t.intent)?.map(|r| r.meta.tracker).unwrap_or_default()
+                repo.get(&t.intent)?
+                    .map(|r| r.meta.tracker)
+                    .unwrap_or_default()
             };
             let msg = commit_message(repo, cfg, &t, &intent_ref);
-            git(&repo.root, &["add", "-A", "--", "."]).ok_or_else(|| Error::env("git add failed"))?;
+            git(&repo.root, &["add", "-A", "--", "."])
+                .ok_or_else(|| Error::env("git add failed"))?;
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
@@ -444,12 +620,24 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
                 })
                 .map_err(|e| Error::env(format!("git commit: {e}")))?;
             if !ok.status.success() {
-                return Err(Error::env(format!("git commit failed: {}", String::from_utf8_lossy(&ok.stderr).trim())));
+                return Err(Error::env(format!(
+                    "git commit failed: {}",
+                    String::from_utf8_lossy(&ok.stderr).trim()
+                )));
             }
-            out.sha = git(&repo.root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string();
+            out.sha = git(&repo.root, &["rev-parse", "HEAD"])
+                .unwrap_or_default()
+                .trim()
+                .to_string();
         }
         for asm in &t.asms {
-            store.conn.execute("INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)", params![asm, t.id]).map_err(st)?;
+            store
+                .conn
+                .execute(
+                    "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
+                    params![asm, t.id],
+                )
+                .map_err(st)?;
         }
         out.next = "done".into();
     } else if out.next != "stop" {
@@ -465,7 +653,11 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
             _ => "stop".into(),
         };
     }
-    let model = host.and_then(|h| cfg.tiers.get(h)).and_then(|ts| ts.get(&t.tier)).map(|x| x.model.clone()).unwrap_or_default();
+    let model = host
+        .and_then(|h| cfg.tiers.get(h))
+        .and_then(|ts| ts.get(&t.tier))
+        .map(|x| x.model.clone())
+        .unwrap_or_default();
     store
         .conn
         .execute(
@@ -491,7 +683,13 @@ pub fn verify(repo: &Repo, cfg: &Config, store: &mut Store, host: Option<&str>, 
         .map_err(st)?;
     out.outcome = store.conn.last_insert_rowid();
     if !t.id.is_empty() {
-        let status = if out.pass { "done" } else if out.next == "stop" { "stopped" } else { "failed" };
+        let status = if out.pass {
+            "done"
+        } else if out.next == "stop" {
+            "stopped"
+        } else {
+            "failed"
+        };
         let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
         store
             .conn

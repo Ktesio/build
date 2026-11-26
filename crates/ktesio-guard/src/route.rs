@@ -14,7 +14,14 @@ pub const TIERS: [&str; 3] = ["fast", "balanced", "deep"];
 
 /// Tags that put a floor of `balanced` under a task.
 const FLOOR_TAGS: &[&str] = &[
-    "security", "auth", "money", "payment", "migration", "public-api", "schema", "data",
+    "security",
+    "auth",
+    "money",
+    "payment",
+    "migration",
+    "public-api",
+    "schema",
+    "data",
 ];
 
 pub fn rank(t: &str) -> usize {
@@ -74,13 +81,22 @@ pub fn signals(store: &Store, t: &TaskIn, kind: &str, tags: &BTreeSet<String>) -
         ..Default::default()
     };
     let all: Vec<(i64, String, i64)> = {
-        let mut q = store.conn.prepare_cached("SELECT id, path, lines FROM files").map_err(st)?;
-        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(st)?;
+        let mut q = store
+            .conn
+            .prepare_cached("SELECT id, path, lines FROM files")
+            .map_err(st)?;
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(st)?;
         rows.collect::<std::result::Result<_, _>>().map_err(st)?
     };
     let touched: Vec<&(i64, String, i64)> = all
         .iter()
-        .filter(|(_, p, _)| t.files.iter().any(|f| path_matches(f.trim_start_matches("./"), p)))
+        .filter(|(_, p, _)| {
+            t.files
+                .iter()
+                .any(|f| path_matches(f.trim_start_matches("./"), p))
+        })
         .collect();
     s.files = touched.len().max(t.files.len());
     s.lines = touched.iter().map(|x| x.2).sum();
@@ -105,14 +121,24 @@ pub fn signals(store: &Store, t: &TaskIn, kind: &str, tags: &BTreeSet<String>) -
             .map_err(st)?;
         for p in rows {
             let pats: Vec<String> = serde_json::from_str(&p).unwrap_or_default();
-            if touched.iter().any(|(_, f, _)| pats.iter().any(|pt| path_matches(pt, f))) {
+            if touched
+                .iter()
+                .any(|(_, f, _)| pats.iter().any(|pt| path_matches(pt, f)))
+            {
                 s.contracts += 1;
             }
         }
     }
-    let code: Vec<&&(i64, String, i64)> = touched.iter().filter(|(_, p, _)| !is_test_path(p)).collect();
+    let code: Vec<&&(i64, String, i64)> = touched
+        .iter()
+        .filter(|(_, p, _)| !is_test_path(p))
+        .collect();
     if !code.is_empty() {
-        let tests: Vec<&str> = all.iter().map(|x| x.1.as_str()).filter(|p| is_test_path(p)).collect();
+        let tests: Vec<&str> = all
+            .iter()
+            .map(|x| x.1.as_str())
+            .filter(|p| is_test_path(p))
+            .collect();
         let covered = code
             .iter()
             .filter(|(_, p, _)| {
@@ -121,11 +147,14 @@ pub fn signals(store: &Store, t: &TaskIn, kind: &str, tags: &BTreeSet<String>) -
             })
             .count();
         // Rust keeps unit tests inside the file; count those as covered.
-        s.coverage = covered.max(code.iter().filter(|(_, p, _)| p.ends_with(".rs")).count()) as f64 / code.len() as f64;
+        s.coverage = covered.max(code.iter().filter(|(_, p, _)| p.ends_with(".rs")).count()) as f64
+            / code.len() as f64;
     }
     s.history = store
         .conn
-        .query_row("SELECT count(*) FROM outcomes WHERE kind=?1", [kind], |r| r.get(0))
+        .query_row("SELECT count(*) FROM outcomes WHERE kind=?1", [kind], |r| {
+            r.get(0)
+        })
         .map_err(st)?;
     Ok(s)
 }
@@ -139,7 +168,13 @@ fn history(store: &Store, kind: &str) -> Result<Vec<(String, i64, i64)>> {
         )
         .map_err(st)?;
     let rows = q
-        .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?.unwrap_or(0))))
+        .query_map([kind], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        })
         .map_err(st)?;
     rows.collect::<std::result::Result<_, _>>().map_err(st)
 }
@@ -162,7 +197,10 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     }
     if s.dependents >= 12 {
         score += 2;
-        why.push(format!("wide blast radius: {} dependent modules", s.dependents));
+        why.push(format!(
+            "wide blast radius: {} dependent modules",
+            s.dependents
+        ));
     } else if s.dependents >= 4 {
         score += 1;
         why.push(format!("{} dependent modules", s.dependents));
@@ -215,7 +253,11 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
         .collect();
     let mut learned = false;
     if let Some(best) = reliable.first() {
-        if rank(best) < rank(&tier) || hist.iter().any(|h| h.0 == tier && h.1 >= MIN_SAMPLES && (h.2 as f64 / h.1 as f64) < RELIABLE) {
+        if rank(best) < rank(&tier)
+            || hist
+                .iter()
+                .any(|h| h.0 == tier && h.1 >= MIN_SAMPLES && (h.2 as f64 / h.1 as f64) < RELIABLE)
+        {
             why.push(format!("learned: {kind} passes first try at {best}"));
             tier = best.to_string();
         }
@@ -226,7 +268,10 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
             tier = TIERS[rank(&tier) - 1].to_string();
             why.push("probing one tier down".into());
         }
-    } else if let Some(h) = hist.iter().find(|h| h.0 == tier && h.1 >= MIN_SAMPLES && (h.2 as f64 / h.1 as f64) < 0.5) {
+    } else if let Some(h) = hist
+        .iter()
+        .find(|h| h.0 == tier && h.1 >= MIN_SAMPLES && (h.2 as f64 / h.1 as f64) < 0.5)
+    {
         if let Some(up) = tier_up(&h.0) {
             why.push(format!("learned: {kind} often fails at {}", h.0));
             tier = up.to_string();
@@ -239,7 +284,11 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     } else {
         store
             .conn
-            .query_row("SELECT tier, effort FROM triage WHERE kind=?1", [kind], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT tier, effort FROM triage WHERE kind=?1",
+                [kind],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .ok()
     };
     let mut effort = None;

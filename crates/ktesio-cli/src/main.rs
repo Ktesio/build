@@ -6,6 +6,7 @@
 
 mod args;
 mod doctor;
+mod import;
 mod init;
 
 use std::io::{IsTerminal, Read, Write};
@@ -73,7 +74,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let edge = a.value("edge")?;
             let depth = a
                 .value("depth")?
-                .map(|n| n.parse().map_err(|_| Error::usage("--depth takes a number")))
+                .map(|n| {
+                    n.parse()
+                        .map_err(|_| Error::usage("--depth takes a number"))
+                })
                 .transpose()?;
             let mut ids = a.rest()?;
             let repo = Repo::discover(&cwd)?;
@@ -231,6 +235,60 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             })?;
             0
         }
+        "import" => {
+            let from = a.value("from")?;
+            let dry = a.flag("dry-run");
+            let cleanup = a.flag("cleanup");
+            a.done()?;
+            let repo = Repo::discover(&cwd)?;
+            let from = match from {
+                Some(f) => f,
+                None => import::detect(&repo.root)
+                    .ok_or_else(|| {
+                        Error::usage("no BMAD or SpecKit files found; pass --from bmad|speckit")
+                    })?
+                    .to_string(),
+            };
+            let out = import::import(&repo, &from, dry, cleanup)?;
+            if !dry {
+                let cfg = Config::load(&repo.root)?;
+                let mut store = ktesio_store::Store::open(&repo.root)?;
+                ktesio_index::sync(&repo, &cfg, &mut store, false)?;
+            }
+            emit(json, &out, || {
+                let mut s = String::new();
+                for it in out.items.iter().filter(|i| i.state != "same") {
+                    let id = if it.id.is_empty() {
+                        "(dry run)"
+                    } else {
+                        it.id.as_str()
+                    };
+                    let sup = if it.old.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  supersedes {}", it.old)
+                    };
+                    s.push_str(&format!(
+                        "{:<10} {:<9} {}{sup}\n",
+                        id,
+                        it.kind.as_str(),
+                        it.title
+                    ));
+                }
+                let c: Vec<String> = out.counts.iter().map(|(k, v)| format!("{v} {k}")).collect();
+                s.push_str(&format!("{}: {}\n", out.from, c.join(", ")));
+                if !out.scaffolding.is_empty() {
+                    let verb = if out.removed {
+                        "removed"
+                    } else {
+                        "scaffolding (remove with --cleanup)"
+                    };
+                    s.push_str(&format!("{verb}: {}\n", out.scaffolding.join(" ")));
+                }
+                s
+            })?;
+            0
+        }
         "plan" => {
             let file = a.value("file")?;
             a.done()?;
@@ -255,11 +313,16 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let commit = a.flag("commit");
             let tokens = a
                 .value("tokens")?
-                .map(|n| n.parse().map_err(|_| Error::usage("--tokens takes a number")))
+                .map(|n| {
+                    n.parse()
+                        .map_err(|_| Error::usage("--tokens takes a number"))
+                })
                 .transpose()?;
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
-                return Err(Error::usage("usage: ktesio verify <task-id or text> [--commit]"));
+                return Err(Error::usage(
+                    "usage: ktesio verify <task-id or text> [--commit]",
+                ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
             let out = ktesio_verify::verify(
@@ -267,17 +330,24 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 &cfg,
                 &mut store,
                 host_key(),
-                ktesio_verify::VerifyArgs { task, commit, tokens },
+                ktesio_verify::VerifyArgs {
+                    task,
+                    commit,
+                    tokens,
+                },
             )?;
             emit(json, &out, || human_verify(&out))?;
             u8::from(!out.pass)
         }
         "check" => {
             let all = a.flag("all");
-            let scope = a.value("scope")?.unwrap_or_else(|| if all { "all".into() } else { "touched".into() });
+            let scope = a
+                .value("scope")?
+                .unwrap_or_else(|| if all { "all".into() } else { "touched".into() });
             a.done()?;
             let (repo, cfg, mut store) = open(&cwd)?;
-            let out = ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
+            let out =
+                ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
             emit(json, &out, || {
                 let mut s = String::new();
                 for f in &out.findings {
@@ -303,7 +373,16 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let id = match (cmd, rest.as_slice()) {
                 ("digest", []) => None,
                 ("accept" | "reject", [id]) => Some(id.clone()),
-                _ => return Err(Error::usage(format!("usage: ktesio {cmd}{}", if cmd == "digest" { " [--since D] [--peek]" } else { " <asm-id> [--note T]" }))),
+                _ => {
+                    return Err(Error::usage(format!(
+                        "usage: ktesio {cmd}{}",
+                        if cmd == "digest" {
+                            " [--since D] [--peek]"
+                        } else {
+                            " <asm-id> [--note T]"
+                        }
+                    )));
+                }
             };
             let (repo, cfg, mut store) = open(&cwd)?;
             let din = ktesio_mcp::DigestIn {
@@ -320,8 +399,16 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 Some(_) => "nothing new\n".into(),
                 None => {
                     let commits = v["commits"].as_array().map(|c| c.len()).unwrap_or(0);
-                    let rev = if v["reverted"].as_bool() == Some(true) { ", reverted" } else { "" };
-                    format!("{}  {}  ({commits} commit(s) built on it{rev})\n", v["id"].as_str().unwrap_or(""), v["path"].as_str().unwrap_or(""))
+                    let rev = if v["reverted"].as_bool() == Some(true) {
+                        ", reverted"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{}  {}  ({commits} commit(s) built on it{rev})\n",
+                        v["id"].as_str().unwrap_or(""),
+                        v["path"].as_str().unwrap_or("")
+                    )
                 }
             })?;
             0
@@ -350,10 +437,22 @@ fn human_plan(p: &ktesio_guard::PlanOut) -> String {
     let mut s = format!("slice {}\n", p.slice);
     for t in &p.tasks {
         let tri = if t.needs_triage { "  (triage)" } else { "" };
-        s.push_str(&format!("  g{} {} {:<8} {}{tri}\n      {}\n", t.group, t.id, t.tier, t.goal, t.run));
+        s.push_str(&format!(
+            "  g{} {} {:<8} {}{tri}\n      {}\n",
+            t.group, t.id, t.tier, t.goal, t.run
+        ));
     }
     for c in &p.calls {
-        s.push_str(&format!("  {:<6} {}{}\n", format!("{:?}", c.policy).to_lowercase(), c.text, if c.id.is_empty() { String::new() } else { format!("  ({})", c.id) }));
+        s.push_str(&format!(
+            "  {:<6} {}{}\n",
+            format!("{:?}", c.policy).to_lowercase(),
+            c.text,
+            if c.id.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", c.id)
+            }
+        ));
     }
     if !p.card.is_empty() {
         s.push_str(&format!("\n{}", p.card));
@@ -365,7 +464,12 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
     let mut s = String::new();
     for r in &v.ran {
         let c = if r.cached { " (cached)" } else { "" };
-        s.push_str(&format!("  {} {} {} ms{c}\n", if r.ok { "ok  " } else { "FAIL" }, r.cmd, r.ms));
+        s.push_str(&format!(
+            "  {} {} {} ms{c}\n",
+            if r.ok { "ok  " } else { "FAIL" },
+            r.cmd,
+            r.ms
+        ));
     }
     if !v.failure.is_empty() {
         s.push_str(&format!("{}\n", v.failure));
@@ -373,14 +477,22 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
     for f in &v.flags {
         s.push_str(&format!("  flag {f}\n"));
     }
-    s.push_str(&format!("{} · next {}", if v.pass { "pass" } else { "fail" }, v.next));
+    s.push_str(&format!(
+        "{} · next {}",
+        if v.pass { "pass" } else { "fail" },
+        v.next
+    ));
     if let Some(t) = &v.tier {
         s.push_str(&format!(" ({t})"));
     }
     if !v.sha.is_empty() {
         s.push_str(&format!(" · {}", &v.sha[..v.sha.len().min(12)]));
     }
-    s.push_str(&format!(" · review {} ({})\n", v.review.lenses.join(", "), v.review.when));
+    s.push_str(&format!(
+        " · review {} ({})\n",
+        v.review.lenses.join(", "),
+        v.review.when
+    ));
     s
 }
 

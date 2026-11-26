@@ -26,7 +26,8 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
         v.push("cargo test --quiet".to_string());
     }
     if has("package.json") {
-        let pkg: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
+        let pkg: serde_json::Value =
+            serde_json::from_str(&read("package.json")).unwrap_or_default();
         let scripts = pkg.get("scripts").and_then(|s| s.as_object());
         let run = if has("pnpm-lock.yaml") {
             "pnpm run --silent"
@@ -39,7 +40,9 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
         };
         if let Some(s) = scripts {
             for name in ["typecheck", "type-check", "check-types", "lint", "test"] {
-                let Some(body) = s.get(name).and_then(|b| b.as_str()) else { continue };
+                let Some(body) = s.get(name).and_then(|b| b.as_str()) else {
+                    continue;
+                };
                 if name == "test" && body.contains("no test specified") {
                     continue;
                 }
@@ -51,7 +54,11 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
         }
     }
     let py = read("pyproject.toml");
-    if has("pytest.ini") || py.contains("[tool.pytest") || has("conftest.py") || (has("tests") && (has("pyproject.toml") || has("setup.py"))) {
+    if has("pytest.ini")
+        || py.contains("[tool.pytest")
+        || has("conftest.py")
+        || (has("tests") && (has("pyproject.toml") || has("setup.py")))
+    {
         v.push("python -m pytest -q".into());
     }
     if has("ruff.toml") || has(".ruff.toml") || py.contains("[tool.ruff") {
@@ -104,7 +111,10 @@ pub fn run_cmd(root: &Path, cmd: &str, timeout_s: u64) -> Result<(bool, u64, Str
         if t0.elapsed() >= limit {
             #[cfg(unix)]
             {
-                let _ = Command::new("kill").args(["-s", "KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+                    .stderr(Stdio::null())
+                    .status();
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -154,7 +164,12 @@ mod tests {
         std::fs::write(d.join("pnpm-lock.yaml"), "").unwrap();
         assert_eq!(
             detect_commands(&d),
-            ["cargo test --quiet", "pnpm run --silent typecheck", "pnpm run --silent lint", "pnpm run --silent test"]
+            [
+                "cargo test --quiet",
+                "pnpm run --silent typecheck",
+                "pnpm run --silent lint",
+                "pnpm run --silent test"
+            ]
         );
     }
 }

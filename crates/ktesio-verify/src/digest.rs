@@ -76,7 +76,9 @@ fn parse_since(s: &str) -> Result<i64> {
     }
     let p: Vec<i64> = s.split('-').filter_map(|x| x.parse().ok()).collect();
     if p.len() != 3 {
-        return Err(Error::usage(format!("since: {s:?} is not unix seconds or YYYY-MM-DD")));
+        return Err(Error::usage(format!(
+            "since: {s:?} is not unix seconds or YYYY-MM-DD"
+        )));
     }
     // Days from civil (Howard Hinnant).
     let (y, m, d) = (if p[1] <= 2 { p[0] - 1 } else { p[0] }, p[1], p[2]);
@@ -88,13 +90,25 @@ fn parse_since(s: &str) -> Result<i64> {
 }
 
 fn trailer<'a>(body: &'a str, key: &str) -> Vec<&'a str> {
-    body.lines().filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':'))).map(str::trim).collect()
+    body.lines()
+        .filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':')))
+        .map(str::trim)
+        .collect()
 }
 
 /// Commits since `since` that carry Ktesio trailers.
 fn built(repo: &Repo, since: i64) -> Vec<Built> {
     let s = format!("--since=@{since}");
-    let Some(log) = git(&repo.root, &["log", &s, "-F", "--grep=Ktesio-Task:", "--format=%h%x1f%s%x1f%b%x1e"]) else {
+    let Some(log) = git(
+        &repo.root,
+        &[
+            "log",
+            &s,
+            "-F",
+            "--grep=Ktesio-Task:",
+            "--format=%h%x1f%s%x1f%b%x1e",
+        ],
+    ) else {
         return Vec::new();
     };
     log.split('\x1e')
@@ -106,8 +120,14 @@ fn built(repo: &Repo, since: i64) -> Vec<Built> {
             (!sha.is_empty()).then(|| Built {
                 sha,
                 subject,
-                task: trailer(body, "Ktesio-Task").first().map(|s| s.to_string()).unwrap_or_default(),
-                assumptions: trailer(body, "Ktesio-Assumption").into_iter().map(str::to_string).collect(),
+                task: trailer(body, "Ktesio-Task")
+                    .first()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
+                assumptions: trailer(body, "Ktesio-Assumption")
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
             })
         })
         .collect()
@@ -119,7 +139,10 @@ pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
     git(&repo.root, &["log", "-F", &grep, "--format=%H%x1f%s"])
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| l.split_once('\x1f').map(|(a, b)| (a.to_string(), b.to_string())))
+        .filter_map(|l| {
+            l.split_once('\x1f')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        })
         .collect()
 }
 
@@ -127,15 +150,30 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     let t0 = Instant::now();
     let since = match &a.since {
         Some(s) => parse_since(s)?,
-        None => store.meta(DIGEST_KEY)?.and_then(|v| v.parse().ok()).unwrap_or(now() - WEEK),
+        None => store
+            .meta(DIGEST_KEY)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(now() - WEEK),
     };
     let mut out = DigestOut {
         since,
         built: built(repo, since),
         ..Default::default()
     };
-    let drift = check(repo, cfg, store, CheckArgs { scope: "touched".into() })?;
-    out.drift = drift.findings.iter().filter(|f| f.kind != "leash").map(|f| f.msg.clone()).collect();
+    let drift = check(
+        repo,
+        cfg,
+        store,
+        CheckArgs {
+            scope: "touched".into(),
+        },
+    )?;
+    out.drift = drift
+        .findings
+        .iter()
+        .filter(|f| f.kind != "leash")
+        .map(|f| f.msg.clone())
+        .collect();
     let (records, _) = repo.load(&Kind::ALL)?;
     let act = active(&records);
     for (id, used, leash) in leashes(store, &act)? {
@@ -149,8 +187,16 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             leash,
         });
     }
-    out.waiting.sort_by(|a, b| (b.used * 100 / b.leash.max(1)).cmp(&(a.used * 100 / a.leash.max(1))).then(a.id.cmp(&b.id)));
-    out.questions = act.iter().filter(|r| r.meta.kind == Kind::Question).map(|r| (r.meta.id.clone(), r.meta.title.clone())).collect();
+    out.waiting.sort_by(|a, b| {
+        (b.used * 100 / b.leash.max(1))
+            .cmp(&(a.used * 100 / a.leash.max(1)))
+            .then(a.id.cmp(&b.id))
+    });
+    out.questions = act
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Question)
+        .map(|r| (r.meta.id.clone(), r.meta.title.clone()))
+        .collect();
     {
         let mut q = store
             .conn
@@ -181,11 +227,19 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     let task_tokens: i64 = out.cost.iter().map(|c| c.tokens).sum();
     let planning: i64 = store
         .conn
-        .query_row("SELECT coalesce(sum(planning_tokens), 0) FROM slices WHERE at>=?1", [since], |r| r.get(0))
+        .query_row(
+            "SELECT coalesce(sum(planning_tokens), 0) FROM slices WHERE at>=?1",
+            [since],
+            |r| r.get(0),
+        )
         .map_err(st)?;
     let wasted: i64 = store
         .conn
-        .query_row("SELECT coalesce(sum(tokens), 0) FROM outcomes WHERE at>=?1 AND wasted=1", [since], |r| r.get(0))
+        .query_row(
+            "SELECT coalesce(sum(tokens), 0) FROM outcomes WHERE at>=?1 AND wasted=1",
+            [since],
+            |r| r.get(0),
+        )
         .map_err(st)?;
     let total = (task_tokens + planning).max(1) as f64;
     out.planning_share = planning as f64 / total;
@@ -232,7 +286,10 @@ fn render(d: &DigestOut) -> String {
         let est = if d.estimated { " (estimates)" } else { "" };
         s.push_str(&format!("Cost by tier{est}:\n"));
         for c in &d.cost {
-            s.push_str(&format!("  {:<9} {} task(s), {} first try, {} tokens\n", c.tier, c.tasks, c.first_try, c.tokens));
+            s.push_str(&format!(
+                "  {:<9} {} task(s), {} first try, {} tokens\n",
+                c.tier, c.tasks, c.first_try, c.tokens
+            ));
         }
         s.push_str(&format!(
             "  planning {:.0}%, rolled back {:.0}%\n",
@@ -254,7 +311,12 @@ pub struct SettleOut {
     pub reverted: bool,
 }
 
-fn settle(repo: &Repo, asm: &str, title: String, note: &str) -> Result<(ktesio_model::Record, ktesio_model::Record)> {
+fn settle(
+    repo: &Repo,
+    asm: &str,
+    title: String,
+    note: &str,
+) -> Result<(ktesio_model::Record, ktesio_model::Record)> {
     let Some(r) = repo.get(asm)? else {
         return Err(Error::usage(format!("unknown assumption {asm}")));
     };
@@ -262,8 +324,14 @@ fn settle(repo: &Repo, asm: &str, title: String, note: &str) -> Result<(ktesio_m
         return Err(Error::usage(format!("{asm} is not an assumption")));
     }
     let (records, _) = repo.load(&Kind::ALL)?;
-    if let Some(by) = records.iter().find(|x| x.meta.supersedes.iter().any(|s| s == asm)) {
-        return Err(Error::usage(format!("{asm} is already settled by {}", by.meta.id)));
+    if let Some(by) = records
+        .iter()
+        .find(|x| x.meta.supersedes.iter().any(|s| s == asm))
+    {
+        return Err(Error::usage(format!(
+            "{asm} is already settled by {}",
+            by.meta.id
+        )));
     }
     let mut body = r.body.clone();
     if !note.trim().is_empty() {
@@ -305,18 +373,36 @@ pub fn accept(repo: &Repo, asm: &str, note: &str) -> Result<SettleOut> {
 /// The assumption was wrong: a "Rejected:" decision records why, the
 /// commits built on it are listed (or reverted, newest first), and their
 /// outcomes count as wasted.
-pub fn reject(repo: &Repo, store: &mut Store, asm: &str, note: &str, revert: bool) -> Result<SettleOut> {
-    let title = repo.get(asm)?.map(|r| format!("Rejected: {}", r.meta.title)).unwrap_or_default();
+pub fn reject(
+    repo: &Repo,
+    store: &mut Store,
+    asm: &str,
+    note: &str,
+    revert: bool,
+) -> Result<SettleOut> {
+    let title = repo
+        .get(asm)?
+        .map(|r| format!("Rejected: {}", r.meta.title))
+        .unwrap_or_default();
     let commits: Vec<String> = rollback_list(repo, asm).into_iter().map(|c| c.0).collect();
     if revert && !commits.is_empty() {
-        let dirty = git(&repo.root, &["status", "--porcelain", "--untracked-files=no"]).unwrap_or_default();
+        let dirty = git(
+            &repo.root,
+            &["status", "--porcelain", "--untracked-files=no"],
+        )
+        .unwrap_or_default();
         if !dirty.trim().is_empty() {
-            return Err(Error::usage("the working tree has changes; commit or stash them before reverting"));
+            return Err(Error::usage(
+                "the working tree has changes; commit or stash them before reverting",
+            ));
         }
     }
     let (_, d) = settle(repo, asm, title, note)?;
     {
-        let mut q = store.conn.prepare_cached("UPDATE outcomes SET wasted=1 WHERE sha=?1").map_err(st)?;
+        let mut q = store
+            .conn
+            .prepare_cached("UPDATE outcomes SET wasted=1 WHERE sha=?1")
+            .map_err(st)?;
         for c in &commits {
             q.execute(params![c]).map_err(st)?;
         }
@@ -339,7 +425,8 @@ pub fn reject(repo: &Repo, store: &mut Store, asm: &str, note: &str, revert: boo
             return Err(fail("git revert"));
         }
         if git(&repo.root, &["cat-file", "-e", "HEAD:.ktesio"]).is_some() {
-            git(&repo.root, &["checkout", "HEAD", "--", ".ktesio"]).ok_or_else(|| fail("restoring .ktesio"))?;
+            git(&repo.root, &["checkout", "HEAD", "--", ".ktesio"])
+                .ok_or_else(|| fail("restoring .ktesio"))?;
         }
         git(&repo.root, &["add", "--", ".ktesio"]).ok_or_else(|| fail("git add"))?;
         let short: Vec<&str> = commits.iter().map(|c| &c[..c.len().min(12)]).collect();

@@ -2,7 +2,7 @@
 
 Memory, context, routing and verification for AI coding hosts. Ktesio is not an agent loop: Claude Code, Codex and others run the conversation, and Ktesio supplies a living model of the project, small context packs, the cheapest model tier that can do each task, and verification instead of document gates.
 
-Status: **M1, index and recall.** One binary, `ktesio`, with `init`, `doctor`, `mcp`, `status`, `recall`, `record`, `sync` and `pack`; the MCP tools `status`, `recall`, `record`, `sync` and `pack`; the `kb-help` and `kb-sync` skills. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
+Status: **M2, project memory and guard.** One binary, `ktesio`; nine MCP tools (`status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check`, `digest`), each with a command of the same name; the skills `kb-help`, `kb-sync`, `kb-shape`, `kb-build`, `kb-check`, `kb-digest` and `kb-migrate`. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
 
 ## Install and set up a repo
 
@@ -26,11 +26,18 @@ ktesio doctor        # what each host can do here, and the fallback when it can'
 ktesio init [--host auto|claude|codex[,..]] [--yes] [--dry-run]
 ktesio doctor [--json]
 ktesio status [--json]
-ktesio recall [ID..] [--kind K] [--full] [--limit N] [--json]
-ktesio record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--confidence 0-1 --leash N] < body
+ktesio recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
+ktesio record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--ref R]
+              [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
 ktesio sync [--full]
 ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
-ktesio recall --text "query"
+ktesio plan [--file F] < plan.json
+ktesio verify TASK [--commit] [--tokens N]
+ktesio check [--all]
+ktesio digest [--since D] [--peek]
+ktesio accept ASM [--note T]
+ktesio reject ASM [--note T] [--revert]
+ktesio import [--from bmad|speckit] [--dry-run] [--cleanup]
 ktesio mcp
 ```
 
@@ -68,6 +75,22 @@ Embeddings run locally inside the binary: static [model2vec](https://github.com/
 
 `ktesio pack` (MCP `pack`) gives an agent the slice of the project its task needs: the intent, records whose `paths` cover the touched code, linked records, signatures of the files in scope, the modules that use them or that they use, and hybrid search hits, cut to the tier's token budget (4k / 12k / 30k by default). Repo-wide controls, lessons and decisions come first so the host's prompt cache reuses that prefix. Each pack lists the records it included. Packs are cached until the index changes.
 
+## Plan, guard and verify
+
+`plan` (MCP `plan`) takes a slice the host model describes, tasks with files, a check and acceptance ids, plus the calls it would make without asking, and decides everything else in Rust:
+
+- **Tier per task** from cheap signals: files and lines touched, modules that depend on them, contracts in scope, a test-coverage heuristic, the task kind and risk tags (`money`, `auth`, `migration`, `public-api`, ... raise the floor to balanced). Outcomes teach it: a task kind that passes first try at a cheaper tier 4 times in 5 (3+ samples) moves there, and about one task in ten probes a tier down. Only scores near a tier boundary or vague tasks go to the `kb-triage` agent, and its verdict is cached per kind.
+- **How it runs** on this host: a Claude Code subagent with the tier's model and effort, `codex exec --profile kb-<tier>` when those profiles exist, or inline.
+- **Parallel groups**: the walking skeleton alone first, then tasks that share no files and no dependencies together.
+- **Cost of being wrong** for each call: reversibility (schema, money, auth, public API, dependencies), direction (scope, user-facing behaviour) and fan-out. Cheap and confident: assume. Uncertain but cheap: probe the code first. Costly and uncertain, user-facing copy, or a tag in `[guard] always_ask`: ask. At most 3 asks reach the person, as one card with lettered options; the rest wait as questions. A call an active decision already answers is `settled` and cites it, so a second feature reuses the first one's choices without being told.
+- **Assumptions with a leash**: each assumed call is recorded with how many tasks may build on it (`[guard] leash`, 2 for costly calls, 50 for cheap ones). When the leash is spent, `verify` pauses only that branch until the assumption is settled.
+
+`verify` runs the task's own check, then the repo's tests, type checks and lint (from `[verify] commands`, or detected: Cargo, npm/pnpm/yarn/bun scripts, pytest, ruff, Go, Gradle, Maven), per-path rules (`[[verify.rules]]` levels and coverage floors), and `control` records in scope. With `require_ac_tests` (default on) each acceptance check must be cited by a test as `<intent-id>#ac1`. Passing commands are cached by the tree's content hash, so an unchanged tree is not tested twice. On a pass with `--commit` it makes one commit per task with `Ktesio-Task`, `Ktesio-Slice`, `Ktesio-Intent` and `Ktesio-Assumption` trailers (plus the tracker reference from the intent's `ref`), and it stores the outcome. On a fail it says `retry`, then `escalate` one tier, then `stop`.
+
+`check` finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, spent leashes. `digest` is the one screen: commits built since the last digest, assumptions to settle, drift, open questions, tokens by tier with the planning and rolled-back shares (estimates unless the host reports tokens). `accept` turns an assumption into a decision; `reject` writes a "Rejected:" decision with the reason, lists the commits built on it (`git log --grep "Ktesio-Assumption: <id>"`), and with `--revert` reverts their code in one commit while keeping every record.
+
+`import` turns BMAD (v4 `docs/`, v6 `_bmad-output/`) and SpecKit (`.specify/`, `specs/*/`) documents into records: specs, PRDs, epics and stories become intents with `acN:` checks; architecture, ADRs, plans, research and the constitution become decisions; answered clarifications become decisions and `[NEEDS CLARIFICATION]` markers questions; API contracts become contracts. Each record keeps its `source`, so a re-import skips what it has and supersedes what changed. `--cleanup` removes only the framework's scaffolding.
+
 ## Budgets (checked in CI)
 
 | Budget | Limit | Where |
@@ -87,6 +110,8 @@ crates/ktesio-store   the SQLite cache: files, symbols, edges, records, FTS5, ve
 crates/ktesio-index   tree-sitter extraction and incremental sync
 crates/ktesio-embed   local static embeddings, model fetch and conversion
 crates/ktesio-context context packs and hybrid search
+crates/ktesio-guard   plan: routing, cost of being wrong, ask / probe / assume
+crates/ktesio-verify  verify, check, digest, accept / reject and rollback lists
 crates/ktesio-mcp     MCP server over stdio
 crates/ktesio-cli     the ktesio binary
 packages/             skills and agent definitions, one source for every host

@@ -22,3 +22,4 @@ ktesio-guard.workspace = true
 ktesio-verify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+xxhash-rust.workspace = true

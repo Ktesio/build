@@ -149,15 +149,26 @@ pub struct PlanOut {
 
 /// Tags a set of files carries: from `[guard.risk]` and from active records
 /// whose paths cover them.
-pub fn tags_for(cfg: &Config, recs: &[(Vec<String>, Vec<String>)], files: &[String]) -> BTreeSet<String> {
+pub fn tags_for(
+    cfg: &Config,
+    recs: &[(Vec<String>, Vec<String>)],
+    files: &[String],
+) -> BTreeSet<String> {
     let mut t = BTreeSet::new();
     for (tag, pats) in &cfg.guard.risk {
-        if files.iter().any(|f| pats.iter().any(|p| path_matches(p, f))) {
+        if files
+            .iter()
+            .any(|f| pats.iter().any(|p| path_matches(p, f)))
+        {
             t.insert(tag.clone());
         }
     }
     for (paths, tags) in recs {
-        if !tags.is_empty() && files.iter().any(|f| paths.iter().any(|p| path_matches(p, f))) {
+        if !tags.is_empty()
+            && files
+                .iter()
+                .any(|f| paths.iter().any(|p| path_matches(p, f)))
+        {
             t.extend(tags.iter().cloned());
         }
     }
@@ -167,7 +178,10 @@ pub fn tags_for(cfg: &Config, recs: &[(Vec<String>, Vec<String>)], files: &[Stri
 /// A short task kind from the goal text when the planner gave none.
 pub fn kind_of(goal: &str) -> String {
     let g = goal.to_ascii_lowercase();
-    let has = |ws: &[&str]| ws.iter().any(|w| g.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+    let has = |ws: &[&str]| {
+        ws.iter()
+            .any(|w| g.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w))
+    };
     let k = if has(&["test", "tests", "spec", "coverage"]) {
         "test"
     } else if has(&["rename", "move"]) {
@@ -192,7 +206,9 @@ pub fn kind_of(goal: &str) -> String {
 pub fn run_for(host: Option<&str>, tier: &str, codex_profiles: bool) -> (String, String) {
     match host {
         Some("claude") => ("subagent".into(), format!("kb-{tier}")),
-        Some("codex") if codex_profiles => ("exec".into(), format!("codex exec --profile kb-{tier}")),
+        Some("codex") if codex_profiles => {
+            ("exec".into(), format!("codex exec --profile kb-{tier}"))
+        }
         _ => ("inline".into(), String::new()),
     }
 }
@@ -210,9 +226,8 @@ fn groups(tasks: &[TaskIn]) -> Vec<u32> {
             }
         }
         loop {
-            let clash = (0..i).any(|j| {
-                g[j] == lvl && tasks[j].files.iter().any(|f| tasks[i].files.contains(f))
-            });
+            let clash = (0..i)
+                .any(|j| g[j] == lvl && tasks[j].files.iter().any(|f| tasks[i].files.contains(f)));
             if !clash {
                 break;
             }
@@ -236,7 +251,13 @@ fn st(e: ktesio_store::rusqlite::Error) -> Error {
 
 /// Plan a slice. Writes the slice and its tasks to the run state, an
 /// assumption record per assumed call and a question record per ledgered one.
-pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: PlanArgs) -> Result<PlanOut> {
+pub fn plan(
+    repo: &Repo,
+    cfg: &Config,
+    store: &Store,
+    host: Option<&str>,
+    a: PlanArgs,
+) -> Result<PlanOut> {
     if a.tasks.is_empty() && a.calls.is_empty() {
         return Err(Error::usage("plan needs tasks or calls"));
     }
@@ -245,14 +266,19 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
             return Err(Error::usage(format!("task {i}: goal is empty")));
         }
         if let Some(d) = t.depends.iter().find(|d| **d >= i) {
-            return Err(Error::usage(format!("task {i}: depends on {d}, which is not an earlier task")));
+            return Err(Error::usage(format!(
+                "task {i}: depends on {d}, which is not an earlier task"
+            )));
         }
     }
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
         return Err(Error::usage(format!("unknown intent {}", a.intent)));
     }
     let (records, _) = repo.load(&Kind::ALL)?;
-    let gone: BTreeSet<&str> = records.iter().flat_map(|r| r.meta.supersedes.iter().map(String::as_str)).collect();
+    let gone: BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
     let rec_tags: Vec<(Vec<String>, Vec<String>)> = records
         .iter()
         .filter(|r| !gone.contains(r.meta.id.as_str()))
@@ -264,11 +290,20 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
     } else {
         a.slice.clone()
     };
-    let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
-    let tiers = host.and_then(|h| cfg.tiers.get(h)).or_else(|| cfg.tiers.values().next()).cloned();
+    let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let tiers = host
+        .and_then(|h| cfg.tiers.get(h))
+        .or_else(|| cfg.tiers.values().next())
+        .cloned();
     let codex_profiles = host == Some("codex")
         && std::env::var_os("HOME")
-            .map(|h| std::path::Path::new(&h).join(".codex/kb-balanced.config.toml").is_file())
+            .map(|h| {
+                std::path::Path::new(&h)
+                    .join(".codex/kb-balanced.config.toml")
+                    .is_file()
+            })
             .unwrap_or(false);
 
     // --- Calls: cost of being wrong, then ask / probe / assume.
@@ -278,17 +313,29 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
     let mut ledger = Vec::new();
     let settled_by: Vec<&Record> = records
         .iter()
-        .filter(|r| matches!(r.meta.kind, Kind::Decision | Kind::Contract) && !gone.contains(r.meta.id.as_str()))
+        .filter(|r| {
+            matches!(r.meta.kind, Kind::Decision | Kind::Contract)
+                && !gone.contains(r.meta.id.as_str())
+        })
         .collect();
     for (ci, c) in a.calls.iter().enumerate() {
-        let gated: Vec<usize> = if c.depends.is_empty() { (0..a.tasks.len()).collect() } else { c.depends.clone() };
-        let files: Vec<String> = gated.iter().filter_map(|i| a.tasks.get(*i)).flat_map(|t| t.files.clone()).collect();
+        let gated: Vec<usize> = if c.depends.is_empty() {
+            (0..a.tasks.len()).collect()
+        } else {
+            c.depends.clone()
+        };
+        let files: Vec<String> = gated
+            .iter()
+            .filter_map(|i| a.tasks.get(*i))
+            .flat_map(|t| t.files.clone())
+            .collect();
         let mut tags: BTreeSet<String> = tags_for(cfg, &rec_tags, &files);
         tags.extend(c.tags.iter().cloned());
         let mut sc = score_call(cfg, c, gated.len(), &tags);
         if let Some(d) = settled(&settled_by, &c.text, &files) {
             sc.policy = Policy::Settled;
-            sc.why.push(format!("settled by {} ({})", d.meta.id, d.meta.title));
+            sc.why
+                .push(format!("settled by {} ({})", d.meta.id, d.meta.title));
             calls.push(CallOut {
                 text: c.text.clone(),
                 policy: sc.policy,
@@ -318,7 +365,11 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
                 repo,
                 RecordArgs {
                     kind: Kind::Assumption,
-                    title: clip_title(if c.recommend.is_empty() { &c.text } else { &c.recommend }),
+                    title: clip_title(if c.recommend.is_empty() {
+                        &c.text
+                    } else {
+                        &c.recommend
+                    }),
                     body,
                     links: link_intent(&a.intent),
                     paths: dedup(files.clone()),
@@ -369,7 +420,11 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
     let mut tasks = Vec::new();
     let tx = store.conn.unchecked_transaction().map_err(st)?;
     if !a.slice.is_empty() {
-        tx.execute("DELETE FROM tasks WHERE slice=?1 AND status='planned'", [&slice]).map_err(st)?;
+        tx.execute(
+            "DELETE FROM tasks WHERE slice=?1 AND status='planned'",
+            [&slice],
+        )
+        .map_err(st)?;
     }
     tx.execute(
         "INSERT INTO slices(id, intent, at, base, status, planning_tokens) VALUES(?1, ?2, ?3, ?4, 'open', ?5)
@@ -379,7 +434,13 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
     .map_err(st)?;
     for tr in &a.triage {
         if let Some(t) = a.tasks.get(tr.task) {
-            let kind = if !tr.kind.is_empty() { tr.kind.clone() } else if !t.kind.is_empty() { t.kind.clone() } else { kind_of(&t.goal) };
+            let kind = if !tr.kind.is_empty() {
+                tr.kind.clone()
+            } else if !t.kind.is_empty() {
+                t.kind.clone()
+            } else {
+                kind_of(&t.goal)
+            };
             if TIERS.contains(&tr.tier.as_str()) {
                 tx.execute(
                     "INSERT INTO triage(kind, tier, effort, at) VALUES(?1, ?2, ?3, ?4)
@@ -415,8 +476,14 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
             }
         }
         let (model, effort) = match tiers.as_ref().and_then(|ts| ts.get(&r.tier)) {
-            Some(tt) => (tt.model.clone(), r.effort.clone().unwrap_or_else(|| tt.effort.clone())),
-            None => ("default".into(), r.effort.clone().unwrap_or_else(|| "medium".into())),
+            Some(tt) => (
+                tt.model.clone(),
+                r.effort.clone().unwrap_or_else(|| tt.effort.clone()),
+            ),
+            None => (
+                "default".into(),
+                r.effort.clone().unwrap_or_else(|| "medium".into()),
+            ),
         };
         let (run, with) = run_for(host, &r.tier, codex_profiles);
         let id = ktesio_model::new_id("tsk");
@@ -442,7 +509,14 @@ pub fn plan(repo: &Repo, cfg: &Config, store: &Store, host: Option<&str>, a: Pla
         .map_err(st)?;
         let decisions: Vec<String> = settled_by
             .iter()
-            .filter(|d| t.files.iter().any(|f| d.meta.paths.iter().any(|p| path_matches(p, f.trim_start_matches("./")))))
+            .filter(|d| {
+                t.files.iter().any(|f| {
+                    d.meta
+                        .paths
+                        .iter()
+                        .any(|p| path_matches(p, f.trim_start_matches("./")))
+                })
+            })
             .map(|d| d.meta.id.clone())
             .collect();
         tasks.push(TaskOut {
@@ -476,7 +550,13 @@ fn words(s: &str) -> BTreeSet<String> {
     s.split(|c: char| !c.is_ascii_alphanumeric())
         .map(|w| w.to_ascii_lowercase())
         .filter(|w| w.len() >= 3 && !ktesio_store::STOP.contains(&w.as_str()))
-        .map(|w| if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w })
+        .map(|w| {
+            if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") {
+                w[..w.len() - 1].to_string()
+            } else {
+                w
+            }
+        })
         .collect()
 }
 
@@ -494,7 +574,10 @@ fn settled<'a>(decs: &[&'a Record], text: &str, files: &[String]) -> Option<&'a 
         if !sw.is_empty() && sw.iter().all(|w| cw.contains(w)) {
             return Some(d);
         }
-        let covers = d.meta.paths.is_empty() || files.iter().any(|f| d.meta.paths.iter().any(|p| path_matches(p, f)));
+        let covers = d.meta.paths.is_empty()
+            || files
+                .iter()
+                .any(|f| d.meta.paths.iter().any(|p| path_matches(p, f)));
         if !covers {
             continue;
         }
@@ -556,7 +639,11 @@ pub fn render_card(slice: &str, items: &[(&CallIn, CallScore)]) -> String {
         }
         for (k, o) in opts.iter().enumerate() {
             let letter = (b'a' + k as u8) as char;
-            let rec = if *o == c.recommend { " (recommended)" } else { "" };
+            let rec = if *o == c.recommend {
+                " (recommended)"
+            } else {
+                ""
+            };
             s.push_str(&format!("   {letter}) {o}{rec}\n"));
         }
         if !sc.why.is_empty() {

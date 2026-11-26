@@ -136,6 +136,7 @@ dependencies = [
  "ktesio-verify",
  "serde",
  "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]

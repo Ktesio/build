@@ -75,7 +75,9 @@ CREATE VIRTUAL TABLE sym_fts USING fts5(words, content='', contentless_delete=1,
 CREATE VIRTUAL TABLE rec_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
 "#;
 
-const INDEX_TABLES: &[&str] = &["files", "syms", "edges", "recs", "emb", "packs", "sym_fts", "rec_fts"];
+const INDEX_TABLES: &[&str] = &[
+    "files", "syms", "edges", "recs", "emb", "packs", "sym_fts", "rec_fts",
+];
 
 /// Run state: slices, tasks, outcomes, leash use. Not derivable, so it is
 /// never dropped; tables and columns are only ever added.
@@ -138,10 +140,13 @@ impl Store {
         ] {
             let has: bool = self
                 .conn
-                .prepare(&format!("SELECT 1 FROM pragma_table_info('{t}') WHERE name=?1"))?
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('{t}') WHERE name=?1"
+                ))?
                 .exists([c])?;
             if !has {
-                self.conn.execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {decl};"))?;
+                self.conn
+                    .execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {decl};"))?;
             }
         }
         let v: Option<i64> = self

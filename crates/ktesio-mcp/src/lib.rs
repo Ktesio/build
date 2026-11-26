@@ -204,16 +204,26 @@ pub struct DigestIn {
 }
 
 /// Shared by the MCP tool and the CLI's digest, accept and reject.
-pub fn digest_or_settle(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestIn) -> model::Result<Value> {
+pub fn digest_or_settle(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    a: DigestIn,
+) -> model::Result<Value> {
     let v = match (a.accept, a.reject) {
         (Some(_), Some(_)) => return Err(Error::usage("digest: accept or reject, not both")),
         (Some(id), None) => serde_json::to_value(ktesio_verify::accept(repo, &id, &a.note)?),
-        (None, Some(id)) => serde_json::to_value(ktesio_verify::reject(repo, store, &id, &a.note, a.revert)?),
+        (None, Some(id)) => {
+            serde_json::to_value(ktesio_verify::reject(repo, store, &id, &a.note, a.revert)?)
+        }
         (None, None) => serde_json::to_value(ktesio_verify::digest(
             repo,
             cfg,
             store,
-            ktesio_verify::DigestArgs { since: a.since, peek: a.peek },
+            ktesio_verify::DigestArgs {
+                since: a.since,
+                peek: a.peek,
+            },
         )?),
     };
     v.map_err(|e| Error::env(e.to_string()))
@@ -293,7 +303,12 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["status", "recall", "record", "sync", "pack", "plan", "verify", "check", "digest"]);
+        assert_eq!(
+            names,
+            [
+                "status", "recall", "record", "sync", "pack", "plan", "verify", "check", "digest"
+            ]
+        );
     }
 
     #[test]
