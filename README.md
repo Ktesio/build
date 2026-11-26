@@ -2,7 +2,7 @@
 
 Memory, context, routing and verification for AI coding hosts. Ktesio is not an agent loop: Claude Code, Codex and others run the conversation, and Ktesio supplies a living model of the project, small context packs, the cheapest model tier that can do each task, and verification instead of document gates.
 
-Status: **M2, project memory and guard.** One binary, `ktesio`; nine MCP tools (`status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check`, `digest`), each with a command of the same name; the skills `kb-help`, `kb-sync`, `kb-shape`, `kb-build`, `kb-check`, `kb-digest` and `kb-migrate`. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
+Status: **M3, routing.** One binary, `ktesio`; nine MCP tools (`status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check`, `digest`), each with a command of the same name; the skills `kb-help`, `kb-sync`, `kb-shape`, `kb-build`, `kb-check`, `kb-digest` and `kb-migrate`. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
 
 ## Install and set up a repo
 
@@ -33,6 +33,7 @@ ktesio sync [--full]
 ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktesio plan [--file F] < plan.json
 ktesio verify TASK [--commit] [--tokens N]
+ktesio run [SLICE|TASK] [--host claude|codex] [--dry-run]
 ktesio check [--all]
 ktesio digest [--since D] [--peek]
 ktesio accept ASM [--note T]
@@ -87,9 +88,15 @@ Embeddings run locally inside the binary: static [model2vec](https://github.com/
 
 `verify` runs the task's own check, then the repo's tests, type checks and lint (from `[verify] commands`, or detected: Cargo, npm/pnpm/yarn/bun scripts, pytest, ruff, Go, Gradle, Maven), per-path rules (`[[verify.rules]]` levels and coverage floors), and `control` records in scope. With `require_ac_tests` (default on) each acceptance check must be cited by a test as `<intent-id>#ac1`. Passing commands are cached by the tree's content hash, so an unchanged tree is not tested twice. On a pass with `--commit` it makes one commit per task with `Ktesio-Task`, `Ktesio-Slice`, `Ktesio-Intent` and `Ktesio-Assumption` trailers (plus the tracker reference from the intent's `ref`), and it stores the outcome. On a fail it says `retry`, then `escalate` one tier, then `stop`.
 
+`run` drives a planned slice headless, with no model choice by hand. For each task in group order it builds the prompt from the task and its context pack (computed in Rust, zero tokens), runs it on the tier `plan` chose through the host's CLI (`claude -p --model M --effort E --output-format json`, or `codex exec --json -c model_reasoning_effort=E`, or `--profile kb-<tier>` when those profiles exist, or any command in `[run] cmd`), reads the real token use and cost back, and calls `verify`. A failure retries once at the same tier with the failure in the prompt, then escalates one tier, then stops that branch only: its work is stashed and its dependents are skipped. A task waiting on an assumption whose leash is spent is paused before anything runs.
+
 `check` finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, spent leashes. `digest` is the one screen: commits built since the last digest, assumptions to settle, drift, open questions, tokens by tier with the planning and rolled-back shares (estimates unless the host reports tokens). `accept` turns an assumption into a decision; `reject` writes a "Rejected:" decision with the reason, lists the commits built on it (`git log --grep "Ktesio-Assumption: <id>"`), and with `--revert` reverts their code in one commit while keeping every record.
 
 `import` turns BMAD (v4 `docs/`, v6 `_bmad-output/`) and SpecKit (`.specify/`, `specs/*/`) documents into records: specs, PRDs, epics and stories become intents with `acN:` checks; architecture, ADRs, plans, research and the constitution become decisions; answered clarifications become decisions and `[NEEDS CLARIFICATION]` markers questions; API contracts become contracts. Each record keeps its `source`, so a re-import skips what it has and supersedes what changed. `--cleanup` removes only the framework's scaffolding.
+
+## Benchmark
+
+`scripts/bench-e2e.py KTESIO --host claude|codex` runs three fixtures from `bench/`, each a fresh git repo: a greenfield CLI, a feature in an existing repo (money-tagged, reusing a recorded decision), and a refactor. Each gets `ktesio init`, a plan of tasks and calls (no tiers), `ktesio run`, then hidden acceptance tests. It reports pass, the tiers each task used, attempts, tokens, cost and time. `--host solution` replays reference solutions instead of a model; CI runs it, plus forced-retry and forced-escalation variants, at zero tokens.
 
 ## Budgets (checked in CI)
 
