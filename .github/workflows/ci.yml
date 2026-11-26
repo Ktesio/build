@@ -28,3 +28,10 @@ jobs:
         run: python3 scripts/cold-start.py target/release/ktesio
       - name: Context pack budget on a 100k-line repo (< 1 s)
         run: python3 scripts/bench-pack.py target/release/ktesio
+      - name: Run loop end to end (stand-in host, zero tokens; plain, retry and escalation paths)
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          python3 scripts/bench-e2e.py target/release/ktesio --host solution
+          BENCH_FAIL_FIRST=1 python3 scripts/bench-e2e.py target/release/ktesio --host solution
+          BENCH_FAIL_TIER=fast python3 scripts/bench-e2e.py target/release/ktesio --host solution

@@ -8,6 +8,7 @@ mod args;
 mod doctor;
 mod import;
 mod init;
+mod runner;
 
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -289,6 +290,24 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             })?;
             0
         }
+        "run" => {
+            let host = a.value("host")?;
+            let dry_run = a.flag("dry-run");
+            let target = a.rest()?.join(" ");
+            let (repo, cfg, mut store) = open(&cwd)?;
+            let out = runner::run(
+                &repo,
+                &cfg,
+                &mut store,
+                runner::RunArgs {
+                    target,
+                    host,
+                    dry_run,
+                },
+            )?;
+            emit(json, &out, || runner::human(&out))?;
+            u8::from(!out.pass && !dry_run)
+        }
         "plan" => {
             let file = a.value("file")?;
             a.done()?;
@@ -334,6 +353,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     task,
                     commit,
                     tokens,
+                    usd: None,
                 },
             )?;
             emit(json, &out, || human_verify(&out))?;

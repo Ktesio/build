@@ -1,0 +1,441 @@
+//! `ktesio run`: drive a planned slice headless with no model choice by
+//! hand. For each task, in group order: build the prompt from the task and
+//! its context pack (computed here, zero tokens), run it on the tier `plan`
+//! chose through the host's CLI, then `verify`. A failure retries once at
+//! the same tier with the failure in the prompt, then escalates one tier,
+//! then stops that branch only; its dependents are skipped and its work is
+//! stashed, so other branches keep going.
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use ktesio_hosts::{Runner, Usage};
+use ktesio_model::{Config, Error, Repo, Result, Tier, git};
+use ktesio_store::Store;
+use ktesio_store::rusqlite::params;
+use serde::Serialize;
+
+#[derive(Debug, Default, Serialize)]
+pub struct Attempt {
+    pub tier: String,
+    pub model: String,
+    pub effort: String,
+    pub ok: bool,
+    pub tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usd: Option<f64>,
+    pub ms: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub failure: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct TaskRun {
+    pub id: String,
+    pub goal: String,
+    pub group: i64,
+    /// done, stopped, paused (an assumption needs settling), skipped (a
+    /// dependency stopped or paused), or planned (dry run).
+    pub status: String,
+    pub attempts: Vec<Attempt>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sha: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stash: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct RunOut {
+    pub slice: String,
+    pub runner: String,
+    pub pass: bool,
+    pub tasks: Vec<TaskRun>,
+    pub tokens: u64,
+    pub usd: f64,
+    /// True when some task's cost was not reported by the host.
+    pub usd_partial: bool,
+    pub ms: u64,
+}
+
+struct Row {
+    id: String,
+    idx: i64,
+    grp: i64,
+    goal: String,
+    files: Vec<String>,
+    depends: Vec<i64>,
+    status: String,
+}
+
+fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
+    let st = |e: ktesio_store::rusqlite::Error| Error::env(format!("state: {e}"));
+    let mut q = store
+        .conn
+        .prepare("SELECT id, idx, grp, goal, files, depends, status FROM tasks WHERE slice=?1 ORDER BY grp, idx")
+        .map_err(st)?;
+    let v = q
+        .query_map([slice], |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                idx: r.get(1)?,
+                grp: r.get(2)?,
+                goal: r.get(3)?,
+                files: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+                depends: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                status: r.get(6)?,
+            })
+        })
+        .map_err(st)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(st)?;
+    Ok(v)
+}
+
+/// The runner for this repo: `[run] cmd`, else the host given, configured
+/// or in use, else the first configured host.
+pub fn runner(
+    cfg: &Config,
+    host: Option<&str>,
+    home: Option<&std::path::Path>,
+) -> Result<(Runner, String)> {
+    if !cfg.run.cmd.is_empty() && host.is_none_or(|h| h == "cmd") {
+        let h = if cfg.run.host.is_empty() {
+            cfg.tiers.keys().next().cloned().unwrap_or_default()
+        } else {
+            cfg.run.host.clone()
+        };
+        return Ok((Runner::Cmd(cfg.run.cmd.clone()), h));
+    }
+    let h = host
+        .map(str::to_string)
+        .or_else(|| (!cfg.run.host.is_empty()).then(|| cfg.run.host.clone()))
+        .or_else(|| {
+            ktesio_hosts::Env::from_process()
+                .active()
+                .map(|h| h.key().to_string())
+        })
+        .or_else(|| cfg.tiers.keys().next().cloned())
+        .ok_or_else(|| Error::env("no host configured; run `ktesio init`"))?;
+    let r = match h.as_str() {
+        "claude" => Runner::Claude,
+        "codex" => Runner::Codex {
+            profile: home.is_some_and(|d| d.join(".codex/kb-balanced.config.toml").is_file()),
+        },
+        other => {
+            return Err(Error::usage(format!(
+                "no headless adapter for host {other:?}; set [run] cmd"
+            )));
+        }
+    };
+    Ok((r, h))
+}
+
+fn tier_cfg(cfg: &Config, host: &str, tier: &str) -> Tier {
+    cfg.tiers
+        .get(host)
+        .and_then(|t| t.get(tier))
+        .cloned()
+        .unwrap_or_else(|| Tier::new("default", "medium"))
+}
+
+fn prompt(repo: &Repo, t: &ktesio_guard::Task, pack: &str, failure: &str) -> Result<String> {
+    let mut p = format!(
+        "You are doing one task in this repository, headless. Ktesio already gathered the context below; open other files only if the task needs them.\n\nTask {}: {}\n",
+        t.id, t.goal
+    );
+    if !t.files.is_empty() {
+        p.push_str(&format!("Files: {}\n", t.files.join(", ")));
+    }
+    if !t.check.is_empty() {
+        p.push_str(&format!("Done when this passes: `{}`\n", t.check));
+    }
+    if !t.intent.is_empty() && !t.acs.is_empty() {
+        let ids: Vec<String> = t.acs.iter().map(|a| format!("{}#{a}", t.intent)).collect();
+        p.push_str(&format!("Cover these acceptance checks with tests that cite each id in a test name or comment: {}\n", ids.join(", ")));
+    }
+    for a in &t.asms {
+        if let Some(r) = repo.get(a)? {
+            p.push_str(&format!("Assumed ({a}): {}\n", r.meta.title));
+        }
+    }
+    p.push_str(
+        "\nRules: change only what the task needs; keep the repo's style; add or update tests for new behaviour; run the tests before you finish. Do not commit, do not touch .ktesio/, do not install packages.\n",
+    );
+    if !failure.is_empty() {
+        p.push_str(&format!(
+            "\nThe previous attempt failed verification. Fix this:\n{failure}\n"
+        ));
+    }
+    p.push_str(&format!("\n--- context ---\n{pack}\n--- end ---\n\nWhen done, reply with one line: what you changed."));
+    Ok(p)
+}
+
+pub struct RunArgs {
+    pub target: String,
+    pub host: Option<String>,
+    pub dry_run: bool,
+}
+
+pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<RunOut> {
+    let t0 = Instant::now();
+    let slice = if a.target.starts_with("tsk-") {
+        ktesio_guard::task(store, &a.target)?
+            .map(|t| t.slice)
+            .ok_or_else(|| Error::usage(format!("unknown task {}", a.target)))?
+    } else if a.target.starts_with("slc-") {
+        a.target.clone()
+    } else if a.target.is_empty() {
+        store
+            .conn
+            .query_row(
+                "SELECT id FROM slices WHERE status='open' ORDER BY at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::usage("no open slice; run `ktesio plan` first"))?
+    } else {
+        return Err(Error::usage(
+            "ktesio run takes a slice id (slc-...) or a task id (tsk-...)",
+        ));
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let (runner, host) = runner(cfg, a.host.as_deref(), home.as_deref())?;
+    let all = rows(store, &slice)?;
+    if all.is_empty() {
+        return Err(Error::usage(format!("slice {slice} has no tasks")));
+    }
+    let only: Option<&str> = a.target.starts_with("tsk-").then_some(a.target.as_str());
+    let mut out = RunOut {
+        slice: slice.clone(),
+        runner: runner.key().into(),
+        ..Default::default()
+    };
+    let mut blocked: BTreeSet<i64> = all
+        .iter()
+        .filter(|r| r.status == "stopped")
+        .map(|r| r.idx)
+        .collect();
+    for row in &all {
+        if only.is_some_and(|o| o != row.id) {
+            continue;
+        }
+        let mut tr = TaskRun {
+            id: row.id.clone(),
+            goal: row.goal.clone(),
+            group: row.grp,
+            ..Default::default()
+        };
+        if row.status == "done" {
+            tr.status = "done".into();
+            out.tasks.push(tr);
+            continue;
+        }
+        if row.depends.iter().any(|d| blocked.contains(d)) {
+            tr.status = "skipped".into();
+            blocked.insert(row.idx);
+            store
+                .conn
+                .execute(
+                    "UPDATE tasks SET status='skipped' WHERE id=?1",
+                    params![row.id],
+                )
+                .map_err(|e| Error::env(e.to_string()))?;
+            out.tasks.push(tr);
+            continue;
+        }
+        let mut failure = String::new();
+        loop {
+            let t = ktesio_guard::task(store, &row.id)?.expect("planned");
+            let tier = tier_cfg(cfg, &host, &t.tier);
+            let pk = ktesio_context::pack(
+                repo,
+                cfg,
+                store,
+                ktesio_context::PackArgs {
+                    task: t.goal.clone(),
+                    files: row.files.clone(),
+                    ids: t.asms.clone(),
+                    tier: Some(t.tier.clone()),
+                },
+            )?;
+            let text = prompt(repo, &t, &pk.pack, &failure)?;
+            if !a.dry_run {
+                let (records, _) = repo.load(&ktesio_model::Kind::ALL)?;
+                if let Some(why) = ktesio_verify::leash_block(store, &records, &t)? {
+                    tr.status = "paused".into();
+                    tr.attempts.push(Attempt {
+                        tier: t.tier.clone(),
+                        failure: why,
+                        ..Default::default()
+                    });
+                    blocked.insert(row.idx);
+                    break;
+                }
+            }
+            if a.dry_run {
+                tr.status = "planned".into();
+                tr.attempts.push(Attempt {
+                    tier: t.tier.clone(),
+                    model: tier.model.clone(),
+                    effort: tier.effort.clone(),
+                    failure: runner.argv(&t.tier, &tier).join(" "),
+                    tokens: ktesio_model::est_tokens(&text) as u64,
+                    ..Default::default()
+                });
+                break;
+            }
+            let env = [
+                ("KTESIO_TIER", t.tier.clone()),
+                ("KTESIO_MODEL", tier.model.clone()),
+                ("KTESIO_EFFORT", tier.effort.clone()),
+                ("KTESIO_TASK", t.id.clone()),
+                ("KTESIO_TASK_IDX", row.idx.to_string()),
+            ];
+            let ex = ktesio_hosts::exec(
+                &runner,
+                &repo.root,
+                &t.tier,
+                &tier,
+                &text,
+                cfg.run.timeout_s,
+                &env,
+            )?;
+            let usage: Usage = ex.usage.clone();
+            let tokens = usage.total();
+            let v = ktesio_verify::verify(
+                repo,
+                cfg,
+                store,
+                Some(&host),
+                ktesio_verify::VerifyArgs {
+                    task: t.id.clone(),
+                    commit: true,
+                    tokens: (tokens > 0).then_some(tokens),
+                    usd: usage.usd,
+                },
+            )?;
+            out.tokens += tokens;
+            match usage.usd {
+                Some(u) => out.usd += u,
+                None => out.usd_partial = true,
+            }
+            let mut fail = v.failure.clone();
+            if !ex.ok && !v.pass && fail.is_empty() {
+                fail = format!("host run failed: {}", ex.reply);
+            }
+            tr.attempts.push(Attempt {
+                tier: t.tier.clone(),
+                model: if usage.model.is_empty() {
+                    tier.model.clone()
+                } else {
+                    usage.model.clone()
+                },
+                effort: tier.effort.clone(),
+                ok: v.pass,
+                tokens,
+                usd: usage.usd,
+                ms: ex.ms,
+                failure: fail.clone(),
+            });
+            match v.next.as_str() {
+                "done" => {
+                    tr.status = "done".into();
+                    tr.sha = v.sha.clone();
+                    break;
+                }
+                "retry" | "escalate" => failure = fail,
+                "pause" => {
+                    tr.status = "paused".into();
+                    blocked.insert(row.idx);
+                    break;
+                }
+                _ => {
+                    tr.status = "stopped".into();
+                    blocked.insert(row.idx);
+                    // Keep the stopped branch's work, out of the way of the next task.
+                    let msg = format!("ktesio: stopped {}", t.id);
+                    if git(
+                        &repo.root,
+                        &[
+                            "stash",
+                            "push",
+                            "-u",
+                            "-m",
+                            &msg,
+                            "--",
+                            ".",
+                            ":(exclude).ktesio",
+                        ],
+                    )
+                    .is_some()
+                        && git(&repo.root, &["stash", "list", "-1"])
+                            .is_some_and(|l| l.contains(&msg))
+                    {
+                        tr.stash = "stash@{0}".into();
+                    }
+                    break;
+                }
+            }
+        }
+        out.tasks.push(tr);
+    }
+    out.pass = out.tasks.iter().all(|t| t.status == "done");
+    if !a.dry_run && only.is_none() {
+        let status = if out.pass { "done" } else { "stopped" };
+        store
+            .conn
+            .execute(
+                "UPDATE slices SET status=?2 WHERE id=?1",
+                params![slice, status],
+            )
+            .map_err(|e| Error::env(e.to_string()))?;
+    }
+    out.ms = t0.elapsed().as_millis() as u64;
+    Ok(out)
+}
+
+pub fn human(o: &RunOut) -> String {
+    let mut s = String::new();
+    for t in &o.tasks {
+        let tiers: Vec<String> = t
+            .attempts
+            .iter()
+            .map(|a| format!("{}{}", a.tier, if a.ok { "" } else { "✗" }))
+            .collect();
+        let sha = if t.sha.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", &t.sha[..t.sha.len().min(10)])
+        };
+        s.push_str(&format!(
+            "g{} {} {:<8} [{}]{sha}  {}\n",
+            t.group,
+            t.id,
+            t.status,
+            tiers.join(" "),
+            t.goal.lines().next().unwrap_or("")
+        ));
+        if let Some(a) = t
+            .attempts
+            .last()
+            .filter(|a| !a.ok && !a.failure.is_empty() && t.status != "planned")
+        {
+            for l in a.failure.lines().take(6) {
+                s.push_str(&format!("    {l}\n"));
+            }
+        }
+    }
+    let usd = if o.usd_partial && o.usd == 0.0 {
+        "cost not reported".to_string()
+    } else {
+        format!("${:.3}{}", o.usd, if o.usd_partial { "+" } else { "" })
+    };
+    s.push_str(&format!(
+        "{} · {} · {} tokens · {usd} · {:.1} s\n",
+        if o.pass { "pass" } else { "not all done" },
+        o.runner,
+        o.tokens,
+        o.ms as f64 / 1000.0
+    ));
+    s
+}

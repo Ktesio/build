@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS outcomes(
   tier TEXT NOT NULL, pass INTEGER NOT NULL, first_try INTEGER NOT NULL,
   tokens INTEGER NOT NULL, estimated INTEGER NOT NULL, ms INTEGER NOT NULL,
   retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL,
-  wasted INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '');
+  wasted INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+  usd REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS slices(
   id TEXT PRIMARY KEY, intent TEXT NOT NULL, at INTEGER NOT NULL, base TEXT NOT NULL,
   status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
@@ -137,6 +138,7 @@ impl Store {
             ("outcomes", "wasted", "INTEGER NOT NULL DEFAULT 0"),
             ("outcomes", "host", "TEXT NOT NULL DEFAULT ''"),
             ("outcomes", "model", "TEXT NOT NULL DEFAULT ''"),
+            ("outcomes", "usd", "REAL NOT NULL DEFAULT 0"),
         ] {
             let has: bool = self
                 .conn

@@ -59,7 +59,19 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
         || has("conftest.py")
         || (has("tests") && (has("pyproject.toml") || has("setup.py")))
     {
-        v.push("python -m pytest -q".into());
+        v.push("python3 -m pytest -q".into());
+    } else if std::fs::read_dir(root.join("tests"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("test") && n.ends_with(".py"))
+        })
+    {
+        // Plain unittest suites need nothing installed.
+        v.push("python3 -m unittest discover -s tests -t . -q".into());
     }
     if has("ruff.toml") || has(".ruff.toml") || py.contains("[tool.ruff") {
         v.push("ruff check .".into());

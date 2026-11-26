@@ -25,6 +25,31 @@ pub struct Config {
     pub guard: Guard,
     #[serde(default)]
     pub trackers: Trackers,
+    #[serde(default)]
+    pub run: Run,
+}
+
+/// `[run]`: how `ktesio run` drives tasks headless.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Run {
+    /// Host to run on: a `[tiers]` key, or empty for the one in use.
+    pub host: String,
+    /// A custom runner (any host CLI): run with `sh -c`, prompt on stdin;
+    /// `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` are set.
+    pub cmd: String,
+    /// Seconds one attempt may take.
+    pub timeout_s: u64,
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        Run {
+            host: String::new(),
+            cmd: String::new(),
+            timeout_s: 1800,
+        }
+    }
 }
 
 /// `[verify]`: what "done" runs.

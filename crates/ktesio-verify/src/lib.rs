@@ -25,6 +25,15 @@ pub use run::{Ran, detect_commands, run_cmd};
 
 const FAIL_LINES: usize = 40;
 
+/// Never committed by verify, even in a repo without a .gitignore for them.
+const JUNK: &[&str] = &[
+    ":(exclude,glob)**/__pycache__/**",
+    ":(exclude,glob)**/*.pyc",
+    ":(exclude,glob)**/.pytest_cache/**",
+    ":(exclude,glob)**/node_modules/**",
+    ":(exclude,glob)**/.DS_Store",
+];
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyArgs {
@@ -36,6 +45,9 @@ pub struct VerifyArgs {
     /// Tokens the task used, when the host reports them.
     #[serde(default)]
     pub tokens: Option<u64>,
+    /// Cost in US dollars, when the host reports it.
+    #[serde(default)]
+    pub usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -62,7 +74,8 @@ pub struct VerifyOut {
     pub outcome: i64,
     pub review: Review,
     /// What to do next: `done`, `retry` (same tier, failure in context),
-    /// `escalate` (one tier up), or `stop` (only this branch stops).
+    /// `escalate` (one tier up), `stop` (only this branch stops), or
+    /// `pause` (an assumption must be settled first; nothing was run).
     pub next: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
@@ -91,8 +104,8 @@ pub fn changed_files(repo: &Repo) -> Vec<String> {
             v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
         }
     }
-    if v.is_empty() {
-        // No HEAD yet: everything staged or not counts.
+    if v.is_empty() && git(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
+        // No commit yet: everything staged or not counts.
         if let Some(out) = git(
             &repo.root,
             &["ls-files", "--cached", "--others", "--exclude-standard"],
@@ -100,10 +113,20 @@ pub fn changed_files(repo: &Repo) -> Vec<String> {
             v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
         }
     }
-    v.retain(|p| !p.starts_with(".ktesio/cache/"));
+    v.retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
     v.sort();
     v.dedup();
     v
+}
+
+/// Build and tool droppings that never count as a change (see [`JUNK`]).
+fn is_junk(p: &str) -> bool {
+    p.split('/').any(|c| {
+        matches!(
+            c,
+            "__pycache__" | ".pytest_cache" | "node_modules" | ".DS_Store"
+        )
+    }) || p.ends_with(".pyc")
 }
 
 /// Hash of the working tree's content state, for the verification cache.
@@ -139,6 +162,43 @@ fn cut(out: &str) -> String {
         lines.iter().rev().take(FAIL_LINES).rev().copied().collect()
     };
     pick.join("\n")
+}
+
+/// Why this task must wait: an assumption it builds on has used its leash
+/// and is neither accepted nor rejected yet.
+pub fn leash_block(
+    store: &Store,
+    records: &[ktesio_model::Record],
+    t: &Task,
+) -> Result<Option<String>> {
+    let gone: BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    for asm in &t.asms {
+        if gone.contains(asm.as_str()) {
+            continue; // accepted or rejected
+        }
+        let Some(r) = records.iter().find(|r| r.meta.id == *asm) else {
+            continue;
+        };
+        let leash = r.meta.leash.unwrap_or(1) as i64;
+        let used: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM asm_uses WHERE asm=?1 AND task != ?2",
+                params![asm, t.id],
+                |x| x.get(0),
+            )
+            .map_err(st)?;
+        if used >= leash {
+            return Ok(Some(format!(
+                "paused: assumption {asm} ({}) has used its leash of {leash}; accept or reject it (`ktesio digest`)",
+                r.meta.title
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// Review lenses picked from the diff and the task's tags.
@@ -335,31 +395,15 @@ pub fn verify(
     out.review = lenses(&files, &tags);
 
     // Leash: a spent assumption pauses this branch until it is settled.
-    let mut failure = String::new();
-    for asm in &t.asms {
-        if gone.contains(asm.as_str()) {
-            continue; // confirmed or rejected; a rejected one was superseded too
-        }
-        let Some(r) = records.iter().find(|r| r.meta.id == *asm) else {
-            continue;
-        };
-        let leash = r.meta.leash.unwrap_or(1) as i64;
-        let used: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM asm_uses WHERE asm=?1 AND task != ?2",
-                params![asm, t.id],
-                |x| x.get(0),
-            )
-            .map_err(st)?;
-        if used >= leash {
-            failure = format!(
-                "paused: assumption {asm} ({}) has used its leash of {leash}; accept or reject it (`ktesio digest`)",
-                r.meta.title
-            );
-            out.next = "stop".into();
-        }
+    // A pause is not an attempt: nothing runs and no outcome is stored.
+    if let Some(why) = leash_block(store, &records, &t)? {
+        out.pass = false;
+        out.failure = why;
+        out.next = "pause".into();
+        out.ms = t0.elapsed().as_millis() as u64;
+        return Ok(out);
     }
+    let mut failure = String::new();
 
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
@@ -586,6 +630,10 @@ pub fn verify(
             .push("user-facing files changed: confirm the copy matches the intent".into());
     }
 
+    // A planned task that changed nothing did not do its work.
+    if failure.is_empty() && planned.is_some() && files.iter().all(|f| f.starts_with(".ktesio/")) {
+        failure = "no changes in the working tree: the task's work is missing".into();
+    }
     out.pass = failure.is_empty();
     out.failure = failure;
 
@@ -603,14 +651,15 @@ pub fn verify(
                     .unwrap_or_default()
             };
             let msg = commit_message(repo, cfg, &t, &intent_ref);
-            git(&repo.root, &["add", "-A", "--", "."])
-                .ok_or_else(|| Error::env("git add failed"))?;
+            let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
+            add.extend(JUNK);
+            git(&repo.root, &add).ok_or_else(|| Error::env("git add failed"))?;
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
                 .args(["commit", "-q", "-F", "-"])
                 .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .and_then(|mut ch| {
@@ -621,8 +670,9 @@ pub fn verify(
                 .map_err(|e| Error::env(format!("git commit: {e}")))?;
             if !ok.status.success() {
                 return Err(Error::env(format!(
-                    "git commit failed: {}",
-                    String::from_utf8_lossy(&ok.stderr).trim()
+                    "git commit failed: {} {}",
+                    String::from_utf8_lossy(&ok.stderr).trim(),
+                    String::from_utf8_lossy(&ok.stdout).trim()
                 )));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
@@ -661,8 +711,8 @@ pub fn verify(
     store
         .conn
         .execute(
-            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14)",
+            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)",
             params![
                 now(),
                 if t.id.is_empty() { a.task.clone() } else { t.id.clone() },
@@ -677,7 +727,8 @@ pub fn verify(
                 t.slice,
                 out.sha,
                 host.unwrap_or(""),
-                model
+                model,
+                a.usd.unwrap_or(0.0)
             ],
         )
         .map_err(st)?;
