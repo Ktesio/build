@@ -1,0 +1,234 @@
+//! `ktesio`: the one binary behind every Ktesio skill. Each MCP tool has a
+//! command of the same name with the same JSON. Output is JSON when stdout
+//! is not a terminal (or with --json) and one short screen when it is.
+//!
+//! Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem.
+
+mod args;
+mod doctor;
+mod init;
+
+use std::io::{IsTerminal, Read, Write};
+use std::process::ExitCode;
+
+use args::Args;
+use ktesio_model::{self as model, Config, Error, Kind, RecallArgs, RecordArgs, Repo, Result};
+use serde::Serialize;
+
+pub const HELP: &str = include_str!("help.txt");
+
+fn main() -> ExitCode {
+    let mut argv = std::env::args().skip(1);
+    let cmd = argv.next().unwrap_or_else(|| "help".into());
+    let res = Args::parse(argv.collect()).and_then(|a| run(&cmd, a));
+    match res {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "ktesio {cmd}: {e}");
+            ExitCode::from(e.exit_code())
+        }
+    }
+}
+
+fn run(cmd: &str, mut a: Args) -> Result<u8> {
+    if a.flag("help") {
+        return print_help();
+    }
+    let json = a.flag("json") || !std::io::stdout().is_terminal();
+    let cwd = std::env::current_dir()?;
+    let code = match cmd {
+        "help" | "--help" | "-h" => return print_help(),
+        "--version" | "-V" | "version" => {
+            println!("ktesio {}", model::VERSION);
+            0
+        }
+        "init" => init::run(&cwd, &mut a, json)?,
+        "doctor" => doctor::run(&cwd, &mut a, json)?,
+        "mcp" => {
+            a.done()?;
+            ktesio_mcp::serve(cwd)?;
+            0
+        }
+        "status" => {
+            a.done()?;
+            let repo = Repo::discover(&cwd)?;
+            let cfg = Config::load(&repo.root)?;
+            let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
+            let s = model::status(&repo, &cfg, host)?;
+            emit(json, &s, || human_status(&s))?;
+            0
+        }
+        "recall" => {
+            let kind = a.value("kind")?.map(|k| parse_kind(&k)).transpose()?;
+            let limit = a
+                .value("limit")?
+                .map(|n| {
+                    n.parse()
+                        .map_err(|_| Error::usage("--limit takes a number"))
+                })
+                .transpose()?;
+            let full = a.flag("full");
+            let ids = a.rest()?;
+            let repo = Repo::discover(&cwd)?;
+            let cfg = Config::load(&repo.root)?;
+            let out = model::recall(
+                &repo,
+                RecallArgs {
+                    ids,
+                    kind,
+                    full,
+                    limit,
+                },
+                cfg.budgets.reply,
+            )?;
+            emit(json, &out, || human_recall(&out))?;
+            0
+        }
+        "record" => {
+            let title = a
+                .value("title")?
+                .ok_or_else(|| Error::usage("--title is required"))?;
+            let supersedes = a.values("supersedes")?;
+            let links = a.values("link")?;
+            let confidence = a
+                .value("confidence")?
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| Error::usage("--confidence takes 0..1"))
+                })
+                .transpose()?;
+            let leash = a
+                .value("leash")?
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| Error::usage("--leash takes a number"))
+                })
+                .transpose()?;
+            let rest = a.rest()?;
+            let [kind] = rest.as_slice() else {
+                return Err(Error::usage("usage: ktesio record <kind> --title T < body"));
+            };
+            let kind = parse_kind(kind)?;
+            let mut body = String::new();
+            if !std::io::stdin().is_terminal() {
+                std::io::stdin().read_to_string(&mut body)?;
+            }
+            let repo = Repo::discover(&cwd)?;
+            let out = model::record(
+                &repo,
+                RecordArgs {
+                    kind,
+                    title,
+                    body,
+                    links,
+                    supersedes,
+                    confidence,
+                    leash,
+                },
+            )?;
+            emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;
+            0
+        }
+        other => {
+            return Err(Error::usage(format!(
+                "unknown command {other:?}; see `ktesio help`"
+            )));
+        }
+    };
+    Ok(code)
+}
+
+fn print_help() -> Result<u8> {
+    print!("{HELP}");
+    Ok(0)
+}
+
+fn parse_kind(s: &str) -> Result<Kind> {
+    Kind::parse(s).ok_or_else(|| {
+        let all: Vec<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
+        Error::usage(format!("kind must be one of {}", all.join(", ")))
+    })
+}
+
+/// Print JSON (one line) or the human screen.
+pub fn emit<T: Serialize>(json: bool, v: &T, human: impl FnOnce() -> String) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    if json {
+        serde_json::to_writer(&mut out, v).map_err(|e| Error::env(e.to_string()))?;
+        out.write_all(b"\n")?;
+    } else {
+        out.write_all(human().as_bytes())?;
+    }
+    Ok(())
+}
+
+fn tiers_line(t: &model::Tiers) -> String {
+    format!(
+        "fast {}/{} · balanced {}/{} · deep {}/{}",
+        t.fast.model,
+        t.fast.effort,
+        t.balanced.model,
+        t.balanced.effort,
+        t.deep.model,
+        t.deep.effort
+    )
+}
+
+fn human_status(s: &model::StatusOut) -> String {
+    let mut o = String::new();
+    for (h, t) in &s.tiers {
+        let here = if s.host.as_deref() == Some(h) {
+            " (here)"
+        } else {
+            ""
+        };
+        o.push_str(&format!("host      {h}{here}  {}\n", tiers_line(t)));
+    }
+    if s.tiers.is_empty() {
+        o.push_str("host      none configured; run `ktesio init`\n");
+    }
+    o.push_str(&format!(
+        "synced    {}\n",
+        s.synced.as_deref().unwrap_or("never (sync arrives in M1)")
+    ));
+    o.push_str(&format!(
+        "open      {} assumptions · {} questions\nfindings  {}\n",
+        s.open.assumptions, s.open.questions, s.findings
+    ));
+    for i in &s.invalid {
+        o.push_str(&format!("  invalid {i}\n"));
+    }
+    o
+}
+
+fn human_recall(r: &model::RecallOut) -> String {
+    let mut o = String::new();
+    for it in &r.records {
+        let sup = if it.superseded { "  (superseded)" } else { "" };
+        o.push_str(&format!("{}  {}{sup}\n", it.id, it.title));
+        if let Some(l) = &it.line {
+            o.push_str(&format!("            {l}\n"));
+        }
+        if let Some(b) = &it.body {
+            for l in b.lines() {
+                o.push_str(&format!("    {l}\n"));
+            }
+            for l in &it.links {
+                o.push_str(&format!("    link {l}\n"));
+            }
+            for s in &it.supersedes {
+                o.push_str(&format!("    supersedes {s}\n"));
+            }
+        }
+    }
+    if r.records.is_empty() {
+        o.push_str("no records\n");
+    }
+    for m in &r.missing {
+        o.push_str(&format!("missing {m}\n"));
+    }
+    if r.more > 0 {
+        o.push_str(&format!("+{} more (raise --limit)\n", r.more));
+    }
+    o
+}

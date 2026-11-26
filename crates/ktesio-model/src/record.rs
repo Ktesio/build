@@ -1,0 +1,412 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::util::{is_id_char, new_id};
+
+pub const KTESIO_DIR: &str = ".ktesio";
+
+/// Edge kinds a record may link with, as `rel:id`.
+pub const RELS: &[&str] = &["implements", "depends_on", "touches", "verified_by"];
+
+const MAX_TITLE: usize = 120;
+const MAX_BODY: usize = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Intent,
+    Decision,
+    Contract,
+    Assumption,
+    Question,
+    Lesson,
+    Control,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 7] = [
+        Kind::Intent,
+        Kind::Decision,
+        Kind::Contract,
+        Kind::Assumption,
+        Kind::Question,
+        Kind::Lesson,
+        Kind::Control,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Intent => "intent",
+            Kind::Decision => "decision",
+            Kind::Contract => "contract",
+            Kind::Assumption => "assumption",
+            Kind::Question => "question",
+            Kind::Lesson => "lesson",
+            Kind::Control => "control",
+        }
+    }
+
+    /// Id prefix; also lets an id alone locate its folder.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Kind::Intent => "int",
+            Kind::Decision => "dec",
+            Kind::Contract => "con",
+            Kind::Assumption => "asm",
+            Kind::Question => "qst",
+            Kind::Lesson => "les",
+            Kind::Control => "ctl",
+        }
+    }
+
+    /// Folder under `.ktesio/`.
+    pub fn dir(self) -> &'static str {
+        match self {
+            Kind::Intent => "intents",
+            Kind::Decision => "decisions",
+            Kind::Contract => "contracts",
+            Kind::Assumption => "assumptions",
+            Kind::Question => "questions",
+            Kind::Lesson => "lessons",
+            Kind::Control => "controls",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    pub fn from_id(id: &str) -> Option<Kind> {
+        let p = id.get(..3)?;
+        Kind::ALL.into_iter().find(|k| k.prefix() == p)
+    }
+}
+
+/// TOML front matter of a record file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Meta {
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub created: String,
+    /// Edges as `rel:id`, rel one of [`RELS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    /// Records this one replaces. Superseded state is derived from these
+    /// links; the old file is never edited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
+    /// Assumptions only: 0..=1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    /// Assumptions only: tasks allowed to build on it before it must be confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leash: Option<u32>,
+}
+
+/// A record file that failed to parse or validate: `(path, reason)`.
+pub type Invalid = (String, String);
+
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub meta: Meta,
+    pub body: String,
+    /// Path relative to the repo root, `/`-separated.
+    pub path: String,
+}
+
+/// `+++\n<toml>\n+++\n<body>`. CRLF files are accepted.
+pub fn parse(text: &str) -> Result<(Meta, String)> {
+    let owned;
+    let text = if text.contains('\r') {
+        owned = text.replace("\r\n", "\n");
+        owned.as_str()
+    } else {
+        text
+    };
+    let rest = text
+        .strip_prefix("+++\n")
+        .ok_or_else(|| Error::usage("missing +++ front matter"))?;
+    let (front, body) = match rest.find("\n+++") {
+        Some(i) => {
+            let after = &rest[i + 4..];
+            if !(after.is_empty() || after.starts_with('\n')) {
+                return Err(Error::usage("front matter must close with a +++ line"));
+            }
+            (&rest[..=i], after.strip_prefix('\n').unwrap_or(after))
+        }
+        None => return Err(Error::usage("unclosed +++ front matter")),
+    };
+    let meta: Meta = toml::from_str(front).map_err(|e| Error::usage(e.message().to_string()))?;
+    Ok((meta, body.trim().to_string()))
+}
+
+pub fn render(meta: &Meta, body: &str) -> String {
+    let front = toml::to_string(meta).expect("meta serializes");
+    let mut s = String::with_capacity(front.len() + body.len() + 12);
+    s.push_str("+++\n");
+    s.push_str(&front);
+    s.push_str("+++\n");
+    let body = body.trim();
+    if !body.is_empty() {
+        s.push('\n');
+        s.push_str(body);
+        s.push('\n');
+    }
+    s
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 10
+        && Kind::from_id(id).is_some()
+        && id.as_bytes()[3] == b'-'
+        && id.as_bytes()[4..].iter().copied().all(is_id_char)
+}
+
+/// Format rules, independent of other records.
+pub fn validate(meta: &Meta, body: &str) -> Result<()> {
+    let bad = |m: String| Err(Error::usage(format!("{}: {m}", meta.id)));
+    if !valid_id(&meta.id) || Kind::from_id(&meta.id) != Some(meta.kind) {
+        return bad(format!(
+            "id must be {}-<6 base32 chars>",
+            meta.kind.prefix()
+        ));
+    }
+    let t = meta.title.trim();
+    if t.is_empty() || t.contains('\n') || t.len() > MAX_TITLE {
+        return bad(format!("title must be one line of 1..={MAX_TITLE} bytes"));
+    }
+    if body.len() > MAX_BODY {
+        return bad(format!("body over {MAX_BODY} bytes; split the record"));
+    }
+    for l in &meta.links {
+        match l.split_once(':') {
+            Some((rel, id)) if RELS.contains(&rel) && valid_id(id) => {}
+            _ => {
+                return bad(format!(
+                    "link {l:?} must be rel:id, rel in {}",
+                    RELS.join("|")
+                ));
+            }
+        }
+    }
+    if let Some(s) = meta
+        .supersedes
+        .iter()
+        .find(|s| !valid_id(s) || **s == meta.id)
+    {
+        return bad(format!("supersedes {s:?} is not another record id"));
+    }
+    let is_asm = meta.kind == Kind::Assumption;
+    match (is_asm, meta.confidence, meta.leash) {
+        (true, Some(c), Some(l)) if (0.0..=1.0).contains(&c) && l >= 1 => Ok(()),
+        (true, ..) => bad("assumption needs confidence 0..=1 and leash >= 1".into()),
+        (false, None, None) => Ok(()),
+        (false, ..) => bad("confidence and leash are for assumptions only".into()),
+    }
+}
+
+/// A repo with a `.ktesio/` folder. Reads are lazy: nothing is opened
+/// until an operation needs it.
+#[derive(Clone, Debug)]
+pub struct Repo {
+    pub root: PathBuf,
+}
+
+impl Repo {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Repo { root: root.into() }
+    }
+
+    /// Walk up from `start` to the nearest folder holding `ktesio.toml`.
+    pub fn discover(start: &Path) -> Result<Repo> {
+        let mut dir = Some(start);
+        while let Some(d) = dir {
+            if d.join(crate::CONFIG_FILE).is_file() {
+                return Ok(Repo::new(d));
+            }
+            dir = d.parent();
+        }
+        Err(Error::env(
+            "not a Ktesio repo (no ktesio.toml); run `ktesio init`",
+        ))
+    }
+
+    pub fn kind_dir(&self, k: Kind) -> PathBuf {
+        self.root.join(KTESIO_DIR).join(k.dir())
+    }
+
+    fn rel(k: Kind, id: &str) -> String {
+        format!("{KTESIO_DIR}/{}/{id}.md", k.dir())
+    }
+
+    /// O(1): the id names its folder and file.
+    pub fn get(&self, id: &str) -> Result<Option<Record>> {
+        let Some(k) = Kind::from_id(id).filter(|_| valid_id(id)) else {
+            return Ok(None);
+        };
+        let rel = Self::rel(k, id);
+        match fs::read_to_string(self.root.join(&rel)) {
+            Ok(t) => {
+                let (meta, body) = parse(&t).map_err(|e| Error::usage(format!("{rel}: {e}")))?;
+                Ok(Some(Record {
+                    meta,
+                    body,
+                    path: rel,
+                }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// All records of the given kinds, sorted by id. Files that fail to
+    /// parse or validate are returned separately as `(path, reason)`.
+    pub fn load(&self, kinds: &[Kind]) -> Result<(Vec<Record>, Vec<Invalid>)> {
+        let mut ok = Vec::new();
+        let mut bad = Vec::new();
+        for &k in kinds {
+            let rd = match fs::read_dir(self.kind_dir(k)) {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for ent in rd {
+                let ent = ent?;
+                let name = ent.file_name();
+                let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
+                    continue;
+                };
+                let rel = Self::rel(k, name);
+                let text = fs::read_to_string(ent.path())?;
+                let parsed = parse(&text).and_then(|(m, b)| {
+                    validate(&m, &b)?;
+                    if m.id != name || m.kind != k {
+                        return Err(Error::usage("id or kind does not match its file path"));
+                    }
+                    Ok((m, b))
+                });
+                match parsed {
+                    Ok((meta, body)) => ok.push(Record {
+                        meta,
+                        body,
+                        path: rel,
+                    }),
+                    Err(e) => bad.push((rel, e.msg().to_string())),
+                }
+            }
+        }
+        ok.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
+        Ok((ok, bad))
+    }
+
+    /// Validate, check referenced ids exist, assign an id and write the file
+    /// atomically. Returns the stored record.
+    pub fn create(&self, mut meta: Meta, body: &str) -> Result<Record> {
+        if meta.created.is_empty() {
+            meta.created = crate::util::today();
+        }
+        let dir = self.kind_dir(meta.kind);
+        fs::create_dir_all(&dir)?;
+        meta.id = loop {
+            let id = new_id(meta.kind.prefix());
+            if !dir.join(format!("{id}.md")).exists() {
+                break id;
+            }
+        };
+        validate(&meta, body)?;
+        let refs = meta
+            .links
+            .iter()
+            .filter_map(|l| l.split_once(':').map(|(_, id)| id))
+            .chain(meta.supersedes.iter().map(String::as_str));
+        for id in refs {
+            if self.get(id)?.is_none() {
+                return Err(Error::usage(format!("unknown record {id}")));
+            }
+        }
+        let rel = Self::rel(meta.kind, &meta.id);
+        write_atomic(&self.root.join(&rel), render(&meta, body).as_bytes())?;
+        Ok(Record {
+            meta,
+            body: body.trim().to_string(),
+            path: rel,
+        })
+    }
+}
+
+/// Write via a temp file + rename so readers never see a partial file.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+    }
+    fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(kind: Kind) -> Meta {
+        Meta {
+            id: format!("{}-abc123", kind.prefix()),
+            kind,
+            title: "Use SQLite for the cache".into(),
+            created: "2026-11-26".into(),
+            links: vec!["depends_on:int-xyz789".into()],
+            supersedes: vec![],
+            confidence: None,
+            leash: None,
+        }
+    }
+
+    #[test]
+    fn roundtrip() {
+        let m = meta(Kind::Decision);
+        let text = render(&m, "Because it is embedded.\n");
+        assert!(text.starts_with("+++\nid = \"dec-abc123\"\nkind = \"decision\"\n"));
+        let (m2, body) = parse(&text).unwrap();
+        assert_eq!(m, m2);
+        assert_eq!(body, "Because it is embedded.");
+        let (m3, _) = parse(&text.replace('\n', "\r\n")).unwrap();
+        assert_eq!(m, m3);
+    }
+
+    #[test]
+    fn rejects_bad_records() {
+        assert!(parse("id = 1").is_err());
+        assert!(parse("+++\nid = \"x\"\n").is_err());
+        assert!(
+            parse("+++\nid = \"dec-abc123\"\nkind = \"decision\"\ntitle = \"t\"\nextra = 1\n+++\n")
+                .is_err()
+        );
+        let mut m = meta(Kind::Decision);
+        m.links = vec!["calls:int-xyz789".into()];
+        assert!(validate(&m, "").is_err());
+        let mut m = meta(Kind::Assumption);
+        assert!(validate(&m, "").is_err());
+        m.confidence = Some(0.7);
+        m.leash = Some(2);
+        validate(&m, "").unwrap();
+        m.kind = Kind::Decision;
+        assert!(validate(&m, "").is_err());
+    }
+
+    #[test]
+    fn ids() {
+        assert!(valid_id("dec-abc123"));
+        assert!(!valid_id("dec-abc12"));
+        assert!(!valid_id("xyz-abc123"));
+        assert!(!valid_id("dec-ABC123"));
+        assert!(!valid_id("dec-abc12u"));
+        assert_eq!(Kind::from_id("asm-000000"), Some(Kind::Assumption));
+    }
+}

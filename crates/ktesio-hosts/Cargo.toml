@@ -1,0 +1,15 @@
+[package]
+name = "ktesio-hosts"
+description = "Host and model detection, per-host installers and capability tables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ktesio-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit.workspace = true

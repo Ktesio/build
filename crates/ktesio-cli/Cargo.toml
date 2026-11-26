@@ -1,0 +1,19 @@
+[package]
+name = "ktesio-cli"
+description = "The ktesio command"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ktesio"
+path = "src/main.rs"
+
+[dependencies]
+ktesio-model.workspace = true
+ktesio-hosts.workspace = true
+ktesio-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true

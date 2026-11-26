@@ -1,0 +1,123 @@
+//! A tiny argument parser: `--flag`, `--key value`, `--key=value`, repeats,
+//! and positionals. Commands take what they know; leftovers are errors.
+
+use ktesio_model::{Error, Result};
+
+pub struct Args {
+    opts: Vec<(String, Option<String>)>,
+    pos: Vec<String>,
+}
+
+/// Options that take a value; every other `--x` is a boolean flag.
+const VALUED: &[&str] = &[
+    "host",
+    "kind",
+    "limit",
+    "title",
+    "supersedes",
+    "link",
+    "confidence",
+    "leash",
+];
+
+impl Args {
+    pub fn parse(argv: Vec<String>) -> Result<Args> {
+        let mut opts = Vec::new();
+        let mut pos = Vec::new();
+        let mut it = argv.into_iter();
+        while let Some(a) = it.next() {
+            if a == "--" {
+                pos.extend(it.by_ref());
+                break;
+            }
+            let Some(name) = a.strip_prefix("--") else {
+                if a == "-h" {
+                    opts.push(("help".into(), None));
+                } else {
+                    pos.push(a);
+                }
+                continue;
+            };
+            match name.split_once('=') {
+                Some((k, v)) => opts.push((k.to_string(), Some(v.to_string()))),
+                None if VALUED.contains(&name) => {
+                    let v = it
+                        .next()
+                        .ok_or_else(|| Error::usage(format!("--{name} needs a value")))?;
+                    opts.push((name.to_string(), Some(v)));
+                }
+                None => opts.push((name.to_string(), None)),
+            }
+        }
+        Ok(Args { opts, pos })
+    }
+
+    pub fn flag(&mut self, name: &str) -> bool {
+        let before = self.opts.len();
+        self.opts.retain(|(k, v)| !(k == name && v.is_none()));
+        self.opts.len() != before
+    }
+
+    pub fn values(&mut self, name: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut err = None;
+        self.opts.retain(|(k, v)| {
+            if k != name {
+                return true;
+            }
+            match v {
+                Some(v) => out.push(v.clone()),
+                None => err = Some(Error::usage(format!("--{name} needs a value"))),
+            }
+            false
+        });
+        err.map_or(Ok(out), Err)
+    }
+
+    pub fn value(&mut self, name: &str) -> Result<Option<String>> {
+        let mut v = self.values(name)?;
+        if v.len() > 1 {
+            return Err(Error::usage(format!("--{name} given twice")));
+        }
+        Ok(v.pop())
+    }
+
+    /// Positionals, after checking no unknown option is left.
+    pub fn rest(&mut self) -> Result<Vec<String>> {
+        if let Some((k, _)) = self.opts.first() {
+            return Err(Error::usage(format!("unknown option --{k}")));
+        }
+        Ok(std::mem::take(&mut self.pos))
+    }
+
+    /// No options or positionals may be left.
+    pub fn done(&mut self) -> Result<()> {
+        let rest = self.rest()?;
+        match rest.first() {
+            Some(p) => Err(Error::usage(format!("unexpected argument {p:?}"))),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(s: &str) -> Args {
+        Args::parse(s.split_whitespace().map(String::from).collect()).unwrap()
+    }
+
+    #[test]
+    fn parses() {
+        let mut x =
+            a("decision --title T --link=depends_on:int-aaaaaa --link touches:con-bbbbbb --json");
+        assert!(x.flag("json"));
+        assert_eq!(x.value("title").unwrap().as_deref(), Some("T"));
+        assert_eq!(x.values("link").unwrap().len(), 2);
+        assert_eq!(x.rest().unwrap(), ["decision"]);
+        assert!(a("--bogus").rest().is_err());
+        assert!(a("x").done().is_err());
+        assert!(Args::parse(vec!["--title".into()]).is_err());
+    }
+}

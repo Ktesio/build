@@ -1,0 +1,428 @@
+//! `ktesio init` as data: [`plan`] turns the repo state into a list of
+//! [`Op`]s with their final content (merges done up front), and [`apply`]
+//! writes only what differs. A rerun with nothing new writes nothing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ktesio_model::{CONFIG_FILE, Config, Error, KTESIO_DIR, Result, Tiers};
+use serde::Serialize;
+
+use crate::Host;
+use crate::detect::{Env, tiers_for};
+
+pub const MCP_CMD: &str = "ktesio";
+pub const MCP_ARGS: &[&str] = &["mcp"];
+
+/// Skills, one source in packages/, installed to `.agents/skills/<name>/`.
+pub const SKILLS: &[(&str, &str)] = &[(
+    "kb-help",
+    include_str!("../../../packages/skills/kb-help/SKILL.md"),
+)];
+
+/// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.
+pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "kb-fast",
+        Some("fast"),
+        include_str!("../../../packages/agents/kb-fast.md"),
+    ),
+    (
+        "kb-balanced",
+        Some("balanced"),
+        include_str!("../../../packages/agents/kb-balanced.md"),
+    ),
+    (
+        "kb-deep",
+        Some("deep"),
+        include_str!("../../../packages/agents/kb-deep.md"),
+    ),
+    // Triage runs on the fast tier's model at medium effort.
+    (
+        "kb-triage",
+        None,
+        include_str!("../../../packages/agents/kb-triage.md"),
+    ),
+];
+
+#[derive(Clone, Debug)]
+pub enum Op {
+    Dir {
+        rel: String,
+        abs: PathBuf,
+    },
+    /// `content` is the full wanted file; `None` means the existing file
+    /// already holds what we need (a merge found nothing to add).
+    File {
+        rel: String,
+        abs: PathBuf,
+        content: Option<String>,
+        user: bool,
+    },
+    /// Symlink to a relative target; copies `copy_from` where links fail.
+    Link {
+        rel: String,
+        abs: PathBuf,
+        target: String,
+        copy_from: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Created,
+    Updated,
+    Unchanged,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Step {
+    pub path: String,
+    pub state: StepState,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+fn file(root: &Path, rel: &str, content: String) -> Op {
+    Op::File {
+        rel: rel.into(),
+        abs: root.join(rel),
+        content: Some(content),
+        user: false,
+    }
+}
+
+fn render_agent(tpl: &str, model: &str, effort: &str) -> String {
+    tpl.replace("{model}", model).replace("{effort}", effort)
+}
+
+/// The effective config: the existing file plus default tiers for any
+/// newly installed host. Returns the config and the ktesio.toml op.
+fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
+    let abs = root.join(CONFIG_FILE);
+    let existing = match fs::read_to_string(&abs) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let defaults: Vec<(&str, Tiers)> = hosts
+        .iter()
+        .map(|h| (h.key(), tiers_for(*h, env)))
+        .collect();
+    let (text, changed) = match &existing {
+        None => (Config::render_new(&defaults), true),
+        Some(t) => {
+            let cfg = Config::parse(t)?;
+            let mut text = t.clone();
+            let mut changed = false;
+            for (h, tiers) in &defaults {
+                if !cfg.tiers.contains_key(*h) {
+                    if !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&tiers.to_toml(h));
+                    changed = true;
+                }
+            }
+            (text, changed)
+        }
+    };
+    let cfg = Config::parse(&text)?;
+    let op = Op::File {
+        rel: CONFIG_FILE.into(),
+        abs,
+        content: changed.then_some(text),
+        user: false,
+    };
+    Ok((cfg, op))
+}
+
+fn mcp_json(root: &Path) -> Result<Op> {
+    let rel = ".mcp.json";
+    let abs = root.join(rel);
+    let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
+    let mut doc: serde_json::Value = match fs::read_to_string(&abs) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?,
+        Err(_) => serde_json::json!({}),
+    };
+    if doc.pointer("/mcpServers/ktesio") == Some(&want) {
+        return Ok(Op::File {
+            rel: rel.into(),
+            abs,
+            content: None,
+            user: false,
+        });
+    }
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| Error::env(format!("{rel}: not a JSON object")))?;
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}));
+    servers
+        .as_object_mut()
+        .ok_or_else(|| Error::env(format!("{rel}: mcpServers is not an object")))?
+        .insert("ktesio".into(), want);
+    let mut s = serde_json::to_string_pretty(&doc).expect("json");
+    s.push('\n');
+    Ok(file(root, rel, s))
+}
+
+fn codex_toml(root: &Path) -> Result<Op> {
+    use toml_edit::{Array, DocumentMut, Item, Table, value};
+    let rel = ".codex/config.toml";
+    let abs = root.join(rel);
+    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| Error::env(format!("{rel}: {e}")))?;
+    let cur = doc.get("mcp_servers").and_then(|s| s.get("ktesio"));
+    let cmd_ok = cur.and_then(|t| t.get("command")).and_then(|v| v.as_str()) == Some(MCP_CMD);
+    let args_ok = cur
+        .and_then(|t| t.get("args"))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|v| v.as_str())
+                .eq(MCP_ARGS.iter().map(|s| Some(*s)))
+        })
+        .unwrap_or(false);
+    if cmd_ok && args_ok {
+        return Ok(Op::File {
+            rel: rel.into(),
+            abs,
+            content: None,
+            user: false,
+        });
+    }
+    let servers = doc.entry("mcp_servers").or_insert_with(|| {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let servers = servers
+        .as_table_mut()
+        .ok_or_else(|| Error::env(format!("{rel}: mcp_servers is not a table")))?;
+    let mut t = Table::new();
+    t["command"] = value(MCP_CMD);
+    t["args"] = value(MCP_ARGS.iter().copied().collect::<Array>());
+    servers.insert("ktesio", Item::Table(t));
+    Ok(file(root, rel, doc.to_string()))
+}
+
+/// Everything `ktesio init` would write for `hosts`.
+pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)> {
+    let (cfg, cfg_op) = config_op(root, hosts, env)?;
+    let mut ops = vec![
+        cfg_op,
+        Op::Dir {
+            rel: format!("{KTESIO_DIR}/cache"),
+            abs: root.join(KTESIO_DIR).join("cache"),
+        },
+        file(root, &format!("{KTESIO_DIR}/.gitignore"), "cache/\n".into()),
+    ];
+    for (name, body) in SKILLS {
+        ops.push(file(
+            root,
+            &format!(".agents/skills/{name}/SKILL.md"),
+            (*body).into(),
+        ));
+    }
+    for h in hosts {
+        let tiers = cfg
+            .tiers
+            .get(h.key())
+            .cloned()
+            .unwrap_or_else(|| tiers_for(*h, env));
+        match h {
+            Host::Claude => {
+                for (name, _) in SKILLS {
+                    let rel = format!(".claude/skills/{name}");
+                    ops.push(Op::Link {
+                        abs: root.join(&rel),
+                        rel,
+                        target: format!("../../.agents/skills/{name}"),
+                        copy_from: root.join(format!(".agents/skills/{name}")),
+                    });
+                }
+                for (name, tier, tpl) in AGENTS {
+                    let (model, effort) = match tier.and_then(|t| tiers.get(t)) {
+                        Some(t) => (t.model.as_str(), t.effort.as_str()),
+                        None => (tiers.fast.model.as_str(), "medium"),
+                    };
+                    ops.push(file(
+                        root,
+                        &format!(".claude/agents/{name}.md"),
+                        render_agent(tpl, model, effort),
+                    ));
+                }
+                ops.push(mcp_json(root)?);
+            }
+            Host::Codex => {
+                ops.push(codex_toml(root)?);
+                // Codex reads profiles only from its home folder, as
+                // <name>.config.toml selected with `codex exec --profile <name>`.
+                if let Some(home) = env.host_home(*h) {
+                    for (tier, t) in [
+                        ("fast", &tiers.fast),
+                        ("balanced", &tiers.balanced),
+                        ("deep", &tiers.deep),
+                    ] {
+                        let mut s = format!("# Ktesio {tier} tier. Written by `ktesio init`.\n");
+                        if t.model != "default" {
+                            s.push_str(&format!("model = {:?}\n", t.model));
+                        }
+                        s.push_str(&format!("model_reasoning_effort = {:?}\n", t.effort));
+                        let name = format!("kb-{tier}.config.toml");
+                        ops.push(Op::File {
+                            rel: format!(
+                                "~/{}/{name}",
+                                home.file_name()
+                                    .map(|n| n.to_string_lossy())
+                                    .unwrap_or_default()
+                            ),
+                            abs: home.join(name),
+                            content: Some(s),
+                            user: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok((cfg, ops))
+}
+
+fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
+    let state = match fs::read(abs) {
+        Ok(cur) if cur == content.as_bytes() => return Ok(StepState::Unchanged),
+        Ok(_) => StepState::Updated,
+        Err(_) => StepState::Created,
+    };
+    if !dry {
+        if let Some(p) = abs.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(abs, content)?;
+    }
+    Ok(state)
+}
+
+fn link(abs: &Path, target: &str, copy_from: &Path, dry: bool) -> Result<StepState> {
+    if let Ok(cur) = fs::read_link(abs) {
+        if cur == Path::new(target) {
+            return Ok(StepState::Unchanged);
+        }
+        if !dry {
+            fs::remove_file(abs)?;
+            make_link(abs, target, copy_from)?;
+        }
+        return Ok(StepState::Updated);
+    }
+    if abs.is_dir() {
+        // A copied skill folder (no symlink support): keep it in step.
+        let mut state = StepState::Unchanged;
+        for ent in fs::read_dir(copy_from).into_iter().flatten().flatten() {
+            let src = fs::read_to_string(ent.path()).unwrap_or_default();
+            if write_if_changed(&abs.join(ent.file_name()), &src, dry)? != StepState::Unchanged {
+                state = StepState::Updated;
+            }
+        }
+        return Ok(state);
+    }
+    if !dry {
+        if let Some(p) = abs.parent() {
+            fs::create_dir_all(p)?;
+        }
+        make_link(abs, target, copy_from)?;
+    }
+    Ok(StepState::Created)
+}
+
+fn make_link(abs: &Path, target: &str, copy_from: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink(target, abs).is_ok() {
+        return Ok(());
+    }
+    let _ = target;
+    fs::create_dir_all(abs)?;
+    for ent in fs::read_dir(copy_from)? {
+        let ent = ent?;
+        fs::copy(ent.path(), abs.join(ent.file_name()))?;
+    }
+    Ok(())
+}
+
+/// Apply ops in order. User-level files are written only when `allow_user`.
+pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
+    let mut steps = Vec::with_capacity(ops.len());
+    for op in ops {
+        let (path, state, note) = match op {
+            Op::Dir { rel, abs } => {
+                let s = if abs.is_dir() {
+                    StepState::Unchanged
+                } else {
+                    StepState::Created
+                };
+                if !dry && s == StepState::Created {
+                    fs::create_dir_all(abs)?;
+                }
+                (rel, s, "")
+            }
+            Op::File {
+                rel, content: None, ..
+            } => (rel, StepState::Unchanged, ""),
+            Op::File {
+                rel,
+                abs,
+                content: Some(c),
+                user,
+            } => {
+                if *user && !allow_user {
+                    let s = if fs::read(abs).is_ok_and(|cur| cur == c.as_bytes()) {
+                        StepState::Unchanged
+                    } else {
+                        StepState::Skipped
+                    };
+                    let note = if s == StepState::Skipped {
+                        "user-level; rerun with --yes"
+                    } else {
+                        ""
+                    };
+                    (rel, s, note)
+                } else {
+                    (rel, write_if_changed(abs, c, dry)?, "")
+                }
+            }
+            Op::Link {
+                rel,
+                abs,
+                target,
+                copy_from,
+            } => (rel, link(abs, target, copy_from, dry)?, ""),
+        };
+        steps.push(Step {
+            path: path.clone(),
+            state,
+            note: note.into(),
+        });
+    }
+    Ok(steps)
+}
+
+/// Whether `.codex/config.toml` has the ktesio MCP entry.
+pub fn codex_has_mcp(root: &Path) -> bool {
+    fs::read_to_string(root.join(".codex/config.toml"))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| {
+            t.get("mcp_servers")?
+                .get("ktesio")?
+                .get("command")?
+                .as_str()
+                .map(|c| c == MCP_CMD)
+        })
+        .unwrap_or(false)
+}

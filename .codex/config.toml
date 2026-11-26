@@ -1,0 +1,3 @@
+[mcp_servers.ktesio]
+command = "ktesio"
+args = ["mcp"]

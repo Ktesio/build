@@ -1,0 +1,145 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+
+pub const CONFIG_FILE: &str = "ktesio.toml";
+
+/// `ktesio.toml`. Hosts are the keys of `tiers`, so adding a host is an
+/// append of one `[tiers.<host>]` table and never rewrites user edits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub budgets: Budgets,
+    #[serde(default)]
+    pub tiers: BTreeMap<String, Tiers>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tiers {
+    pub fast: Tier,
+    pub balanced: Tier,
+    pub deep: Tier,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tier {
+    /// Host model name. `default` means the host's own default model.
+    pub model: String,
+    pub effort: String,
+}
+
+/// Token budgets: context pack size per tier, and the cap on a tool reply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Budgets {
+    pub fast: u32,
+    pub balanced: u32,
+    pub deep: u32,
+    pub reply: u32,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Budgets {
+            fast: 4_000,
+            balanced: 12_000,
+            deep: 30_000,
+            reply: 2_000,
+        }
+    }
+}
+
+impl Tier {
+    pub fn new(model: &str, effort: &str) -> Self {
+        Tier {
+            model: model.into(),
+            effort: effort.into(),
+        }
+    }
+}
+
+impl Tiers {
+    pub fn get(&self, name: &str) -> Option<&Tier> {
+        match name {
+            "fast" => Some(&self.fast),
+            "balanced" => Some(&self.balanced),
+            "deep" => Some(&self.deep),
+            _ => None,
+        }
+    }
+
+    /// The `[tiers.<host>]` table as TOML text, for appending.
+    pub fn to_toml(&self, host: &str) -> String {
+        let row = |n: &str, t: &Tier| {
+            format!(
+                "{n} = {{ model = {:?}, effort = {:?} }}\n",
+                t.model, t.effort
+            )
+        };
+        format!(
+            "\n[tiers.{host}]\n{}{}{}",
+            row("fast", &self.fast),
+            row("balanced", &self.balanced),
+            row("deep", &self.deep)
+        )
+    }
+}
+
+impl Config {
+    pub fn load(root: &Path) -> Result<Config> {
+        let p = root.join(CONFIG_FILE);
+        let text = fs::read_to_string(&p).map_err(|e| Error::env(format!("{CONFIG_FILE}: {e}")))?;
+        Config::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        toml::from_str(text).map_err(|e| Error::env(format!("{CONFIG_FILE}: {}", e.message())))
+    }
+
+    /// Text of a fresh config file.
+    pub fn render_new(tiers: &[(&str, Tiers)]) -> String {
+        let b = Budgets::default();
+        let mut s = format!(
+            "# Ktesio Build config. Written by `ktesio init`; edit freely.\n\
+             # Tiers map Ktesio's fast/balanced/deep to each host's model and effort.\n\n\
+             [budgets]\n\
+             fast = {}      # context pack tokens per tier\n\
+             balanced = {}\n\
+             deep = {}\n\
+             reply = {}     # max tokens in one tool reply\n",
+            b.fast, b.balanced, b.deep, b.reply
+        );
+        for (h, t) in tiers {
+            s.push_str(&t.to_toml(h));
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_then_parse() {
+        let t = Tiers {
+            fast: Tier::new("haiku", "low"),
+            balanced: Tier::new("sonnet", "medium"),
+            deep: Tier::new("opus", "high"),
+        };
+        let mut text = Config::render_new(&[("claude", t.clone())]);
+        text.push_str(&t.to_toml("codex"));
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.budgets, Budgets::default());
+        assert_eq!(c.tiers["claude"], t);
+        assert_eq!(c.tiers.keys().collect::<Vec<_>>(), ["claude", "codex"]);
+        assert!(Config::parse("nope = 1").is_err());
+    }
+}

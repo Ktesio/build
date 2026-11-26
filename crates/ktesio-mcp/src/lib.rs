@@ -1,0 +1,245 @@
+//! Ktesio's MCP server: newline-delimited JSON-RPC 2.0 over stdio.
+//!
+//! Hand-rolled and synchronous on purpose. The protocol surface Ktesio needs
+//! (initialize, ping, tools/list, tools/call) is small, and skipping an async
+//! runtime keeps the binary small and the cold start in single-digit
+//! milliseconds. Stores are opened lazily on the first tool call.
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+use ktesio_model::{self as model, Config, Error, Repo};
+use serde_json::{Value, json};
+
+/// Protocol versions this server speaks, newest first.
+const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Tool definitions, kept terse: they sit in every host session's context.
+/// CI holds all tools under 1,500 tokens (estimated).
+pub const TOOLS: &str = r#"[
+{"name":"status","description":"Ktesio repo state: host, tier models, last sync, open assumptions and questions, findings.","inputSchema":{"type":"object","properties":{}}},
+{"name":"recall","description":"Get Ktesio records by id, or active records by kind. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
+{"name":"record","description":"Write a Ktesio record; returns id and path. Assumptions need confidence (0-1) and leash (tasks that may build on it).","inputSchema":{"type":"object","properties":{"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"title":{"type":"string"},"body":{"type":"string"},"links":{"type":"array","items":{"type":"string"},"description":"rel:id, rel one of implements, depends_on, touches, verified_by"},"supersedes":{"type":"array","items":{"type":"string"}},"confidence":{"type":"number"},"leash":{"type":"integer"}},"required":["kind","title","body"]}}
+]"#;
+
+/// Session state: the repo is found and its config read on first use.
+pub struct Server {
+    cwd: PathBuf,
+    client: Option<String>,
+    repo: Option<(Repo, Config)>,
+}
+
+impl Server {
+    pub fn new(cwd: PathBuf) -> Self {
+        Server {
+            cwd,
+            client: None,
+            repo: None,
+        }
+    }
+
+    fn repo(&mut self) -> model::Result<&(Repo, Config)> {
+        if self.repo.is_none() {
+            let repo = Repo::discover(&self.cwd)?;
+            let cfg = Config::load(&repo.root)?;
+            self.repo = Some((repo, cfg));
+        }
+        Ok(self.repo.as_ref().expect("set above"))
+    }
+
+    /// Host key from the MCP client name, falling back to env markers.
+    fn host(&self) -> Option<String> {
+        let c = self.client.as_deref().unwrap_or("").to_ascii_lowercase();
+        if c.contains("claude") {
+            Some("claude".into())
+        } else if c.contains("codex") {
+            Some("codex".into())
+        } else {
+            ktesio_hosts_active()
+        }
+    }
+
+    /// Handle one JSON-RPC message. `None` for notifications.
+    pub fn handle(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id")?.clone();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => Ok(self.initialize(&params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/call" => Ok(self.call(&params)),
+            _ => Err((-32601, format!("method not found: {method}"))),
+        };
+        Some(match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err((code, m)) => {
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": m } })
+            }
+        })
+    }
+
+    fn initialize(&mut self, p: &Value) -> Value {
+        self.client = p
+            .pointer("/clientInfo/name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let asked = p
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let version = PROTOCOLS
+            .iter()
+            .find(|v| **v == asked)
+            .unwrap_or(&PROTOCOLS[0]);
+        json!({
+            "protocolVersion": version,
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "ktesio", "version": model::VERSION },
+        })
+    }
+
+    fn call(&mut self, p: &Value) -> Value {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or("");
+        let args = match p.get("arguments") {
+            None | Some(Value::Null) => json!({}),
+            Some(a) => a.clone(),
+        };
+        let out = self.run(name, args);
+        match out {
+            Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
+            Err(e) => json!({ "content": [{ "type": "text", "text": e.msg() }], "isError": true }),
+        }
+    }
+
+    /// Dispatch a tool by name. Shared with tests and doctor's self-test.
+    pub fn run(&mut self, name: &str, args: Value) -> model::Result<Value> {
+        let bad = |e: serde_json::Error| Error::usage(format!("{name}: {e}"));
+        let host = self.host();
+        let (repo, cfg) = self.repo()?;
+        let v = match name {
+            "status" => serde_json::to_value(model::status(repo, cfg, host.as_deref())?),
+            "recall" => {
+                let a = serde_json::from_value(args).map_err(bad)?;
+                serde_json::to_value(model::recall(repo, a, cfg.budgets.reply)?)
+            }
+            "record" => {
+                let a = serde_json::from_value(args).map_err(bad)?;
+                serde_json::to_value(model::record(repo, a)?)
+            }
+            _ => return Err(Error::usage(format!("unknown tool: {name}"))),
+        };
+        v.map_err(|e| Error::env(e.to_string()))
+    }
+}
+
+fn ktesio_hosts_active() -> Option<String> {
+    // Same markers as ktesio-hosts' Env::active, kept here to avoid the
+    // dependency on the MCP hot path.
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    if set("CLAUDECODE") || set("CLAUDE_CODE_ENTRYPOINT") {
+        Some("claude".into())
+    } else if [
+        "CODEX_THREAD_ID",
+        "CODEX_SANDBOX",
+        "CODEX_SANDBOX_NETWORK_DISABLED",
+        "CODEX_CI",
+    ]
+    .iter()
+    .any(|k| set(k))
+    {
+        Some("codex".into())
+    } else {
+        None
+    }
+}
+
+pub fn tools() -> Value {
+    serde_json::from_str(TOOLS).expect("TOOLS is valid JSON")
+}
+
+/// Serve until stdin closes.
+pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
+    let mut server = Server::new(cwd);
+    let stdin = std::io::stdin().lock();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Array(batch)) => {
+                let r: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
+                (!r.is_empty()).then(|| Value::Array(r))
+            }
+            Ok(msg) => server.handle(&msg),
+            Err(e) => Some(
+                json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }),
+            ),
+        };
+        if let Some(r) = reply {
+            serde_json::to_writer(&mut stdout, &r)?;
+            stdout.write_all(b"\n")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_parse_and_names_match_cli() {
+        let t = tools();
+        let names: Vec<&str> = t
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["status", "recall", "record"]);
+    }
+
+    #[test]
+    fn protocol_roundtrip() {
+        let d = std::env::temp_dir().join(format!("ktesio-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".ktesio")).unwrap();
+        std::fs::write(d.join("ktesio.toml"), "").unwrap();
+        let mut s = Server::new(d.clone());
+        let init = s
+            .handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"claude-code"}}}))
+            .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        assert!(
+            s.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .is_none()
+        );
+        let rec = s
+            .handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"record","arguments":{"kind":"decision","title":"Hand-rolled MCP","body":"No async runtime."}}}))
+            .unwrap();
+        let out: Value =
+            serde_json::from_str(rec["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(out["id"].as_str().unwrap().starts_with("dec-"));
+        let st = s
+            .handle(
+                &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status"}}),
+            )
+            .unwrap();
+        let st: Value =
+            serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(st["host"], "claude");
+        let bad = s
+            .handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"record","arguments":{"kind":"nope"}}}))
+            .unwrap();
+        assert_eq!(bad["result"]["isError"], true);
+        let nf = s
+            .handle(&json!({"jsonrpc":"2.0","id":5,"method":"x"}))
+            .unwrap();
+        assert_eq!(nf["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

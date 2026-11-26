@@ -1,0 +1,23 @@
+//! Record types, the `.ktesio/` file format, `ktesio.toml`, and the
+//! file-backed record store with the M0 operations (status, recall, record).
+//!
+//! Records are the source of truth and live in git: one Markdown file per
+//! record with TOML front matter, at `.ktesio/<kind>s/<id>.md`. Everything
+//! derivable (superseded state, open counts) is computed, never stored.
+
+mod config;
+mod error;
+mod ops;
+mod record;
+mod util;
+
+pub use config::{Budgets, CONFIG_FILE, Config, Tier, Tiers};
+pub use error::{Error, Result};
+pub use ops::{
+    RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusOut, recall, record, status,
+};
+pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
+pub use util::{est_tokens, new_id, today};
+
+/// Version of this build, shared by every crate.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

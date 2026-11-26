@@ -1,0 +1,254 @@
+//! End-to-end: the real binary in a temp repo with an isolated HOME.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+struct Sandbox {
+    dir: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Sandbox {
+        let dir = std::env::temp_dir().join(format!("ktesio-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("home/.codex")).unwrap();
+        Sandbox { dir }
+    }
+    fn repo(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+    fn run(&self, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
+        let bin = env!("CARGO_BIN_EXE_ktesio");
+        let mut c = Command::new(bin);
+        c.args(args)
+            .current_dir(self.repo())
+            .env_clear()
+            .env("HOME", self.dir.join("home"))
+            .env("PATH", Path::new(bin).parent().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let mut child = c.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+    fn json(&self, args: &[&str], stdin: &str) -> Value {
+        let o = self.run(args, stdin, &[]);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn states(v: &Value) -> Vec<(String, String)> {
+    v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["path"].as_str().unwrap().to_string(),
+                s["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn init_is_idempotent_and_merges() {
+    let s = Sandbox::new("init");
+    std::fs::remove_dir(s.dir.join("home/.codex")).unwrap();
+    let o = s.run(&["init"], "", &[]);
+    assert_eq!(
+        o.status.code(),
+        Some(3),
+        "auto with no host signals is an env error"
+    );
+    std::fs::create_dir(s.dir.join("home/.codex")).unwrap();
+    std::fs::write(
+        s.repo().join(".mcp.json"),
+        r#"{"mcpServers":{"other":{"command":"x"}}}"#,
+    )
+    .unwrap();
+
+    let dry = s.json(&["init", "--host", "claude,codex", "--dry-run"], "");
+    assert!(
+        !s.repo().join("ktesio.toml").exists(),
+        "dry run writes nothing"
+    );
+    assert!(states(&dry).iter().any(|(_, st)| st == "created"));
+
+    let first = s.json(&["init", "--host", "claude,codex"], "");
+    let st = states(&first);
+    assert!(
+        st.iter()
+            .any(|(p, st)| p.ends_with("kb-fast.config.toml") && st == "skipped"),
+        "user-level needs --yes"
+    );
+    let mcp: Value =
+        serde_json::from_str(&std::fs::read_to_string(s.repo().join(".mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        mcp["mcpServers"]["other"]["command"], "x",
+        "existing entries kept"
+    );
+    assert_eq!(mcp["mcpServers"]["ktesio"]["args"][0], "mcp");
+    assert!(std::fs::read_link(s.repo().join(".claude/skills/kb-help")).is_ok());
+    assert!(s.repo().join(".claude/skills/kb-help/SKILL.md").is_file());
+
+    let again = s.json(&["init", "--host", "claude,codex", "--yes"], "");
+    for (p, st) in states(&again) {
+        if p.starts_with('~') {
+            assert_eq!(st, "created", "{p}");
+        } else {
+            assert_eq!(st, "unchanged", "{p} rewritten on rerun");
+        }
+    }
+    // User edits to ktesio.toml survive a rerun.
+    let cfg = s.repo().join("ktesio.toml");
+    let edited = std::fs::read_to_string(&cfg)
+        .unwrap()
+        .replace("\"haiku\"", "\"sonnet\"");
+    std::fs::write(&cfg, &edited).unwrap();
+    s.json(&["init", "--host", "claude"], "");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), edited);
+    let agent = std::fs::read_to_string(s.repo().join(".claude/agents/kb-fast.md")).unwrap();
+    assert!(
+        agent.contains("\nmodel: sonnet\n"),
+        "agents follow ktesio.toml"
+    );
+}
+
+#[test]
+fn record_recall_status_roundtrip() {
+    let s = Sandbox::new("rrs");
+    s.json(&["init", "--host", "claude"], "");
+    let a = s.json(
+        &[
+            "record",
+            "assumption",
+            "--title",
+            "CSV only",
+            "--confidence",
+            "0.6",
+            "--leash",
+            "2",
+        ],
+        "Assumed.",
+    );
+    let aid = a["id"].as_str().unwrap();
+    let st = s.json(&["status"], "");
+    assert_eq!(st["open"]["assumptions"], 1);
+    s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "CSV only",
+            "--supersedes",
+            aid,
+        ],
+        "Confirmed.",
+    );
+    let st = s.json(&["status"], "");
+    assert_eq!(st["open"]["assumptions"], 0);
+    let r = s.json(&["recall", aid, "--full"], "");
+    assert_eq!(r["records"][0]["superseded"], true);
+    assert_eq!(r["records"][0]["body"], "Assumed.");
+
+    let bad = s.run(&["record", "assumption", "--title", "no leash"], "", &[]);
+    assert_eq!(bad.status.code(), Some(2));
+    let bad = s.run(&["recall", "--kind", "nope"], "", &[]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn outside_a_repo_is_env_error() {
+    let s = Sandbox::new("norepo");
+    assert_eq!(s.run(&["status"], "", &[]).status.code(), Some(3));
+    let d = s.run(&["doctor", "--json"], "", &[]);
+    assert_eq!(d.status.code(), Some(3));
+    let v: Value = serde_json::from_slice(&d.stdout).unwrap();
+    assert_eq!(v["ok"], false);
+}
+
+#[test]
+fn doctor_reports_inside_host() {
+    let s = Sandbox::new("doctor");
+    s.json(&["init", "--host", "claude,codex"], "");
+    let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let claude = v["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["host"] == "claude")
+        .unwrap();
+    assert_eq!(claude["active"], true);
+    let cap = |h: &Value, n: &str| {
+        h["caps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == n)
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(cap(claude, "skills"), "yes");
+    assert_eq!(cap(claude, "mcp client"), "yes");
+    let codex = v["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["host"] == "codex")
+        .unwrap();
+    assert_eq!(cap(codex, "mcp client"), "partial", "untrusted project");
+    assert_eq!(cap(codex, "tier profiles"), "partial");
+}
+
+#[test]
+fn mcp_over_stdio() {
+    let s = Sandbox::new("mcp");
+    s.json(&["init", "--host", "codex"], "");
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"codex-mcp-client"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"record","arguments":{"kind":"question","title":"Which locales?","body":"Asked by shape."}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status"}}"#,
+    ]
+    .join("\n");
+    let o = s.run(&["mcp"], &input, &[]);
+    assert!(o.status.success());
+    let lines: Vec<Value> = String::from_utf8(o.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "no reply to the notification");
+    let status: Value =
+        serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(status["host"], "codex");
+    assert_eq!(status["open"]["questions"], 1);
+}

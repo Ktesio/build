@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ktesio": {
+      "command": "ktesio",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

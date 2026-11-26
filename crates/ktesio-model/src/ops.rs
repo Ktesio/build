@@ -1,0 +1,403 @@
+//! The M0 operations behind both the MCP tools and the CLI commands. Each
+//! takes plain args and returns a serializable value, so the two surfaces
+//! share one implementation and the same JSON.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Config, Tiers};
+use crate::error::{Error, Result};
+use crate::record::{KTESIO_DIR, Kind, Meta, Record, Repo};
+
+const LINE_MAX: usize = 120;
+
+#[derive(Debug, Serialize)]
+pub struct StatusOut {
+    /// The host making the call, when known.
+    pub host: Option<String>,
+    /// Tier map for `host`, or for every configured host when unknown.
+    pub tiers: BTreeMap<String, Tiers>,
+    /// Last synced commit; sync arrives in M1.
+    pub synced: Option<String>,
+    pub open: Open,
+    /// Records that fail format checks (M0's only finding kind).
+    pub findings: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub invalid: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Open {
+    pub assumptions: usize,
+    pub questions: usize,
+}
+
+fn superseded(records: &[Record]) -> HashSet<&str> {
+    records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect()
+}
+
+pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>) -> Result<StatusOut> {
+    let (records, bad) = repo.load(&Kind::ALL)?;
+    let gone = superseded(&records);
+    let mut open = Open::default();
+    for r in records
+        .iter()
+        .filter(|r| !gone.contains(r.meta.id.as_str()))
+    {
+        match r.meta.kind {
+            Kind::Assumption => open.assumptions += 1,
+            Kind::Question => open.questions += 1,
+            _ => {}
+        }
+    }
+    let tiers = match host.and_then(|h| cfg.tiers.get(h).map(|t| (h, t))) {
+        Some((h, t)) => BTreeMap::from([(h.to_string(), t.clone())]),
+        None => cfg.tiers.clone(),
+    };
+    let synced = fs::read_to_string(repo.root.join(KTESIO_DIR).join("cache/synced"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok(StatusOut {
+        host: host.map(str::to_string),
+        tiers,
+        synced,
+        open,
+        findings: bad.len(),
+        invalid: bad
+            .into_iter()
+            .take(10)
+            .map(|(p, e)| format!("{p}: {e}"))
+            .collect(),
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallArgs {
+    #[serde(default)]
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub kind: Option<Kind>,
+    #[serde(default)]
+    pub full: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecallItem {
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    pub path: String,
+    /// First body line, cut to 120 bytes (summary form).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// Whole body (full form).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecallOut {
+    pub records: Vec<RecallItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// Matching records left out by `limit` or the reply budget.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn first_line(body: &str) -> Option<String> {
+    let l = body.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if l.len() <= LINE_MAX {
+        return Some(l.to_string());
+    }
+    let mut end = LINE_MAX - 3;
+    while !l.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(format!("{}...", &l[..end]))
+}
+
+fn item(r: Record, full: bool, superseded: bool) -> RecallItem {
+    let Record { meta, body, path } = r;
+    RecallItem {
+        line: if full { None } else { first_line(&body) },
+        body: if full { Some(body) } else { None },
+        links: if full { meta.links } else { Vec::new() },
+        supersedes: if full { meta.supersedes } else { Vec::new() },
+        id: meta.id,
+        kind: meta.kind,
+        title: meta.title,
+        path,
+        superseded,
+    }
+}
+
+/// By ids (any state), or by kind / everything (active records only).
+/// The reply is cut to `reply_tokens` (estimated) and reports what it left out.
+pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<RecallOut> {
+    let limit = args.limit.unwrap_or(20).max(1);
+    let (all, _bad) = repo.load(&Kind::ALL)?;
+    let gone: HashSet<String> = superseded(&all).into_iter().map(str::to_string).collect();
+    let mut missing = Vec::new();
+    let picked: Vec<Record> = if args.ids.is_empty() {
+        all.into_iter()
+            .filter(|r| args.kind.is_none_or(|k| r.meta.kind == k))
+            .filter(|r| !gone.contains(&r.meta.id))
+            .collect()
+    } else {
+        let mut by_id: BTreeMap<String, Record> =
+            all.into_iter().map(|r| (r.meta.id.clone(), r)).collect();
+        let mut v = Vec::new();
+        for id in &args.ids {
+            match by_id.remove(id) {
+                Some(r) => v.push(r),
+                None => missing.push(id.clone()),
+            }
+        }
+        v
+    };
+    let cap = reply_tokens as usize * 7 / 2; // bytes, matching est_tokens
+    let total = picked.len();
+    let mut used = 64;
+    let mut records = Vec::new();
+    for r in picked.into_iter().take(limit) {
+        let sup = gone.contains(&r.meta.id);
+        let it = item(r, args.full, sup);
+        let len = serde_json::to_string(&it).map(|s| s.len()).unwrap_or(0) + 1;
+        if used + len > cap && !records.is_empty() {
+            break;
+        }
+        used += len;
+        records.push(it);
+    }
+    let more = total - records.len();
+    Ok(RecallOut {
+        records,
+        missing,
+        more,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordArgs {
+    pub kind: Kind,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub links: Vec<String>,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub leash: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordOut {
+    pub id: String,
+    pub path: String,
+}
+
+pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
+    if !repo.root.join(KTESIO_DIR).is_dir() {
+        return Err(Error::env("no .ktesio/ folder; run `ktesio init`"));
+    }
+    let meta = Meta {
+        id: String::new(),
+        kind: a.kind,
+        title: a.title.trim().to_string(),
+        created: String::new(),
+        links: a.links,
+        supersedes: a.supersedes,
+        confidence: a.confidence,
+        leash: a.leash,
+    };
+    let r = repo.create(meta, &a.body)?;
+    Ok(RecordOut {
+        id: r.meta.id,
+        path: r.path,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn tmp_repo(name: &str) -> Repo {
+        let d: PathBuf =
+            std::env::temp_dir().join(format!("ktesio-ops-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(KTESIO_DIR)).unwrap();
+        Repo::new(d)
+    }
+
+    fn rec(repo: &Repo, kind: Kind, title: &str, sup: Vec<String>) -> RecordOut {
+        let (confidence, leash) = if kind == Kind::Assumption {
+            (Some(0.8), Some(2))
+        } else {
+            (None, None)
+        };
+        record(
+            repo,
+            RecordArgs {
+                kind,
+                title: title.into(),
+                body: format!("{title} body\nsecond line"),
+                links: vec![],
+                supersedes: sup,
+                confidence,
+                leash,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn record_recall_status() {
+        let repo = tmp_repo("rrs");
+        let a = rec(&repo, Kind::Assumption, "Export is CSV only", vec![]);
+        let q = rec(&repo, Kind::Question, "Which locales?", vec![]);
+        let d = rec(
+            &repo,
+            Kind::Decision,
+            "Export is CSV only",
+            vec![a.id.clone()],
+        );
+        assert!(a.path.starts_with(".ktesio/assumptions/asm-"));
+
+        let cfg = Config::default();
+        let s = status(&repo, &cfg, None).unwrap();
+        assert_eq!(
+            (s.open.assumptions, s.open.questions, s.findings),
+            (0, 1, 0)
+        );
+
+        let out = recall(
+            &repo,
+            RecallArgs {
+                kind: Some(Kind::Assumption),
+                ..Default::default()
+            },
+            2000,
+        )
+        .unwrap();
+        assert!(out.records.is_empty(), "superseded assumption is hidden");
+
+        let out = recall(
+            &repo,
+            RecallArgs {
+                ids: vec![a.id.clone(), "dec-zzzzzz".into()],
+                ..Default::default()
+            },
+            2000,
+        )
+        .unwrap();
+        assert!(out.records[0].superseded);
+        assert_eq!(out.missing, ["dec-zzzzzz"]);
+
+        let out = recall(
+            &repo,
+            RecallArgs {
+                ids: vec![d.id.clone()],
+                full: true,
+                ..Default::default()
+            },
+            2000,
+        )
+        .unwrap();
+        assert_eq!(
+            out.records[0].body.as_deref(),
+            Some("Export is CSV only body\nsecond line")
+        );
+        assert_eq!(out.records[0].supersedes, std::slice::from_ref(&a.id));
+
+        let out = recall(
+            &repo,
+            RecallArgs {
+                limit: Some(1),
+                ..Default::default()
+            },
+            2000,
+        )
+        .unwrap();
+        assert_eq!((out.records.len(), out.more), (1, 1));
+        let _ = q;
+
+        fs::write(repo.root.join(".ktesio/decisions/dec-broken.md"), "nope").unwrap();
+        assert_eq!(status(&repo, &cfg, None).unwrap().findings, 1);
+        let _ = fs::remove_dir_all(&repo.root);
+    }
+
+    #[test]
+    fn record_rejects_unknown_refs() {
+        let repo = tmp_repo("refs");
+        let r = record(
+            &repo,
+            RecordArgs {
+                kind: Kind::Decision,
+                title: "x".into(),
+                body: String::new(),
+                links: vec!["depends_on:int-aaaaaa".into()],
+                supersedes: vec![],
+                confidence: None,
+                leash: None,
+            },
+        );
+        assert!(matches!(r, Err(Error::Usage(m)) if m.contains("unknown record")));
+        let _ = fs::remove_dir_all(&repo.root);
+    }
+
+    #[test]
+    fn reply_budget_cuts() {
+        let repo = tmp_repo("budget");
+        for i in 0..30 {
+            rec(
+                &repo,
+                Kind::Lesson,
+                &format!("Lesson number {i} with a fairly long title to fill bytes"),
+                vec![],
+            );
+        }
+        let out = recall(
+            &repo,
+            RecallArgs {
+                full: true,
+                limit: Some(100),
+                ..Default::default()
+            },
+            200,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&out).unwrap();
+        assert!(out.more > 0);
+        assert!(
+            crate::est_tokens(&json) <= 200,
+            "{}",
+            crate::est_tokens(&json)
+        );
+        let _ = fs::remove_dir_all(&repo.root);
+    }
+}

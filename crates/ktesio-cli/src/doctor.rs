@@ -1,0 +1,432 @@
+//! `ktesio doctor`: tests each host capability and Ktesio's own parts, and
+//! prints the yes / partial / no matrix with the fallback in effect.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
+use ktesio_model::{Config, Kind, Repo, Result, est_tokens};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::args::Args;
+use crate::emit;
+
+#[derive(Serialize)]
+struct Out {
+    ok: bool,
+    root: Option<String>,
+    ktesio: Vec<Cap>,
+    hosts: Vec<HostOut>,
+}
+
+#[derive(Serialize)]
+struct HostOut {
+    host: &'static str,
+    version: Option<String>,
+    active: bool,
+    tiers: Option<String>,
+    caps: Vec<Cap>,
+}
+
+fn row(
+    name: &'static str,
+    state: State,
+    how: impl Into<String>,
+    fallback: impl Into<String>,
+) -> Cap {
+    Cap {
+        name,
+        state,
+        how: how.into(),
+        fallback: fallback.into(),
+    }
+}
+
+fn set(caps: &mut [Cap], name: &str, state: State, how: String, fallback: &str) {
+    if let Some(c) = caps.iter_mut().find(|c| c.name == name) {
+        c.state = state;
+        c.how = how;
+        c.fallback = fallback.into();
+    }
+}
+
+const REINIT: &str = "run `ktesio init`";
+const CLI_TWINS: &str = "use the CLI twins: ktesio status | recall | record";
+
+pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
+    a.done()?;
+    let env = Env::from_process();
+    let repo = Repo::discover(cwd).ok();
+    let root = repo
+        .as_ref()
+        .map(|r| r.root.clone())
+        .unwrap_or_else(|| cwd.to_path_buf());
+    let mut k = Vec::new();
+
+    // --- Ktesio's own parts
+    let cfg = match &repo {
+        None => {
+            k.push(row(
+                "config",
+                State::No,
+                "no ktesio.toml here or above",
+                REINIT,
+            ));
+            None
+        }
+        Some(r) => match Config::load(&r.root) {
+            Ok(c) => {
+                let hs: Vec<&str> = c.tiers.keys().map(String::as_str).collect();
+                k.push(row(
+                    "config",
+                    State::Yes,
+                    format!("ktesio.toml, hosts: {}", hs.join(", ")),
+                    "",
+                ));
+                Some(c)
+            }
+            Err(e) => {
+                k.push(row(
+                    "config",
+                    State::No,
+                    e.msg().to_string(),
+                    "fix ktesio.toml or delete it and rerun init",
+                ));
+                None
+            }
+        },
+    };
+    if let Some(r) = &repo {
+        match r.load(&Kind::ALL) {
+            Ok((ok, bad)) if bad.is_empty() => k.push(row(
+                "records",
+                State::Yes,
+                format!("{} valid", ok.len()),
+                "",
+            )),
+            Ok((ok, bad)) => k.push(row(
+                "records",
+                State::Partial,
+                format!("{} valid, {} invalid: {}", ok.len(), bad.len(), bad[0].0),
+                "invalid files are skipped; fix them by hand",
+            )),
+            Err(e) => k.push(row("records", State::No, e.msg().to_string(), "")),
+        }
+        let ignored = fs::read_to_string(r.root.join(".ktesio/.gitignore"))
+            .is_ok_and(|t| t.lines().any(|l| l.trim() == "cache/"));
+        k.push(if ignored {
+            row(
+                "cache ignored",
+                State::Yes,
+                ".ktesio/.gitignore has cache/",
+                "",
+            )
+        } else {
+            row(
+                "cache ignored",
+                State::No,
+                ".ktesio/cache/ is not git-ignored",
+                REINIT,
+            )
+        });
+    }
+    k.push(match env.which("ktesio") {
+        Some(p) => row("on PATH", State::Yes, p.display().to_string(), ""),
+        None => row(
+            "on PATH",
+            State::No,
+            "hosts start the MCP server as `ktesio mcp`",
+            "install it on PATH: cargo install --path crates/ktesio-cli",
+        ),
+    });
+    k.push(mcp_selftest(cwd));
+    k.push(row(
+        "embeddings",
+        State::No,
+        "arrive in M1",
+        "recall by id and kind only",
+    ));
+
+    // --- Hosts: configured ones plus any detected on this machine.
+    let found = hosts::detect(&root, &env);
+    let wanted: Vec<Host> = Host::ALL
+        .into_iter()
+        .filter(|h| {
+            cfg.as_ref().is_some_and(|c| c.tiers.contains_key(h.key()))
+                || found.iter().any(|d| d.host == *h && d.found())
+        })
+        .collect();
+    // `--version` of Node-based CLIs takes ~100s of ms; run them in parallel.
+    let versions: Vec<Option<String>> = std::thread::scope(|s| {
+        let hs: Vec<_> = wanted
+            .iter()
+            .map(|h| {
+                let cli = found
+                    .iter()
+                    .find(|d| d.host == *h)
+                    .and_then(|d| d.cli.clone());
+                s.spawn(move || cli.and_then(|c| hosts::version(&c, Duration::from_secs(5))))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+
+    let mut hout = Vec::new();
+    for (h, version) in wanted.into_iter().zip(versions) {
+        let det = found
+            .iter()
+            .find(|d| d.host == h)
+            .expect("detect covers all hosts");
+        let tiers = cfg.as_ref().and_then(|c| c.tiers.get(h.key()));
+        let mut caps = Vec::new();
+        caps.push(match (&det.cli, &version) {
+            (Some(_), Some(v)) => row("cli", State::Yes, v.clone(), ""),
+            (Some(p), None) => row(
+                "cli",
+                State::Partial,
+                format!("{} gave no version", p.display()),
+                "",
+            ),
+            (None, _) => row(
+                "cli",
+                State::No,
+                format!("`{}` not on PATH", h.bin()),
+                "files are written; install the host to use them",
+            ),
+        });
+        if tiers.is_none() {
+            caps.push(row(
+                "installed",
+                State::No,
+                "not in ktesio.toml",
+                format!("run `ktesio init --host {}`", h.key()),
+            ));
+        }
+        let mut static_caps = hosts::caps(h);
+        check_install(h, &root, &env, &mut static_caps, &mut caps);
+        caps.extend(static_caps);
+        hout.push(HostOut {
+            host: h.key(),
+            version,
+            active: det.active,
+            tiers: tiers.map(crate::tiers_line),
+            caps,
+        });
+    }
+
+    let critical = ["config", "on PATH", "mcp server"];
+    let ok = k
+        .iter()
+        .all(|c| !(critical.contains(&c.name) && c.state == State::No));
+    let out = Out {
+        ok,
+        root: repo.map(|r| r.root.display().to_string()),
+        ktesio: k,
+        hosts: hout,
+    };
+    emit(json, &out, || human(&out))?;
+    Ok(if ok { 0 } else { 3 })
+}
+
+/// Rows only this machine can answer: are the files in place, and will the
+/// host actually load them.
+fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut Vec<Cap>) {
+    let skill_dir = match h {
+        Host::Claude => ".claude/skills",
+        Host::Codex => ".agents/skills",
+    };
+    let missing: Vec<&str> = SKILLS
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| !root.join(skill_dir).join(n).join("SKILL.md").is_file())
+        .collect();
+    if !missing.is_empty() {
+        set(
+            caps,
+            "skills",
+            State::No,
+            format!("missing in {skill_dir}/: {}", missing.join(", ")),
+            REINIT,
+        );
+    }
+    match h {
+        Host::Claude => {
+            let mcp = fs::read_to_string(root.join(".mcp.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|v| {
+                    v.pointer("/mcpServers/ktesio/command")
+                        .and_then(|c| c.as_str())
+                        == Some(hosts::MCP_CMD)
+                });
+            if !mcp {
+                set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    "no ktesio entry in .mcp.json".into(),
+                    REINIT,
+                );
+            } else {
+                set(
+                    caps,
+                    "mcp client",
+                    State::Yes,
+                    ".mcp.json (Claude Code asks once to approve project servers)".into(),
+                    "",
+                );
+            }
+            let n = AGENTS
+                .iter()
+                .filter(|(n, ..)| root.join(format!(".claude/agents/{n}.md")).is_file())
+                .count();
+            extra.push(if n == AGENTS.len() {
+                row(
+                    "tier agents",
+                    State::Yes,
+                    format!("{n} in .claude/agents/"),
+                    "",
+                )
+            } else {
+                row(
+                    "tier agents",
+                    State::Partial,
+                    format!("{n} of {} in .claude/agents/", AGENTS.len()),
+                    REINIT,
+                )
+            });
+        }
+        Host::Codex => {
+            let entry = hosts::codex_has_mcp(root);
+            let trusted = hosts::codex_trusted(root, env);
+            match (entry, trusted) {
+                (true, true) => set(
+                    caps,
+                    "mcp client",
+                    State::Yes,
+                    ".codex/config.toml, project trusted".into(),
+                    "",
+                ),
+                (true, false) => set(
+                    caps,
+                    "mcp client",
+                    State::Partial,
+                    "project not trusted, so Codex skips .codex/config.toml".into(),
+                    "trust the project in Codex, or use the CLI twins",
+                ),
+                (false, _) => set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    "no ktesio entry in .codex/config.toml".into(),
+                    CLI_TWINS,
+                ),
+            }
+            let home = env.host_home(h);
+            let n = ["fast", "balanced", "deep"]
+                .iter()
+                .filter(|t| {
+                    home.as_ref()
+                        .is_some_and(|d| d.join(format!("kb-{t}.config.toml")).is_file())
+                })
+                .count();
+            extra.push(if n == 3 {
+                row(
+                    "tier profiles",
+                    State::Yes,
+                    "kb-fast, kb-balanced, kb-deep in Codex home",
+                    "",
+                )
+            } else {
+                row(
+                    "tier profiles",
+                    State::Partial,
+                    format!("{n} of 3 in Codex home"),
+                    "run `ktesio init --yes` (user-level)",
+                )
+            });
+        }
+    }
+}
+
+/// Run the MCP server in-process: initialize, list tools, call status.
+fn mcp_selftest(cwd: &Path) -> Cap {
+    let mut s = ktesio_mcp::Server::new(cwd.to_path_buf());
+    let init = s.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"ktesio-doctor"}}}));
+    let list = s.handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let n = list
+        .as_ref()
+        .and_then(|l| l.pointer("/result/tools"))
+        .and_then(|t| t.as_array())
+        .map_or(0, Vec::len);
+    if init.is_none() || n == 0 {
+        return row(
+            "mcp server",
+            State::No,
+            "initialize or tools/list failed",
+            CLI_TWINS,
+        );
+    }
+    let tokens = est_tokens(ktesio_mcp::TOOLS);
+    match s.run("status", json!({})) {
+        Ok(_) => row(
+            "mcp server",
+            State::Yes,
+            format!("{n} tools, schemas ~{tokens} tokens (estimated)"),
+            "",
+        ),
+        Err(e) => row(
+            "mcp server",
+            State::Partial,
+            format!("{n} tools; status failed: {}", e.msg()),
+            REINIT,
+        ),
+    }
+}
+
+fn human(o: &Out) -> String {
+    let mut s = String::new();
+    let line = |s: &mut String, c: &Cap| {
+        let fb = if c.fallback.is_empty() || c.state == State::Yes {
+            String::new()
+        } else {
+            format!("  -> {}", c.fallback)
+        };
+        s.push_str(&format!(
+            "  {:<8}{:<20}{}{fb}\n",
+            c.state.as_str(),
+            c.name,
+            c.how
+        ));
+    };
+    s.push_str(&format!(
+        "Ktesio {}  {}\n",
+        ktesio_model::VERSION,
+        o.root.as_deref().unwrap_or("(no repo)")
+    ));
+    for c in &o.ktesio {
+        line(&mut s, c);
+    }
+    for h in &o.hosts {
+        let label = Host::parse(h.host).map(|x| x.label()).unwrap_or(h.host);
+        let here = if h.active { "  (running here)" } else { "" };
+        s.push_str(&format!("\n{label}{here}\n"));
+        if let Some(t) = &h.tiers {
+            s.push_str(&format!("  tiers   {t}\n"));
+        }
+        for c in &h.caps {
+            line(&mut s, c);
+        }
+    }
+    if o.hosts.is_empty() {
+        s.push_str("\nno host found or configured; run `ktesio init --host claude|codex`\n");
+    }
+    s.push_str(if o.ok {
+        "\nok\n"
+    } else {
+        "\nproblems found (exit 3)\n"
+    });
+    s
+}
