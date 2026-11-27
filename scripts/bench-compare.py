@@ -376,10 +376,29 @@ def setup_plain(repo, ktesio, spec):
     pass
 
 
+def run_meta(ktesio):
+    """Date and versions that name a run (docs/benchmarks/<date>-<version>-<commit>.md)."""
+    def out(*c):
+        try:
+            return subprocess.run(c, capture_output=True, text=True).stdout.strip()
+        except OSError:
+            return ""
+    commit = out("git", "-C", ROOT, "rev-parse", "--short=7", "HEAD") or "?"
+    if out("git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"):
+        commit += "-dirty"
+    return {
+        "date": time.strftime("%Y-%m-%d"),
+        "ktesio_version": (out(ktesio, "--version").split() or ["", "?"])[-1],
+        "ktesio_commit": commit,
+        "claude_code": (out(REAL_CLAUDE, "--version").split() or ["?"])[0],
+    }
+
+
 def tooling(flow, ktesio):
     """What each flow ran with, so a result can be traced to its versions."""
     if flow == "ktesio":
-        return os.path.basename(ktesio)
+        v = run_meta(ktesio)
+        return f"ktesio {v['ktesio_version']} ({v['ktesio_commit']})"
     if flow == "bmad":
         man = os.path.join(BMAD_SRC, "_config", "manifest.yaml")
         ver = next((l.split(":", 1)[1].strip() for l in open(man) if "version:" in l), "?") if os.path.exists(man) else "?"
@@ -584,6 +603,8 @@ def main():
     for n in names:
         visit(n)
     sources = {specs[n]["chain"] for n in order if specs[n].get("chain")}
+    meta = run_meta(ktesio)
+    print(f"{meta['date']}  ktesio {meta['ktesio_version']} ({meta['ktesio_commit']})  Claude Code {meta['claude_code']}")
     results, spent, kept = [], 0.0, {}
     for name in order:
         for flow in a.flows.split(","):
@@ -598,7 +619,7 @@ def main():
             results.append(r)
             print(f"{name:<11} {flow:<8} {'PASS' if r['pass'] else 'FAIL'}  ${r['usd']:<8.3f} (nested ${r['nested_usd']:.3f}) {r['tokens']:>9} tok  {r['seconds']:>7} s  {','.join(r['models'])}")
             if a.out:
-                json.dump(results, open(a.out, "w"), indent=1)
+                json.dump({**meta, "results": results}, open(a.out, "w"), indent=1)
     print(f"total ${spent:.2f}")
     flows = sorted({r["flow"] for r in results})
     print("\nflow      pass  usd      tokens     seconds")

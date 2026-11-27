@@ -1,0 +1,38 @@
+# Benchmarks: Ktesio vs SpecKit vs BMAD vs plain Claude Code
+
+Every run has its own page, named `<date>-<ktesio version>-<commit>.md`, so results can be compared across releases. Each flow builds the same features, from the same prompt, in a fresh copy of the repo. Every run is scored by hidden acceptance tests that the agent never sees.
+
+## Runs
+
+| Date | ktesio | Suite | Flows | Ktesio | plain | SpecKit | BMAD |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-27 | [0.0.1 `a57d7a6`](2026-11-27-0.0.1-a57d7a6.md) | real repo, 2 chained features | Ktesio | **2/2, $5.53** | n/a | n/a | n/a |
+| 2026-11-27 | [0.0.1 M4 WIP](2026-11-27-0.0.1-m4-wip.md) | real repo, 2 chained features | all | 2/2*, ~$7–9 | 2/2, $5.93 | 2/2, $13.81 | 2/2, $17.94 |
+| 2026-11-27 | [0.0.1 M4 WIP](2026-11-27-0.0.1-m4-wip.md) | `bench/`, 3 fixtures | all | 3/3, $2.42 | 3/3, $1.02 | 3/3, $4.79 | 3/3, $5.27 |
+
+\* The run was killed at the time limit after its work was committed, and part of its cost was estimated. The run's page has the details.
+
+A flow that didn't run is marked n/a. To compare across flows, read a row against the last row that ran that flow on the same suite.
+
+## How a run is measured
+
+- **Cost:** what Claude Code reports (`total_cost_usd`). It covers the outer session and every nested headless run, because each flow's `claude` resolves to a counting shim. A call that is killed, or ended after it hangs, is priced from its token stream. A shared ledger enforces a hard cap on each run.
+- **Passing:** a run passes only on the hidden tests. The flow's own tests don't count.
+- **Real-repo fixtures:** they stay local (`--bench bench-real/`, untracked). Their code is never in this repository, and their pages describe the repo only in general terms.
+
+Caveats:
+
+- **One sample.** Each row is a single run per fixture, so expect run-to-run variance.
+- **Mixed builds.** A row that re-runs only Ktesio compares against the other flows' last run, which may have used an older Ktesio build.
+
+## Adding a run
+
+```
+cargo build --release
+scripts/bench-compare.py target/release/ktesio --flows ktesio,plain,speckit,bmad --budget-usd 20 --out run.json
+```
+
+1. The SpecKit flow needs `specify` on PATH. The BMAD flow needs `KC_BMAD_SRC` set to a BMAD 6.12+ `_bmad` folder.
+2. `run.json` and the first line of output give the date, the ktesio version, the commit (with `-dirty` if the tree had changes) and the Claude Code version.
+3. Name the page `<date>-<version>-<commit>.md` after them. Copy the results table from the end of the output, with the versions of the other flows.
+4. Add a row at the top of the Runs table.
