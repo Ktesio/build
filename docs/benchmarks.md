@@ -36,12 +36,12 @@ What happened in Ktesio's run:
 ## How it was measured
 
 - **Cost:** Cost is what Claude Code reports (`total_cost_usd`). It covers the outer session and every nested headless run, because each flow's `claude` resolves to a counting shim. A run that was killed is priced from its token stream. A shared ledger enforced a hard cap on each round.
-- **Versions:** Claude Code 2.1.327, Ktesio at `a57d7a6`, SpecKit 1.4.6.dev0 (`f2010547`), and the BMAD Method plugin 6.13.0-next with installer 6.12.4. Models were whatever each flow chose by default. Ktesio's tiers were Haiku, Sonnet and Opus.
+- **Versions:** Claude Code 2.1.327, Ktesio at `a57d7a6` for its second real-repo round, SpecKit 1.4.6.dev0 (`f2010547`), and the BMAD Method plugin 6.13.0-next with installer 6.12.4. Models were whatever each flow chose by default. Ktesio's tiers were Haiku, Sonnet and Opus.
 
 Caveats:
 
 - **One run each.** Each flow ran once per fixture, so expect run-to-run variance.
-- **Ktesio's real-repo number is a second round.** In the first round, Ktesio's step 1 was killed by the harness at 60 minutes, though the work it had committed passed. That round also missed some nested calls, and its cost was about $7–9. The fixes that came out of it (scoped tests in verify, metering of nested and killed calls, ending runs that hang after finishing) went in before the second round. The other flows were not re-run.
+- **Ktesio's real-repo number is a second round.** In the first round, Ktesio's step 1 was killed by the harness at 60 minutes, though the work it had committed passed. That round also missed some nested calls, and its cost was about $7–9. The fixes that came out of it (scoped tests in verify, one record per title, metering of nested and killed calls) went in before the second round. The other flows were not re-run.
 - **The real repo's code is not in this repository.** Its fixtures stay local (`--bench bench-real/`, untracked).
 
 ## Reproducing
