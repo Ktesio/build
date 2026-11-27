@@ -259,6 +259,15 @@ pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
     (done && !failed, reply, usage)
 }
 
+/// The first `n` bytes of `s`, cut at a char boundary.
+fn head(s: &str, n: usize) -> &str {
+    let mut i = n.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
+}
+
 /// Tokens of a Claude stream that never reached its result: each message's
 /// last usage, by message id.
 fn claude_partial(stdout: &str) -> Usage {
@@ -636,6 +645,17 @@ pub fn exec(
         }
         Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
     };
+    if matches!(runner, Runner::Claude)
+        && status.is_some()
+        && usage.input + usage.output + usage.cache_read + usage.cache_write == 0
+    {
+        // No result event and no usage: keep enough to diagnose it.
+        eprintln!(
+            "ktesio: claude reported no usage; start of its output:\n{}\n-- stderr:\n{}",
+            head(&stdout, 2048),
+            head(&stderr, 1024)
+        );
+    }
     if let Some(f) = &usage_file {
         let _ = std::fs::remove_file(f);
     }

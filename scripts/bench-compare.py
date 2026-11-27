@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -284,10 +285,10 @@ def setup_speckit(repo, ktesio, spec):
         "--script", "sh", "--ignore-agent-tools"], repo, timeout=600)
 
 
-# A local BMAD install to copy the framework scripts from. Hekma's renderer
-# (installer 6.12.4) renders the plugin's (6.13.0-next) bmad-build templates;
-# bite-mcp's older one halts on their {{.name}} syntax.
-BMAD_SRC = os.environ.get("KC_BMAD_SRC", os.path.expanduser("~/dev/ktesio/oss/hekma/_bmad"))
+# A local BMAD install (a project's _bmad folder) to copy the framework scripts
+# from. Installer 6.12.4 renders the plugin's (6.13.0-next) bmad-build
+# templates; older renderers halt on their {{.name}} syntax.
+BMAD_SRC = os.environ.get("KC_BMAD_SRC", "")
 BMAD_CONFIG = """[core]
 project_name = "bench"
 document_output_language = "English"
@@ -309,6 +310,8 @@ def setup_bmad(repo, ktesio, spec):
     dst = os.path.join(repo, "_bmad")
     if os.path.exists(os.path.join(dst, "scripts", "render_skill.py")):
         return  # the project's own BMAD install (a real repo) is used as it is
+    if not BMAD_SRC:
+        sys.exit("bmad flow: set KC_BMAD_SRC to a BMAD 6.12+ _bmad folder")
     shutil.copytree(os.path.join(BMAD_SRC, "scripts"), os.path.join(dst, "scripts"),
                     ignore=shutil.ignore_patterns("tests", "__pycache__"))
     with open(os.path.join(dst, "config.toml"), "w") as f:
