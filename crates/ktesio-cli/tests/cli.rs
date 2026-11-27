@@ -358,7 +358,7 @@ fn sync_pack_and_recall_text() {
     assert_eq!(out["affected"][0], dec.as_str());
 }
 
-/// M2 done-when: a second feature reuses the first one's decisions without
+/// A second feature reuses the first one's decisions without
 /// being told their ids, and a wrong assumption rolls back exactly its commits.
 #[test]
 fn second_feature_reuses_decisions() {
@@ -631,7 +631,7 @@ fn answering_a_card_and_planning_again_reuses_the_slice() {
     assert!(String::from_utf8_lossy(&bad.stderr).contains("0-based indexes"));
 }
 
-/// M5's done-when on a fixture: a kind that keeps failing on fast is
+/// Learning on a fixture: a kind that keeps failing on fast is
 /// routed to balanced from what the router learned, so the next release's
 /// changes take fewer attempts and cost less per merged change.
 #[test]

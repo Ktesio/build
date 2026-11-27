@@ -16,6 +16,6 @@ description: "Ktesio Build guide. Use when the user asks what to run next, which
    - open `assumptions` > 0: `ktesio recall --kind assumption` to confirm or reject them.
    - Ktesio itself looks broken (tool missing, errors): `ktesio doctor`.
    - otherwise: the next slice of work, `/kb-build <goal>` (Codex: `$kb-build`).
-3. If that skill is not installed yet, say which milestone brings it (from `ktesio help`) and give the CLI step that works today.
+3. If that skill is not installed, say to run `ktesio init`, and give the CLI step that does the same today.
 
 Reply in at most 6 lines: the action, the exact command, and one line of why. No preamble.
