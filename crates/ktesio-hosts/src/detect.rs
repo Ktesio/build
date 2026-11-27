@@ -13,6 +13,8 @@ pub struct Env {
     pub home: Option<PathBuf>,
     pub path: Option<OsString>,
     pub vars: Vec<(String, String)>,
+    /// Where GUI apps live (`/Applications`); `KTESIO_APPS_DIR` overrides it.
+    pub apps: Option<PathBuf>,
 }
 
 /// Variables a host sets in the shells and tools it runs.
@@ -36,6 +38,9 @@ impl Env {
                 .map(PathBuf::from),
             path: std::env::var_os("PATH"),
             vars: std::env::vars().filter(|(k, _)| keep(k)).collect(),
+            apps: std::env::var_os("KTESIO_APPS_DIR")
+                .map(PathBuf::from)
+                .or_else(|| cfg!(target_os = "macos").then(|| PathBuf::from("/Applications"))),
         }
     }
 
@@ -319,6 +324,7 @@ mod tests {
             home: Some(d.join("home")),
             path: Some(OsString::new()),
             vars: vec![("CLAUDECODE".into(), "1".into())],
+            apps: None,
         };
         let det = detect(&d.join("repo"), &env);
         assert!(det[0].active && det[0].repo && det[0].found());

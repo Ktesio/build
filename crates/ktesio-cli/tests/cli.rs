@@ -29,6 +29,7 @@ impl Sandbox {
             .env_clear()
             .env("HOME", self.dir.join("home"))
             .env("PATH", Path::new(bin).parent().unwrap())
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -438,6 +439,13 @@ fn second_feature_reuses_decisions() {
         body.contains(&format!("Ktesio-Task: {t1}"))
             && body.contains(&format!("Ktesio-Assumption: {asm}")),
         "{body}"
+    );
+    // Verifying a done task again adds no outcome and no attempt.
+    let again = sh(&["verify", &t1, "--commit", "--json"]);
+    assert_eq!(
+        (again["pass"].as_bool(), again["outcome"].as_i64()),
+        (Some(true), Some(0)),
+        "{again}"
     );
 
     let d = sh(&["digest", "--peek", "--json"]);

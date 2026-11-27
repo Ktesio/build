@@ -387,6 +387,18 @@ pub fn verify(
         ..Default::default()
     };
     let files = changed_files(repo);
+    // A done task verified again with nothing new to check (a host that
+    // calls verify after `ktesio run` did): no second outcome, no attempt.
+    if t.status == "done" && files.iter().all(|f| f.starts_with(".ktesio/")) {
+        out.pass = true;
+        out.flags.push("already verified and committed".into());
+        out.sha = git(&repo.root, &["rev-parse", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        out.ms = t0.elapsed().as_millis() as u64;
+        return Ok(out);
+    }
     let (records, _) = repo.load(&Kind::ALL)?;
     let gone: BTreeSet<&str> = records
         .iter()

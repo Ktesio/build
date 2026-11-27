@@ -384,9 +384,12 @@ fn parse_loose(stdout: &str) -> (String, Usage) {
 }
 
 /// ZCode's CLI, bundled inside the macOS app rather than put on PATH.
-pub fn zcode_cli(_env: &crate::Env) -> Option<std::path::PathBuf> {
-    let p = Path::new("/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs");
-    p.is_file().then(|| p.to_path_buf())
+pub fn zcode_cli(env: &crate::Env) -> Option<std::path::PathBuf> {
+    let p = env
+        .apps
+        .as_ref()?
+        .join("ZCode.app/Contents/Resources/glm/zcode.cjs");
+    p.is_file().then_some(p)
 }
 
 /// What a Codex run's session log (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`)
