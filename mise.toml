@@ -1,0 +1,4 @@
+# Tools pinning — every devtool this repo needs comes from mise.
+[tools]
+# Mirrors CI: .github/workflows/ci.yml runs dtolnay/rust-toolchain@stable.
+rust = "stable"
