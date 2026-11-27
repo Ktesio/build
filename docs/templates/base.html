@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}{{ config.title }}{% endblock title %}</title>
+<meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)">
+<meta property="og:site_name" content="{{ config.title }}">
+<meta property="og:title" content="{% block og_title %}{{ config.title }}{% endblock og_title %}">
+<meta property="og:description" content="{% block og_description %}{{ config.description }}{% endblock og_description %}">
+<meta property="og:type" content="website">
+{% if current_url is defined %}<link rel="canonical" href="{{ current_url }}">{% endif %}
+<link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ get_url(path='site.css', cachebust=true) }}">
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="{{ get_url(path='@/_index.md') }}" aria-label="Ktesio Build home">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
+    <nav class="nav-links" aria-label="Main">
+      {% set here = current_path | default(value="") %}
+      <a class="keep" href="{{ get_url(path='@/docs/_index.md') }}"{% if here is starting_with(pat="/docs/") and here is not starting_with(pat="/docs/benchmarks/") and here != "/docs/how-it-works/" %} aria-current="true"{% endif %}>Docs</a>
+      <a href="{{ get_url(path='@/docs/how-it-works.md') }}"{% if here == "/docs/how-it-works/" %} aria-current="true"{% endif %}>How it works</a>
+      <a href="{{ get_url(path='@/docs/benchmarks/_index.md') }}"{% if here is starting_with(pat="/docs/benchmarks/") %} aria-current="true"{% endif %}>Benchmarks</a>
+    </nav>
+    <div class="nav-end">
+      <a class="ver" href="{{ config.extra.repo }}/releases" aria-label="Version {{ config.extra.version }}, releases on GitHub">v{{ config.extra.version }}</a>
+      <a class="gh" href="{{ config.extra.repo }}" aria-label="Ktesio Build on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg><span>GitHub</span></a>
+    </div>
+  </div>
+</header>
+<main id="main">
+{% block main %}{% endblock main %}
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-about">
+        <a class="brand" href="{{ get_url(path='@/_index.md') }}">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
+        <p>Memory, context, model routing and verification for AI coding agents. One Rust binary.</p>
+      </div>
+      {% set docs = get_section(path="docs/_index.md") %}
+      <nav aria-label="Docs">
+        <h2>Docs</h2>
+        <ul role="list">
+          {% for p in docs.pages %}{% if loop.index <= 4 %}<li><a href="{{ p.permalink }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+        </ul>
+      </nav>
+      <nav aria-label="Reference">
+        <h2>Reference</h2>
+        <ul role="list">
+          {% for p in docs.pages %}{% if loop.index > 4 %}<li><a href="{{ p.permalink }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+          <li><a href="{{ get_url(path='@/docs/benchmarks/_index.md') }}">Benchmarks</a></li>
+        </ul>
+      </nav>
+      <nav aria-label="Project">
+        <h2>Project</h2>
+        <ul role="list">
+          <li><a href="{{ config.extra.repo }}">GitHub</a></li>
+          <li><a href="{{ config.extra.repo }}/releases">Releases</a></li>
+          <li><a href="{{ config.extra.repo }}/blob/main/CONTRIBUTING.md">Contributing</a></li>
+          <li><a href="{{ config.extra.repo }}/blob/main/SECURITY.md">Security</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="foot-end">
+      <span>Open source under <a href="{{ config.extra.repo }}/blob/main/LICENSE">Apache-2.0</a>.</span>
+      <span>No trackers, no web fonts, no frameworks. This page is static HTML and one CSS file.</span>
+    </div>
+  </div>
+</footer>
+<script>if(navigator.clipboard)for(const p of document.querySelectorAll("pre")){const w=document.createElement("div"),b=document.createElement("button");w.className="pre-wrap";b.className="copy";b.type="button";b.textContent="Copy";p.replaceWith(w);w.append(p,b);b.onclick=()=>navigator.clipboard.writeText(p.dataset.copy||p.innerText).then(()=>{b.textContent="Copied";setTimeout(()=>b.textContent="Copy",1400)})}</script>
+</body>
+</html>

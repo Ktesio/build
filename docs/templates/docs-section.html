@@ -1,0 +1,24 @@
+{% extends "docs-base.html" %}
+{% block title %}{{ section.title }} · {{ config.title }}{% endblock title %}
+{% block description %}{{ section.description | default(value=config.description) }}{% endblock description %}
+{% block og_title %}{{ section.title }}{% endblock og_title %}
+{% block doc_crumbs %}
+{% for a in section.ancestors %}{% if not loop.first %}{% set s = get_section(path=a) %}<a href="{{ s.permalink }}">{{ s.title }}</a><span aria-hidden="true">/</span>{% endif %}{% endfor %}<span>{{ section.title }}</span>
+{% endblock doc_crumbs %}
+{% block doc_title %}{{ section.title }}{% endblock doc_title %}
+{% block doc_desc %}{% if section.description %}<p class="doc-desc">{{ section.description }}</p>{% endif %}{% endblock doc_desc %}
+{% block doc_body %}
+{% if section.content %}
+<div class="prose">
+{{ section.content | safe }}
+</div>
+{% endif %}
+<nav class="index-list" aria-label="Pages in {{ section.title }}">
+  {% for p in section.pages %}
+  <a href="{{ p.permalink }}"><b>{{ p.title }}</b>{% if p.description %}<span>{{ p.description }}</span>{% endif %}<i aria-hidden="true">→</i></a>
+  {% endfor %}
+  {% for s in section.subsections %}{% set sub = get_section(path=s) %}
+  <a href="{{ sub.permalink }}"><b>{{ sub.title }}</b>{% if sub.description %}<span>{{ sub.description }}</span>{% endif %}<i aria-hidden="true">→</i></a>
+  {% endfor %}
+</nav>
+{% endblock doc_body %}

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{# Shared three-column docs layout for pages and sections. Children fill the doc_* blocks. #}
+{% block body_class %}docs-page{% endblock body_class %}
+{% block main %}
+{% if page is defined %}{% set toc = page.toc %}{% set edit_path = page.relative_path %}{% else %}{% set toc = section.toc %}{% set edit_path = section.relative_path %}{% endif %}
+<div class="docs">
+  <aside class="side" aria-label="Documentation">
+    <nav>{% include "partials/docs-nav.html" %}</nav>
+  </aside>
+  <article class="doc">
+    <details class="docs-m">
+      <summary>Documentation menu</summary>
+      <nav class="side-in" aria-label="Documentation">{% include "partials/docs-nav.html" %}</nav>
+    </details>
+    <header>
+      <nav class="crumbs" aria-label="Breadcrumb">{% block doc_crumbs %}{% endblock doc_crumbs %}</nav>
+      <h1>{% block doc_title %}{% endblock doc_title %}</h1>
+      {% block doc_desc %}{% endblock doc_desc %}
+    </header>
+    {% if toc %}
+    <details class="docs-m m-toc">
+      <summary>On this page</summary>
+      <nav class="toc-in" aria-label="On this page">{% include "partials/toc.html" %}</nav>
+    </details>
+    {% endif %}
+    {% block doc_body %}{% endblock doc_body %}
+    <footer class="doc-foot">
+      <a href="{{ config.extra.repo }}/edit/main/docs/content/{{ edit_path }}">Edit this page on GitHub</a>
+      <a href="{{ config.extra.repo }}/issues/new">Report a problem with this page</a>
+    </footer>
+  </article>
+  <aside class="toc" aria-label="On this page">
+    {% if toc %}
+    <p class="toc-h">On this page</p>
+    <nav>{% include "partials/toc.html" %}</nav>
+    {% endif %}
+  </aside>
+</div>
+{% endblock main %}
