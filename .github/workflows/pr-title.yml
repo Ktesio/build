@@ -7,7 +7,7 @@ on:
 permissions: {}
 jobs:
   pr-title:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 1
     steps:
       - env:
