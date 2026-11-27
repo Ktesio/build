@@ -252,8 +252,10 @@ fn claude_partial(stdout: &str) -> Usage {
     out
 }
 
-/// Usage of a Codex run that never completed its turn: the last token count
-/// in its session log (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`).
+/// What a Codex run's session log (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`)
+/// says: the model that ran (`turn_context`, which no `exec --json` event
+/// names) and the last cumulative token count, which a killed run never
+/// reports on stdout.
 pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
     let thread = stdout.lines().find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
@@ -263,17 +265,32 @@ pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
     })?;
     let file = find_file(&codex_home.join("sessions"), &format!("{thread}.jsonl"), 4)?;
     let text = std::fs::read_to_string(file).ok()?;
-    let total = text.lines().rev().find_map(|l| {
-        let v: Value = serde_json::from_str(l).ok()?;
+    let (mut total, mut model) = (None, None);
+    for l in text.lines().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
         let p = &v["payload"];
-        (p["type"] == "token_count" && p["info"]["total_token_usage"].is_object())
-            .then(|| p["info"]["total_token_usage"].clone())
-    })?;
+        if total.is_none()
+            && p["type"] == "token_count"
+            && p["info"]["total_token_usage"].is_object()
+        {
+            total = Some(p["info"]["total_token_usage"].clone());
+        }
+        if model.is_none() && v["type"] == "turn_context" {
+            model = p["model"].as_str().map(str::to_string);
+        }
+        if total.is_some() && model.is_some() {
+            break;
+        }
+    }
+    let total = total.unwrap_or(Value::Null);
     let cached = u(&total, "cached_input_tokens");
     Some(Usage {
         input: u(&total, "input_tokens").saturating_sub(cached),
         cache_read: cached,
         output: u(&total, "output_tokens"),
+        model: model.unwrap_or_default(),
         ..Default::default()
     })
 }
@@ -438,7 +455,7 @@ pub fn exec(
         Runner::Codex { .. } => parse_codex(&stdout),
         Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
     };
-    if usage.total() == 0 && matches!(runner, Runner::Codex { .. }) {
+    if matches!(runner, Runner::Codex { .. }) {
         let home = env
             .iter()
             .find(|(k, _)| *k == "CODEX_HOME")
@@ -446,7 +463,13 @@ pub fn exec(
             .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into))
             .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")));
         if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
-            usage = u;
+            if usage.total() == 0 {
+                usage = Usage {
+                    model: String::new(),
+                    ..u.clone()
+                };
+            }
+            usage.model = u.model;
         }
     }
     let mut reply = reply;
@@ -535,6 +558,8 @@ mod tests {
         std::fs::write(
             day.join("rollout-2026-11-27T08-00-00-th1.jsonl"),
             concat!(
+                r#"{"type":"turn_context","payload":{"model":"glm-5.3-flash","effort":"medium"}}"#,
+                "\n",
                 r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":900,"output_tokens":7}}}}"#,
                 "\n",
                 r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":4500,"output_tokens":20}}}}"#,
@@ -551,6 +576,7 @@ mod tests {
         assert_eq!(u0.total(), 0);
         let u = codex_rollout_usage(out, &home).unwrap();
         assert_eq!((u.input, u.cache_read, u.output), (500, 4500, 20));
+        assert_eq!(u.model, "glm-5.3-flash");
         let _ = std::fs::remove_dir_all(&home);
     }
 
