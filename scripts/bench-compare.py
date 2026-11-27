@@ -50,6 +50,10 @@ import json, os, subprocess, sys
 led = os.environ["KC_LEDGER"]
 d = json.load(open(led))
 left = d["cap"] - d["outer"] - sum(d["nested"])
+glob = os.environ.get("KC_GLOBAL_LEDGER")
+if glob:
+    g = json.load(open(glob))
+    left = min(left, g["cap"] - g["spent"])
 if left <= 0:
     print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
                       "result": "benchmark budget reached", "total_cost_usd": 0}))
@@ -76,6 +80,12 @@ with open(led, "r+") as f:
     d["nested"].append(usd)
     d["nested_tokens"] = d.get("nested_tokens", 0) + tok
     f.seek(0); f.truncate(); json.dump(d, f)
+if glob:
+    with open(glob, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        g = json.load(f)
+        g["spent"] += usd
+        f.seek(0); f.truncate(); json.dump(g, f)
 sys.stdout.write(p.stdout)
 sys.stderr.write(p.stderr)
 sys.exit(p.returncode)
@@ -105,11 +115,40 @@ def ledger(led):
     return json.load(open(led))
 
 
+# A ledger shared by parallel harness processes (--ledger): one hard cap over
+# every flow's outer and nested calls.
+GLOBAL_LEDGER = None
+
+
+def global_left():
+    if not GLOBAL_LEDGER:
+        return float("inf")
+    g = json.load(open(GLOBAL_LEDGER))
+    return g["cap"] - g["spent"]
+
+
+def global_add(usd):
+    if not GLOBAL_LEDGER:
+        return
+    import fcntl
+    with open(GLOBAL_LEDGER, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        g = json.load(f)
+        g["spent"] += usd
+        f.seek(0)
+        f.truncate()
+        json.dump(g, f)
+
+
+def left_in(led):
+    d = ledger(led)
+    return min(d["cap"] - d["outer"] - sum(d["nested"]), global_left())
+
+
 def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None):
     """One outer call. Its budget is the run's cap less everything spent in the
     run so far, the nested `ktesio run` calls included."""
-    d = ledger(led)
-    left = d["cap"] - d["outer"] - sum(d["nested"])
+    left = left_in(led)
     # Only the repo's own MCP servers (Ktesio's, for that flow): the user's
     # connectors are not part of any flow and would only add context and risk.
     args = [REAL_CLAUDE, "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
@@ -122,6 +161,8 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None
         args += ["--resume", session]
     env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
                KC_LEDGER=led, KC_REAL_CLAUDE=REAL_CLAUDE, **(extra_env or {}))
+    if GLOBAL_LEDGER:
+        env["KC_GLOBAL_LEDGER"] = GLOBAL_LEDGER
     t0 = time.time()
     p = subprocess.run(args, cwd=repo, input=prompt, capture_output=True, text=True, timeout=timeout, env=env)
     try:
@@ -143,6 +184,20 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None
 
 def setup_ktesio(repo, ktesio, spec):
     sh([ktesio, "init", "--host", "claude", "--json"], repo)
+    info = None
+    if spec.get("ktesio_import"):
+        # Start from the repo's existing records, as a team switching over would.
+        t0 = time.time()
+        p = sh([ktesio, "import", "--from", spec["ktesio_import"], "--json"], repo, check=False)
+        took = round(time.time() - t0, 2)
+        try:
+            counts = json.loads(p.stdout).get("counts")
+        except ValueError:
+            counts = None
+        info = f"import --from {spec['ktesio_import']}: {counts if counts is not None else 'FAILED ' + (p.stdout + p.stderr)[-300:]} in {took} s"
+        t0 = time.time()
+        sh([ktesio, "sync", "--json"], repo, check=False)
+        info += f"; sync {round(time.time() - t0, 2)} s"
     for r in spec.get("records", []):
         args = [ktesio, "record", r["kind"], "--title", r["title"], "--json"]
         for p in r.get("paths", []):
@@ -152,6 +207,7 @@ def setup_ktesio(repo, ktesio, spec):
         if r.get("subject"):
             args += ["--subject", r["subject"]]
         sh(args, repo, stdin=r["body"])
+    return info
 
 
 # Pinned so every fixture runs the same SpecKit.
@@ -248,10 +304,10 @@ FLOWS = {
 }
 
 
-def fixture_env(spec):
-    """Extra environment a fixture asks for (a shared CARGO_TARGET_DIR, say),
-    the same for every flow."""
-    return {k: os.path.expanduser(v) for k, v in spec.get("env", {}).items()}
+def fixture_env(spec, flow):
+    """Extra environment a fixture asks for (a CARGO_TARGET_DIR, say). `{flow}`
+    in a value gives each flow its own, so flows can run in parallel."""
+    return {k: os.path.expanduser(v.replace("{flow}", flow)) for k, v in spec.get("env", {}).items()}
 
 
 def accept(repo, fx, spec, env):
@@ -284,7 +340,7 @@ def one(ktesio, flow, name, keep, budget, prev=None):
     the repo that flow left after the chained fixture, in a new session."""
     fx = os.path.join(BENCH, name)
     spec = json.load(open(os.path.join(fx, "fixture.json")))
-    env = fixture_env(spec)
+    env = fixture_env(spec, flow)
     tmp = tempfile.mkdtemp(prefix=f"kc-{flow}-{name}-")
     repo = os.path.join(tmp, "repo")
     res = {"flow": flow, "name": name, "tooling": tooling(flow, ktesio), "calls": [], "error": ""}
@@ -305,13 +361,14 @@ def one(ktesio, flow, name, keep, budget, prev=None):
     setup, steps = FLOWS[flow]
     try:
         if not chained:
-            setup(repo, ktesio, spec)
+            info = setup(repo, ktesio, spec)
+            if info:
+                res["tooling"] = f"{res['tooling']}; {info}"
             sh(["git", "add", "-A"], repo)
             sh(["git", "commit", "-qm", f"{flow} setup", "--allow-empty", "--no-verify"], repo)
         session = None
         for prompt in steps(spec["goal"], spec):
-            d = ledger(led)
-            if d["cap"] - d["outer"] - sum(d["nested"]) <= 0:
+            if left_in(led) <= 0:
                 res["error"] = "budget reached"
                 break
             c = claude(repo, prompt, bindir, led, session, extra_env=env)
@@ -325,6 +382,7 @@ def one(ktesio, flow, name, keep, budget, prev=None):
             d = ledger(led)
             d["outer"] += c["usd"]
             json.dump(d, open(led, "w"))
+            global_add(c["usd"])
             res["calls"].append(c)
             session = c["session"] or session
             if not c["ok"]:
@@ -373,9 +431,14 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--budget-usd", type=float, default=20.0, help="hard cap on the total, nested ktesio runs included")
+    ap.add_argument("--ledger", help="a budget ledger file shared by parallel runs; created with --budget-usd as its cap")
     ap.add_argument("--bench", help="fixtures folder (default: bench/); bench-real/ holds local, untracked ones")
     a = ap.parse_args()
-    global BENCH
+    global BENCH, GLOBAL_LEDGER
+    if a.ledger:
+        GLOBAL_LEDGER = os.path.abspath(a.ledger)
+        if not os.path.exists(GLOBAL_LEDGER):
+            json.dump({"cap": a.budget_usd, "spent": 0.0}, open(GLOBAL_LEDGER, "w"))
     if a.bench:
         BENCH = os.path.abspath(a.bench)
     ktesio = os.path.abspath(a.ktesio)
@@ -405,11 +468,11 @@ def main():
     results, spent, kept = [], 0.0, {}
     for name in order:
         for flow in a.flows.split(","):
-            if spent >= a.budget_usd:
+            if spent >= a.budget_usd or global_left() <= 0:
                 print(f"budget of ${a.budget_usd} reached; skipping {flow}/{name}")
                 continue
             prev = kept.get((flow, specs[name].get("chain")))
-            r = one(ktesio, flow, name, a.keep or name in sources, a.budget_usd - spent, prev)
+            r = one(ktesio, flow, name, a.keep or name in sources, min(a.budget_usd - spent, global_left()), prev)
             if name in sources:
                 kept[(flow, name)] = r
             spent += r["usd"]
