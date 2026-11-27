@@ -92,6 +92,7 @@ fn init_is_idempotent_and_merges() {
         r#"{"mcpServers":{"other":{"command":"x"}}}"#,
     )
     .unwrap();
+    std::fs::write(s.repo().join("AGENTS.md"), "# Team notes\n\nUse tabs.\n").unwrap();
 
     let dry = s.json(&["init", "--host", "claude,codex", "--dry-run"], "");
     assert!(
@@ -115,6 +116,14 @@ fn init_is_idempotent_and_merges() {
         "existing entries kept"
     );
     assert_eq!(mcp["mcpServers"]["ktesio"]["args"][0], "mcp");
+    let agents = std::fs::read_to_string(s.repo().join("AGENTS.md")).unwrap();
+    assert!(
+        agents.starts_with("# Team notes\n\nUse tabs.\n\n<!-- ktesio-build:begin"),
+        "user text kept, block appended: {agents}"
+    );
+    assert!(agents.contains("`kb-build` skill"));
+    let claude_md = std::fs::read_to_string(s.repo().join("CLAUDE.md")).unwrap();
+    assert!(claude_md.contains("\n@AGENTS.md\n"), "{claude_md}");
     assert!(std::fs::read_link(s.repo().join(".claude/skills/kb-help")).is_ok());
     assert!(s.repo().join(".claude/skills/kb-help/SKILL.md").is_file());
     let codex = std::fs::read_to_string(s.repo().join(".codex/config.toml")).unwrap();
@@ -253,6 +262,44 @@ fn doctor_reports_inside_host() {
     };
     assert_eq!(cap(claude, "skills"), "yes");
     assert_eq!(cap(claude, "mcp client"), "yes");
+    let own = |n: &str| {
+        v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == n)
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(own("rules"), "yes");
+    assert_eq!(own("other workflows"), "yes");
+    assert!(
+        claude["caps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["name"] != "rules import")
+    );
+    // A stale block and a competing framework both show up.
+    let agents = s.repo().join("AGENTS.md");
+    let t = std::fs::read_to_string(&agents)
+        .unwrap()
+        .replace("`kb-build` skill", "old text");
+    std::fs::write(&agents, t).unwrap();
+    std::fs::create_dir_all(s.repo().join(".claude/skills/bmad-build")).unwrap();
+    let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let own = |n: &str| {
+        v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == n)
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(own("rules"), "partial");
+    assert_eq!(own("other workflows"), "partial");
     let codex = v["hosts"]
         .as_array()
         .unwrap()
@@ -282,6 +329,12 @@ fn mcp_over_stdio() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines.len(), 3, "no reply to the notification");
+    assert!(
+        lines[0]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("kb-build")
+    );
     let status: Value =
         serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(status["host"], "codex");

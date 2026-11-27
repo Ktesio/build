@@ -14,7 +14,8 @@ pub use exec::{
     parse_codex, parse_copilot, zcode_cli,
 };
 pub use install::{
-    AGENTS, MCP_ARGS, MCP_CMD, Op, SKILLS, Step, StepState, apply, codex_has_mcp, plan,
+    AGENTS, MCP_ARGS, MCP_CMD, Op, RULES, SKILLS, Step, StepState, apply, block_current,
+    claude_md_ok, codex_has_mcp, plan, with_block,
 };
 
 use std::fmt;

@@ -13,6 +13,10 @@ use ktesio_store::Store;
 use serde_json::{Value, json};
 
 /// Protocol versions this server speaks, newest first.
+/// Sent once at `initialize`; hosts that support it put this in the system
+/// prompt. Same rule as the AGENTS.md block, in two lines.
+pub const INSTRUCTIONS: &str = "This repo runs on Ktesio Build. Use the kb-build skill for any code change; start from the status and pack tools, not broad repo reads; recall before deciding, record decisions. No other workflow frameworks (BMAD, SpecKit) here.";
+
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tool definitions, kept terse: they sit in every host session's context.
@@ -105,6 +109,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "ktesio", "version": model::VERSION },
+            "instructions": INSTRUCTIONS,
         })
     }
 

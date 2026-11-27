@@ -77,3 +77,12 @@ fn front_matter_is_strict_yaml() {
         }
     }
 }
+
+/// The rules block and the MCP instructions load into every session.
+#[test]
+fn always_loaded_rules_fit() {
+    let rules = est_tokens(ktesio_hosts::RULES);
+    assert!(rules < 200, "AGENTS.md block ~{rules} tokens, budget 200");
+    let mcp = est_tokens(ktesio_mcp::INSTRUCTIONS);
+    assert!(mcp < 80, "MCP instructions ~{mcp} tokens, budget 80");
+}

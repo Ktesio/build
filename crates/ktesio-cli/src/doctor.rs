@@ -132,6 +132,26 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
             )
         });
     }
+    if let Some(r) = &repo {
+        k.push(
+            match hosts::block_current(&r.root, "AGENTS.md", hosts::RULES) {
+                Some(true) => row("rules", State::Yes, "AGENTS.md block is current", ""),
+                Some(false) => row(
+                    "rules",
+                    State::Partial,
+                    "AGENTS.md block is out of date",
+                    REINIT,
+                ),
+                None => row(
+                    "rules",
+                    State::No,
+                    "no Ktesio Build block in AGENTS.md, so hosts may skip the kb skills",
+                    REINIT,
+                ),
+            },
+        );
+        k.push(other_workflows(&r.root, &env));
+    }
     k.push(match env.which("ktesio") {
         Some(p) => row("on PATH", State::Yes, p.display().to_string(), ""),
         None => row(
@@ -250,6 +270,14 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
     }
     match h {
         Host::Claude => {
+            if !hosts::claude_md_ok(root) {
+                extra.push(row(
+                    "rules import",
+                    State::No,
+                    "CLAUDE.md does not import AGENTS.md",
+                    REINIT,
+                ));
+            }
             let mcp = fs::read_to_string(root.join(".mcp.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -384,6 +412,51 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             });
         }
     }
+}
+
+/// Other workflow frameworks a session could pick instead of the kb skills:
+/// their folders in the repo, their skills or commands, or a Claude Code
+/// plugin enabled for the user.
+fn other_workflows(root: &Path, env: &Env) -> Cap {
+    const NAMES: &[&str] = &["bmad", "speckit", "spec-kit"];
+    let hit = |n: &str| {
+        let n = n.to_ascii_lowercase();
+        NAMES.iter().any(|w| n.contains(w))
+    };
+    let mut found: Vec<String> = [".specify", "_bmad", ".bmad-core", "bmad"]
+        .iter()
+        .filter(|d| root.join(d).is_dir())
+        .map(|d| format!("{d}/"))
+        .collect();
+    for dir in [".claude/skills", ".agents/skills", ".claude/commands"] {
+        for e in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if hit(&n) {
+                found.push(format!("{dir}/{n}"));
+            }
+        }
+    }
+    if let Some(home) = &env.home
+        && let Ok(t) = fs::read_to_string(home.join(".claude/settings.json"))
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+        && let Some(p) = v.get("enabledPlugins").and_then(|p| p.as_object())
+    {
+        for (k, on) in p {
+            if on.as_bool() == Some(true) && hit(k) {
+                found.push(format!("Claude Code plugin {k}"));
+            }
+        }
+    }
+    if found.is_empty() {
+        return row("other workflows", State::Yes, "none found", "");
+    }
+    found.truncate(3);
+    row(
+        "other workflows",
+        State::Partial,
+        format!("{} compete with the kb skills", found.join(", ")),
+        "run /kb-migrate, then remove or disable them",
+    )
 }
 
 /// Run the MCP server in-process: initialize, list tools, call status.
