@@ -1,11 +1,15 @@
 [package]
-name = "ktesio-cli"
-description = "The ktb command"
+name = "ktesio-build"
+description = "Ktesio Build: memory, context, routing and verification for AI coding hosts. Installs the ktb command."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ai", "agents", "mcp", "cli", "context"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "ktb"
