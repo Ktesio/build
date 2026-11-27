@@ -1,0 +1,21 @@
+{
+  "name": "feature",
+  "summary": "Feature in an existing repo: refunds in a small ledger, money-tagged, reusing a recorded decision.",
+  "plan": {
+    "tasks": [
+      {
+        "goal": "Add Ledger.refund(ref: str) -> Entry: reverse the transfer with that ref by moving the same cents from its dst back to its src, recorded in history with ref 'refund:<ref>'. Raise LedgerError for an unknown ref, for a ref that is already refunded, for refunding a refund, and when dst no longer holds enough cents (unless dst is 'bank'). Add tests in tests/test_refund.py.",
+        "files": ["ledger/core.py", "tests/test_refund.py"],
+        "kind": "feature"
+      }
+    ],
+    "calls": [
+      {"text": "Should refund amounts be integer cents like transfers?", "confidence": 0.6},
+      {"text": "Name the test file tests/test_refund.py", "confidence": 0.9, "recommend": "tests/test_refund.py"}
+    ]
+  },
+  "records": [
+    {"kind": "decision", "title": "Amounts are integer cents, never floats", "subject": "money-type", "tags": ["money"], "paths": ["ledger/"], "body": "Every amount in the ledger is an int number of cents. Floats are rejected at the boundary."}
+  ],
+  "accept": "python3 -m unittest discover -s accept -t . -q"
+}

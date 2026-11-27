@@ -1,0 +1,62 @@
+{
+  "name": "greenfield",
+  "summary": "New Python CLI from an empty repo: package skeleton, word counting, top-N output.",
+  "plan": {
+    "tasks": [
+      {
+        "goal": "Create the wordfreq package skeleton: wordfreq/__init__.py, and wordfreq/cli.py with main(argv: list[str]) -> int that prints a usage line to stderr and returns 2 when no file path is given. Add tests/__init__.py and tests/test_cli.py covering that.",
+        "files": [
+          "wordfreq/__init__.py",
+          "wordfreq/cli.py",
+          "tests/__init__.py",
+          "tests/test_cli.py"
+        ],
+        "kind": "feature"
+      },
+      {
+        "goal": "Add wordfreq/core.py with count(text: str) -> dict[str, int]: lowercase words, split on anything that is not a letter, digit or apostrophe, strip apostrophes at the start or end of a word, drop empty words. Add tests/test_core.py.",
+        "files": [
+          "wordfreq/core.py",
+          "tests/test_core.py"
+        ],
+        "depends": [
+          0
+        ],
+        "kind": "feature"
+      },
+      {
+        "goal": "Make main(argv) read the UTF-8 file at argv[0] and print the top N words (N from an optional `--top N` after the path, default 10) as `word<TAB>count` lines, sorted by count descending then word ascending; return 0. Extend tests/test_cli.py.",
+        "files": [
+          "wordfreq/cli.py",
+          "tests/test_cli.py"
+        ],
+        "depends": [
+          1
+        ],
+        "kind": "feature"
+      }
+    ],
+    "calls": [
+      {
+        "text": "Name the module-level usage string USAGE",
+        "confidence": 0.9,
+        "recommend": "USAGE",
+        "depends": [
+          0
+        ]
+      }
+    ]
+  },
+  "records": [
+    {
+      "kind": "decision",
+      "title": "Python standard library only, no third-party packages",
+      "subject": "dependencies",
+      "tags": [
+        "dependency"
+      ],
+      "body": "The tool must run on a bare python3. Tests use unittest."
+    }
+  ],
+  "accept": "python3 -m unittest discover -s accept -t . -q"
+}

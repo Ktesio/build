@@ -354,6 +354,18 @@ pub fn plan(
             id: String::new(),
             why: sc.why.clone(),
         };
+        // An assumption this slice alone would use up is certain to pause
+        // the run; asking now, with the other questions, is cheaper.
+        if sc.policy == Policy::Assume && sc.cost == Cost::Costly && gated.len() as u32 > sc.leash {
+            sc.policy = Policy::Ask;
+            out.policy = Policy::Ask;
+            sc.why.push(format!(
+                "{} tasks build on it, more than its leash of {}",
+                gated.len(),
+                sc.leash
+            ));
+            out.why = sc.why.clone();
+        }
         if sc.policy == Policy::Assume {
             let leash = sc.leash;
             let body = if c.recommend.is_empty() {
