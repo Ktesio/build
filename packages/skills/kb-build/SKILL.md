@@ -10,7 +10,7 @@ Rust decides tiers, models, asks and parallel groups; you describe the work. Wit
 1. **Context.** `pack` with the goal (or intent id) and `tier: "balanced"`. Read what it points to, not the whole repo.
 2. **Describe.** Split into small tasks, a walking skeleton first: `{goal, files, check, depends, kind, acs}`. `check` is a command that proves the task done; `acs` are the intent's acceptance ids it satisfies. List every choice you would make without asking as a call: `{text, confidence, depends, direction, tags, recommend, options}`; `depends` lists the tasks that build on it (empty means all, which raises its cost). Be honest about confidence.
 3. **Plan.** Call `plan` with `{intent, tasks, calls}`.
-   - `card` not empty: show it exactly as given and stop until the person answers. Record each answer as a decision (with `subject`), then call `plan` again with the same `slice`.
+   - `card` not empty: show it exactly as given and stop until the person answers. Record each answer as a decision with that call's `subject` from `calls`, then call `plan` again with the same `slice`.
      Unattended (print mode, or told nobody will answer): do not stop; take each recommended option, record it as a decision tagged `unattended`, and re-plan.
    - A task with `needs_triage`: dispatch the `kb-triage` agent with the task and its `why`; pass its verdicts back as `plan` `triage` with the same `slice`.
    - Calls marked `settled` cite a decision: follow it. `assume` calls were recorded with a leash.
@@ -21,6 +21,6 @@ Rust decides tiers, models, asks and parallel groups; you describe the work. Wit
 5. **Verify** each task: `verify {task, commit: true, tokens}` (tokens if the host reports them). Act on `next`:
    - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop this branch only and report it; other branches continue.
    - `review.when` is `task`: review now, before moving on: one `kb-review` agent per lens in `review.lenses`, in parallel, each given the diff and its lens. Fix blockers, then verify again. At most 2 review rounds.
-6. **Finish.** Review the slice diff the same way with the lenses from the last verify, if any (Codex: review inline, one lens at a time). Then run kb-learn if anything retried or stopped, and show `digest` `text` with `peek: true`.
+6. **Finish.** Review the slice diff the same way with the lenses from the last verify, if any (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (they are not counted as attempts). Then run kb-learn if anything retried or stopped, and show `digest` `text` with `peek: true`.
 
 Never skip verify, never commit by hand, never edit an existing record (supersede it). Reply in at most 8 lines: tasks done, commits, anything paused and why.

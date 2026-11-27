@@ -518,6 +518,12 @@ fn clip(s: &str, n: usize) -> String {
     s[..e].to_string()
 }
 
+/// How long a Claude run may linger after its result event before it is ended.
+const LINGER: Duration = Duration::from_secs(30);
+
+/// How long a Claude run gets to report after SIGTERM.
+const TERM_GRACE: Duration = Duration::from_secs(10);
+
 /// Run one task: prompt on stdin, in `root`. Killed after `timeout_s`, or
 /// after `stall_s` without any file in the work tree changing.
 pub fn exec(
@@ -575,9 +581,28 @@ pub fn exec(
     });
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
+    // A Claude run can keep running after its result event, for example
+    // waiting on a shell it moved to the background. Note when the result
+    // arrives so the wait below can end it.
+    let result_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = result_seen.clone();
+    let watch_result = matches!(runner, Runner::Claude);
     let ro = std::thread::spawn(move || {
+        use std::io::BufRead;
         let mut b = String::new();
-        let _ = so.read_to_string(&mut b);
+        let mut r = std::io::BufReader::new(&mut so);
+        let mut line = String::new();
+        while r.read_line(&mut line).unwrap_or(0) > 0 {
+            if watch_result
+                && line.contains("\"result\"")
+                && serde_json::from_str::<Value>(&line)
+                    .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("result"))
+            {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            b.push_str(&line);
+            line.clear();
+        }
         b
     });
     let re = std::thread::spawn(move || {
@@ -595,9 +620,22 @@ pub fn exec(
     };
     let (mut changed_at, mut looked_at) = (Instant::now(), Instant::now());
     let mut stalled = false;
+    let mut lingered = false;
+    let linger = std::env::var("KTESIO_LINGER_S")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(LINGER);
+    let mut result_at: Option<Instant> = None;
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
+        }
+        if result_at.is_none() && result_seen.load(std::sync::atomic::Ordering::Relaxed) {
+            result_at = Some(Instant::now());
+        }
+        if result_at.is_some_and(|t| t.elapsed() >= linger) {
+            lingered = true;
         }
         if print.is_some() && looked_at.elapsed() >= every {
             looked_at = Instant::now();
@@ -609,9 +647,22 @@ pub fn exec(
                 stalled = true;
             }
         }
-        if stalled || t0.elapsed() >= limit {
+        if lingered || stalled || t0.elapsed() >= limit {
             #[cfg(unix)]
             {
+                // Claude prints its result event on SIGTERM: ask first, so a
+                // run that finished but never exited still reports.
+                if watch_result {
+                    let _ = Command::new("kill")
+                        .args(["-s", "TERM", "--", &format!("-{}", child.id())])
+                        .stderr(Stdio::null())
+                        .status();
+                    let asked = Instant::now();
+                    while asked.elapsed() < TERM_GRACE && child.try_wait().ok().flatten().is_none()
+                    {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
                 let _ = Command::new("kill")
                     .args(["-s", "KILL", "--", &format!("-{}", child.id())])
                     .stderr(Stdio::null())
@@ -626,7 +677,8 @@ pub fn exec(
     let _ = writer.join();
     let stdout = ro.join().unwrap_or_default();
     let stderr = re.join().unwrap_or_default();
-    let exited_ok = status.is_some_and(|s| s.success());
+    // Ended by us after its result: the run itself finished.
+    let exited_ok = lingered || status.is_some_and(|s| s.success());
     let (ok, reply, mut usage) = match runner {
         Runner::Claude => parse_claude(&stdout),
         Runner::Codex { .. } => parse_codex(&stdout),
@@ -645,10 +697,7 @@ pub fn exec(
         }
         Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
     };
-    if matches!(runner, Runner::Claude)
-        && status.is_some()
-        && usage.input + usage.output + usage.cache_read + usage.cache_write == 0
-    {
+    if matches!(runner, Runner::Claude) && (lingered || status.is_some()) && usage.total() == 0 {
         // No result event and no usage: keep enough to diagnose it.
         eprintln!(
             "ktesio: claude reported no usage; start of its output:\n{}\n-- stderr:\n{}",
@@ -656,6 +705,12 @@ pub fn exec(
             head(&stderr, 1024)
         );
     }
+    // Ended by us, yet it reported success: it had finished and hung.
+    let lingered = lingered
+        || (watch_result
+            && status.is_none()
+            && ok
+            && result_seen.load(std::sync::atomic::Ordering::Relaxed));
     if let Some(f) = &usage_file {
         let _ = std::fs::remove_file(f);
     }
@@ -677,9 +732,9 @@ pub fn exec(
         }
     }
     let mut reply = reply;
-    if stalled {
+    if stalled && !lingered {
         reply = format!("stuck: no file changed in {} s", lim.stall_s);
-    } else if status.is_none() {
+    } else if status.is_none() && !lingered {
         reply = format!("timed out after {timeout_s} s");
     } else if !exited_ok && reply.is_empty() {
         reply = stderr
@@ -693,8 +748,8 @@ pub fn exec(
             .join("\n");
     }
     Ok(ExecOut {
-        ok: ok && exited_ok,
-        stuck: status.is_none(),
+        ok: ok && (exited_ok || lingered),
+        stuck: status.is_none() && !lingered,
         reply: clip(&reply, 2000),
         usage,
         ms: t0.elapsed().as_millis() as u64,

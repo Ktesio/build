@@ -177,6 +177,65 @@ def price_partial(stdout):
     return usd, tok
 
 
+# A call that ended its last turn and then prints nothing for this long is
+# done but hung (Claude Code can wait on a finished background shell).
+IDLE_S = int(os.environ.get("KC_IDLE_S", "300"))
+
+
+def end_of_turn(line):
+    """An assistant message with no tool call: the agent stopped working."""
+    try:
+        x = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(x, dict) or x.get("type") != "assistant":
+        return False
+    content = (x.get("message") or {}).get("content") or []
+    return not any(isinstance(c, dict) and c.get("type") == "tool_use" for c in content)
+
+
+def watch(p, prompt, timeout):
+    """Feed the prompt and collect output. SIGTERM (Claude then prints its
+    result) on timeout, or when idle IDLE_S after an end of turn; SIGKILL 15 s
+    later if it is still there."""
+    import threading
+    lines, errs, last = [], [], [time.time(), False]
+
+    def read_out():
+        for line in p.stdout:
+            lines.append(line)
+            last[0], last[1] = time.time(), end_of_turn(line)
+
+    def read_err():
+        errs.append(p.stderr.read())
+
+    ts = [threading.Thread(target=read_out, daemon=True), threading.Thread(target=read_err, daemon=True)]
+    for t in ts:
+        t.start()
+    try:
+        p.stdin.write(prompt)
+        p.stdin.close()
+    except OSError:
+        pass
+    t0, killed, idle = time.time(), False, False
+    while p.poll() is None:
+        now = time.time()
+        idle = last[1] and now - last[0] >= IDLE_S
+        if idle or now - t0 >= timeout:
+            killed = not idle
+            os.killpg(p.pid, 15)
+            try:
+                p.wait(15)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, 9)
+                p.wait()
+            break
+        time.sleep(1)
+    for t in ts:
+        t.join(5)
+    return "".join(lines), "".join(errs), killed, idle
+
+
 def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None):
     """One outer call. Its budget is the run's cap less everything spent in the
     run so far, the nested `ktesio run` calls included."""
@@ -201,13 +260,7 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None
     t0 = time.time()
     p = subprocess.Popen(args, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, env=env, start_new_session=True)
-    killed = False
-    try:
-        out, err = p.communicate(prompt, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        killed = True
-        os.killpg(p.pid, 9)
-        out, err = p.communicate()
+    out, err, killed, ended_idle = watch(p, prompt, timeout)
     v = None
     for line in reversed(out.splitlines()):
         try:
@@ -232,6 +285,7 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None
         "usd": v.get("total_cost_usd") or 0.0,
         "priced_from_stream": bool(v.get("priced")),
         "killed": killed,
+        "ended_idle": ended_idle,
         "tokens": tokens,
         "models": sorted((v.get("modelUsage") or {}).keys()),
         "turns": v.get("num_turns", 0),

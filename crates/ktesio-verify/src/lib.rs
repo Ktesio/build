@@ -399,6 +399,10 @@ pub fn verify(
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
+    // New changes on a done task are follow-up fixes (a slice review, say):
+    // checked and committed like any attempt, but not counted as one, so
+    // they never skew the task's first-try record.
+    let follow_up = t.status == "done";
     let (records, _) = repo.load(&Kind::ALL)?;
     let gone: BTreeSet<&str> = records
         .iter()
@@ -746,6 +750,20 @@ pub fn verify(
             },
             _ => "stop".into(),
         };
+    }
+    if follow_up {
+        if out.pass {
+            out.flags
+                .push("follow-up fix on a done task: committed, not counted".into());
+            if !out.sha.is_empty() {
+                ktesio_index::sync(repo, cfg, store, false)?;
+            }
+        } else {
+            out.next = "retry".into();
+            out.tier = None;
+        }
+        out.ms = t0.elapsed().as_millis() as u64;
+        return Ok(out);
     }
     let model = a
         .model

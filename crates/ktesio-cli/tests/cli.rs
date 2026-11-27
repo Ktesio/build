@@ -447,10 +447,24 @@ fn second_feature_reuses_decisions() {
         (Some(true), Some(0)),
         "{again}"
     );
+    // A review fix on that done task is committed but not counted.
+    std::fs::write(
+        s.repo().join("src/pay/ledger.rs"),
+        "pub fn post_transfer(cents: i64) { let _ = cents; }\n",
+    )
+    .unwrap();
+    let fix = sh(&["verify", &t1, "--commit", "--json"]);
+    assert_eq!(
+        (fix["pass"].as_bool(), fix["outcome"].as_i64()),
+        (Some(true), Some(0)),
+        "{fix}"
+    );
+    assert!(git(&["status", "--porcelain"]).trim().is_empty());
 
     let d = sh(&["digest", "--peek", "--json"]);
     assert_eq!(d["waiting"][0]["id"], asm.as_str(), "{d}");
-    assert_eq!(d["built"].as_array().unwrap().len(), 1);
+    // The task's commit and the review fix's.
+    assert_eq!(d["built"].as_array().unwrap().len(), 2, "{d}");
     let acc = sh(&["accept", &asm, "--json"]);
     let dec = acc["id"].as_str().unwrap().to_string();
     assert!(dec.starts_with("dec-"));
@@ -570,4 +584,49 @@ fn import_speckit_is_idempotent() {
             .unwrap()
             .contains("ac1: Given rows, When export, Then a CSV with headers downloads")
     );
+}
+
+#[test]
+fn answering_a_card_and_planning_again_reuses_the_slice() {
+    let s = Sandbox::new("card");
+    s.json(&["init", "--host", "claude"], "");
+    let plan = serde_json::json!({
+        "tasks": [{"goal": "Add a fee to transfers", "files": ["src/pay.rs"]},
+                  {"goal": "Document the fee", "files": ["docs/fees.md"], "depends": [0]}],
+        "calls": [{"text": "Who pays the transfer fee: sender or receiver?", "confidence": 0.3,
+                   "direction": true, "recommend": "sender", "options": ["receiver"]}]
+    })
+    .to_string();
+    let p1 = s.json(&["plan"], &plan);
+    assert!(!p1["card"].as_str().unwrap_or("").is_empty(), "{p1}");
+    let subject = p1["calls"][0]["subject"].as_str().unwrap().to_string();
+    assert!(!subject.is_empty(), "{p1}");
+    s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "The sender pays the fee",
+            "--subject",
+            &subject,
+        ],
+        "The person chose the sender.",
+    );
+    // No slice given: the same open slice is re-planned, not copied.
+    let p2 = s.json(&["plan"], &plan);
+    assert_eq!(p2["slice"], p1["slice"], "{p2}");
+    assert_eq!(p2["calls"][0]["policy"], "settled", "{p2}");
+    assert!(p2.get("card").is_none(), "{p2}");
+    let slice = p2["slice"].as_str().unwrap();
+    let dry = s.json(&["run", slice, "--dry-run"], "");
+    assert_eq!(dry["tasks"].as_array().unwrap().len(), 2, "{dry}");
+
+    // A plan input mistake names the rule it broke.
+    let bad = s.run(
+        &["plan"],
+        r#"{"tasks":[{"goal":"x","depends":["t1"]}]}"#,
+        &[],
+    );
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("0-based indexes"));
 }
