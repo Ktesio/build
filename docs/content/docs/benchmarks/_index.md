@@ -1,4 +1,11 @@
-# Benchmarks: Ktesio Build vs SpecKit vs BMAD vs plain Claude Code
+---
+title: "Benchmarks"
+description: "Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version."
+weight: 80
+sort_by: "date"
+template: "docs-section.html"
+page_template: "docs-page.html"
+---
 
 Every run has its own page, named `<date>-<version>-<commit>.md`, so results can be compared across releases. Each flow builds the same features, from the same prompt, in a fresh copy of the repo. Every run is scored by hidden acceptance tests that the agent never sees.
 
@@ -6,9 +13,9 @@ Every run has its own page, named `<date>-<version>-<commit>.md`, so results can
 
 | Date | Version | Suite | Flows | Ktesio Build | plain | SpecKit | BMAD |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-11-27 | [0.0.1 `a57d7a6`](2026-11-27-0.0.1-a57d7a6.md) | real repo, 2 chained features | Ktesio Build | **2/2, $5.53** | n/a | n/a | n/a |
-| 2026-11-27 | [0.0.1 dev](2026-11-27-0.0.1-dev.md) | real repo, 2 chained features | all | 2/2*, ~$7–9 | 2/2, $5.93 | 2/2, $13.81 | 2/2, $17.94 |
-| 2026-11-27 | [0.0.1 dev](2026-11-27-0.0.1-dev.md) | `bench/`, 3 fixtures | all | 3/3, $2.42 | 3/3, $1.02 | 3/3, $4.79 | 3/3, $5.27 |
+| 2026-11-27 | [0.0.1 `a57d7a6`](@/docs/benchmarks/2026-11-27-0.0.1-a57d7a6.md) | real repo, 2 chained features | Ktesio Build | **2/2, $5.53** | n/a | n/a | n/a |
+| 2026-11-27 | [0.0.1 dev](@/docs/benchmarks/2026-11-27-0.0.1-dev.md) | real repo, 2 chained features | all | 2/2*, ~$7–9 | 2/2, $5.93 | 2/2, $13.81 | 2/2, $17.94 |
+| 2026-11-27 | [0.0.1 dev](@/docs/benchmarks/2026-11-27-0.0.1-dev.md) | `bench/`, 3 fixtures | all | 3/3, $2.42 | 3/3, $1.02 | 3/3, $4.79 | 3/3, $5.27 |
 
 \* The run was killed at the time limit after its work was committed, and part of its cost was estimated. The run's page has the details.
 
@@ -34,5 +41,5 @@ scripts/bench-compare.py target/release/ktb --flows ktesio,plain,speckit,bmad --
 
 1. The SpecKit flow needs `specify` on PATH. The BMAD flow needs `KC_BMAD_SRC` set to a BMAD 6.12+ `_bmad` folder.
 2. `run.json` and the first line of output give the date, the ktb version, the commit (with `-dirty` if the tree had changes) and the Claude Code version.
-3. Name the page `<date>-<version>-<commit>.md` after them. Copy the results table from the end of the output, with the versions of the other flows.
+3. Add `docs/content/docs/benchmarks/<date>-<version>-<commit>.md`, named after them, with `title`, `description` and `date` front matter like the other run pages. Copy the results table from the end of the output, with the versions of the other flows.
 4. Add a row at the top of the Runs table.

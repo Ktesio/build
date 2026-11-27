@@ -1,0 +1,37 @@
+# Zola site for build.ktesio.dev. Build: `zola build` (output in public/, untracked).
+base_url = "https://build.ktesio.dev"
+title = "Ktesio Build"
+description = "Memory, context, model routing and verification for AI coding agents. One Rust binary."
+default_language = "en"
+compile_sass = false
+minify_html = true
+generate_feeds = false
+build_search_index = false
+generate_sitemap = true
+generate_robots_txt = true
+
+[markdown]
+smart_punctuation = false
+github_alerts = true
+insert_anchor_links = "heading"
+external_links_target_blank = false
+
+[markdown.highlighting]
+error_on_missing_language = false
+style = "inline"
+light_theme = "github-light"
+dark_theme = "github-dark"
+
+[link_checker]
+internal_level = "error"
+# External links are checked in CI only for this repo's own pages.
+external_level = "warn"
+
+[slugify]
+paths = "safe"
+anchors = "on"
+paths_keep_dates = true
+
+[extra]
+repo = "https://github.com/Ktesio/build"
+version = "0.0.1"

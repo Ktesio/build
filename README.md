@@ -79,14 +79,14 @@ Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it'
 
 | Read | For |
 | --- | --- |
-| [How it works](docs/how-it-works.md) | the workflow: plan, guard, verify, run, settle |
-| [Records](docs/records.md) | the `.ktesio/` format and record kinds |
-| [Index and context packs](docs/context.md) | what `sync` indexes and what a pack contains |
-| [Learning, teams and cost](docs/learning.md) | how routing learns, team sharing, `ktb report` |
-| [Configuration](docs/configuration.md) | every `ktesio.toml` section |
-| [For agents](docs/agents.md) | the MCP tools, their JSON, and the plan input |
-| [Benchmarks](docs/benchmarks/README.md) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
-| [Development](docs/development.md) | crate layout, budgets checked in CI, tests and fixtures |
+| [How it works](docs/content/docs/how-it-works.md) | the workflow: plan, guard, verify, run, settle |
+| [Records](docs/content/docs/records.md) | the `.ktesio/` format and record kinds |
+| [Index and context packs](docs/content/docs/context.md) | what `sync` indexes and what a pack contains |
+| [Learning, teams and cost](docs/content/docs/learning.md) | how routing learns, team sharing, `ktb report` |
+| [Configuration](docs/content/docs/configuration.md) | every `ktesio.toml` section |
+| [For agents](docs/content/docs/agents.md) | the MCP tools, their JSON, and the plan input |
+| [Benchmarks](docs/content/docs/benchmarks/_index.md) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
+| [Development](docs/content/docs/development.md) | crate layout, budgets checked in CI, tests and fixtures |
 
 ## Benchmarks
 
@@ -99,7 +99,7 @@ Two chained features in a 177k-line Rust workspace, scored by hidden tests:
 | SpecKit | 2/2 | $13.81 |
 | BMAD | 2/2 | $17.94 |
 
-On very small repos, plain Claude Code is cheaper. See [docs/benchmarks](docs/benchmarks/README.md) for every run, the method and the caveats.
+On very small repos, plain Claude Code is cheaper. See [docs/benchmarks](docs/content/docs/benchmarks/_index.md) for every run, the method and the caveats.
 
 ## Contributing
 

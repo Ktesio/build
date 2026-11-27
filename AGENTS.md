@@ -2,7 +2,7 @@
 
 Instructions for coding agents working on this repo. People: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Ktesio Build is a Rust workspace that ships one binary, `ktb`: a CLI and an MCP server with the same commands. [README](README.md) says what it does; [docs/development.md](docs/development.md) has the crate layout.
+Ktesio Build is a Rust workspace that ships one binary, `ktb`: a CLI and an MCP server with the same commands. [README](README.md) says what it does; [Development](docs/content/docs/development.md) has the crate layout.
 
 ## Commands
 
@@ -29,7 +29,7 @@ python3 scripts/bench-e2e.py target/release/ktb --host solution
 - **Read the decisions first.** `.ktesio/decisions/` records why the code is the way it is. Read the ones for the area you change. Records are never edited once used: write a new one with `--supersedes`. Record any new design choice in the same PR.
 - **Skills and agents live in `packages/`.** `.agents/`, `.claude/` and `.codex/` are installed copies. Edit `packages/`, then refresh with `cargo run -q -p ktesio-cli -- init --host claude,codex`.
 - **Names.** The product is Ktesio Build in prose. `ktb` is the command. Commit trailers `Ktesio-Task:`, `Ktesio-Intent:` and `Ktesio-Assumption:` are parsed by `digest`: don't rename them.
-- **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/` when a command, flag, reply or file format changes.
+- **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/content/docs/` when a command, flag, reply or file format changes. `docs/` is the Zola site for build.ktesio.dev: pages are Markdown with YAML front matter, internal links use `@/docs/<page>.md`, and `cd docs && zola build` fails on a broken one.
 - **Never commit** `bench-real/`, private repo code or anything with secrets.
 
 ## Commits and pull requests

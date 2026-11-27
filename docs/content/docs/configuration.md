@@ -1,4 +1,8 @@
-# Configuration: `ktesio.toml`
+---
+title: "Configuration"
+description: "Every ktesio.toml section."
+weight: 50
+---
 
 `ktb init` writes this file, and you can edit it freely. A rerun of `init` adds new hosts and keeps your edits. Every section is optional, and an unknown key is an error.
 

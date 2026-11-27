@@ -1,4 +1,8 @@
-# How it works
+---
+title: "How it works"
+description: "The workflow: plan, guard, run and verify, settle."
+weight: 10
+---
 
 A unit of work, such as a feature, a fix or a refactor, goes through four steps:
 
@@ -11,7 +15,7 @@ The `kb-build` skill walks a host through these steps. Every step is also a comm
 
 ## Plan
 
-`ktb plan` (MCP `plan`) takes a slice of work: tasks with their files, a check command and acceptance ids, plus the calls the model would otherwise make without asking. The input shape is in [For agents](agents.md#plan-input). Rust decides everything else.
+`ktb plan` (MCP `plan`) takes a slice of work: tasks with their files, a check command and acceptance ids, plus the calls the model would otherwise make without asking. The input shape is in [For agents](@/docs/agents.md#plan-input). Rust decides everything else.
 
 **A tier for each task**, from cheap signals:
 
@@ -22,7 +26,7 @@ The `kb-build` skill walks a host through these steps. Every step is also a comm
 - the task kind
 - risk tags: `money`, `auth`, `migration`, `public-api` and others raise the floor to balanced
 
-Outcomes override the heuristics, as described in [Learning](learning.md). Only scores near a tier boundary, or vague tasks, go to the `kb-triage` agent, and its verdict is cached per task kind.
+Outcomes override the heuristics, as described in [Learning](@/docs/learning.md). Only scores near a tier boundary, or vague tasks, go to the `kb-triage` agent, and its verdict is cached per task kind.
 
 **How each task runs on this host:** a Claude Code subagent with the tier's model and effort, `codex exec --profile kb-<tier>` when those profiles exist, or inline.
 

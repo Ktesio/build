@@ -1,4 +1,8 @@
-# Records: the `.ktesio/` format
+---
+title: "Records"
+description: "The .ktesio/ format and every record kind."
+weight: 20
+---
 
 Each record is one file: Markdown with TOML front matter. Records are reviewed in PRs like code.
 
@@ -43,4 +47,4 @@ Ids are random, so records made on different branches never collide. A record is
 ## Generated files
 
 - `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`.
-- `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. See [Learning](learning.md).
+- `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. See [Learning](@/docs/learning.md).

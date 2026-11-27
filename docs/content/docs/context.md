@@ -1,4 +1,8 @@
-# Index and context packs
+---
+title: "Index and context packs"
+description: "What sync indexes and what a context pack contains."
+weight: 30
+---
 
 ## The index
 
