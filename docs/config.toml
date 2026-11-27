@@ -9,6 +9,8 @@ generate_feeds = false
 build_search_index = false
 generate_sitemap = true
 generate_robots_txt = true
+# og.html is the source of static/og.png (render it with Playwright at 1200x630).
+ignored_static = ["og.html"]
 
 [markdown]
 smart_punctuation = false

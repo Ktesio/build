@@ -8,24 +8,36 @@
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)">
+{# Social cards use the page or section title and description, and one shared image.
+   X reads og:title, og:description and og:image when the twitter: ones are absent. #}
+{% set share_title = config.title %}{% set share_desc = config.description %}
+{% if page is defined %}{% set share_title = page.title %}{% if page.description %}{% set share_desc = page.description %}{% endif %}
+{% elif section is defined and section.path != "/" %}{% set share_title = section.title %}{% if section.description %}{% set share_desc = section.description %}{% endif %}{% endif %}
+{% if share_title != config.title %}{% set share_title = share_title ~ " · " ~ config.title %}{% endif %}
 <meta property="og:site_name" content="{{ config.title }}">
-<meta property="og:title" content="{% block og_title %}{{ config.title }}{% endblock og_title %}">
-<meta property="og:description" content="{% block og_description %}{{ config.description }}{% endblock og_description %}">
 <meta property="og:type" content="website">
+<meta property="og:title" content="{{ share_title }}">
+<meta property="og:description" content="{{ share_desc }}">
+{% if current_url is defined %}<meta property="og:url" content="{{ current_url }}">{% endif %}
+<meta property="og:image" content="{{ get_url(path='og.png') }}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ktesio Build: give your coding agent a memory, a budget and a definition of done.">
+<meta name="twitter:card" content="summary_large_image">
 {% if current_url is defined %}<link rel="canonical" href="{{ current_url }}">{% endif %}
-<link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
-<link rel="stylesheet" href="{{ get_url(path='site.css', cachebust=true) }}">
+<link rel="icon" href="{{ get_url(path='favicon.svg') | replace(from=config.base_url, to="") }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ get_url(path='site.css', cachebust=true) | replace(from=config.base_url, to="") }}">
 </head>
 <body class="{% block body_class %}{% endblock body_class %}">
 <a class="skip" href="#main">Skip to content</a>
 <header class="nav">
   <div class="wrap nav-in">
-    <a class="brand" href="{{ get_url(path='@/_index.md') }}" aria-label="Ktesio Build home">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
+    <a class="brand" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}" aria-label="Ktesio Build home">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
     <nav class="nav-links" aria-label="Main">
       {% set here = current_path | default(value="") %}
-      <a class="keep" href="{{ get_url(path='@/docs/_index.md') }}"{% if here is starting_with(pat="/docs/") and here is not starting_with(pat="/docs/benchmarks/") and here != "/docs/how-it-works/" %} aria-current="true"{% endif %}>Docs</a>
-      <a href="{{ get_url(path='@/docs/how-it-works.md') }}"{% if here == "/docs/how-it-works/" %} aria-current="true"{% endif %}>How it works</a>
-      <a href="{{ get_url(path='@/docs/benchmarks/_index.md') }}"{% if here is starting_with(pat="/docs/benchmarks/") %} aria-current="true"{% endif %}>Benchmarks</a>
+      <a class="keep" href="{{ get_url(path='@/docs/_index.md') | replace(from=config.base_url, to="") }}"{% if here is starting_with(pat="/docs/") and here is not starting_with(pat="/docs/benchmarks/") and here != "/docs/how-it-works/" %} aria-current="true"{% endif %}>Docs</a>
+      <a href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}"{% if here == "/docs/how-it-works/" %} aria-current="true"{% endif %}>How it works</a>
+      <a href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}"{% if here is starting_with(pat="/docs/benchmarks/") %} aria-current="true"{% endif %}>Benchmarks</a>
     </nav>
     <div class="nav-end">
       <a class="ver" href="{{ config.extra.repo }}/releases" aria-label="Version {{ config.extra.version }}, releases on GitHub">v{{ config.extra.version }}</a>
@@ -40,21 +52,21 @@
   <div class="wrap">
     <div class="foot-grid">
       <div class="foot-about">
-        <a class="brand" href="{{ get_url(path='@/_index.md') }}">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
+        <a class="brand" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
         <p>Memory, context, model routing and verification for AI coding agents. One Rust binary.</p>
       </div>
       {% set docs = get_section(path="docs/_index.md") %}
       <nav aria-label="Docs">
         <h2>Docs</h2>
         <ul role="list">
-          {% for p in docs.pages %}{% if loop.index <= 4 %}<li><a href="{{ p.permalink }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+          {% for p in docs.pages %}{% if loop.index <= 4 %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
         </ul>
       </nav>
       <nav aria-label="Reference">
         <h2>Reference</h2>
         <ul role="list">
-          {% for p in docs.pages %}{% if loop.index > 4 %}<li><a href="{{ p.permalink }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
-          <li><a href="{{ get_url(path='@/docs/benchmarks/_index.md') }}">Benchmarks</a></li>
+          {% for p in docs.pages %}{% if loop.index > 4 %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+          <li><a href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Benchmarks</a></li>
         </ul>
       </nav>
       <nav aria-label="Project">

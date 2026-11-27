@@ -29,7 +29,7 @@ ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
         </div>
         <div class="cta">
           <a class="btn btn-primary" href="#start">Get started</a>
-          <a class="btn" href="{{ get_url(path='@/docs/how-it-works.md') }}">How it works <span class="arr" aria-hidden="true">→</span></a>
+          <a class="btn" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">How it works <span class="arr" aria-hidden="true">→</span></a>
         </div>
         <p class="hero-hosts">Runs inside <b>Claude Code</b>, <b>Codex</b>, <b>GitHub Copilot CLI</b> and <b>ZCode</b>.</p>
         <div class="score">
@@ -73,7 +73,7 @@ ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
               <p class="st">verify each task <span>· one commit per pass</span></p>
               <p class="t-row"><span class="n">1</span><span class="m-hide">balanced</span><span><span class="ok">✓</span> check <span class="ok">✓</span> tests <span class="ok">✓</span> rules</span><span class="n">3e1f9a2</span></p>
               <p class="t-row"><span class="n">2</span><span class="m-hide">deep</span><span><span class="ok">✓</span> check <span class="ok">✓</span> tests <span class="ok">✓</span> rules</span><span class="n">8b04c7d</span></p>
-              <p class="t-row"><span class="n">3</span><span class="m-hide">balanced</span><span><span class="bad">✗</span> tests <span class="n">·</span> retry <span class="ok">✓</span></span><span class="n">c51d0e6</span></p>
+              <p class="t-row"><span class="n">3</span><span class="m-hide">balanced</span><span><span class="bad">✗ tests failed</span> <span class="n">·</span> retry <span class="ok">✓</span></span><span class="n">c51d0e6</span></p>
               <p class="t-row"><span class="n">4</span><span class="m-hide">fast</span><span><span class="ok">✓</span> check <span class="ok">✓</span> tests <span class="ok">✓</span> rules</span><span class="n">f7a2b19</span></p>
             </div>
           </div>
@@ -147,7 +147,7 @@ ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
     </div>
     <div class="method">
       <p>One sample per flow, so expect run-to-run variance. The Ktesio Build figure on the real repo is a re-run at commit <code>a57d7a6</code>; the other three flows are from the round before it.</p>
-      <a class="more" href="{{ get_url(path='@/docs/benchmarks/_index.md') }}">Method, caveats and every run <span aria-hidden="true">→</span></a>
+      <a class="more" href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Method, caveats and every run <span aria-hidden="true">→</span></a>
     </div>
   </div>
 </section>
@@ -221,7 +221,7 @@ ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
         <div class="chips"><span class="chip">ktb digest</span><span class="chip">ktb check</span></div>
       </li>
     </ol>
-    <p class="sec-foot"><a class="more" href="{{ get_url(path='@/docs/how-it-works.md') }}">Read how each step works <span aria-hidden="true">→</span></a></p>
+    <p class="sec-foot"><a class="more" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">Read how each step works <span aria-hidden="true">→</span></a></p>
   </div>
 </section>
 
@@ -269,7 +269,7 @@ ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
         </tbody>
       </table>
     </div>
-    <p class="cmp-key"><b>●</b> best in the row. One sample per flow. Versions and method are on the <a class="more" href="{{ get_url(path='@/docs/benchmarks/_index.md') }}">benchmark pages</a>.</p>
+    <p class="cmp-key"><b>●</b> best in the row. One sample per flow. Versions and method are on the <a class="more" href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">benchmark pages</a>.</p>
     <div class="picks">
       <div class="card"><h3>Use Ktesio Build when</h3><p>features build on each other in a real codebase. On the 177k-line repo it was the cheapest flow, and it carried a decision from the first feature into the second.</p></div>
       <div class="card"><h3>Stay with a plain agent when</h3><p>the repo is small and the work is one-off. On the small fixtures, plain Claude Code finished in 167 s for $1.02. Ktesio Build took 408 s and $2.42.</p></div>
@@ -324,7 +324,7 @@ ktb doctor</pre>
         <p>In your agent, start any change with the <code>kb-build</code> skill: <code>/kb-build</code> in Claude Code, <code>$kb-build</code> in Codex.</p>
         <pre>/kb-build add rate limits to the API</pre>
         <div class="chips" aria-label="All skills">{% for s in ["kb-build", "kb-shape", "kb-digest", "kb-check", "kb-sync", "kb-migrate", "kb-learn", "kb-help"] %}<span class="chip">{{ s }}</span>{% endfor %}</div>
-        <div class="cta"><a class="btn" href="{{ get_url(path='@/docs/_index.md') }}">Read the docs <span class="arr" aria-hidden="true">→</span></a></div>
+        <div class="cta"><a class="btn" href="{{ get_url(path='@/docs/_index.md') | replace(from=config.base_url, to="") }}">Read the docs <span class="arr" aria-hidden="true">→</span></a></div>
       </li>
     </ol>
   </div>

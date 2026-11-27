@@ -1,19 +1,19 @@
 {% set docs = get_section(path="docs/_index.md") %}
 <p class="side-h">Documentation</p>
 <ul>
-  <li><a href="{{ docs.permalink }}"{% if current_path == docs.path %} aria-current="page"{% endif %}>Overview</a></li>
+  <li><a href="{{ docs.path }}"{% if current_path == docs.path %} aria-current="page"{% endif %}>Overview</a></li>
   {% for p in docs.pages %}
-  <li><a href="{{ p.permalink }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
+  <li><a href="{{ p.path }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
   {% endfor %}
 </ul>
 {% for s in docs.subsections %}
 {% set sub = get_section(path=s) %}
 <p class="side-h">{{ sub.title }}</p>
 <ul>
-  <li><a href="{{ sub.permalink }}"{% if current_path == sub.path %} aria-current="page"{% endif %}>All runs</a>
+  <li><a href="{{ sub.path }}"{% if current_path == sub.path %} aria-current="page"{% endif %}>All runs</a>
     <ul>
       {% for p in sub.pages %}
-      <li><a href="{{ p.permalink }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
+      <li><a href="{{ p.path }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
       {% endfor %}
     </ul>
   </li>
