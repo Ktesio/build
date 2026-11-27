@@ -205,6 +205,7 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
             .max_by_key(|(_, c)| c.dir.len())
             .map(|(i, _)| i);
         match owner {
+            Some(i) if hit.contains(&i) => {}
             Some(i) => hit.push(i),
             None => {
                 let top = f.split('/').next().unwrap_or("");
@@ -352,6 +353,19 @@ mod tests {
             CargoScope::Skip
         );
         assert_eq!(cargo_scope(&d, &f(&["Cargo.lock"])), CargoScope::Full);
+        // Several files in one crate name it once, and a crate's files plus
+        // its dependents' files do not read as the whole workspace.
+        assert_eq!(
+            cargo_scope(
+                &d,
+                &f(&[
+                    "crates/engine/src/a.rs",
+                    "crates/engine/src/b.rs",
+                    "crates/cli/src/main.rs"
+                ])
+            ),
+            CargoScope::Packages(vec!["cli".into(), "engine".into()])
+        );
         // core is used by engine, and so by cli: all but docs-only.
         assert_eq!(
             cargo_scope(&d, &f(&["crates/core/src/lib.rs"])),
