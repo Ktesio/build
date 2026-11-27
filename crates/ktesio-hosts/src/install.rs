@@ -44,6 +44,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         "kb-migrate",
         include_str!("../../../packages/skills/kb-migrate/SKILL.md"),
     ),
+    (
+        "kb-learn",
+        include_str!("../../../packages/skills/kb-learn/SKILL.md"),
+    ),
 ];
 
 /// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.
@@ -68,6 +72,12 @@ pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
         "kb-triage",
         None,
         include_str!("../../../packages/agents/kb-triage.md"),
+    ),
+    // Review lenses need judgment, not breadth: the balanced tier.
+    (
+        "kb-review",
+        Some("balanced"),
+        include_str!("../../../packages/agents/kb-review.md"),
     ),
 ];
 
@@ -165,8 +175,7 @@ fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
     Ok((cfg, op))
 }
 
-fn mcp_json(root: &Path) -> Result<Op> {
-    let rel = ".mcp.json";
+fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let abs = root.join(rel);
     let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
     let mut doc: serde_json::Value = match fs::read_to_string(&abs) {
@@ -292,7 +301,38 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
                         render_agent(tpl, model, effort),
                     ));
                 }
-                ops.push(mcp_json(root)?);
+                if !ops
+                    .iter()
+                    .any(|o| matches!(o, Op::File { rel, .. } if rel == ".mcp.json"))
+                {
+                    ops.push(mcp_json(root, ".mcp.json")?);
+                }
+            }
+            Host::Copilot | Host::Zcode => {
+                // Both read skills from .agents/skills/ (written above).
+                let (dir, ext, mcp) = if *h == Host::Copilot {
+                    (".github/agents", "agent.md", ".mcp.json")
+                } else {
+                    (".zcode/agents", "md", ".agents/mcp.json")
+                };
+                for (name, tier, tpl) in AGENTS {
+                    let (model, effort) = match tier.and_then(|t| tiers.get(t)) {
+                        Some(t) => (t.model.as_str(), t.effort.as_str()),
+                        None => (tiers.fast.model.as_str(), "medium"),
+                    };
+                    let mut body = render_agent(tpl, model, effort);
+                    // "default" means the host's own choice: no model line.
+                    if model == "default" {
+                        body = body.replace("model: default\n", "");
+                    }
+                    ops.push(file(root, &format!("{dir}/{name}.{ext}"), body));
+                }
+                if !ops
+                    .iter()
+                    .any(|o| matches!(o, Op::File { rel, .. } if rel == mcp))
+                {
+                    ops.push(mcp_json(root, mcp)?);
+                }
             }
             Host::Codex => {
                 ops.push(codex_toml(root)?);

@@ -60,8 +60,28 @@ pub struct Limits {
 #[derive(Clone, Debug)]
 pub enum Runner {
     Claude,
-    Codex { profile: bool },
+    Codex {
+        profile: bool,
+    },
+    Copilot,
+    /// The ZCode CLI command: `zcode`, or `node <app>/zcode.cjs`.
+    Zcode(Vec<String>),
     Cmd(String),
+}
+
+/// In an argv: replaced by the prompt (the host takes it as an argument,
+/// not on stdin).
+const PROMPT_ARG: &str = "\u{0}prompt";
+/// In an argv: replaced by a fresh file the host writes its usage to.
+const USAGE_ARG: &str = "\u{0}usage";
+
+/// The host's binary: `KTESIO_<HOST>_BIN` when set (an absolute path that
+/// survives a shell that resets PATH), else the name on PATH.
+fn bin(name: &str) -> String {
+    std::env::var(format!("KTESIO_{}_BIN", name.to_ascii_uppercase()))
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| name.to_string())
 }
 
 impl Runner {
@@ -72,7 +92,7 @@ impl Runner {
             Runner::Claude => {
                 // Streamed, so a killed attempt still shows the tokens it used.
                 let mut v = vec![
-                    s("claude"),
+                    bin("claude"),
                     s("-p"),
                     s("--output-format"),
                     s("stream-json"),
@@ -100,7 +120,7 @@ impl Runner {
             }
             Runner::Codex { profile } => {
                 let mut v = vec![
-                    s("codex"),
+                    bin("codex"),
                     s("exec"),
                     s("--json"),
                     s("--sandbox"),
@@ -119,6 +139,37 @@ impl Runner {
                 v.push(s("-"));
                 v
             }
+            Runner::Copilot => {
+                let mut v = vec![
+                    bin("copilot"),
+                    s("-p"),
+                    s(PROMPT_ARG),
+                    s("--output-format"),
+                    s("json"),
+                    s("--usage-output-file"),
+                    s(USAGE_ARG),
+                ];
+                if !t.model.is_empty() && t.model != "default" {
+                    v.extend([s("--model"), t.model.clone()]);
+                }
+                if !t.effort.is_empty() {
+                    v.extend([s("--effort"), t.effort.clone()]);
+                }
+                // The pack is in the prompt; nothing may wait on a person.
+                v.extend([
+                    s("--allow-all-tools"),
+                    s("--no-ask-user"),
+                    s("--disable-builtin-mcps"),
+                    s("--no-auto-update"),
+                ]);
+                v
+            }
+            // No model or effort flag: ZCode runs its own model.
+            Runner::Zcode(cli) => {
+                let mut v = cli.clone();
+                v.extend([s("-p"), s(PROMPT_ARG), s("--json"), s("--mode"), s("yolo")]);
+                v
+            }
             Runner::Cmd(c) => vec![s("sh"), s("-c"), c.clone()],
         }
     }
@@ -127,6 +178,8 @@ impl Runner {
         match self {
             Runner::Claude => "claude",
             Runner::Codex { .. } => "codex",
+            Runner::Copilot => "copilot",
+            Runner::Zcode(_) => "zcode",
             Runner::Cmd(_) => "cmd",
         }
     }
@@ -206,6 +259,15 @@ pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
     (done && !failed, reply, usage)
 }
 
+/// The first `n` bytes of `s`, cut at a char boundary.
+fn head(s: &str, n: usize) -> &str {
+    let mut i = n.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
+}
+
 /// Tokens of a Claude stream that never reached its result: each message's
 /// last usage, by message id.
 fn claude_partial(stdout: &str) -> Usage {
@@ -250,6 +312,102 @@ fn claude_partial(stdout: &str) -> Usage {
         .map(|(m, _)| m)
         .unwrap_or_default();
     out
+}
+
+/// Copilot CLI `--output-format json` events: the last `result` event's
+/// exit code, and the last assistant message. Usage is in the usage file.
+pub fn parse_copilot(stdout: &str) -> (bool, String, Usage) {
+    let mut ok = false;
+    let mut reply = String::new();
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        match v["type"].as_str().unwrap_or("") {
+            "result" => ok = v["exitCode"].as_i64() == Some(0),
+            "assistant.message" => {
+                if let Some(c) = v["data"]["content"]
+                    .as_str()
+                    .or_else(|| v["content"].as_str())
+                {
+                    reply = c.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    (ok, reply, Usage::default())
+}
+
+/// Copilot's `--usage-output-file`: tokens summed over `modelMetrics`.
+pub fn copilot_usage(text: &str) -> Usage {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let mut out = Usage::default();
+    let mut top = (0u64, String::new());
+    if let Some(m) = v["modelMetrics"].as_object() {
+        for (name, x) in m {
+            let us = &x["usage"];
+            out.input += u(us, "inputTokens");
+            out.output += u(us, "outputTokens");
+            out.cache_read += u(us, "cacheReadTokens");
+            out.cache_write += u(us, "cacheWriteTokens");
+            if u(us, "outputTokens") >= top.0 {
+                top = (u(us, "outputTokens"), name.clone());
+            }
+        }
+    }
+    out.model = v["currentModel"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or(top.1);
+    out
+}
+
+/// A host whose JSON output has no fixed shape yet (ZCode): the last text
+/// it printed, and the last usage object found, by common key names.
+fn parse_loose(stdout: &str) -> (String, Usage) {
+    let mut reply = String::new();
+    let mut usage = Usage::default();
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        for k in ["result", "text", "content", "message"] {
+            if let Some(t) = v[k].as_str() {
+                reply = t.to_string();
+            }
+        }
+        let us = if v["usage"].is_object() {
+            &v["usage"]
+        } else {
+            &v
+        };
+        let pick = |a: &str, b: &str| u(us, a).max(u(us, b));
+        let found = Usage {
+            input: pick("inputTokens", "input_tokens"),
+            output: pick("outputTokens", "output_tokens"),
+            cache_read: pick("cacheReadTokens", "cache_read_input_tokens"),
+            cache_write: pick("cacheWriteTokens", "cache_creation_input_tokens"),
+            model: v["model"].as_str().unwrap_or("").to_string(),
+            usd: None,
+        };
+        if found.total() > 0 {
+            usage = found;
+        }
+    }
+    if reply.is_empty() {
+        reply = stdout.trim().to_string();
+    }
+    (reply, usage)
+}
+
+/// ZCode's CLI, bundled inside the macOS app rather than put on PATH.
+pub fn zcode_cli(env: &crate::Env) -> Option<std::path::PathBuf> {
+    let p = env
+        .apps
+        .as_ref()?
+        .join("ZCode.app/Contents/Resources/glm/zcode.cjs");
+    p.is_file().then_some(p)
 }
 
 /// What a Codex run's session log (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`)
@@ -373,7 +531,22 @@ pub fn exec(
 ) -> Result<ExecOut> {
     let timeout_s = lim.timeout_s;
     let t0 = Instant::now();
-    let argv = runner.argv(tier_name, tier);
+    let mut argv = runner.argv(tier_name, tier);
+    let by_arg = argv.iter().any(|a| a == PROMPT_ARG);
+    let usage_file = argv.iter().any(|a| a == USAGE_ARG).then(|| {
+        std::env::temp_dir().join(format!(
+            "ktesio-usage-{}-{}.json",
+            std::process::id(),
+            t0.elapsed().as_nanos() ^ (prompt.len() as u128)
+        ))
+    });
+    for a in argv.iter_mut() {
+        if a == PROMPT_ARG {
+            *a = prompt.to_string();
+        } else if a == USAGE_ARG {
+            *a = usage_file.as_ref().expect("set").display().to_string();
+        }
+    }
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..])
         .current_dir(root)
@@ -392,7 +565,11 @@ pub fn exec(
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
     let mut stdin = child.stdin.take().expect("piped");
-    let p = prompt.to_string();
+    let p = if by_arg {
+        String::new()
+    } else {
+        prompt.to_string()
+    };
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(p.as_bytes());
     });
@@ -453,8 +630,35 @@ pub fn exec(
     let (ok, reply, mut usage) = match runner {
         Runner::Claude => parse_claude(&stdout),
         Runner::Codex { .. } => parse_codex(&stdout),
+        Runner::Copilot => {
+            let (ok, reply, _) = parse_copilot(&stdout);
+            let u = usage_file
+                .as_ref()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .map(|t| copilot_usage(&t))
+                .unwrap_or_default();
+            (ok, reply, u)
+        }
+        Runner::Zcode(_) => {
+            let (reply, u) = parse_loose(&stdout);
+            (exited_ok, reply, u)
+        }
         Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
     };
+    if matches!(runner, Runner::Claude)
+        && status.is_some()
+        && usage.input + usage.output + usage.cache_read + usage.cache_write == 0
+    {
+        // No result event and no usage: keep enough to diagnose it.
+        eprintln!(
+            "ktesio: claude reported no usage; start of its output:\n{}\n-- stderr:\n{}",
+            head(&stdout, 2048),
+            head(&stderr, 1024)
+        );
+    }
+    if let Some(f) = &usage_file {
+        let _ = std::fs::remove_file(f);
+    }
     if matches!(runner, Runner::Codex { .. }) {
         let home = env
             .iter()
@@ -610,6 +814,59 @@ mod tests {
         assert!(out.reply.starts_with("stuck"), "{}", out.reply);
         assert!(t0.elapsed() < Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn copilot_json() {
+        let out = concat!(
+            r#"{"type":"session.tools_updated","data":{"model":"deepseek-v4-pro"}}"#,
+            "\n",
+            r#"{"type":"assistant.message","data":{"model":"deepseek-v4-pro","content":"ok"}}"#,
+            "\n",
+            r#"{"type":"result","sessionId":"s","exitCode":0,"usage":{"premiumRequests":0}}"#,
+            "\n"
+        );
+        let (ok, reply, _) = parse_copilot(out);
+        assert!(ok);
+        assert_eq!(reply, "ok");
+        let u = copilot_usage(
+            r#"{"totalPremiumRequestCost":0,"modelMetrics":{"deepseek-v4-pro":{"usage":{"inputTokens":14680,"outputTokens":27,"cacheReadTokens":5,"cacheWriteTokens":0}}},"currentModel":"deepseek-v4-pro"}"#,
+        );
+        assert_eq!((u.input, u.output, u.cache_read), (14680, 27, 5));
+        assert_eq!(u.model, "deepseek-v4-pro");
+        let a = Runner::Copilot
+            .argv("fast", &Tier::new("gpt-x", "low"))
+            .join(" ");
+        assert!(
+            a.contains("--model gpt-x --effort low --allow-all-tools"),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn prompt_as_argument() {
+        // A runner that takes the prompt as an argument gets nothing on stdin.
+        let r = Runner::Zcode(vec![
+            "sh".into(),
+            "-c".into(),
+            "printf '%s|' \"$1\"; cat; echo".into(),
+            "x".into(),
+        ]);
+        let out = exec(
+            &r,
+            &std::env::temp_dir(),
+            "fast",
+            &Tier::new("m", "low"),
+            "hi",
+            Limits {
+                timeout_s: 5,
+                stall_s: 0,
+            },
+            &[],
+        )
+        .unwrap();
+        assert!(out.ok);
+        assert_eq!(out.reply, "-p|");
     }
 
     #[test]

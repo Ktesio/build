@@ -27,6 +27,17 @@ pub struct Config {
     pub trackers: Trackers,
     #[serde(default)]
     pub run: Run,
+    #[serde(default)]
+    pub team: Team,
+}
+
+/// `[team]`: share routing outcomes through git.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Team {
+    /// Each task commit refreshes `.ktesio/learned/<member>.toml` (counts per
+    /// task kind and tier), so teammates' routers learn from this clone.
+    pub share: bool,
 }
 
 /// `[run]`: how `ktesio run` drives tasks headless.

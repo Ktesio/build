@@ -232,7 +232,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
 fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut Vec<Cap>) {
     let skill_dir = match h {
         Host::Claude => ".claude/skills",
-        Host::Codex => ".agents/skills",
+        Host::Codex | Host::Copilot | Host::Zcode => ".agents/skills",
     };
     let missing: Vec<&str> = SKILLS
         .iter()
@@ -291,6 +291,44 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "tier agents",
                     State::Partial,
                     format!("{n} of {} in .claude/agents/", AGENTS.len()),
+                    REINIT,
+                )
+            });
+        }
+        Host::Copilot | Host::Zcode => {
+            let (mcp, dir, ext) = if h == Host::Copilot {
+                (".mcp.json", ".github/agents", "agent.md")
+            } else {
+                (".agents/mcp.json", ".zcode/agents", "md")
+            };
+            let has = fs::read_to_string(root.join(mcp))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|v| {
+                    v.pointer("/mcpServers/ktesio/command")
+                        .and_then(|c| c.as_str())
+                        == Some(hosts::MCP_CMD)
+                });
+            if !has {
+                set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    format!("no ktesio entry in {mcp}"),
+                    REINIT,
+                );
+            }
+            let n = AGENTS
+                .iter()
+                .filter(|(n, ..)| root.join(format!("{dir}/{n}.{ext}")).is_file())
+                .count();
+            extra.push(if n == AGENTS.len() {
+                row("tier agents", State::Yes, format!("{n} in {dir}/"), "")
+            } else {
+                row(
+                    "tier agents",
+                    State::Partial,
+                    format!("{n} of {} in {dir}/", AGENTS.len()),
                     REINIT,
                 )
             });
@@ -418,7 +456,9 @@ fn human(o: &Out) -> String {
         }
     }
     if o.hosts.is_empty() {
-        s.push_str("\nno host found or configured; run `ktesio init --host claude|codex`\n");
+        s.push_str(
+            "\nno host found or configured; run `ktesio init --host claude|codex|copilot|zcode`\n",
+        );
     }
     s.push_str(if o.ok {
         "\nok\n"

@@ -5,12 +5,16 @@
     "tasks": [
       {
         "goal": "Refactor: extract the cents formatting repeated in report/formatting.py into format_cents(cents: int) -> str in a new module report/money.py (sign, thousands separators, two decimals), and use it in format_invoice, format_receipt and format_statement. Output must not change; the existing tests must pass unchanged.",
-        "files": ["report/money.py", "report/formatting.py"],
+        "files": [
+          "report/money.py",
+          "report/formatting.py"
+        ],
         "kind": "refactor"
       }
     ],
     "calls": []
   },
   "records": [],
-  "accept": "python3 -m unittest discover -s accept -t . -q"
+  "accept": "python3 -m unittest discover -s accept -t . -q",
+  "goal": "Refactor report/formatting.py: extract the duplicated cents formatting into `format_cents(cents) -> str` in a new module report/money.py and use it in format_invoice, format_receipt and format_statement. Output must not change and the existing tests must pass unchanged."
 }

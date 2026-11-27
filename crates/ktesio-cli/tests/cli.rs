@@ -29,6 +29,7 @@ impl Sandbox {
             .env_clear()
             .env("HOME", self.dir.join("home"))
             .env("PATH", Path::new(bin).parent().unwrap())
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -148,6 +149,30 @@ fn init_is_idempotent_and_merges() {
         agent.contains("\nmodel: sonnet\n"),
         "agents follow ktesio.toml"
     );
+}
+
+#[test]
+fn init_copilot_and_zcode() {
+    let s = Sandbox::new("init-more");
+    let first = s.json(&["init", "--host", "claude,copilot,zcode"], "");
+    let st = states(&first);
+    assert_eq!(
+        st.iter().filter(|(p, _)| p == ".mcp.json").count(),
+        1,
+        "one .mcp.json step for Claude and Copilot"
+    );
+    let r = s.repo();
+    let agent = std::fs::read_to_string(r.join(".github/agents/kb-fast.agent.md")).unwrap();
+    assert!(agent.contains("\neffort: low\n") && !agent.contains("model:"));
+    assert!(r.join(".zcode/agents/kb-deep.md").is_file());
+    let mcp: Value =
+        serde_json::from_str(&std::fs::read_to_string(r.join(".agents/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(mcp["mcpServers"]["ktesio"]["command"], "ktesio");
+    let again = s.json(&["init", "--host", "claude,copilot,zcode"], "");
+    for (p, st) in states(&again) {
+        assert_eq!(st, "unchanged", "{p} rewritten on rerun");
+    }
 }
 
 #[test]
@@ -414,6 +439,13 @@ fn second_feature_reuses_decisions() {
         body.contains(&format!("Ktesio-Task: {t1}"))
             && body.contains(&format!("Ktesio-Assumption: {asm}")),
         "{body}"
+    );
+    // Verifying a done task again adds no outcome and no attempt.
+    let again = sh(&["verify", &t1, "--commit", "--json"]);
+    assert_eq!(
+        (again["pass"].as_bool(), again["outcome"].as_i64()),
+        (Some(true), Some(0)),
+        "{again}"
     );
 
     let d = sh(&["digest", "--peek", "--json"]);

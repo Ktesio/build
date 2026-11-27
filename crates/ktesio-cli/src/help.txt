@@ -11,7 +11,7 @@ Skills (Claude Code: /name, Codex: $name)            ships
   kb-learn     turn repeated procedures into skills   M4
 
 Commands
-  ktesio init [--host auto|claude|codex[,..]] [--yes] [--dry-run]
+  ktesio init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
   ktesio doctor               host capability matrix and fallbacks
   ktesio status               host, tiers, open assumptions/questions, findings
   ktesio recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
@@ -35,6 +35,8 @@ Commands
                               settle an assumption; reject lists or reverts
                               the commits built on it
   ktesio import [--from bmad|speckit] [--dry-run] [--cleanup]
+  ktesio report               cost per merged change, release over release
+  ktesio share                write this clone's routing outcomes for teammates
   ktesio mcp                  MCP server on stdio (status recall record sync
                               pack plan verify check digest)
 

@@ -292,6 +292,18 @@ pub struct RecordArgs {
 pub struct RecordOut {
     pub id: String,
     pub path: String,
+    /// An active record of this kind already had this title: its id is
+    /// returned and nothing is written.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub existing: bool,
+}
+
+fn norm_title(t: &str) -> String {
+    t.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(['.', '!'])
+        .to_lowercase()
 }
 
 pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
@@ -315,10 +327,31 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         confidence: a.confidence,
         leash: a.leash,
     };
+    // The same record twice (a host that records a choice in two steps)
+    // would split recall and leashes between two ids.
+    if meta.supersedes.is_empty() {
+        let (all, _) = repo.load(&[meta.kind])?;
+        let gone: std::collections::BTreeSet<&str> = all
+            .iter()
+            .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+            .collect();
+        let want = norm_title(&meta.title);
+        if let Some(r) = all
+            .iter()
+            .find(|r| !gone.contains(r.meta.id.as_str()) && norm_title(&r.meta.title) == want)
+        {
+            return Ok(RecordOut {
+                id: r.meta.id.clone(),
+                path: r.path.clone(),
+                existing: true,
+            });
+        }
+    }
     let r = repo.create(meta, &a.body)?;
     Ok(RecordOut {
         id: r.meta.id,
         path: r.path,
+        existing: false,
     })
 }
 
@@ -355,6 +388,43 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn same_title_twice_returns_the_first() {
+        let repo = tmp_repo("dedup");
+        let a = rec(
+            &repo,
+            Kind::Decision,
+            "Selector `k!=v` matches a Run without k",
+            vec![],
+        );
+        let b = rec(
+            &repo,
+            Kind::Decision,
+            "selector `k!=v`  matches a run without k.",
+            vec![],
+        );
+        assert!(b.existing && b.id == a.id);
+        // Superseding with the same title is a new record.
+        let c = rec(
+            &repo,
+            Kind::Decision,
+            "Selector `k!=v` matches a Run without k",
+            vec![a.id.clone()],
+        );
+        assert!(!c.existing && c.id != a.id);
+        // Another kind is another record.
+        assert!(
+            !rec(
+                &repo,
+                Kind::Lesson,
+                "Selector `k!=v` matches a Run without k",
+                vec![]
+            )
+            .existing
+        );
+        let _ = fs::remove_dir_all(&repo.root);
     }
 
     #[test]

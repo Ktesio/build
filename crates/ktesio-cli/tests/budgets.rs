@@ -45,3 +45,35 @@ fn tool_schemas_fit() {
         "~{avg} tokens/tool would breach {SCHEMAS_MAX} at {TOOLS_PLANNED} tools"
     );
 }
+
+/// Front matter must be strict YAML: Copilot drops a skill whose
+/// description has an unquoted ": ".
+#[test]
+fn front_matter_is_strict_yaml() {
+    let all = ktesio_hosts::SKILLS
+        .iter()
+        .map(|(n, b)| (*n, *b))
+        .chain(ktesio_hosts::AGENTS.iter().map(|(n, _, b)| (*n, *b)));
+    for (name, body) in all {
+        let body = body.replace("{model}", "m").replace("{effort}", "low");
+        let fm = body
+            .strip_prefix("---\n")
+            .and_then(|b| b.split("\n---\n").next())
+            .unwrap_or_else(|| panic!("{name}: no front matter"));
+        for line in fm.lines() {
+            let (_, v) = line
+                .split_once(": ")
+                .unwrap_or_else(|| panic!("{name}: bad line {line:?}"));
+            let quoted = v.starts_with('"') && v.ends_with('"') && v.len() > 1;
+            assert!(
+                quoted
+                    || !(v.contains(": ")
+                        || v.contains(" #")
+                        || v.starts_with([
+                            '"', '\'', '[', '{', '&', '*', '!', '|', '>', '%', '@', '`'
+                        ])),
+                "{name}: quote the value of {line:?}"
+            );
+        }
+    }
+}

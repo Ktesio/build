@@ -7,6 +7,7 @@
 
 mod guard;
 mod route;
+pub mod team;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -274,6 +275,8 @@ pub fn plan(
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
         return Err(Error::usage(format!("unknown intent {}", a.intent)));
     }
+    // Teammates' shared outcomes inform routing (a few small files).
+    team::load(&repo.root, store)?;
     let (records, _) = repo.load(&Kind::ALL)?;
     let gone: BTreeSet<&str> = records
         .iter()

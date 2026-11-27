@@ -45,6 +45,15 @@ pub struct Waiting {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+pub struct Learn {
+    pub kind: String,
+    pub tier: String,
+    pub failure: String,
+    pub times: i64,
+    pub tasks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TierCost {
     pub tier: String,
     pub tasks: i64,
@@ -66,6 +75,9 @@ pub struct DigestOut {
     pub wasted_share: f64,
     /// True when any token count is an estimate.
     pub estimated: bool,
+    /// Failures worth a lesson or a control: tasks that needed a retry, an
+    /// escalation or stopped, grouped by kind, tier and what failed.
+    pub learn: Vec<Learn>,
     pub text: String,
     pub ms: u64,
 }
@@ -244,6 +256,34 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     let total = (task_tokens + planning).max(1) as f64;
     out.planning_share = planning as f64 / total;
     out.wasted_share = wasted as f64 / total;
+    {
+        let mut q = store
+            .conn
+            .prepare_cached(
+                "SELECT kind, tier, note, count(*), group_concat(DISTINCT task) FROM outcomes
+                 WHERE at>=?1 AND pass=0 AND note!='' AND note NOT LIKE 'paused:%'
+                 GROUP BY kind, tier, note ORDER BY count(*) DESC LIMIT 5",
+            )
+            .map_err(st)?;
+        let rows = q
+            .query_map([since], |r| {
+                Ok(Learn {
+                    kind: r.get(0)?,
+                    tier: r.get(1)?,
+                    failure: r.get(2)?,
+                    times: r.get(3)?,
+                    tasks: r
+                        .get::<_, String>(4)?
+                        .split(',')
+                        .map(str::to_string)
+                        .collect(),
+                })
+            })
+            .map_err(st)?;
+        for row in rows {
+            out.learn.push(row.map_err(st)?);
+        }
+    }
     out.text = render(&out);
     if !a.peek {
         store.set_meta(DIGEST_KEY, &now().to_string())?;
@@ -280,6 +320,15 @@ fn render(d: &DigestOut) -> String {
         s.push_str("Open questions:\n");
         for (id, t) in d.questions.iter().take(5) {
             s.push_str(&format!("  {id} {t}\n"));
+        }
+    }
+    if !d.learn.is_empty() {
+        s.push_str("To learn from (kb-learn):\n");
+        for l in &d.learn {
+            s.push_str(&format!(
+                "  {} at {}, {}x: {}\n",
+                l.kind, l.tier, l.times, l.failure
+            ));
         }
     }
     if !d.cost.is_empty() {

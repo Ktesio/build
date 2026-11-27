@@ -1,6 +1,6 @@
 ---
 name: kb-migrate
-description: Move a repo that uses BMAD or SpecKit over to Ktesio records, keeping every spec, story, PRD, architecture note and clarification. Use when the user wants to switch frameworks or import existing specs.
+description: "Move a repo that uses BMAD or SpecKit over to Ktesio records, keeping every spec, story, PRD, architecture note and clarification. Use when the user wants to switch frameworks or import existing specs."
 ---
 
 # kb-migrate

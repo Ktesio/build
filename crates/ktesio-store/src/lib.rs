@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS outcomes(
   tokens INTEGER NOT NULL, estimated INTEGER NOT NULL, ms INTEGER NOT NULL,
   retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL,
   wasted INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
-  usd REAL NOT NULL DEFAULT 0);
+  usd REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS slices(
   id TEXT PRIMARY KEY, intent TEXT NOT NULL, at INTEGER NOT NULL, base TEXT NOT NULL,
   status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
@@ -102,6 +102,10 @@ CREATE INDEX IF NOT EXISTS tasks_slice ON tasks(slice);
 CREATE TABLE IF NOT EXISTS asm_uses(asm TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(asm, task)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS verify_cache(key INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS triage(kind TEXT PRIMARY KEY, tier TEXT NOT NULL, effort TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS team(
+  member TEXT NOT NULL, kind TEXT NOT NULL, tier TEXT NOT NULL, n INTEGER NOT NULL,
+  first INTEGER NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL,
+  PRIMARY KEY(member, kind, tier)) WITHOUT ROWID;
 "#;
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
@@ -139,6 +143,7 @@ impl Store {
             ("outcomes", "host", "TEXT NOT NULL DEFAULT ''"),
             ("outcomes", "model", "TEXT NOT NULL DEFAULT ''"),
             ("outcomes", "usd", "REAL NOT NULL DEFAULT 0"),
+            ("outcomes", "note", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let has: bool = self
                 .conn

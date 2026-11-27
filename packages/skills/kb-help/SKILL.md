@@ -1,6 +1,6 @@
 ---
 name: kb-help
-description: Ktesio Build guide. Use when the user asks what to run next, which kb skill fits, or is stuck.
+description: "Ktesio Build guide. Use when the user asks what to run next, which kb skill fits, or is stuck."
 ---
 
 # kb-help

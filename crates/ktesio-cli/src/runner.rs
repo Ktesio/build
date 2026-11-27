@@ -121,6 +121,17 @@ pub fn runner(
         "codex" => Runner::Codex {
             profile: home.is_some_and(|d| d.join(".codex/kb-balanced.config.toml").is_file()),
         },
+        "copilot" => Runner::Copilot,
+        "zcode" => {
+            let env = ktesio_hosts::Env::from_process();
+            match env.which("zcode") {
+                Some(_) => Runner::Zcode(vec!["zcode".into()]),
+                None => match ktesio_hosts::zcode_cli(&env) {
+                    Some(p) => Runner::Zcode(vec!["node".into(), p.display().to_string()]),
+                    None => return Err(Error::env("zcode CLI not found; set [run] cmd")),
+                },
+            }
+        }
         other => {
             return Err(Error::usage(format!(
                 "no headless adapter for host {other:?}; set [run] cmd"

@@ -387,6 +387,18 @@ pub fn verify(
         ..Default::default()
     };
     let files = changed_files(repo);
+    // A done task verified again with nothing new to check (a host that
+    // calls verify after `ktesio run` did): no second outcome, no attempt.
+    if t.status == "done" && files.iter().all(|f| f.starts_with(".ktesio/")) {
+        out.pass = true;
+        out.flags.push("already verified and committed".into());
+        out.sha = git(&repo.root, &["rev-parse", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        out.ms = t0.elapsed().as_millis() as u64;
+        return Ok(out);
+    }
     let (records, _) = repo.load(&Kind::ALL)?;
     let gone: BTreeSet<&str> = records
         .iter()
@@ -421,7 +433,24 @@ pub fn verify(
         cmds.push(t.check.trim().to_string());
     }
     let repo_cmds = if cfg.verify.commands.is_empty() {
-        detect_commands(&repo.root)
+        // A detected workspace-wide cargo test runs only for the crates the
+        // change touches and their dependents.
+        let mut v = detect_commands(&repo.root);
+        if let Some(i) = v.iter().position(|c| c == "cargo test --quiet") {
+            match run::cargo_scope(&repo.root, &files) {
+                run::CargoScope::Full => {}
+                run::CargoScope::Skip => {
+                    v.remove(i);
+                }
+                run::CargoScope::Packages(ps) => {
+                    v[i] = format!(
+                        "cargo test --quiet{}",
+                        ps.iter().map(|p| format!(" -p {p}")).collect::<String>()
+                    );
+                }
+            }
+        }
+        v
     } else {
         cfg.verify.commands.clone()
     };
@@ -652,6 +681,10 @@ pub fn verify(
     let tokens = a.tokens.unwrap_or_else(|| estimate_tokens(&t.tier));
     let estimated = a.tokens.is_none();
     if out.pass {
+        if a.commit && !files.is_empty() && cfg.team.share {
+            // Teammates' routers learn from this clone's counts.
+            ktesio_guard::team::share(&repo.root, store)?;
+        }
         if a.commit && !files.is_empty() {
             let intent_ref = if t.intent.is_empty() {
                 String::new()
@@ -727,8 +760,8 @@ pub fn verify(
     store
         .conn
         .execute(
-            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)",
+            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
             params![
                 now(),
                 if t.id.is_empty() { a.task.clone() } else { t.id.clone() },
@@ -744,7 +777,9 @@ pub fn verify(
                 out.sha,
                 host.unwrap_or(""),
                 model,
-                a.usd.unwrap_or(0.0)
+                a.usd.unwrap_or(0.0),
+                // What failed, in one line, for the learn step.
+                out.failure.lines().find(|l| !l.trim().is_empty() && !l.starts_with("$ ")).unwrap_or("").chars().take(200).collect::<String>()
             ],
         )
         .map_err(st)?;
