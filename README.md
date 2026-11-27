@@ -11,7 +11,14 @@ It ships as one binary, `ktb`. That binary is both an MCP server with nine tools
 
 ## Quick start
 
-Download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). Or build from source with `cargo install --path crates/ktesio-cli`.
+Install `ktb` with one of:
+
+```sh
+brew install ktesio/tap/ktb     # macOS and Linux
+cargo install ktesio-build      # from crates.io, builds from source
+```
+
+Or download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build this checkout: `cargo install --path crates/ktesio-cli`.
 
 The command was called `ktesio` before 0.1. To upgrade a repo, run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
 

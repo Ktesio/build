@@ -1,7 +1,9 @@
 name: release
-# A tag vX.Y.Z publishes a release; vX.Y.Z-<pre> (for example v0.2.0-rc.1)
-# publishes a pre-release. Pull requests that change this file build every
-# target without publishing, so a broken pipeline shows up before a tag does.
+# A tag vX.Y.Z publishes a release: GitHub release, crates.io and the Homebrew
+# formula. vX.Y.Z-<pre> (for example v0.2.0-rc.1) publishes a GitHub
+# pre-release and the crates, and leaves Homebrew alone. Pull requests that
+# change this file run every job without publishing, so a broken pipeline
+# shows up before a tag does.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
@@ -72,7 +74,7 @@ jobs:
           targets: ${{ matrix.target }}
       # No build cache here on purpose: release binaries are built from a
       # clean tree, so a poisoned cache can never reach a published binary.
-      - run: cargo build --release --locked -p ktesio-cli --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p ktesio-build --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
@@ -137,3 +139,148 @@ jobs:
             flags+=(--prerelease --latest=false)
           fi
           gh release create "$TAG" dist/* "${flags[@]}"
+
+  # Every workspace crate, in dependency order, after the binaries are out.
+  # Tags publish through crates.io trusted publishing (a short-lived token from
+  # this job's OIDC identity, no stored secret); pull requests package and
+  # build each crate as crates.io would, without uploading.
+  crates:
+    needs: [meta, publish]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - if: github.ref_type != 'tag'
+        run: cargo publish --workspace --locked --dry-run
+      - id: auth
+        if: github.ref_type == 'tag'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          TAG: ${{ needs.meta.outputs.version }}
+        run: |
+          # Skip crates already at this version, so re-running after a partial
+          # publish uploads only the rest.
+          v=${TAG#v}
+          flags=()
+          for p in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name'); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -A 'ktesio-build-release (github.com/ktesio/build)' \
+              "https://crates.io/api/v1/crates/$p/$v")
+            case $code in
+              200) echo "$p $v is already on crates.io" ;;
+              404) flags+=(-p "$p") ;;
+              *) echo "::error::crates.io answered $code for $p $v"; exit 1 ;;
+            esac
+          done
+          if [ ${#flags[@]} -gt 0 ]; then cargo publish --locked "${flags[@]}"; fi
+
+  # Writes Formula/ktb.rb from the release checksums and pushes it to
+  # Ktesio/homebrew-tap with a short-lived token from a GitHub App installed
+  # only on that repository. Pull requests write and print the formula without
+  # pushing. Brew downloads the archives anonymously, so a private
+  # repository's tag skips the push.
+  homebrew:
+    needs: [meta, publish]
+    if: github.event_name == 'pull_request' || (github.ref_type == 'tag' && needs.meta.outputs.prerelease == 'false')
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    env:
+      TAG: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: ktb-*-{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}
+          merge-multiple: true
+      - name: Formula
+        run: |
+          sha() { cut -d' ' -f1 "dist/ktb-$TAG-$1.tar.gz.sha256"; }
+          url() { echo "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/ktb-$TAG-$1.tar.gz"; }
+          mkdir -p Formula
+          cat > Formula/ktb.rb <<EOF
+          # Written by the release workflow in $GITHUB_REPOSITORY. Edits here are overwritten.
+          class Ktb < Formula
+            desc "Memory, context, model routing and verification for AI coding agents"
+            homepage "https://github.com/$GITHUB_REPOSITORY"
+            version "${TAG#v}"
+            license "Apache-2.0"
+
+            on_macos do
+              on_arm do
+                url "$(url aarch64-apple-darwin)"
+                sha256 "$(sha aarch64-apple-darwin)"
+              end
+              on_intel do
+                url "$(url x86_64-apple-darwin)"
+                sha256 "$(sha x86_64-apple-darwin)"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "$(url aarch64-unknown-linux-gnu)"
+                sha256 "$(sha aarch64-unknown-linux-gnu)"
+              end
+              on_intel do
+                url "$(url x86_64-unknown-linux-gnu)"
+                sha256 "$(sha x86_64-unknown-linux-gnu)"
+              end
+            end
+
+            def install
+              bin.install "ktb"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/ktb --version")
+            end
+          end
+          EOF
+          if grep -q 'sha256 ""' Formula/ktb.rb; then echo "::error::a checksum is missing"; exit 1; fi
+          cat Formula/ktb.rb
+      - id: push
+        if: github.ref_type == 'tag'
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+          APP_SET: ${{ vars.TAP_APP_CLIENT_ID != '' && secrets.TAP_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$PRIVATE" = true ]; then
+            echo "::notice::Repository is private, so Homebrew can't download the archives. Formula not pushed."
+          elif [ "$APP_SET" != true ]; then
+            echo "::error::Set the TAP_APP_CLIENT_ID variable and TAP_APP_PRIVATE_KEY secret for the GitHub App installed on Ktesio/homebrew-tap."
+            exit 1
+          else
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          fi
+      - id: app
+        if: steps.push.outputs.push == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: Ktesio
+          repositories: homebrew-tap
+          permission-contents: write
+      - if: steps.push.outputs.push == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ktesio/homebrew-tap
+          token: ${{ steps.app.outputs.token }}
+          path: tap
+      - if: steps.push.outputs.push == 'true'
+        working-directory: tap
+        run: |
+          mkdir -p Formula
+          cp ../Formula/ktb.rb Formula/ktb.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/ktb.rb
+          if git diff --cached --quiet; then echo "Formula already up to date"; exit 0; fi
+          git commit -m "ktb ${TAG#v}"
+          git push origin HEAD

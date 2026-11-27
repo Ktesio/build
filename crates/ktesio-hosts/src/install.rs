@@ -16,45 +16,45 @@ pub const MCP_CMD: &str = "ktb";
 pub const OLD_CMD: &str = "ktesio";
 pub const MCP_ARGS: &[&str] = &["mcp"];
 
-/// Skills, one source in packages/, installed to `.agents/skills/<name>/`.
+/// Skills, one source in crates/ktesio-hosts/packages/, installed to `.agents/skills/<name>/`.
 pub const SKILLS: &[(&str, &str)] = &[
     (
         "kb-help",
-        include_str!("../../../packages/skills/kb-help/SKILL.md"),
+        include_str!("../packages/skills/kb-help/SKILL.md"),
     ),
     (
         "kb-sync",
-        include_str!("../../../packages/skills/kb-sync/SKILL.md"),
+        include_str!("../packages/skills/kb-sync/SKILL.md"),
     ),
     (
         "kb-shape",
-        include_str!("../../../packages/skills/kb-shape/SKILL.md"),
+        include_str!("../packages/skills/kb-shape/SKILL.md"),
     ),
     (
         "kb-build",
-        include_str!("../../../packages/skills/kb-build/SKILL.md"),
+        include_str!("../packages/skills/kb-build/SKILL.md"),
     ),
     (
         "kb-check",
-        include_str!("../../../packages/skills/kb-check/SKILL.md"),
+        include_str!("../packages/skills/kb-check/SKILL.md"),
     ),
     (
         "kb-digest",
-        include_str!("../../../packages/skills/kb-digest/SKILL.md"),
+        include_str!("../packages/skills/kb-digest/SKILL.md"),
     ),
     (
         "kb-migrate",
-        include_str!("../../../packages/skills/kb-migrate/SKILL.md"),
+        include_str!("../packages/skills/kb-migrate/SKILL.md"),
     ),
     (
         "kb-learn",
-        include_str!("../../../packages/skills/kb-learn/SKILL.md"),
+        include_str!("../packages/skills/kb-learn/SKILL.md"),
     ),
 ];
 
 /// The always-loaded rule block init keeps in AGENTS.md (Claude Code gets it
 /// through an `@AGENTS.md` import in CLAUDE.md).
-pub const RULES: &str = include_str!("../../../packages/rules.md");
+pub const RULES: &str = include_str!("../packages/rules.md");
 pub const RULES_BEGIN: &str = "<!-- ktesio-build:begin (managed by `ktb init`) -->";
 pub const RULES_END: &str = "<!-- ktesio-build:end -->";
 const MARK_BEGIN: &str = "<!-- ktesio-build:begin";
@@ -65,29 +65,29 @@ pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
     (
         "kb-fast",
         Some("fast"),
-        include_str!("../../../packages/agents/kb-fast.md"),
+        include_str!("../packages/agents/kb-fast.md"),
     ),
     (
         "kb-balanced",
         Some("balanced"),
-        include_str!("../../../packages/agents/kb-balanced.md"),
+        include_str!("../packages/agents/kb-balanced.md"),
     ),
     (
         "kb-deep",
         Some("deep"),
-        include_str!("../../../packages/agents/kb-deep.md"),
+        include_str!("../packages/agents/kb-deep.md"),
     ),
     // Triage runs on the fast tier's model at medium effort.
     (
         "kb-triage",
         None,
-        include_str!("../../../packages/agents/kb-triage.md"),
+        include_str!("../packages/agents/kb-triage.md"),
     ),
     // Review lenses need judgment, not breadth: the balanced tier.
     (
         "kb-review",
         Some("balanced"),
-        include_str!("../../../packages/agents/kb-review.md"),
+        include_str!("../packages/agents/kb-review.md"),
     ),
 ];
 

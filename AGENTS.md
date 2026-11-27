@@ -27,7 +27,7 @@ python3 scripts/bench-e2e.py target/release/ktb --host solution
 
 - **Speed and size are features.** Don't add a dependency, a thread pool, an async runtime or a network call without a measured reason. Skill and agent files stay under 1,200 tokens and all tool schemas under 1,500; `crates/ktesio-cli/tests/budgets.rs` enforces it.
 - **Read the decisions first.** `.ktesio/decisions/` records why the code is the way it is. Read the ones for the area you change. Records are never edited once used: write a new one with `--supersedes`. Record any new design choice in the same PR.
-- **Skills and agents live in `packages/`.** `.agents/`, `.claude/` and `.codex/` are installed copies. Edit `packages/`, then refresh with `cargo run -q -p ktesio-cli -- init --host claude,codex`.
+- **Skills and agents live in `crates/ktesio-hosts/packages/`.** `.agents/`, `.claude/` and `.codex/` are installed copies. Edit `crates/ktesio-hosts/packages/`, then refresh with `cargo run -q -p ktesio-build -- init --host claude,codex`.
 - **Names.** The product is Ktesio Build in prose. `ktb` is the command. Commit trailers `Ktesio-Task:`, `Ktesio-Intent:` and `Ktesio-Assumption:` are parsed by `digest`: don't rename them.
 - **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/content/docs/` when a command, flag, reply or file format changes. `docs/` is the Zola site for build.ktesio.dev: pages are Markdown with YAML front matter, internal links use `@/docs/<page>.md`, and `cd docs && zola build` fails on a broken one.
 - **Never commit** `bench-real/`, private repo code or anything with secrets.
