@@ -353,7 +353,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     task,
                     commit,
                     tokens,
-                    usd: None,
+                    ..Default::default()
                 },
             )?;
             emit(json, &out, || human_verify(&out))?;

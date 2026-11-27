@@ -48,6 +48,16 @@ pub struct VerifyArgs {
     /// Cost in US dollars, when the host reports it.
     #[serde(default)]
     pub usd: Option<f64>,
+    /// Headless runs only: how long the host attempt took.
+    #[serde(skip)]
+    pub ms: Option<u64>,
+    /// Headless runs only: the model that actually ran.
+    #[serde(skip)]
+    pub model: Option<String>,
+    /// Headless runs only: the attempt timed out or stopped changing files.
+    /// A same-tier retry would likely loop again, so it escalates.
+    #[serde(skip)]
+    pub stuck: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -691,7 +701,8 @@ pub fn verify(
         }
         out.next = "done".into();
     } else if out.next != "stop" {
-        out.next = match attempts {
+        // A stuck attempt skips the same-tier retry.
+        out.next = match if a.stuck { attempts.max(2) } else { attempts } {
             1 => "retry".into(),
             2 => match tier_up(&t.tier) {
                 Some(up) => {
@@ -703,11 +714,16 @@ pub fn verify(
             _ => "stop".into(),
         };
     }
-    let model = host
-        .and_then(|h| cfg.tiers.get(h))
-        .and_then(|ts| ts.get(&t.tier))
-        .map(|x| x.model.clone())
-        .unwrap_or_default();
+    let model = a
+        .model
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| {
+            host.and_then(|h| cfg.tiers.get(h))
+                .and_then(|ts| ts.get(&t.tier))
+                .map(|x| x.model.clone())
+                .unwrap_or_default()
+        });
     store
         .conn
         .execute(
@@ -722,7 +738,7 @@ pub fn verify(
                 out.pass && attempts == 1,
                 tokens as i64,
                 estimated,
-                t0.elapsed().as_millis() as i64,
+                a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64,
                 (attempts - 1) as i64,
                 t.slice,
                 out.sha,

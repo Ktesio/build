@@ -297,7 +297,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 &t.tier,
                 &tier,
                 &text,
-                cfg.run.timeout_s,
+                ktesio_hosts::Limits {
+                    timeout_s: cfg.run.timeout_s,
+                    stall_s: cfg.run.stall_s,
+                },
                 &env,
             )?;
             let usage: Usage = ex.usage.clone();
@@ -312,6 +315,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     commit: true,
                     tokens: (tokens > 0).then_some(tokens),
                     usd: usage.usd,
+                    ms: Some(ex.ms),
+                    model: Some(usage.model.clone()),
+                    stuck: ex.stuck,
                 },
             )?;
             out.tokens += tokens;

@@ -40,6 +40,9 @@ pub struct Run {
     pub cmd: String,
     /// Seconds one attempt may take.
     pub timeout_s: u64,
+    /// Seconds an attempt may go without changing a file before it is
+    /// stopped as stuck (a looping agent); 0 turns this off.
+    pub stall_s: u64,
 }
 
 impl Default for Run {
@@ -48,6 +51,7 @@ impl Default for Run {
             host: String::new(),
             cmd: String::new(),
             timeout_s: 1800,
+            stall_s: 600,
         }
     }
 }

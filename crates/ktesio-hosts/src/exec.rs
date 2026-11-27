@@ -1,7 +1,7 @@
 //! Headless adapters: run one task on a host's CLI at a given model and
 //! effort, and read back the real token use (and cost, when the host
-//! reports it). Claude Code: `claude -p --output-format json`. Codex:
-//! `codex exec --json`. Any other host: a command from `[run] cmd` that
+//! reports it). Claude Code: `claude -p --output-format stream-json`.
+//! Codex: `codex exec --json`. Any other host: a command from `[run] cmd` that
 //! gets the prompt on stdin.
 
 use std::io::{Read, Write};
@@ -40,10 +40,20 @@ impl Usage {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ExecOut {
     pub ok: bool,
+    /// Stopped for taking too long or for changing no file (a looping agent).
+    pub stuck: bool,
     /// The host's last message, cut to 2,000 bytes.
     pub reply: String,
     pub usage: Usage,
     pub ms: u64,
+}
+
+/// How long one attempt may run.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub timeout_s: u64,
+    /// Seconds without a file change before the attempt counts as stuck; 0 = off.
+    pub stall_s: u64,
 }
 
 /// What runs a task: a known host or a custom command.
@@ -60,7 +70,14 @@ impl Runner {
         let s = |x: &str| x.to_string();
         match self {
             Runner::Claude => {
-                let mut v = vec![s("claude"), s("-p"), s("--output-format"), s("json")];
+                // Streamed, so a killed attempt still shows the tokens it used.
+                let mut v = vec![
+                    s("claude"),
+                    s("-p"),
+                    s("--output-format"),
+                    s("stream-json"),
+                    s("--verbose"),
+                ];
                 if !t.model.is_empty() && t.model != "default" {
                     v.extend([s("--model"), t.model.clone()]);
                 }
@@ -119,14 +136,19 @@ fn u(v: &Value, k: &str) -> u64 {
     v.get(k).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// Claude Code's `--output-format json` result object.
+/// Claude Code's result object (`json`, or the last event of `stream-json`).
+/// With no result (the run was killed), usage is summed over the assistant
+/// messages streamed so far, and the cost is unknown.
 pub fn parse_claude(stdout: &str) -> (bool, String, Usage) {
-    let v: Value = stdout
+    let result = stdout
         .lines()
         .rev()
-        .find_map(|l| serde_json::from_str(l).ok())
-        .or_else(|| serde_json::from_str(stdout).ok())
-        .unwrap_or(Value::Null);
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("type").and_then(Value::as_str) == Some("result"))
+        .or_else(|| serde_json::from_str(stdout).ok());
+    let Some(v) = result else {
+        return (false, String::new(), claude_partial(stdout));
+    };
     let us = &v["usage"];
     let usage = Usage {
         input: u(us, "input_tokens"),
@@ -184,6 +206,132 @@ pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
     (done && !failed, reply, usage)
 }
 
+/// Tokens of a Claude stream that never reached its result: each message's
+/// last usage, by message id.
+fn claude_partial(stdout: &str) -> Usage {
+    let mut msgs: std::collections::BTreeMap<String, (String, Usage)> = Default::default();
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let m = &v["message"];
+        let us = &m["usage"];
+        let id = m["id"].as_str().unwrap_or("").to_string();
+        msgs.insert(
+            id,
+            (
+                m["model"].as_str().unwrap_or("").to_string(),
+                Usage {
+                    input: u(us, "input_tokens"),
+                    output: u(us, "output_tokens"),
+                    cache_read: u(us, "cache_read_input_tokens"),
+                    cache_write: u(us, "cache_creation_input_tokens"),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    let mut out = Usage::default();
+    let mut by_model: std::collections::BTreeMap<String, u64> = Default::default();
+    for (model, x) in msgs.values() {
+        out.input += x.input;
+        out.output += x.output;
+        out.cache_read += x.cache_read;
+        out.cache_write += x.cache_write;
+        *by_model.entry(model.clone()).or_default() += x.output;
+    }
+    out.model = by_model
+        .into_iter()
+        .filter(|(m, _)| !m.is_empty())
+        .max_by_key(|(_, n)| *n)
+        .map(|(m, _)| m)
+        .unwrap_or_default();
+    out
+}
+
+/// Usage of a Codex run that never completed its turn: the last token count
+/// in its session log (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`).
+pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
+    let thread = stdout.lines().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        (v["type"] == "thread.started")
+            .then(|| v["thread_id"].as_str().map(str::to_string))
+            .flatten()
+    })?;
+    let file = find_file(&codex_home.join("sessions"), &format!("{thread}.jsonl"), 4)?;
+    let text = std::fs::read_to_string(file).ok()?;
+    let total = text.lines().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let p = &v["payload"];
+        (p["type"] == "token_count" && p["info"]["total_token_usage"].is_object())
+            .then(|| p["info"]["total_token_usage"].clone())
+    })?;
+    let cached = u(&total, "cached_input_tokens");
+    Some(Usage {
+        input: u(&total, "input_tokens").saturating_sub(cached),
+        cache_read: cached,
+        output: u(&total, "output_tokens"),
+        ..Default::default()
+    })
+}
+
+fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            dirs.push(p);
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(suffix))
+        {
+            return Some(p);
+        }
+    }
+    // Newest first: session folders are named by date.
+    dirs.sort();
+    dirs.into_iter()
+        .rev()
+        .filter(|_| depth > 0)
+        .find_map(|d| find_file(&d, suffix, depth - 1))
+}
+
+/// A cheap fingerprint of the working tree's changes: changed paths with
+/// their size and modified time. None when `root` is not a git work tree.
+fn tree_print(root: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let o = Command::new("git")
+        .args(["status", "--porcelain", "-uall", "-z"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in o.stdout.split(|b| *b == 0).filter(|e| e.len() > 3) {
+        let path = String::from_utf8_lossy(&e[3..]);
+        if path.contains("__pycache__/")
+            || path.ends_with(".pyc")
+            || path.contains(".pytest_cache/")
+        {
+            continue;
+        }
+        e.hash(&mut h);
+        if let Ok(m) = std::fs::metadata(root.join(path.as_ref())) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+
 fn clip(s: &str, n: usize) -> String {
     if s.len() <= n {
         return s.to_string();
@@ -195,16 +343,18 @@ fn clip(s: &str, n: usize) -> String {
     s[..e].to_string()
 }
 
-/// Run one task: prompt on stdin, in `root`, killed after `timeout_s`.
+/// Run one task: prompt on stdin, in `root`. Killed after `timeout_s`, or
+/// after `stall_s` without any file in the work tree changing.
 pub fn exec(
     runner: &Runner,
     root: &Path,
     tier_name: &str,
     tier: &Tier,
     prompt: &str,
-    timeout_s: u64,
+    lim: Limits,
     env: &[(&str, String)],
 ) -> Result<ExecOut> {
+    let timeout_s = lim.timeout_s;
     let t0 = Instant::now();
     let argv = runner.argv(tier_name, tier);
     let mut c = Command::new(&argv[0]);
@@ -242,11 +392,30 @@ pub fn exec(
         b
     });
     let limit = Duration::from_secs(timeout_s.max(1));
+    let stall = Duration::from_secs(lim.stall_s);
+    let every = Duration::from_secs(10).min(stall.max(Duration::from_secs(1)));
+    let mut print = if lim.stall_s > 0 {
+        tree_print(root)
+    } else {
+        None
+    };
+    let (mut changed_at, mut looked_at) = (Instant::now(), Instant::now());
+    let mut stalled = false;
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
-        if t0.elapsed() >= limit {
+        if print.is_some() && looked_at.elapsed() >= every {
+            looked_at = Instant::now();
+            let now = tree_print(root);
+            if now != print {
+                print = now;
+                changed_at = Instant::now();
+            } else if changed_at.elapsed() >= stall {
+                stalled = true;
+            }
+        }
+        if stalled || t0.elapsed() >= limit {
             #[cfg(unix)]
             {
                 let _ = Command::new("kill")
@@ -264,13 +433,26 @@ pub fn exec(
     let stdout = ro.join().unwrap_or_default();
     let stderr = re.join().unwrap_or_default();
     let exited_ok = status.is_some_and(|s| s.success());
-    let (ok, reply, usage) = match runner {
+    let (ok, reply, mut usage) = match runner {
         Runner::Claude => parse_claude(&stdout),
         Runner::Codex { .. } => parse_codex(&stdout),
         Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
     };
+    if usage.total() == 0 && matches!(runner, Runner::Codex { .. }) {
+        let home = env
+            .iter()
+            .find(|(k, _)| *k == "CODEX_HOME")
+            .map(|(_, v)| std::path::PathBuf::from(v))
+            .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into))
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")));
+        if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
+            usage = u;
+        }
+    }
     let mut reply = reply;
-    if status.is_none() {
+    if stalled {
+        reply = format!("stuck: no file changed in {} s", lim.stall_s);
+    } else if status.is_none() {
         reply = format!("timed out after {timeout_s} s");
     } else if !exited_ok && reply.is_empty() {
         reply = stderr
@@ -285,6 +467,7 @@ pub fn exec(
     }
     Ok(ExecOut {
         ok: ok && exited_ok,
+        stuck: status.is_none(),
         reply: clip(&reply, 2000),
         usage,
         ms: t0.elapsed().as_millis() as u64,
@@ -311,6 +494,99 @@ mod tests {
     }
 
     #[test]
+    fn claude_stream_killed() {
+        let out = concat!(
+            r#"{"type":"system","subtype":"init","session_id":"s"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":1}}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":40}}}"#,
+            "\n",
+            r#"{"type":"user","message":{"content":[]}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#,
+            "\n"
+        );
+        let (ok, reply, u) = parse_claude(out);
+        assert!(!ok);
+        assert_eq!(reply, "");
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_write),
+            (5, 45, 100, 110)
+        );
+        assert_eq!(u.usd, None);
+        assert_eq!(u.model, "claude-sonnet-5-5");
+        // A finished stream reads its result event.
+        let done = format!(
+            "{out}{}\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Ok.","total_cost_usd":0.01,"usage":{"input_tokens":5,"output_tokens":45},"modelUsage":{}}"#
+        );
+        let (ok, reply, u) = parse_claude(&done);
+        assert!(ok);
+        assert_eq!(reply, "Ok.");
+        assert_eq!(u.usd, Some(0.01));
+    }
+
+    #[test]
+    fn codex_rollout_after_kill() {
+        let home = std::env::temp_dir().join(format!("kt-codex-{}", std::process::id()));
+        let day = home.join("sessions/2026/11/27");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-11-27T08-00-00-th1.jsonl"),
+            concat!(
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":900,"output_tokens":7}}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":4500,"output_tokens":20}}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let out =
+            "{\"type\":\"thread.started\",\"thread_id\":\"th1\"}\n{\"type\":\"turn.started\"}\n";
+        let (ok, _, u0) = parse_codex(out);
+        assert!(!ok);
+        assert_eq!(u0.total(), 0);
+        let u = codex_rollout_usage(out, &home).unwrap();
+        assert_eq!((u.input, u.cache_read, u.output), (500, 4500, 20));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stall_stops_an_idle_agent() {
+        let d = std::env::temp_dir().join(format!("kt-stall-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let g = |a: &[&str]| {
+            Command::new("git")
+                .args(a)
+                .current_dir(&d)
+                .output()
+                .unwrap()
+        };
+        g(&["init", "-q"]);
+        let t0 = Instant::now();
+        let out = exec(
+            &Runner::Cmd("sleep 30".into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            Limits {
+                timeout_s: 30,
+                stall_s: 1,
+            },
+            &[],
+        )
+        .unwrap();
+        assert!(!out.ok && out.stuck);
+        assert!(out.reply.starts_with("stuck"), "{}", out.reply);
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn codex_jsonl() {
         let out = "{\"type\":\"thread.started\",\"thread_id\":\"x\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"Ok\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":15014,\"cached_input_tokens\":14000,\"cache_write_input_tokens\":0,\"output_tokens\":3,\"reasoning_output_tokens\":2}}\n";
         let (ok, reply, u) = parse_codex(out);
@@ -325,7 +601,9 @@ mod tests {
         let t = Tier::new("haiku", "low");
         let a = Runner::Claude.argv("fast", &t).join(" ");
         assert!(
-            a.starts_with("claude -p --output-format json --model haiku --effort low"),
+            a.starts_with(
+                "claude -p --output-format stream-json --verbose --model haiku --effort low"
+            ),
             "{a}"
         );
         let t = Tier::new("default", "high");
@@ -350,7 +628,10 @@ mod tests {
             "fast",
             &Tier::new("m", "low"),
             "hello",
-            5,
+            Limits {
+                timeout_s: 5,
+                stall_s: 0,
+            },
             &[("KT_X", "y".into())],
         )
         .unwrap();
