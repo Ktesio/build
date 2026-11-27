@@ -1,4 +1,4 @@
-//! The M0 operations behind both the MCP tools and the CLI commands. Each
+//! The operations behind both the MCP tools and the CLI commands. Each
 //! takes plain args and returns a serializable value, so the two surfaces
 //! share one implementation and the same JSON.
 
@@ -19,10 +19,10 @@ pub struct StatusOut {
     pub host: Option<String>,
     /// Tier map for `host`, or for every configured host when unknown.
     pub tiers: BTreeMap<String, Tiers>,
-    /// Last synced commit; sync arrives in M1.
+    /// Last synced commit.
     pub synced: Option<String>,
     pub open: Open,
-    /// Records that fail format checks (M0's only finding kind).
+    /// Records that fail format checks.
     pub findings: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub invalid: Vec<String>,

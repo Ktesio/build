@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M1 budget: a context pack builds in under a second on a 100k-line repo.
+"""Budget: a context pack builds in under a second on a 100k-line repo.
 
 Assembles a repo of at least 100k lines from the crate sources in the cargo
 registry (present after any build), indexes it, then times `ktesio pack`

@@ -60,17 +60,17 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     Ok(v)
 }
 
-/// One-line suggestions for layouts Ktesio can migrate from (M2).
+/// One-line suggestions for layouts Ktesio can migrate from.
 fn hints(root: &Path) -> Vec<&'static str> {
     let mut h = Vec::new();
     if root.join(".specify").is_dir() {
-        h.push("SpecKit layout found: /kb-migrate (M2) will import it");
+        h.push("SpecKit layout found: /kb-migrate will import it");
     }
     if ["_bmad", ".bmad-core", "bmad"]
         .iter()
         .any(|d| root.join(d).is_dir())
     {
-        h.push("BMAD layout found: /kb-migrate (M2) will import it");
+        h.push("BMAD layout found: /kb-migrate will import it");
     }
     h
 }

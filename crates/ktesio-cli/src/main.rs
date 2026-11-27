@@ -595,7 +595,7 @@ fn human_status(s: &model::StatusOut) -> String {
     }
     o.push_str(&format!(
         "synced    {}\n",
-        s.synced.as_deref().unwrap_or("never (sync arrives in M1)")
+        s.synced.as_deref().unwrap_or("never")
     ));
     o.push_str(&format!(
         "open      {} assumptions · {} questions\nfindings  {}\n",

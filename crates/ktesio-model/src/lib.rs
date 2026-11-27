@@ -1,5 +1,5 @@
 //! Record types, the `.ktesio/` file format, `ktesio.toml`, and the
-//! file-backed record store with the M0 operations (status, recall, record).
+//! file-backed record store with the core operations (status, recall, record).
 //!
 //! Records are the source of truth and live in git: one Markdown file per
 //! record with TOML front matter, at `.ktesio/<kind>s/<id>.md`. Everything

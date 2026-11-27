@@ -7,8 +7,8 @@ Every run has its own page, named `<date>-<ktesio version>-<commit>.md`, so resu
 | Date | ktesio | Suite | Flows | Ktesio | plain | SpecKit | BMAD |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2026-11-27 | [0.0.1 `a57d7a6`](2026-11-27-0.0.1-a57d7a6.md) | real repo, 2 chained features | Ktesio | **2/2, $5.53** | n/a | n/a | n/a |
-| 2026-11-27 | [0.0.1 M4 WIP](2026-11-27-0.0.1-m4-wip.md) | real repo, 2 chained features | all | 2/2*, ~$7–9 | 2/2, $5.93 | 2/2, $13.81 | 2/2, $17.94 |
-| 2026-11-27 | [0.0.1 M4 WIP](2026-11-27-0.0.1-m4-wip.md) | `bench/`, 3 fixtures | all | 3/3, $2.42 | 3/3, $1.02 | 3/3, $4.79 | 3/3, $5.27 |
+| 2026-11-27 | [0.0.1 dev](2026-11-27-0.0.1-dev.md) | real repo, 2 chained features | all | 2/2*, ~$7–9 | 2/2, $5.93 | 2/2, $13.81 | 2/2, $17.94 |
+| 2026-11-27 | [0.0.1 dev](2026-11-27-0.0.1-dev.md) | `bench/`, 3 fixtures | all | 3/3, $2.42 | 3/3, $1.02 | 3/3, $4.79 | 3/3, $5.27 |
 
 \* The run was killed at the time limit after its work was committed, and part of its cost was estimated. The run's page has the details.
 
