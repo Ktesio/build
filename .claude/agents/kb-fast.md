@@ -1,6 +1,6 @@
 ---
 name: kb-fast
-description: Ktesio Build fast tier, dispatched by kb-build. Small, clear tasks: renames, boilerplate, tests from a clear intent, lookups.
+description: "Ktesio Build fast tier, dispatched by kb-build. Small, clear tasks: renames, boilerplate, tests from a clear intent, lookups."
 model: haiku
 effort: low
 ---

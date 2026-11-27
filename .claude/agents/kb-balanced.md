@@ -1,6 +1,6 @@
 ---
 name: kb-balanced
-description: Ktesio Build balanced tier, dispatched by kb-build. Most features and bug fixes.
+description: "Ktesio Build balanced tier, dispatched by kb-build. Most features and bug fixes."
 model: sonnet
 effort: medium
 ---

@@ -1,6 +1,6 @@
 ---
 name: kb-deep
-description: Ktesio Build deep tier, dispatched by kb-build. New architecture, cross-cutting changes, hard debugging.
+description: "Ktesio Build deep tier, dispatched by kb-build. New architecture, cross-cutting changes, hard debugging."
 model: opus
 effort: high
 ---
