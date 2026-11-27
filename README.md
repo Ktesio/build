@@ -15,7 +15,7 @@ Download the archive for your platform from [Releases](https://github.com/Ktesio
 
 ```sh
 cd your-repo
-ktesio init      # detects your hosts; writes ktesio.toml, skills, agents and MCP entries
+ktesio init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entries and the AGENTS.md rules
 ktesio doctor    # what each host can do here, and the fallback when it can't
 ```
 
@@ -31,6 +31,8 @@ Then, in your agent:
 | `kb-migrate` | import an existing BMAD or SpecKit repo |
 | `kb-learn` | turn repeated procedures into skills |
 | `kb-help` | ask what to run next |
+
+`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `kb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktesio doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. Only the text between the markers is managed; the rest of the file is yours.
 
 Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 

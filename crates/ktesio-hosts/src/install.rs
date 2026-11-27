@@ -50,6 +50,14 @@ pub const SKILLS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The always-loaded rule block init keeps in AGENTS.md (Claude Code gets it
+/// through an `@AGENTS.md` import in CLAUDE.md).
+pub const RULES: &str = include_str!("../../../packages/rules.md");
+pub const RULES_BEGIN: &str = "<!-- ktesio-build:begin (managed by `ktesio init`) -->";
+pub const RULES_END: &str = "<!-- ktesio-build:end -->";
+const MARK_BEGIN: &str = "<!-- ktesio-build:begin";
+const CLAUDE_IMPORT: &str = "@AGENTS.md";
+
 /// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.
 pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
     (
@@ -255,6 +263,75 @@ fn codex_toml(root: &Path) -> Result<Op> {
     Ok(file(root, rel, doc.to_string()))
 }
 
+/// `text` with the managed block set to `body`: replaced in place when the
+/// markers exist, else appended. Text outside the markers is never touched.
+pub fn with_block(text: &str, body: &str) -> String {
+    let block = format!("{RULES_BEGIN}\n{body}{RULES_END}\n");
+    if let Some(b) = text.find(MARK_BEGIN)
+        && let Some(e) = text[b..].find(RULES_END).map(|e| b + e)
+    {
+        let after = &text[e + RULES_END.len()..];
+        let after = after.strip_prefix('\n').unwrap_or(after);
+        return format!("{}{block}{after}", &text[..b]);
+    }
+    if text.trim().is_empty() {
+        return block;
+    }
+    let mut s = text.to_string();
+    if !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s.push('\n');
+    s.push_str(&block);
+    s
+}
+
+/// Whether `rel` holds the current block: `None` when it has none.
+pub fn block_current(root: &Path, rel: &str, body: &str) -> Option<bool> {
+    let text = fs::read_to_string(root.join(rel)).ok()?;
+    text.contains(MARK_BEGIN)
+        .then(|| with_block(&text, body) == text)
+}
+
+fn block_op(root: &Path, rel: &str, body: &str) -> Op {
+    let abs = root.join(rel);
+    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let want = with_block(&text, body);
+    Op::File {
+        rel: rel.into(),
+        abs,
+        content: (want != text).then_some(want),
+        user: false,
+    }
+}
+
+/// CLAUDE.md imports AGENTS.md, unless it already does or is AGENTS.md
+/// itself (a symlink), so the rules live in one place.
+fn claude_md_op(root: &Path) -> Op {
+    let rel = "CLAUDE.md";
+    let abs = root.join(rel);
+    let same = fs::canonicalize(&abs)
+        .ok()
+        .zip(fs::canonicalize(root.join("AGENTS.md")).ok())
+        .is_some_and(|(a, b)| a == b);
+    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let imported = text.lines().any(|l| l.trim() == CLAUDE_IMPORT) && !text.contains(MARK_BEGIN);
+    if same || imported {
+        return Op::File {
+            rel: rel.into(),
+            abs,
+            content: None,
+            user: false,
+        };
+    }
+    block_op(root, rel, &format!("{CLAUDE_IMPORT}\n"))
+}
+
+/// Whether Claude Code reaches the rules: CLAUDE.md imports AGENTS.md, or is it.
+pub fn claude_md_ok(root: &Path) -> bool {
+    matches!(claude_md_op(root), Op::File { content: None, .. })
+}
+
 /// Everything `ktesio init` would write for `hosts`.
 pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
@@ -273,6 +350,8 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
             (*body).into(),
         ));
     }
+    // Every host reads AGENTS.md (Claude Code through the import below).
+    ops.push(block_op(root, "AGENTS.md", RULES));
     for h in hosts {
         let tiers = cfg
             .tiers
@@ -281,6 +360,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
             .unwrap_or_else(|| tiers_for(*h, env));
         match h {
             Host::Claude => {
+                ops.push(claude_md_op(root));
                 for (name, _) in SKILLS {
                     let rel = format!(".claude/skills/{name}");
                     ops.push(Op::Link {
@@ -500,4 +580,24 @@ pub fn codex_has_mcp(root: &Path) -> bool {
                 .map(|c| c == MCP_CMD)
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_is_appended_replaced_and_stable() {
+        let a = with_block("", "one\n");
+        assert_eq!(a, format!("{RULES_BEGIN}\none\n{RULES_END}\n"));
+        let b = with_block("# Mine\n", "one\n");
+        assert!(b.starts_with("# Mine\n\n<!-- ktesio-build:begin"));
+        assert_eq!(with_block(&b, "one\n"), b, "rerun changes nothing");
+        let c = with_block(&format!("{b}tail\n"), "two\n");
+        assert_eq!(
+            c,
+            format!("# Mine\n\n{RULES_BEGIN}\ntwo\n{RULES_END}\ntail\n"),
+            "replaced in place, text after kept"
+        );
+    }
 }
