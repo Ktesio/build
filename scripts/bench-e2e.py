@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end benchmark: each fixture in bench/ starts as a fresh git repo,
-gets `ktesio init`, a plan (tasks and calls only; Ktesio picks every tier,
-model and effort), `ktesio run`, then hidden acceptance tests.
+gets `ktb init`, a plan (tasks and calls only; Ktesio picks every tier,
+model and effort), `ktb run`, then hidden acceptance tests.
 
   scripts/bench-e2e.py KTESIO [--host claude|codex|solution] [--only NAME] [--out FILE] [--keep]
 
@@ -54,7 +54,7 @@ def one(ktesio, name, host, keep):
             args += ["--subject", r["subject"]]
         k(*args, stdin=r["body"])
     git("add", "-A")
-    git("commit", "-qm", "ktesio init")
+    git("commit", "-qm", "ktb init")
     t0 = time.time()
     plan = json.loads(k("plan", "--json", stdin=json.dumps(spec["plan"])).stdout)
     if plan.get("card"):
@@ -64,7 +64,7 @@ def one(ktesio, name, host, keep):
     try:
         run = json.loads(p.stdout)
     except json.JSONDecodeError:
-        raise SystemExit(f"{name}: ktesio run failed:\n{p.stdout}\n{p.stderr}")
+        raise SystemExit(f"{name}: ktb run failed:\n{p.stdout}\n{p.stderr}")
     wall = time.time() - t0
     shutil.copytree(os.path.join(fx, "accept"), os.path.join(repo, "accept"))
     acc = sh(spec["accept"].split(), repo, check=False)

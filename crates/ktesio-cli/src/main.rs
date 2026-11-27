@@ -1,4 +1,4 @@
-//! `ktesio`: the one binary behind every Ktesio Build skill. Each MCP tool has a
+//! `ktb`: the one binary behind every Ktesio Build skill. Each MCP tool has a
 //! command of the same name with the same JSON. Output is JSON when stdout
 //! is not a terminal (or with --json) and one short screen when it is.
 //!
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     match res {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "ktesio {cmd}: {e}");
+            let _ = writeln!(std::io::stderr(), "ktb {cmd}: {e}");
             ExitCode::from(e.exit_code())
         }
     }
@@ -42,7 +42,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
     let code = match cmd {
         "help" | "--help" | "-h" => return print_help(),
         "--version" | "-V" | "version" => {
-            println!("ktesio {}", model::VERSION);
+            println!("ktb {}", model::VERSION);
             0
         }
         "init" => init::run(&cwd, &mut a, json)?,
@@ -148,7 +148,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 .transpose()?;
             let rest = a.rest()?;
             let [kind] = rest.as_slice() else {
-                return Err(Error::usage("usage: ktesio record <kind> --title T < body"));
+                return Err(Error::usage("usage: ktb record <kind> --title T < body"));
             };
             let kind = parse_kind(kind)?;
             let mut body = String::new();
@@ -368,7 +368,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
                 return Err(Error::usage(
-                    "usage: ktesio verify <task-id or text> [--commit]",
+                    "usage: ktb verify <task-id or text> [--commit]",
                 ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
@@ -423,7 +423,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 ("accept" | "reject", [id]) => Some(id.clone()),
                 _ => {
                     return Err(Error::usage(format!(
-                        "usage: ktesio {cmd}{}",
+                        "usage: ktb {cmd}{}",
                         if cmd == "digest" {
                             " [--since D] [--peek]"
                         } else {
@@ -463,7 +463,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         other => {
             return Err(Error::usage(format!(
-                "unknown command {other:?}; see `ktesio help`"
+                "unknown command {other:?}; see `ktb help`"
             )));
         }
     };
@@ -591,7 +591,7 @@ fn human_status(s: &model::StatusOut) -> String {
         o.push_str(&format!("host      {h}{here}  {}\n", tiers_line(t)));
     }
     if s.tiers.is_empty() {
-        o.push_str("host      none configured; run `ktesio init`\n");
+        o.push_str("host      none configured; run `ktb init`\n");
     }
     o.push_str(&format!(
         "synced    {}\n",

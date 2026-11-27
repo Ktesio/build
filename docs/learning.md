@@ -13,11 +13,11 @@ Two kinds of re-run add no outcome: re-verifying a done task, and committing fol
 
 ## Teams
 
-Teams share what each clone learned through git, with no server. `ktesio share` writes `.ktesio/learned/<member>.toml`. So does every task commit, when `ktesio.toml` sets `[team] share = true`. The file holds counts per task kind and tier, with no task text and no names, and the member id is random. `plan` reads every other member's file, so a teammate's runs teach your router too.
+Teams share what each clone learned through git, with no server. `ktb share` writes `.ktesio/learned/<member>.toml`. So does every task commit, when `ktesio.toml` sets `[team] share = true`. The file holds counts per task kind and tier, with no task text and no names, and the member id is random. `plan` reads every other member's file, so a teammate's runs teach your router too.
 
 ## Cost per merged change
 
-`ktesio report` shows cost per merged change, release over release:
+`ktb report` shows cost per merged change, release over release:
 
 - **What counts as a change:** a planned task whose commit is on HEAD.
 - **Its cost:** every attempt it took, including the failed ones.

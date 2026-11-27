@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, fixes, docs and new host support are all welcom
 
 ## Before you start
 
-- Found a bug? Open an issue with the bug form. `ktesio doctor` output helps a lot.
+- Found a bug? Open an issue with the bug form. `ktb doctor` output helps a lot.
 - Found a vulnerability? Report it privately, as [SECURITY.md](SECURITY.md) describes.
 - Planning something bigger than a small fix, such as a new command, record kind or host? Open a feature request first, so we can agree on the shape before you write it.
 
@@ -34,9 +34,9 @@ CI also builds a release binary and holds it to the budgets: cold start under 20
 
 ```sh
 cargo build --release --locked
-python3 scripts/cold-start.py target/release/ktesio
-python3 scripts/bench-pack.py target/release/ktesio
-python3 scripts/bench-e2e.py target/release/ktesio --host solution
+python3 scripts/cold-start.py target/release/ktb
+python3 scripts/bench-pack.py target/release/ktb
+python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 
 A change that makes Ktesio Build slower or its replies bigger needs a reason in the pull request.
@@ -46,7 +46,7 @@ A change that makes Ktesio Build slower or its replies bigger needs a reason in 
 Ktesio Build records its own design decisions in `.ktesio/decisions/`. Read the ones that touch the code you change. If your change makes a new choice, such as a format, a default or a trade-off, record it in the same pull request:
 
 ```sh
-ktesio record decision --title "Short statement of the choice" --path crates/ktesio-index/src/sync.rs < why.md
+ktb record decision --title "Short statement of the choice" --path crates/ktesio-index/src/sync.rs < why.md
 ```
 
 Don't edit a decision other code relies on. Record a new one with `--supersedes dec-xxxxxx`.

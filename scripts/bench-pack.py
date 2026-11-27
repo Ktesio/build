@@ -2,10 +2,10 @@
 """Budget: a context pack builds in under a second on a 100k-line repo.
 
 Assembles a repo of at least 100k lines from the crate sources in the cargo
-registry (present after any build), indexes it, then times `ktesio pack`
+registry (present after any build), indexes it, then times `ktb pack`
 end to end (process start, incremental sync, pack) for a few tasks.
 
-Usage: bench-pack.py path/to/ktesio [min_lines]
+Usage: bench-pack.py path/to/ktb [min_lines]
 """
 import os, shutil, subprocess, sys, tempfile, time, json, glob
 

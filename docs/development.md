@@ -12,7 +12,7 @@ crates/ktesio-context context packs and hybrid search
 crates/ktesio-guard   plan: routing, cost of being wrong, ask / probe / assume, team learning
 crates/ktesio-verify  verify, check, digest, accept / reject, rollback lists, command detection
 crates/ktesio-mcp     MCP server over stdio
-crates/ktesio-cli     the ktesio binary: commands, run, import, report
+crates/ktesio-cli     the ktb binary: commands, run, import, report
 packages/             skills and agent definitions, one source for every host
 bench/                end-to-end fixtures with hidden acceptance tests
 scripts/              benchmarks and budget checks
@@ -32,7 +32,7 @@ cargo test
 
 | Budget | Limit | Where |
 | --- | --- | --- |
-| Cold start | < 20 ms median (`ktesio status`) | `scripts/cold-start.py` |
+| Cold start | < 20 ms median (`ktb status`) | `scripts/cold-start.py` |
 | Each skill or agent file | < 1,200 tokens (estimated) | `crates/ktesio-cli/tests/budgets.rs` |
 | All 9 tool schemas | < 1,500 tokens (estimated) | same |
 | One tool reply | < 2,000 tokens unless asked for more | `ktesio.toml` `budgets.reply` |
@@ -46,7 +46,7 @@ cargo test
 - a feature in an existing repo, tagged `money`, that reuses a recorded decision;
 - a refactor.
 
-Each fixture gets `ktesio init`, a plan of tasks and calls with no tiers, `ktesio run`, and then the hidden acceptance tests. The script reports pass or fail, the tiers each task used, attempts, tokens, cost and time.
+Each fixture gets `ktb init`, a plan of tasks and calls with no tiers, `ktb run`, and then the hidden acceptance tests. The script reports pass or fail, the tiers each task used, attempts, tokens, cost and time.
 
 `--host solution` replays reference solutions instead of a model. CI runs it at zero tokens, along with forced-retry and forced-escalation variants.
 
@@ -72,4 +72,4 @@ The tag must equal the workspace `version` in `Cargo.toml`, with a `v` in front.
    git push origin v0.2.0
    ```
 
-The workflow builds `ktesio` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and writes release notes from the pull request titles. A pull request that changes the workflow builds every target without publishing.
+The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and writes release notes from the pull request titles. A pull request that changes the workflow builds every target without publishing.

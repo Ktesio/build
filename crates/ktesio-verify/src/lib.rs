@@ -203,7 +203,7 @@ pub fn leash_block(
             .map_err(st)?;
         if used >= leash {
             return Ok(Some(format!(
-                "paused: assumption {asm} ({}) has used its leash of {leash}; accept or reject it (`ktesio digest`)",
+                "paused: assumption {asm} ({}) has used its leash of {leash}; accept or reject it (`ktb digest`)",
                 r.meta.title
             )));
         }
@@ -388,7 +388,7 @@ pub fn verify(
     };
     let files = changed_files(repo);
     // A done task verified again with nothing new to check (a host that
-    // calls verify after `ktesio run` did): no second outcome, no attempt.
+    // calls verify after `ktb run` did): no second outcome, no attempt.
     if t.status == "done" && files.iter().all(|f| f.starts_with(".ktesio/")) {
         out.pass = true;
         out.flags.push("already verified and committed".into());

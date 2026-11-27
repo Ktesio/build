@@ -1,4 +1,4 @@
-ktesio: memory, context, routing and verification for AI coding hosts.
+ktb: memory, context, routing and verification for AI coding hosts.
 
 Skills (Claude Code: /name, Codex: $name)
   kb-help      what to run next, or when stuck
@@ -11,35 +11,35 @@ Skills (Claude Code: /name, Codex: $name)
   kb-learn     turn repeated procedures into skills
 
 Commands
-  ktesio init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
-  ktesio doctor               host capability matrix and fallbacks
-  ktesio status               host, tiers, open assumptions/questions, findings
-  ktesio recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
-                [--full] [--limit N]
-  ktesio record KIND --title T [--link REL:ID].. [--supersedes ID]..
-                [--path P].. [--tag T].. [--subject S] [--ref R]
-                [--confidence 0-1 --leash N] [--check CMD --severity S]  < body
-  ktesio sync [--full]        update the index from changed files and records
-  ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
-                              the context a task needs, cut to the tier budget
-  ktesio plan [--file F]      plan a slice from JSON (stdin): tiers, asks, groups
-  ktesio verify TASK [--commit] [--tokens N]
-                              tests, checks, controls; commit with trailers
-  ktesio run [SLICE|TASK] [--host H] [--dry-run]
-                              run planned tasks headless on their tiers:
-                              verify, retry, escalate, stop a branch
-  ktesio check [--all]        drift between records and code
-  ktesio digest [--since D] [--peek]
-  ktesio accept ASM [--note T]
-  ktesio reject ASM [--note T] [--revert]
-                              settle an assumption; reject lists or reverts
-                              the commits built on it
-  ktesio import [--from bmad|speckit] [--dry-run] [--cleanup]
-  ktesio report               cost per merged change, release over release
-  ktesio share                write this clone's routing outcomes for teammates
-  ktesio mcp                  MCP server on stdio (status recall record sync
-                              pack plan verify check digest)
+  ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
+  ktb doctor               host capability matrix and fallbacks
+  ktb status               host, tiers, open assumptions/questions, findings
+  ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
+             [--full] [--limit N]
+  ktb record KIND --title T [--link REL:ID].. [--supersedes ID]..
+             [--path P].. [--tag T].. [--subject S] [--ref R]
+             [--confidence 0-1 --leash N] [--check CMD --severity S]  < body
+  ktb sync [--full]        update the index from changed files and records
+  ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
+                           the context a task needs, cut to the tier budget
+  ktb plan [--file F]      plan a slice from JSON (stdin): tiers, asks, groups
+  ktb verify TASK [--commit] [--tokens N]
+                           tests, checks, controls; commit with trailers
+  ktb run [SLICE|TASK] [--host H] [--dry-run]
+                           run planned tasks headless on their tiers:
+                           verify, retry, escalate, stop a branch
+  ktb check [--all]        drift between records and code
+  ktb digest [--since D] [--peek]
+  ktb accept ASM [--note T]
+  ktb reject ASM [--note T] [--revert]
+                           settle an assumption; reject lists or reverts
+                           the commits built on it
+  ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
+  ktb report               cost per merged change, release over release
+  ktb share                write this clone's routing outcomes for teammates
+  ktb mcp                  MCP server on stdio (status recall record sync
+                           pack plan verify check digest)
 
 Kinds: intent decision contract assumption question lesson control
 Output is JSON when piped or with --json. Exit: 0 ok, 1 check failed,
-2 usage, 3 environment (run `ktesio doctor`).
+2 usage, 3 environment (run `ktb doctor`).

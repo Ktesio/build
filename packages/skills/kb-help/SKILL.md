@@ -5,17 +5,17 @@ description: "Ktesio Build guide. Use when the user asks what to run next, which
 
 # kb-help
 
-**No question:** run `ktesio help` and show its output as is. Nothing else.
+**No question:** run `ktb help` and show its output as is. Nothing else.
 
 **With a question** ("what next?", "I'm stuck on the export task"):
 
-1. Get the repo's state: call the ktesio `status` tool, or run `ktesio status --json` if the tool is missing.
+1. Get the repo's state: call the ktesio `status` tool, or run `ktb status --json` if the tool is missing.
 2. Pick one next action, first match wins:
-   - `findings` > 0: fix the files listed in `invalid`, then rerun `ktesio status`.
-   - open `questions` > 0: `ktesio recall --kind question` and answer them.
-   - open `assumptions` > 0: `ktesio recall --kind assumption` to confirm or reject them.
-   - Ktesio Build itself looks broken (tool missing, errors): `ktesio doctor`.
+   - `findings` > 0: fix the files listed in `invalid`, then rerun `ktb status`.
+   - open `questions` > 0: `ktb recall --kind question` and answer them.
+   - open `assumptions` > 0: `ktb recall --kind assumption` to confirm or reject them.
+   - Ktesio Build itself looks broken (tool missing, errors): `ktb doctor`.
    - otherwise: the next slice of work, `/kb-build <goal>` (Codex: `$kb-build`).
-3. If that skill is not installed, say to run `ktesio init`, and give the CLI step that does the same today.
+3. If that skill is not installed, say to run `ktb init`, and give the CLI step that does the same today.
 
 Reply in at most 6 lines: the action, the exact command, and one line of why. No preamble.

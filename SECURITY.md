@@ -10,7 +10,7 @@ Report it privately through GitHub: open the [Security tab](https://github.com/K
 
 Include what you can of:
 
-- the version (`ktesio --version`), operating system and host (Claude Code, Codex, ...);
+- the version (`ktb --version`), operating system and host (Claude Code, Codex, ...);
 - what an attacker controls, such as a cloned repo, a record, a tool call or a model reply;
 - steps or a small repo that reproduces it;
 - the impact you see.
@@ -44,5 +44,5 @@ sha256sum -c SHA256SUMS --ignore-missing     # or: shasum -a 256 -c SHA256SUMS
 Releases also carry build provenance. With the GitHub CLI:
 
 ```sh
-gh attestation verify ktesio-v0.1.0-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build
+gh attestation verify ktb-v0.1.0-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build
 ```

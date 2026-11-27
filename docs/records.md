@@ -42,5 +42,5 @@ Ids are random, so records made on different branches never collide. A record is
 
 ## Generated files
 
-- `.ktesio/cache/` is git-ignored and can be rebuilt with `ktesio sync --full`.
+- `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`.
 - `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. See [Learning](learning.md).

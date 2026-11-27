@@ -15,7 +15,7 @@ body:
       label: Steps to reproduce
       description: The smallest set of commands or skill calls that shows the problem.
       placeholder: |
-        1. ktesio init --host claude
+        1. ktb init --host claude
         2. /kb-build add a --json flag to export
         3. ...
     validations:
@@ -24,8 +24,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `ktesio --version`.
-      placeholder: ktesio 0.1.0
+      description: Output of `ktb --version`.
+      placeholder: ktb 0.1.0
     validations:
       required: true
   - type: dropdown
@@ -52,8 +52,8 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: ktesio doctor
-      description: Output of `ktesio doctor` in the repo where it happened. Remove anything private.
+      label: ktb doctor
+      description: Output of `ktb doctor` in the repo where it happened. Remove anything private.
       render: text
   - type: textarea
     id: more

@@ -148,7 +148,7 @@ fn human(o: &Out) -> String {
         })
         .collect();
     let mut s = format!(
-        "ktesio init{}  {}\n",
+        "ktb init{}  {}\n",
         if o.dry_run { " --dry-run" } else { "" },
         hs.join(", ")
     );
@@ -176,6 +176,6 @@ fn human(o: &Out) -> String {
     for h in &o.hints {
         s.push_str(&format!("hint: {h}\n"));
     }
-    s.push_str("next: ktesio doctor\n");
+    s.push_str("next: ktb doctor\n");
     s
 }

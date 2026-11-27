@@ -5,7 +5,7 @@ description: "Find Ktesio Build records that drifted from the code - stale, cont
 
 # kb-check
 
-1. Call `check` (CLI: `ktesio check --json`). Scope `touched` covers records over changed files; use `scope: "all"` before a release or when asked.
+1. Call `check` (CLI: `ktb check --json`). Scope `touched` covers records over changed files; use `scope: "all"` before a release or when asked.
 2. Fix each finding, errors first. Records are never edited: write a new one with `supersedes`.
    - `invalid`: repair the file's front matter as the message says.
    - `broken-link`: supersede the record without the dead link, or restore the missing record.

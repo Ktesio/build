@@ -308,7 +308,7 @@ fn norm_title(t: &str) -> String {
 
 pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
-        return Err(Error::env("no .ktesio/ folder; run `ktesio init`"));
+        return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
     let meta = Meta {
         id: String::new(),

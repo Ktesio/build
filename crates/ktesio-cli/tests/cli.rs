@@ -22,7 +22,7 @@ impl Sandbox {
         self.dir.join("repo")
     }
     fn run(&self, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
-        let bin = env!("CARGO_BIN_EXE_ktesio");
+        let bin = env!("CARGO_BIN_EXE_ktb");
         let mut c = Command::new(bin);
         c.args(args)
             .current_dir(self.repo())
@@ -177,7 +177,7 @@ fn init_copilot_and_zcode() {
     let mcp: Value =
         serde_json::from_str(&std::fs::read_to_string(r.join(".agents/mcp.json")).unwrap())
             .unwrap();
-    assert_eq!(mcp["mcpServers"]["ktesio"]["command"], "ktesio");
+    assert_eq!(mcp["mcpServers"]["ktesio"]["command"], "ktb");
     let again = s.json(&["init", "--host", "claude,copilot,zcode"], "");
     for (p, st) in states(&again) {
         assert_eq!(st, "unchanged", "{p} rewritten on rerun");
@@ -311,6 +311,40 @@ fn doctor_reports_inside_host() {
 }
 
 #[test]
+fn old_ktesio_mcp_entries_are_flagged_then_rewritten() {
+    let s = Sandbox::new("rename");
+    s.json(&["init", "--host", "claude,codex"], "");
+    let r = s.repo();
+    for f in [".mcp.json", ".codex/config.toml"] {
+        let t = std::fs::read_to_string(r.join(f)).unwrap();
+        std::fs::write(r.join(f), t.replace("\"ktb\"", "\"ktesio\"")).unwrap();
+    }
+    let v: Value = serde_json::from_slice(&s.run(&["doctor", "--json"], "", &[]).stdout).unwrap();
+    for host in ["claude", "codex"] {
+        let h = v["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["host"] == host)
+            .unwrap();
+        let c = h["caps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "mcp client")
+            .unwrap();
+        assert_eq!(c["state"], "no", "{host}");
+        assert!(c["how"].as_str().unwrap().contains("still starts `ktesio`"));
+    }
+    s.json(&["init", "--host", "claude,codex"], "");
+    let mcp: Value =
+        serde_json::from_str(&std::fs::read_to_string(r.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["ktesio"]["command"], "ktb");
+    let codex = std::fs::read_to_string(r.join(".codex/config.toml")).unwrap();
+    assert!(codex.contains("command = \"ktb\"") && !codex.contains("\"ktesio\""));
+}
+
+#[test]
 fn mcp_over_stdio() {
     let s = Sandbox::new("mcp");
     s.json(&["init", "--host", "codex"], "");
@@ -418,7 +452,7 @@ fn second_feature_reuses_decisions() {
     let s = Sandbox::new("m2");
     let path = format!(
         "{}:{}",
-        Path::new(env!("CARGO_BIN_EXE_ktesio"))
+        Path::new(env!("CARGO_BIN_EXE_ktb"))
             .parent()
             .unwrap()
             .display(),
@@ -692,7 +726,7 @@ fn cost_per_change_falls_release_over_release() {
     let s = Sandbox::new("m5");
     let path = format!(
         "{}:{}",
-        Path::new(env!("CARGO_BIN_EXE_ktesio"))
+        Path::new(env!("CARGO_BIN_EXE_ktb"))
             .parent()
             .unwrap()
             .display(),

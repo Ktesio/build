@@ -700,7 +700,7 @@ pub fn exec(
     if matches!(runner, Runner::Claude) && (lingered || status.is_some()) && usage.total() == 0 {
         // No result event and no usage: keep enough to diagnose it.
         eprintln!(
-            "ktesio: claude reported no usage; start of its output:\n{}\n-- stderr:\n{}",
+            "ktb: claude reported no usage; start of its output:\n{}\n-- stderr:\n{}",
             head(&stdout, 2048),
             head(&stderr, 1024)
         );

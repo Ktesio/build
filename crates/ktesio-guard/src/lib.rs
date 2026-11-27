@@ -284,7 +284,7 @@ pub fn plan(
     }
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
         return Err(Error::usage(format!(
-            "unknown intent {}: pass an intent record id (record one first: `ktesio record intent`), or leave intent empty",
+            "unknown intent {}: pass an intent record id (record one first: `ktb record intent`), or leave intent empty",
             a.intent
         )));
     }
