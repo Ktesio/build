@@ -11,8 +11,9 @@ It ships as one binary, `ktesio`. That binary is both an MCP server with nine to
 
 ## Quick start
 
+Download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktesio` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). Or build from source with `cargo install --path crates/ktesio-cli`.
+
 ```sh
-cargo install --path crates/ktesio-cli   # puts `ktesio` on PATH
 cd your-repo
 ktesio init      # detects your hosts; writes ktesio.toml, skills, agents and MCP entries
 ktesio doctor    # what each host can do here, and the fallback when it can't
@@ -95,6 +96,10 @@ Two chained features in a 177k-line Rust workspace, scored by hidden tests:
 | BMAD | 2/2 | $17.94 |
 
 On very small repos, plain Claude Code is cheaper. See [docs/benchmarks](docs/benchmarks/README.md) for every run, the method and the caveats.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

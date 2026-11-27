@@ -1,0 +1,62 @@
+name: Bug report
+description: Ktesio did something wrong, crashed or got slower.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of commands or skill calls that shows the problem.
+      placeholder: |
+        1. ktesio init --host claude
+        2. /kb-build add a --json flag to export
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `ktesio --version`.
+      placeholder: ktesio 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host
+      options:
+        - Claude Code
+        - Codex
+        - GitHub Copilot CLI
+        - ZCode
+        - T3 Code
+        - None (CLI or MCP only)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 26.1 (arm64)
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: ktesio doctor
+      description: Output of `ktesio doctor` in the repo where it happened. Remove anything private.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Logs, the related `.ktesio/` record, repo size or language mix.
