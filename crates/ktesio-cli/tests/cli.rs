@@ -447,10 +447,24 @@ fn second_feature_reuses_decisions() {
         (Some(true), Some(0)),
         "{again}"
     );
+    // A review fix on that done task is committed but not counted.
+    std::fs::write(
+        s.repo().join("src/pay/ledger.rs"),
+        "pub fn post_transfer(cents: i64) { let _ = cents; }\n",
+    )
+    .unwrap();
+    let fix = sh(&["verify", &t1, "--commit", "--json"]);
+    assert_eq!(
+        (fix["pass"].as_bool(), fix["outcome"].as_i64()),
+        (Some(true), Some(0)),
+        "{fix}"
+    );
+    assert!(git(&["status", "--porcelain"]).trim().is_empty());
 
     let d = sh(&["digest", "--peek", "--json"]);
     assert_eq!(d["waiting"][0]["id"], asm.as_str(), "{d}");
-    assert_eq!(d["built"].as_array().unwrap().len(), 1);
+    // The task's commit and the review fix's.
+    assert_eq!(d["built"].as_array().unwrap().len(), 2, "{d}");
     let acc = sh(&["accept", &asm, "--json"]);
     let dec = acc["id"].as_str().unwrap().to_string();
     assert!(dec.starts_with("dec-"));
@@ -570,4 +584,167 @@ fn import_speckit_is_idempotent() {
             .unwrap()
             .contains("ac1: Given rows, When export, Then a CSV with headers downloads")
     );
+}
+
+#[test]
+fn answering_a_card_and_planning_again_reuses_the_slice() {
+    let s = Sandbox::new("card");
+    s.json(&["init", "--host", "claude"], "");
+    let plan = serde_json::json!({
+        "tasks": [{"goal": "Add a fee to transfers", "files": ["src/pay.rs"]},
+                  {"goal": "Document the fee", "files": ["docs/fees.md"], "depends": [0]}],
+        "calls": [{"text": "Who pays the transfer fee: sender or receiver?", "confidence": 0.3,
+                   "direction": true, "recommend": "sender", "options": ["receiver"]}]
+    })
+    .to_string();
+    let p1 = s.json(&["plan"], &plan);
+    assert!(!p1["card"].as_str().unwrap_or("").is_empty(), "{p1}");
+    let subject = p1["calls"][0]["subject"].as_str().unwrap().to_string();
+    assert!(!subject.is_empty(), "{p1}");
+    s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "The sender pays the fee",
+            "--subject",
+            &subject,
+        ],
+        "The person chose the sender.",
+    );
+    // No slice given: the same open slice is re-planned, not copied.
+    let p2 = s.json(&["plan"], &plan);
+    assert_eq!(p2["slice"], p1["slice"], "{p2}");
+    assert_eq!(p2["calls"][0]["policy"], "settled", "{p2}");
+    assert!(p2.get("card").is_none(), "{p2}");
+    let slice = p2["slice"].as_str().unwrap();
+    let dry = s.json(&["run", slice, "--dry-run"], "");
+    assert_eq!(dry["tasks"].as_array().unwrap().len(), 2, "{dry}");
+
+    // A plan input mistake names the rule it broke.
+    let bad = s.run(
+        &["plan"],
+        r#"{"tasks":[{"goal":"x","depends":["t1"]}]}"#,
+        &[],
+    );
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("0-based indexes"));
+}
+
+/// M5's done-when on a fixture: a kind that keeps failing on fast is
+/// routed to balanced from what the router learned, so the next release's
+/// changes take fewer attempts and cost less per merged change.
+#[test]
+fn cost_per_change_falls_release_over_release() {
+    let s = Sandbox::new("m5");
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_ktesio"))
+            .parent()
+            .unwrap()
+            .display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let git = |args: &[&str], date: &str| {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(s.repo())
+            .env("GIT_COMMITTER_DATE", date)
+            .env("GIT_AUTHOR_DATE", date)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    let d0 = "2026-01-01T00:00:00Z";
+    std::fs::remove_dir_all(s.repo().join(".git")).unwrap();
+    git(&["init", "-q"], d0);
+    git(&["config", "user.email", "t@example.com"], d0);
+    git(&["config", "user.name", "T"], d0);
+    let sh = |args: &[&str], stdin: &str, date: &str| {
+        let env = [
+            ("PATH", path.as_str()),
+            ("GIT_COMMITTER_DATE", date),
+            ("GIT_AUTHOR_DATE", date),
+        ];
+        let o = s.run(args, stdin, &env);
+        serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null)
+    };
+    sh(&["init", "--host", "claude", "--json"], "", d0);
+    std::fs::create_dir_all(s.repo().join("src")).unwrap();
+    std::fs::write(s.repo().join("src/lib.rs"), "\n").unwrap();
+    git(&["add", "-A"], d0);
+    git(&["commit", "-qm", "start"], d0);
+
+    // One change: fast attempts fail until verify escalates; balanced passes.
+    let change = |n: usize, date: &str| -> String {
+        let f = format!("src/f{n}.rs");
+        let plan = serde_json::json!({"tasks": [{
+            "goal": format!("Add feature {n}"), "files": [f], "kind": "feature",
+            "check": format!("grep -q ok {f}")
+        }]});
+        let p = sh(&["plan", "--json"], &plan.to_string(), date);
+        let id = p["tasks"][0]["id"].as_str().unwrap().to_string();
+        let first = p["tasks"][0]["tier"].as_str().unwrap().to_string();
+        let mut tier = first.clone();
+        for _ in 0..5 {
+            let (body, tokens) = match tier.as_str() {
+                "fast" => ("bad", "500"),
+                "balanced" => ("ok", "1000"),
+                _ => ("ok", "3000"),
+            };
+            std::fs::write(s.repo().join(&f), body).unwrap();
+            let v = sh(
+                &["verify", &id, "--commit", "--tokens", tokens, "--json"],
+                "",
+                date,
+            );
+            if v["pass"].as_bool() == Some(true) {
+                return first;
+            }
+            if let Some(t) = v["tier"].as_str() {
+                tier = t.to_string();
+            }
+        }
+        panic!("change {n} never passed");
+    };
+    let d1 = "2026-02-01T00:00:00Z";
+    assert_eq!(change(1, d1), "fast");
+    assert_eq!(change(2, d1), "fast");
+    git(&["tag", "v1"], d1);
+    // The router has learned: features fail on fast here.
+    let d2 = "2026-03-01T00:00:00Z";
+    assert_eq!(change(3, d2), "balanced");
+    assert_eq!(change(4, d2), "balanced");
+    git(&["tag", "v2"], d2);
+
+    let r = sh(&["report", "--json"], "", d2);
+    let rel = r["releases"].as_array().unwrap();
+    assert_eq!(rel.len(), 2, "{r}");
+    assert_eq!(
+        (
+            rel[0]["release"].as_str(),
+            rel[0]["changes"].as_i64(),
+            rel[0]["attempts"].as_i64()
+        ),
+        (Some("v1"), Some(2), Some(6)),
+        "{r}"
+    );
+    assert_eq!(
+        (
+            rel[1]["release"].as_str(),
+            rel[1]["changes"].as_i64(),
+            rel[1]["attempts"].as_i64()
+        ),
+        (Some("v2"), Some(2), Some(2)),
+        "{r}"
+    );
+    assert!(
+        rel[1]["tokens_per_change"].as_u64() < rel[0]["tokens_per_change"].as_u64(),
+        "{r}"
+    );
+    assert_eq!(r["trend"], "falling", "{r}");
 }

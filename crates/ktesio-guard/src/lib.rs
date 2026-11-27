@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 pub use guard::{CallScore, Cost, Policy, score_call};
 pub use route::{Route, Signals, TIERS, rank, route, signals, tier_up};
 
+/// The plan input rules that JSON errors most often break.
+pub const PLAN_SHAPE: &str = "depends lists 0-based indexes of earlier tasks; direction is true or false; intent is a record id or empty; pass slice to re-plan an open slice";
+
 /// At most this many questions reach the person per slice.
 pub const MAX_ASKS: usize = 3;
 
@@ -62,6 +65,9 @@ pub struct CallIn {
     pub recommend: String,
     #[serde(default)]
     pub options: Vec<String>,
+    /// Subject an answering decision will carry; derived from `text` if empty.
+    #[serde(default)]
+    pub subject: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -132,6 +138,10 @@ pub struct CallOut {
     /// The assumption or question record written for it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
+    /// For an ask: record the answer as a decision with this `subject`, and
+    /// the next `plan` on the slice counts the call settled.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
     pub why: Vec<String>,
 }
 
@@ -273,7 +283,10 @@ pub fn plan(
         }
     }
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
-        return Err(Error::usage(format!("unknown intent {}", a.intent)));
+        return Err(Error::usage(format!(
+            "unknown intent {}: pass an intent record id (record one first: `ktesio record intent`), or leave intent empty",
+            a.intent
+        )));
     }
     // Teammates' shared outcomes inform routing (a few small files).
     team::load(&repo.root, store)?;
@@ -288,10 +301,18 @@ pub fn plan(
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
 
-    let slice = if a.slice.is_empty() {
-        ktesio_model::new_id("slc")
+    // Planning the same tasks again without `slice` (after answering a card,
+    // say) re-plans that open slice instead of copying its tasks.
+    let reuse = if a.slice.is_empty() {
+        same_plan(store, &a.intent, &a.tasks)?
     } else {
-        a.slice.clone()
+        None
+    };
+    let replan = !a.slice.is_empty() || reuse.is_some();
+    let slice = match (&reuse, a.slice.is_empty()) {
+        (Some(s), _) => s.clone(),
+        (None, true) => ktesio_model::new_id("slc"),
+        (None, false) => a.slice.clone(),
     };
     let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
         .map(|s| s.trim().to_string())
@@ -345,6 +366,7 @@ pub fn plan(
                 cost: sc.cost,
                 leash: None,
                 id: d.meta.id.clone(),
+                subject: String::new(),
                 why: sc.why,
             });
             continue;
@@ -355,6 +377,7 @@ pub fn plan(
             cost: sc.cost,
             leash: None,
             id: String::new(),
+            subject: String::new(),
             why: sc.why.clone(),
         };
         // An assumption this slice alone would use up is certain to pause
@@ -401,6 +424,11 @@ pub fn plan(
             out.id = r.id;
         }
         if sc.policy == Policy::Ask {
+            out.subject = if c.subject.trim().is_empty() {
+                subject_of(&c.text)
+            } else {
+                c.subject.trim().to_string()
+            };
             asks.push((ci, c, sc));
         }
         calls.push(out);
@@ -434,7 +462,7 @@ pub fn plan(
     let triage: HashMap<usize, &TriageIn> = a.triage.iter().map(|t| (t.task, t)).collect();
     let mut tasks = Vec::new();
     let tx = store.conn.unchecked_transaction().map_err(st)?;
-    if !a.slice.is_empty() {
+    if replan {
         tx.execute(
             "DELETE FROM tasks WHERE slice=?1 AND status='planned'",
             [&slice],
@@ -559,6 +587,50 @@ pub fn plan(
         card,
         ledger,
     })
+}
+
+/// The newest open slice of `intent` whose tasks are all still planned and
+/// have exactly these goals, in order.
+fn same_plan(store: &Store, intent: &str, tasks: &[TaskIn]) -> Result<Option<String>> {
+    let mut q = store
+        .conn
+        .prepare("SELECT id FROM slices WHERE intent=?1 AND status='open' ORDER BY at DESC LIMIT 5")
+        .map_err(st)?;
+    let ids: Vec<String> = q
+        .query_map([intent], |r| r.get(0))
+        .map_err(st)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(st)?;
+    let want: Vec<&str> = tasks.iter().map(|t| t.goal.trim()).collect();
+    for id in ids {
+        let mut q = store
+            .conn
+            .prepare("SELECT goal, status FROM tasks WHERE slice=?1 ORDER BY idx")
+            .map_err(st)?;
+        let have: Vec<(String, String)> = q
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(st)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(st)?;
+        if !have.is_empty()
+            && have.iter().all(|(_, s)| s == "planned")
+            && have.iter().map(|(g, _)| g.trim()).eq(want.iter().copied())
+        {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// A subject for a call: its first content words, in order. `settled` then
+/// finds every one of them in the call's text.
+fn subject_of(text: &str) -> String {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| w.len() >= 3 && !ktesio_store::STOP.contains(&w.as_str()))
+        .take(6)
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn words(s: &str) -> BTreeSet<String> {

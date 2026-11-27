@@ -346,8 +346,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     t
                 }
             };
-            let args: ktesio_guard::PlanArgs =
-                serde_json::from_str(&text).map_err(|e| Error::usage(format!("plan JSON: {e}")))?;
+            let args: ktesio_guard::PlanArgs = serde_json::from_str(&text).map_err(|e| {
+                Error::usage(format!("plan JSON: {e} ({})", ktesio_guard::PLAN_SHAPE))
+            })?;
             let (repo, cfg, mut store) = open(&cwd)?;
             ktesio_index::sync(&repo, &cfg, &mut store, false)?;
             let host = host_key();
