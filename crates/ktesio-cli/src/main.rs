@@ -8,6 +8,7 @@ mod args;
 mod doctor;
 mod import;
 mod init;
+mod report;
 mod runner;
 
 use std::io::{IsTerminal, Read, Write};
@@ -234,6 +235,32 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     if out.cached { " · cached" } else { "" }
                 )
             })?;
+            0
+        }
+        "share" => {
+            a.done()?;
+            let (repo, _cfg, store) = open(&cwd)?;
+            let out = ktesio_guard::team::share(&repo.root, &store)?;
+            emit(json, &out, || {
+                format!(
+                    "{} {} ({} rows){}\n",
+                    if out.changed { "wrote" } else { "unchanged" },
+                    out.path,
+                    out.rows,
+                    if out.changed {
+                        "; commit it to share"
+                    } else {
+                        ""
+                    }
+                )
+            })?;
+            0
+        }
+        "report" => {
+            a.done()?;
+            let (repo, _cfg, store) = open(&cwd)?;
+            let out = report::report(&repo.root, &store)?;
+            emit(json, &out, || report::human(&out))?;
             0
         }
         "import" => {

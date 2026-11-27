@@ -12,8 +12,8 @@ mod record;
 mod util;
 
 pub use config::{
-    Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Guard, Index, Run, Tier, Tiers, Trackers, Verify,
-    VerifyRule,
+    Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Guard, Index, Run, Team, Tier, Tiers, Trackers,
+    Verify, VerifyRule,
 };
 pub use error::{Error, Result};
 pub use ops::{

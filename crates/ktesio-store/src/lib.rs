@@ -102,6 +102,10 @@ CREATE INDEX IF NOT EXISTS tasks_slice ON tasks(slice);
 CREATE TABLE IF NOT EXISTS asm_uses(asm TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(asm, task)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS verify_cache(key INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS triage(kind TEXT PRIMARY KEY, tier TEXT NOT NULL, effort TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS team(
+  member TEXT NOT NULL, kind TEXT NOT NULL, tier TEXT NOT NULL, n INTEGER NOT NULL,
+  first INTEGER NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL,
+  PRIMARY KEY(member, kind, tier)) WITHOUT ROWID;
 "#;
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.

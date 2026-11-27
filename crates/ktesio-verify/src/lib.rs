@@ -664,6 +664,10 @@ pub fn verify(
     let tokens = a.tokens.unwrap_or_else(|| estimate_tokens(&t.tier));
     let estimated = a.tokens.is_none();
     if out.pass {
+        if a.commit && !files.is_empty() && cfg.team.share {
+            // Teammates' routers learn from this clone's counts.
+            ktesio_guard::team::share(&repo.root, store)?;
+        }
         if a.commit && !files.is_empty() {
             let intent_ref = if t.intent.is_empty() {
                 String::new()

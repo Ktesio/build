@@ -35,6 +35,8 @@ Commands
                               settle an assumption; reject lists or reverts
                               the commits built on it
   ktesio import [--from bmad|speckit] [--dry-run] [--cleanup]
+  ktesio report               cost per merged change, release over release
+  ktesio share                write this clone's routing outcomes for teammates
   ktesio mcp                  MCP server on stdio (status recall record sync
                               pack plan verify check digest)
 

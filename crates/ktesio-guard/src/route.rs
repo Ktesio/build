@@ -152,23 +152,39 @@ pub fn signals(store: &Store, t: &TaskIn, kind: &str, tags: &BTreeSet<String>) -
     }
     s.history = store
         .conn
-        .query_row("SELECT count(*) FROM outcomes WHERE kind=?1", [kind], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT (SELECT count(*) FROM outcomes WHERE kind=?1)
+                  + (SELECT coalesce(sum(n), 0) FROM team WHERE kind=?1)",
+            [kind],
+            |r| r.get(0),
+        )
         .map_err(st)?;
     Ok(s)
 }
 
-/// First-try pass rate per tier for a task kind: (tier, n, passes).
+/// Outcomes per tier that count: the most recent ones, so routing follows
+/// model changes instead of averaging over all time.
+pub const WINDOW: i64 = 20;
+
+/// First-try pass rate per tier for a task kind: (tier, n, passes). This
+/// clone's last [`WINDOW`] outcomes per tier, plus teammates' shared counts.
 fn history(store: &Store, kind: &str) -> Result<Vec<(String, i64, i64)>> {
     let mut q = store
         .conn
         .prepare_cached(
-            "SELECT tier, count(*), sum(first_try) FROM outcomes WHERE kind=?1 GROUP BY tier",
+            "SELECT tier, sum(n), sum(p) FROM (
+               SELECT tier, count(*) AS n, sum(first_try) AS p FROM (
+                 SELECT tier, first_try,
+                        row_number() OVER (PARTITION BY tier ORDER BY id DESC) AS rn
+                 FROM outcomes WHERE kind=?1)
+               WHERE rn <= ?2 GROUP BY tier
+               UNION ALL
+               SELECT tier, sum(n), sum(first) FROM team WHERE kind=?1 GROUP BY tier)
+             GROUP BY tier",
         )
         .map_err(st)?;
     let rows = q
-        .query_map([kind], |r| {
+        .query_map(ktesio_store::rusqlite::params![kind, WINDOW], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,

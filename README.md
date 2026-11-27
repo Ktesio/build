@@ -43,6 +43,8 @@ ktesio digest [--since D] [--peek]
 ktesio accept ASM [--note T]
 ktesio reject ASM [--note T] [--revert]
 ktesio import [--from bmad|speckit] [--dry-run] [--cleanup]
+ktesio report
+ktesio share
 ktesio mcp
 ```
 
@@ -97,6 +99,14 @@ Embeddings run locally inside the binary: static [model2vec](https://github.com/
 `check` finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, spent leashes. `digest` is the one screen: commits built since the last digest, assumptions to settle, drift, open questions, tokens by tier with the planning and rolled-back shares (estimates unless the host reports tokens). `accept` turns an assumption into a decision; `reject` writes a "Rejected:" decision with the reason, lists the commits built on it (`git log --grep "Ktesio-Assumption: <id>"`), and with `--revert` reverts their code in one commit while keeping every record.
 
 `import` turns BMAD (v4 `docs/`, v6 `_bmad-output/`) and SpecKit (`.specify/`, `specs/*/`) documents into records: specs, PRDs, epics and stories become intents with `acN:` checks; architecture, ADRs, plans, research and the constitution become decisions; answered clarifications become decisions and `[NEEDS CLARIFICATION]` markers questions; API contracts become contracts. Each record keeps its `source`, so a re-import skips what it has and supersedes what changed. `--cleanup` removes only the framework's scaffolding.
+
+## Learning, teams and cost per change
+
+Every verified attempt is stored as an outcome. The router reads the last 20 outcomes per task kind and tier, so it follows model changes instead of averaging over all time: a kind that passes first try at a cheaper tier moves down, and one that keeps failing moves up, with one probe a tier lower about every tenth task.
+
+Teams share what each clone learned through git, with no server. `ktesio share` (or every task commit, with `[team] share = true` in `ktesio.toml`) writes `.ktesio/learned/<member>.toml`: counts per task kind and tier, with no task text and no names. The member id is random. `plan` reads every other member's file, so a teammate's runs teach your router too.
+
+`ktesio report` shows cost per merged change, release over release. A change is a planned task whose commit is on HEAD, and its cost counts every attempt, failed ones included. Releases are git tags; commits after the last tag are "unreleased". Work that never reached HEAD is listed separately. This counts the task runs; the planning session around them is reported by the host.
 
 ## Benchmark
 

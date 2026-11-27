@@ -169,6 +169,7 @@ dependencies = [
  "ktesio-store",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
