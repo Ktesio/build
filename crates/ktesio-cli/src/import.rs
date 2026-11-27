@@ -427,7 +427,13 @@ impl Ctx<'_> {
         let src = self.rel(p);
         let secs = sections(&text);
         for (i, s) in secs.iter().enumerate() {
-            if !(s.level == 2 && s.head.to_ascii_lowercase().starts_with("epic")) {
+            // `## Epic 3: …` is an epic; `## Epic List` and the like are not.
+            let head = s.head.to_ascii_lowercase();
+            let is_epic = head.strip_prefix("epic").is_some_and(|rest| {
+                rest.trim_start()
+                    .starts_with(|ch: char| ch.is_ascii_digit())
+            });
+            if !(s.level == 2 && is_epic) {
                 continue;
             }
             let sub: Vec<Section> = std::iter::once(Section {
@@ -602,6 +608,36 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
             }
         }
     }
+    // BMAD 6.12+ keeps each planning artifact in a folder of its own:
+    // planning-artifacts/{architecture,prds,briefs}/<name>/<main file>. Only
+    // the main file is read, not its reviews, addenda or memlog.
+    let planning = root.join("_bmad-output/planning-artifacts");
+    for (sub, mains) in [
+        (
+            "architecture",
+            &["architecture-spine.md", "architecture.md"][..],
+        ),
+        ("prds", &["prd.md"][..]),
+        ("briefs", &["brief.md"][..]),
+    ] {
+        for d in dirs(&planning.join(sub)) {
+            for p in md_files(&d) {
+                let n = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !mains.contains(&n.as_str()) {
+                    continue;
+                }
+                if sub == "architecture" {
+                    c.decisions_by_section(&p, "Architecture", "bmad");
+                } else {
+                    c.spec_like(&p, "bmad");
+                }
+            }
+        }
+    }
     let mut scaffold: Vec<String> = [".bmad-core", "_bmad", "bmad", "web-bundles"]
         .iter()
         .filter(|p| root.join(p).is_dir())
@@ -772,6 +808,60 @@ mod tests {
                 (Kind::Question, "which timezone?")
             ]
         );
+    }
+
+    #[test]
+    fn bmad_nested_planning_folders_and_epic_headings() {
+        let tmp = std::env::temp_dir().join(format!("kt-import-bmad-{}", std::process::id()));
+        let pa = tmp.join("_bmad-output/planning-artifacts");
+        std::fs::create_dir_all(pa.join("architecture/arch-x/reviews")).unwrap();
+        std::fs::create_dir_all(pa.join("prds/prd-x")).unwrap();
+        std::fs::write(
+            pa.join("architecture/arch-x/ARCHITECTURE-SPINE.md"),
+            "# Architecture\n\n## Storage\n\nOne SQLite file.\nIt is rebuildable.\n\n## Transport\n\nStdio only.\nNo sockets.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pa.join("architecture/arch-x/reviews/review.md"),
+            "# Review\n\n## Finding\n\nIgnored.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pa.join("prds/prd-x/prd.md"),
+            "# PRD: Thing\n\nPeople need a thing.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pa.join("epics.md"),
+            "# Epics\n\n## Epic List\n\n- one\n\n## Epic 1: First\n\nDo the first.\n",
+        )
+        .unwrap();
+        let mut c = Ctx {
+            root: &tmp,
+            out: vec![],
+        };
+        bmad(&mut c);
+        let got: Vec<(Kind, &str)> = c.out.iter().map(|i| (i.kind, i.title.as_str())).collect();
+        assert!(
+            got.contains(&(Kind::Decision, "Architecture: Storage")),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&(Kind::Decision, "Architecture: Transport")),
+            "{got:?}"
+        );
+        assert!(
+            got.iter()
+                .any(|(k, t)| *k == Kind::Intent && t.contains("Thing")),
+            "{got:?}"
+        );
+        assert!(got.contains(&(Kind::Intent, "1: First")), "{got:?}");
+        assert!(
+            !got.iter()
+                .any(|(_, t)| t.contains("Finding") || *t == "List"),
+            "{got:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
