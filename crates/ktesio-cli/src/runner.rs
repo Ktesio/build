@@ -1,4 +1,4 @@
-//! `ktesio run`: drive a planned slice headless with no model choice by
+//! `ktb run`: drive a planned slice headless with no model choice by
 //! hand. For each task, in group order: build the prompt from the task and
 //! its context pack (computed here, zero tokens), run it on the tier `plan`
 //! chose through the host's CLI, then `verify`. A failure retries once at
@@ -115,7 +115,7 @@ pub fn runner(
                 .map(|h| h.key().to_string())
         })
         .or_else(|| cfg.tiers.keys().next().cloned())
-        .ok_or_else(|| Error::env("no host configured; run `ktesio init`"))?;
+        .ok_or_else(|| Error::env("no host configured; run `ktb init`"))?;
     let r = match h.as_str() {
         "claude" => Runner::Claude,
         "codex" => Runner::Codex {
@@ -203,10 +203,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 [],
                 |r| r.get(0),
             )
-            .map_err(|_| Error::usage("no open slice; run `ktesio plan` first"))?
+            .map_err(|_| Error::usage("no open slice; run `ktb plan` first"))?
     } else {
         return Err(Error::usage(
-            "ktesio run takes a slice id (slc-...) or a task id (tsk-...)",
+            "ktb run takes a slice id (slc-...) or a task id (tsk-...)",
         ));
     };
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -370,7 +370,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     tr.status = "stopped".into();
                     blocked.insert(row.idx);
                     // Keep the stopped branch's work, out of the way of the next task.
-                    let msg = format!("ktesio: stopped {}", t.id);
+                    let msg = format!("ktb: stopped {}", t.id);
                     if git(
                         &repo.root,
                         &[

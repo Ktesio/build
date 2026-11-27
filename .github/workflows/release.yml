@@ -64,7 +64,7 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-26, run: false }
           - { target: x86_64-pc-windows-msvc, os: windows-2025, run: true }
     env:
-      NAME: ktesio-${{ needs.meta.outputs.version }}-${{ matrix.target }}
+      NAME: ktb-${{ needs.meta.outputs.version }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "dist/$NAME"
-          bin=target/${{ matrix.target }}/release/ktesio
+          bin=target/${{ matrix.target }}/release/ktb
           [ -f "$bin.exe" ] && bin=$bin.exe
           cp "$bin" LICENSE README.md "dist/$NAME/"
           if [ "${{ matrix.run }}" = true ]; then "dist/$NAME/$(basename "$bin")" --version; fi
@@ -124,7 +124,7 @@ jobs:
       - if: github.ref_type == 'tag' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/ktesio-*
+          subject-path: dist/ktb-*
       - name: Publish
         if: github.ref_type == 'tag'
         env:

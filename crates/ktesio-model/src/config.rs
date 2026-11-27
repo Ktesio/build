@@ -40,7 +40,7 @@ pub struct Team {
     pub share: bool,
 }
 
-/// `[run]`: how `ktesio run` drives tasks headless.
+/// `[run]`: how `ktb run` drives tasks headless.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Run {
@@ -262,7 +262,7 @@ impl Config {
     pub fn render_new(tiers: &[(&str, Tiers)]) -> String {
         let b = Budgets::default();
         let mut s = format!(
-            "# Ktesio Build config. Written by `ktesio init`; edit freely.\n\
+            "# Ktesio Build config. Written by `ktb init`; edit freely.\n\
              # Tiers map Ktesio Build's fast/balanced/deep to each host's model and effort.\n\n\
              [budgets]\n\
              fast = {}      # context pack tokens per tier\n\

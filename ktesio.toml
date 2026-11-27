@@ -1,4 +1,4 @@
-# Ktesio Build config. Written by `ktesio init`; edit freely.
+# Ktesio Build config. Written by `ktb init`; edit freely.
 # Tiers map Ktesio Build's fast/balanced/deep to each host's model and effort.
 
 [budgets]

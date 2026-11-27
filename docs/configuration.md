@@ -1,6 +1,6 @@
 # Configuration: `ktesio.toml`
 
-`ktesio init` writes this file, and you can edit it freely. A rerun of `init` adds new hosts and keeps your edits. Every section is optional, and an unknown key is an error.
+`ktb init` writes this file, and you can edit it freely. A rerun of `init` adds new hosts and keeps your edits. Every section is optional, and an unknown key is an error.
 
 ```toml
 [budgets]
@@ -58,5 +58,5 @@ Codex tiers default to `model = "default"`, which is Codex's own model, tiered b
 | Variable | Effect |
 | --- | --- |
 | `KTESIO_HOME` | the cache folder for the embedding model |
-| `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` | the host binary `ktesio run` starts |
+| `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` | the host binary `ktb run` starts |
 | `KTESIO_LINGER_S` | seconds a finished Claude run may stay open before it is ended (default 30) |

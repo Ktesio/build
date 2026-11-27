@@ -11,7 +11,7 @@ The `kb-build` skill walks a host through these steps. Every step is also a comm
 
 ## Plan
 
-`ktesio plan` (MCP `plan`) takes a slice of work: tasks with their files, a check command and acceptance ids, plus the calls the model would otherwise make without asking. The input shape is in [For agents](agents.md#plan-input). Rust decides everything else.
+`ktb plan` (MCP `plan`) takes a slice of work: tasks with their files, a check command and acceptance ids, plus the calls the model would otherwise make without asking. The input shape is in [For agents](agents.md#plan-input). Rust decides everything else.
 
 **A tier for each task**, from cheap signals:
 
@@ -53,7 +53,7 @@ At most 3 asks reach the person, as one card with lettered options. The rest wai
 
 ## Verify
 
-`ktesio verify TASK` runs these checks:
+`ktb verify TASK` runs these checks:
 
 1. the task's own check;
 2. the repo's tests, type checks and lint, from `[verify] commands` or detected (Cargo, npm/pnpm/yarn/bun scripts, pytest, ruff, Go, Gradle, Maven);
@@ -78,7 +78,7 @@ New changes on a task that's already done, such as review fixes, are verified an
 
 ## Run headless
 
-`ktesio run SLICE` drives a planned slice with no model chosen by hand. For each task, in group order, it does the following:
+`ktb run SLICE` drives a planned slice with no model chosen by hand. For each task, in group order, it does the following:
 
 1. It builds the prompt from the task and its context pack. This happens in Rust and costs no tokens.
 2. It runs the task on its tier through the host's CLI. That is `claude -p --model M --effort E --output-format stream-json`; `codex exec --json -c model_reasoning_effort=E` (or `--profile kb-<tier>`); `copilot -p --model M --effort E`; `zcode -p --json`; or any command in `[run] cmd`.
@@ -101,7 +101,7 @@ When an attempt goes wrong:
 
 ## Import from BMAD or SpecKit
 
-`ktesio import` turns BMAD documents (v4 `docs/`, v6 `_bmad-output/`) and SpecKit documents (`.specify/`, `specs/*/`) into records:
+`ktb import` turns BMAD documents (v4 `docs/`, v6 `_bmad-output/`) and SpecKit documents (`.specify/`, `specs/*/`) into records:
 
 | Source documents | Become |
 | --- | --- |

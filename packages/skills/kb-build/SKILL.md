@@ -5,7 +5,7 @@ description: "The default for every code change in a Ktesio Build repo: features
 
 # kb-build
 
-Rust decides tiers, models, asks and parallel groups; you describe the work. Without MCP, every tool below is `ktesio <tool> --json` (plan reads its JSON on stdin).
+Rust decides tiers, models, asks and parallel groups; you describe the work. Without MCP, every tool below is `ktb <tool> --json` (plan reads its JSON on stdin).
 
 1. **Context.** `pack` with the goal (or intent id) and `tier: "balanced"`. Read what it points to, not the whole repo.
 2. **Describe.** Split into small tasks, a walking skeleton first: `{goal, files, check, depends, kind, acs}`. `check` is a command that proves the task done; `acs` are the intent's acceptance ids it satisfies. List every choice you would make without asking as a call: `{text, confidence, depends, direction, tags, recommend, options}`; `depends` lists the tasks that build on it (empty means all, which raises its cost). Be honest about confidence.
@@ -14,7 +14,7 @@ Rust decides tiers, models, asks and parallel groups; you describe the work. Wit
      Unattended (print mode, or told nobody will answer): do not stop; take each recommended option, record it as a decision tagged `unattended`, and re-plan.
    - A task with `needs_triage`: dispatch the `kb-triage` agent with the task and its `why`; pass its verdicts back as `plan` `triage` with the same `slice`.
    - Calls marked `settled` cite a decision: follow it. `assume` calls were recorded with a leash.
-4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended (no one to answer): `ktesio run <slice> --json` does steps 4 and 5 headless; its tasks are verified and committed, so do not verify them again. Otherwise, for each task follow `run`:
+4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended (no one to answer): `ktb run <slice> --json` does steps 4 and 5 headless; its tasks are verified and committed, so do not verify them again. Otherwise, for each task follow `run`:
    - `subagent`: dispatch the agent named in `with` (kb-fast, kb-balanced, kb-deep) with the task id, goal and files.
    - `exec`: run the command in `with`, task prompt on stdin.
    - `inline`: do it yourself, after `pack` with the task id and its `tier`.

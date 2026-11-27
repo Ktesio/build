@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cold-start budget: median wall time of `ktesio status --json` in a fresh
+"""Cold-start budget: median wall time of `ktb status --json` in a fresh
 Ktesio repo must stay under 20 ms. Usage: cold-start.py <path-to-ktesio>"""
 import os, statistics, subprocess, sys, tempfile, time
 
@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as d:
             times.append(((time.perf_counter() - t) * 1000, cmd[0]))
 status = sorted(t for t, c in times if c == "status")
 med, p95 = statistics.median(status), status[int(len(status) * 0.95) - 1]
-print(f"ktesio status: median {med:.2f} ms, p95 {p95:.2f} ms (budget {BUDGET_MS} ms)")
+print(f"ktb status: median {med:.2f} ms, p95 {p95:.2f} ms (budget {BUDGET_MS} ms)")
 size = os.path.getsize(exe)
 print(f"binary: {size / 1e6:.2f} MB")
 sys.exit(0 if med < BUDGET_MS else 1)

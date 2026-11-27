@@ -280,7 +280,7 @@ impl Repo {
             dir = d.parent();
         }
         Err(Error::env(
-            "not a Ktesio Build repo (no ktesio.toml); run `ktesio init`",
+            "not a Ktesio Build repo (no ktesio.toml); run `ktb init`",
         ))
     }
 

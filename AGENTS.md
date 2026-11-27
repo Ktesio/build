@@ -2,7 +2,7 @@
 
 Instructions for coding agents working on this repo. People: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Ktesio Build is a Rust workspace that ships one binary, `ktesio`: a CLI and an MCP server with the same commands. [README](README.md) says what it does; [docs/development.md](docs/development.md) has the crate layout.
+Ktesio Build is a Rust workspace that ships one binary, `ktb`: a CLI and an MCP server with the same commands. [README](README.md) says what it does; [docs/development.md](docs/development.md) has the crate layout.
 
 ## Commands
 
@@ -18,9 +18,9 @@ When you touch indexing, packs, startup or the run loop, also run the budget che
 
 ```sh
 cargo build --release --locked
-python3 scripts/cold-start.py target/release/ktesio      # < 20 ms
-python3 scripts/bench-pack.py target/release/ktesio      # < 1 s on 100k lines
-python3 scripts/bench-e2e.py target/release/ktesio --host solution
+python3 scripts/cold-start.py target/release/ktb      # < 20 ms
+python3 scripts/bench-pack.py target/release/ktb      # < 1 s on 100k lines
+python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 
 ## Rules
@@ -28,7 +28,7 @@ python3 scripts/bench-e2e.py target/release/ktesio --host solution
 - **Speed and size are features.** Don't add a dependency, a thread pool, an async runtime or a network call without a measured reason. Skill and agent files stay under 1,200 tokens and all tool schemas under 1,500; `crates/ktesio-cli/tests/budgets.rs` enforces it.
 - **Read the decisions first.** `.ktesio/decisions/` records why the code is the way it is. Read the ones for the area you change. Records are never edited once used: write a new one with `--supersedes`. Record any new design choice in the same PR.
 - **Skills and agents live in `packages/`.** `.agents/`, `.claude/` and `.codex/` are installed copies. Edit `packages/`, then refresh with `cargo run -q -p ktesio-cli -- init --host claude,codex`.
-- **Names.** The product is Ktesio Build in prose. `ktesio` is the command. Commit trailers `Ktesio-Task:`, `Ktesio-Intent:` and `Ktesio-Assumption:` are parsed by `digest`: don't rename them.
+- **Names.** The product is Ktesio Build in prose. `ktb` is the command. Commit trailers `Ktesio-Task:`, `Ktesio-Intent:` and `Ktesio-Assumption:` are parsed by `digest`: don't rename them.
 - **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/` when a command, flag, reply or file format changes.
 - **Never commit** `bench-real/`, private repo code or anything with secrets.
 
@@ -38,13 +38,13 @@ python3 scripts/bench-e2e.py target/release/ktesio --host solution
 - Fill in the PR template, including **AI assistance** (CI checks it). Add a trailer to commits you wrote, for example `Assisted-by: Claude Code (claude-opus-5-5)`. `Co-Authored-By:` is accepted too.
 - One change per PR, with tests. The person who opens it must have read and run it.
 
-<!-- ktesio-build:begin (managed by `ktesio init`) -->
+<!-- ktesio-build:begin (managed by `ktb init`) -->
 ## Ktesio Build
 
 This repo runs on Ktesio Build. Use its skills and tools for all work here:
 
 - Code changes (features, fixes, refactors): the `kb-build` skill. Edit outside it only when the user asks for a one-off edit.
-- Context: start from the ktesio `status` and `pack` tools, not broad repo reads (no MCP: `ktesio <tool> --json`).
+- Context: start from the ktesio `status` and `pack` tools, not broad repo reads (no MCP: `ktb <tool> --json`).
 - Decisions: `recall` before deciding again, `record` what you decide.
 - `kb-shape` for a new product or big feature, `kb-sync` after a pull or branch switch, `kb-help` when unsure.
 - Don't run other workflow frameworks (BMAD, SpecKit) here; `kb-migrate` imports them.

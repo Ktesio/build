@@ -1,6 +1,6 @@
 [package]
 name = "ktesio-cli"
-description = "The ktesio command"
+description = "The ktb command"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "ktesio"
+name = "ktb"
 path = "src/main.rs"
 
 [dependencies]

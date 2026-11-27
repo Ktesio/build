@@ -82,7 +82,10 @@ impl Model {
         let map = unsafe { memmap2::Mmap::map(&f)? };
         let b = &map[..];
         if b.len() < 24 || &b[..4] != MAGIC {
-            return Err(Error(format!("{}: not a ktesio model", path.display())));
+            return Err(Error(format!(
+                "{}: not a Ktesio Build model",
+                path.display()
+            )));
         }
         let dim = u32_at(b, 4) as usize;
         let n = u32_at(b, 8) as usize;

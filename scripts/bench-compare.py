@@ -44,7 +44,7 @@ def uvx():
 REAL_CLAUDE = shutil.which("claude") or "claude"
 
 # Stands in for `claude` on PATH inside a run, so the `claude -p` calls that
-# `ktesio run` makes are counted and capped like the flow's own calls: each one
+# `ktb run` makes are counted and capped like the flow's own calls: each one
 # gets what is left of the run's budget, and none starts once it is spent.
 SHIM = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -94,12 +94,12 @@ sys.exit(p.returncode)
 
 
 def make_bin(tmp, ktesio, cap):
-    """A bin folder for one run: `ktesio` is the binary under test (Bash and the
+    """A bin folder for one run: `ktb` is the binary under test (Bash and the
     MCP server find it by that name), `uv` and `uvx` are the real ones (mise
     shims have no version in a temp dir) and `claude` is the counting shim."""
     b = os.path.join(tmp, "bin")
     os.makedirs(b, exist_ok=True)
-    os.symlink(ktesio, os.path.join(b, "ktesio"))
+    os.symlink(ktesio, os.path.join(b, "ktb"))
     for tool in ("uv", "uvx"):
         p = subprocess.run(["mise", "which", tool], cwd=ROOT, capture_output=True, text=True)
         if p.returncode == 0 and p.stdout.strip():
@@ -238,7 +238,7 @@ def watch(p, prompt, timeout):
 
 def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None):
     """One outer call. Its budget is the run's cap less everything spent in the
-    run so far, the nested `ktesio run` calls included."""
+    run so far, the nested `ktb run` calls included."""
     left = left_in(led)
     # Only the repo's own MCP servers (Ktesio's, for that flow): the user's
     # connectors are not part of any flow and would only add context and risk.
@@ -250,7 +250,7 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None
         args += ["--mcp-config", mcp]
     if session:
         args += ["--resume", session]
-    # KTESIO_CLAUDE_BIN: `ktesio run` reaches the counting shim even from a
+    # KTESIO_CLAUDE_BIN: `ktb run` reaches the counting shim even from a
     # shell that resets PATH (a backgrounded Bash call).
     env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
                KC_LEDGER=led, KC_REAL_CLAUDE=REAL_CLAUDE,
@@ -398,7 +398,7 @@ def tooling(flow, ktesio):
     """What each flow ran with, so a result can be traced to its versions."""
     if flow == "ktesio":
         v = run_meta(ktesio)
-        return f"ktesio {v['ktesio_version']} ({v['ktesio_commit']})"
+        return f"ktb {v['ktesio_version']} ({v['ktesio_commit']})"
     if flow == "bmad":
         man = os.path.join(BMAD_SRC, "_config", "manifest.yaml")
         ver = next((l.split(":", 1)[1].strip() for l in open(man) if "version:" in l), "?") if os.path.exists(man) else "?"
@@ -537,7 +537,7 @@ def one(ktesio, flow, name, keep, budget, prev=None):
     res.update({
         "pass": acc.returncode == 0 and not res["error"],
         # Everything the run cost: its own calls plus the nested `claude -p`
-        # calls (`ktesio run`), which Claude Code's total does not include.
+        # calls (`ktb run`), which Claude Code's total does not include.
         "usd": round(sum(c["usd"] for c in res["calls"]) + sum(nested), 4),
         "nested_usd": round(sum(nested), 4),
         "nested_calls": len(nested),
@@ -568,7 +568,7 @@ def main():
     ap.add_argument("--only")
     ap.add_argument("--out")
     ap.add_argument("--keep", action="store_true")
-    ap.add_argument("--budget-usd", type=float, default=20.0, help="hard cap on the total, nested ktesio runs included")
+    ap.add_argument("--budget-usd", type=float, default=20.0, help="hard cap on the total, nested ktb runs included")
     ap.add_argument("--ledger", help="a budget ledger file shared by parallel runs; created with --budget-usd as its cap")
     ap.add_argument("--bench", help="fixtures folder (default: bench/); bench-real/ holds local, untracked ones")
     a = ap.parse_args()
@@ -604,7 +604,7 @@ def main():
         visit(n)
     sources = {specs[n]["chain"] for n in order if specs[n].get("chain")}
     meta = run_meta(ktesio)
-    print(f"{meta['date']}  ktesio {meta['ktesio_version']} ({meta['ktesio_commit']})  Claude Code {meta['claude_code']}")
+    print(f"{meta['date']}  ktb {meta['ktesio_version']} ({meta['ktesio_commit']})  Claude Code {meta['claude_code']}")
     results, spent, kept = [], 0.0, {}
     for name in order:
         for flow in a.flows.split(","):

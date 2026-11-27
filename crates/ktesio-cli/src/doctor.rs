@@ -1,4 +1,4 @@
-//! `ktesio doctor`: tests each host capability and Ktesio Build's own parts, and
+//! `ktb doctor`: tests each host capability and Ktesio Build's own parts, and
 //! prints the yes / partial / no matrix with the fallback in effect.
 
 use std::fs;
@@ -52,8 +52,8 @@ fn set(caps: &mut [Cap], name: &str, state: State, how: String, fallback: &str) 
     }
 }
 
-const REINIT: &str = "run `ktesio init`";
-const CLI_TWINS: &str = "use the CLI twins: ktesio status | recall | record";
+const REINIT: &str = "run `ktb init`";
+const CLI_TWINS: &str = "use the CLI twins: ktb status | recall | record";
 
 pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     a.done()?;
@@ -152,12 +152,19 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         );
         k.push(other_workflows(&r.root, &env));
     }
-    k.push(match env.which("ktesio") {
+    k.push(match env.which(hosts::MCP_CMD) {
         Some(p) => row("on PATH", State::Yes, p.display().to_string(), ""),
         None => row(
             "on PATH",
             State::No,
-            "hosts start the MCP server as `ktesio mcp`",
+            match env.which(hosts::OLD_CMD) {
+                Some(p) => format!(
+                    "only the old `{}` at {}; hosts now start `ktb mcp`",
+                    hosts::OLD_CMD,
+                    p.display()
+                ),
+                None => "hosts start the MCP server as `ktb mcp`".into(),
+            },
             "install it on PATH: cargo install --path crates/ktesio-cli",
         ),
     });
@@ -218,7 +225,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 "installed",
                 State::No,
                 "not in ktesio.toml",
-                format!("run `ktesio init --host {}`", h.key()),
+                format!("run `ktb init --host {}`", h.key()),
             ));
         }
         let mut static_caps = hosts::caps(h);
@@ -278,30 +285,15 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     REINIT,
                 ));
             }
-            let mcp = fs::read_to_string(root.join(".mcp.json"))
-                .ok()
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .is_some_and(|v| {
-                    v.pointer("/mcpServers/ktesio/command")
-                        .and_then(|c| c.as_str())
-                        == Some(hosts::MCP_CMD)
-                });
-            if !mcp {
-                set(
-                    caps,
-                    "mcp client",
-                    State::No,
-                    "no ktesio entry in .mcp.json".into(),
-                    REINIT,
-                );
-            } else {
-                set(
+            match mcp_entry(hosts::mcp_json_cmd(root, ".mcp.json"), ".mcp.json") {
+                Ok(()) => set(
                     caps,
                     "mcp client",
                     State::Yes,
                     ".mcp.json (Claude Code asks once to approve project servers)".into(),
                     "",
-                );
+                ),
+                Err(why) => set(caps, "mcp client", State::No, why, REINIT),
             }
             let n = AGENTS
                 .iter()
@@ -329,22 +321,8 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             } else {
                 (".agents/mcp.json", ".zcode/agents", "md")
             };
-            let has = fs::read_to_string(root.join(mcp))
-                .ok()
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .is_some_and(|v| {
-                    v.pointer("/mcpServers/ktesio/command")
-                        .and_then(|c| c.as_str())
-                        == Some(hosts::MCP_CMD)
-                });
-            if !has {
-                set(
-                    caps,
-                    "mcp client",
-                    State::No,
-                    format!("no ktesio entry in {mcp}"),
-                    REINIT,
-                );
+            if let Err(why) = mcp_entry(hosts::mcp_json_cmd(root, mcp), mcp) {
+                set(caps, "mcp client", State::No, why, REINIT);
             }
             let n = AGENTS
                 .iter()
@@ -362,30 +340,24 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             });
         }
         Host::Codex => {
-            let entry = hosts::codex_has_mcp(root);
+            let entry = mcp_entry(hosts::codex_mcp_cmd(root), ".codex/config.toml");
             let trusted = hosts::codex_trusted(root, env);
             match (entry, trusted) {
-                (true, true) => set(
+                (Ok(()), true) => set(
                     caps,
                     "mcp client",
                     State::Yes,
                     ".codex/config.toml, project trusted".into(),
                     "",
                 ),
-                (true, false) => set(
+                (Ok(()), false) => set(
                     caps,
                     "mcp client",
                     State::Partial,
                     "project not trusted, so Codex skips .codex/config.toml".into(),
                     "trust the project in Codex, or use the CLI twins",
                 ),
-                (false, _) => set(
-                    caps,
-                    "mcp client",
-                    State::No,
-                    "no ktesio entry in .codex/config.toml".into(),
-                    CLI_TWINS,
-                ),
+                (Err(why), _) => set(caps, "mcp client", State::No, why, CLI_TWINS),
             }
             let home = env.host_home(h);
             let n = ["fast", "balanced", "deep"]
@@ -407,10 +379,26 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "tier profiles",
                     State::Partial,
                     format!("{n} of 3 in Codex home"),
-                    "run `ktesio init --yes` (user-level)",
+                    "run `ktb init --yes` (user-level)",
                 )
             });
         }
+    }
+}
+
+/// Whether an MCP entry's command (`cmd`, from `file`) is the current one.
+/// An entry from before the rename to `ktb` gets its own message: init
+/// rewrites it.
+fn mcp_entry(cmd: Option<String>, file: &str) -> std::result::Result<(), String> {
+    match cmd.as_deref() {
+        Some(hosts::MCP_CMD) => Ok(()),
+        Some(hosts::OLD_CMD) => Err(format!(
+            "{file} still starts `{}`, renamed to `{}`",
+            hosts::OLD_CMD,
+            hosts::MCP_CMD
+        )),
+        Some(c) => Err(format!("{file} starts `{c}`, not `{}`", hosts::MCP_CMD)),
+        None => Err(format!("no ktesio entry in {file}")),
     }
 }
 
@@ -530,7 +518,7 @@ fn human(o: &Out) -> String {
     }
     if o.hosts.is_empty() {
         s.push_str(
-            "\nno host found or configured; run `ktesio init --host claude|codex|copilot|zcode`\n",
+            "\nno host found or configured; run `ktb init --host claude|codex|copilot|zcode`\n",
         );
     }
     s.push_str(if o.ok {
@@ -549,7 +537,7 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
             "index",
             State::No,
             "no index yet",
-            "run `ktesio sync` (pack also syncs on first use)",
+            "run `ktb sync` (pack also syncs on first use)",
         ));
         return;
     }
@@ -581,7 +569,7 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
                     "embeddings",
                     State::No,
                     e,
-                    "search uses full-text plus graph walks; `ktesio sync` fetches the model once when online",
+                    "search uses full-text plus graph walks; `ktb sync` fetches the model once when online",
                 ),
             });
         }
@@ -589,7 +577,7 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
             "index",
             State::No,
             e.0,
-            "delete .ktesio/cache/ and run `ktesio sync`",
+            "delete .ktesio/cache/ and run `ktb sync`",
         )),
     }
 }

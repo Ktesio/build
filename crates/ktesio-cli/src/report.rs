@@ -1,4 +1,4 @@
-//! `ktesio report`: cost per merged change, release over release. A change
+//! `ktb report`: cost per merged change, release over release. A change
 //! is a planned task whose commit is on HEAD; its cost is every attempt it
 //! took, failed ones included. Releases are git tags in creation order;
 //! commits after the last tag are "unreleased".
@@ -162,7 +162,7 @@ pub fn report(root: &Path, store: &Store) -> Result<ReportOut> {
 
 pub fn human(o: &ReportOut) -> String {
     if o.releases.is_empty() {
-        return "no merged changes with outcomes yet; run `ktesio run` or verify --commit\n".into();
+        return "no merged changes with outcomes yet; run `ktb run` or verify --commit\n".into();
     }
     let mut s = String::from("release      changes  attempts  usd/change  tokens/change\n");
     for r in &o.releases {

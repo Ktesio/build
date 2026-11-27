@@ -91,7 +91,7 @@ pub fn share(root: &Path, store: &Store) -> Result<ShareOut> {
     let rel = format!("{DIR}/{m}.toml");
     let path = root.join(&rel);
     let mut text = String::from(
-        "# Ktesio Build routing outcomes from one clone: counts per task kind and tier.\n# Written by `ktesio share`; merge like code.\n",
+        "# Ktesio Build routing outcomes from one clone: counts per task kind and tier.\n# Written by `ktb share`; merge like code.\n",
     );
     text.push_str(
         &toml::to_string(&File {

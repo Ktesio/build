@@ -1,4 +1,4 @@
-//! `ktesio init` as data: [`plan`] turns the repo state into a list of
+//! `ktb init` as data: [`plan`] turns the repo state into a list of
 //! [`Op`]s with their final content (merges done up front), and [`apply`]
 //! writes only what differs. A rerun with nothing new writes nothing.
 
@@ -11,7 +11,9 @@ use serde::Serialize;
 use crate::Host;
 use crate::detect::{Env, tiers_for};
 
-pub const MCP_CMD: &str = "ktesio";
+pub const MCP_CMD: &str = "ktb";
+/// The command before the rename to `ktb`; doctor flags MCP entries that still start it.
+pub const OLD_CMD: &str = "ktesio";
 pub const MCP_ARGS: &[&str] = &["mcp"];
 
 /// Skills, one source in packages/, installed to `.agents/skills/<name>/`.
@@ -53,7 +55,7 @@ pub const SKILLS: &[(&str, &str)] = &[
 /// The always-loaded rule block init keeps in AGENTS.md (Claude Code gets it
 /// through an `@AGENTS.md` import in CLAUDE.md).
 pub const RULES: &str = include_str!("../../../packages/rules.md");
-pub const RULES_BEGIN: &str = "<!-- ktesio-build:begin (managed by `ktesio init`) -->";
+pub const RULES_BEGIN: &str = "<!-- ktesio-build:begin (managed by `ktb init`) -->";
 pub const RULES_END: &str = "<!-- ktesio-build:end -->";
 const MARK_BEGIN: &str = "<!-- ktesio-build:begin";
 const CLAUDE_IMPORT: &str = "@AGENTS.md";
@@ -332,7 +334,7 @@ pub fn claude_md_ok(root: &Path) -> bool {
     matches!(claude_md_op(root), Op::File { content: None, .. })
 }
 
-/// Everything `ktesio init` would write for `hosts`.
+/// Everything `ktb init` would write for `hosts`.
 pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
     let mut ops = vec![
@@ -424,8 +426,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
                         ("balanced", &tiers.balanced),
                         ("deep", &tiers.deep),
                     ] {
-                        let mut s =
-                            format!("# Ktesio Build {tier} tier. Written by `ktesio init`.\n");
+                        let mut s = format!("# Ktesio Build {tier} tier. Written by `ktb init`.\n");
                         if t.model != "default" {
                             s.push_str(&format!("model = {:?}\n", t.model));
                         }
@@ -567,19 +568,36 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
     Ok(steps)
 }
 
-/// Whether `.codex/config.toml` has the ktesio MCP entry.
+/// The command of the `ktesio` MCP entry in a JSON config (`.mcp.json`,
+/// `.agents/mcp.json`), if there is one.
+pub fn mcp_json_cmd(root: &Path, rel: &str) -> Option<String> {
+    let t = fs::read_to_string(root.join(rel)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+    Some(
+        v.pointer("/mcpServers/ktesio/command")?
+            .as_str()?
+            .to_string(),
+    )
+}
+
+/// The command of the `ktesio` MCP entry in `.codex/config.toml`, if any.
+pub fn codex_mcp_cmd(root: &Path) -> Option<String> {
+    let t = fs::read_to_string(root.join(".codex/config.toml"))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    Some(
+        t.get("mcp_servers")?
+            .get("ktesio")?
+            .get("command")?
+            .as_str()?
+            .to_string(),
+    )
+}
+
+/// Whether `.codex/config.toml` has the current ktesio MCP entry.
 pub fn codex_has_mcp(root: &Path) -> bool {
-    fs::read_to_string(root.join(".codex/config.toml"))
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .and_then(|t| {
-            t.get("mcp_servers")?
-                .get("ktesio")?
-                .get("command")?
-                .as_str()
-                .map(|c| c == MCP_CMD)
-        })
-        .unwrap_or(false)
+    codex_mcp_cmd(root).as_deref() == Some(MCP_CMD)
 }
 
 #[cfg(test)]

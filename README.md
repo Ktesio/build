@@ -7,16 +7,18 @@ Ktesio Build gives AI coding agents memory, context, model routing and verificat
 - **Routing.** Each task runs on the cheapest model tier (fast, balanced, deep) that reliably passes that kind of task, learned from your own outcomes.
 - **Verification instead of document gates.** A task is done when its check, the repo's tests and your rules pass. Then it is committed with trailers that trace it back to its intent and assumptions.
 
-It ships as one binary, `ktesio`. That binary is both an MCP server with nine tools and a CLI with the same commands.
+It ships as one binary, `ktb`. That binary is both an MCP server with nine tools and a CLI with the same commands.
 
 ## Quick start
 
-Download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktesio` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). Or build from source with `cargo install --path crates/ktesio-cli`.
+Download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). Or build from source with `cargo install --path crates/ktesio-cli`.
+
+The command was called `ktesio` before 0.1. To upgrade a repo, run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
 
 ```sh
 cd your-repo
-ktesio init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entries and the AGENTS.md rules
-ktesio doctor    # what each host can do here, and the fallback when it can't
+ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entries and the AGENTS.md rules
+ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
 Then, in your agent:
@@ -32,7 +34,7 @@ Then, in your agent:
 | `kb-learn` | turn repeated procedures into skills |
 | `kb-help` | ask what to run next |
 
-`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `kb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktesio doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. Only the text between the markers is managed; the rest of the file is yours.
+`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `kb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. Only the text between the markers is managed; the rest of the file is yours.
 
 Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 
@@ -50,28 +52,28 @@ T3 Code drives Claude Code or Codex underneath, so a repo set up for those works
 ## Commands
 
 ```
-ktesio init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
-ktesio doctor
-ktesio status
-ktesio recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
-ktesio record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--ref R]
-              [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
-ktesio sync [--full]
-ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
-ktesio plan [--file F] < plan.json
-ktesio verify TASK [--commit] [--tokens N]
-ktesio run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
-ktesio check [--all]
-ktesio digest [--since D] [--peek]
-ktesio accept ASM [--note T]
-ktesio reject ASM [--note T] [--revert]
-ktesio import [--from bmad|speckit] [--dry-run] [--cleanup]
-ktesio report
-ktesio share
-ktesio mcp
+ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
+ktb doctor
+ktb status
+ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
+ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--ref R]
+           [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
+ktb sync [--full]
+ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
+ktb plan [--file F] < plan.json
+ktb verify TASK [--commit] [--tokens N]
+ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
+ktb check [--all]
+ktb digest [--since D] [--peek]
+ktb accept ASM [--note T]
+ktb reject ASM [--note T] [--revert]
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
+ktb report
+ktb share
+ktb mcp
 ```
 
-Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it's one short screen. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktesio doctor`).
+Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it's one short screen. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`).
 
 ## Documentation
 
@@ -80,7 +82,7 @@ Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it'
 | [How it works](docs/how-it-works.md) | the workflow: plan, guard, verify, run, settle |
 | [Records](docs/records.md) | the `.ktesio/` format and record kinds |
 | [Index and context packs](docs/context.md) | what `sync` indexes and what a pack contains |
-| [Learning, teams and cost](docs/learning.md) | how routing learns, team sharing, `ktesio report` |
+| [Learning, teams and cost](docs/learning.md) | how routing learns, team sharing, `ktb report` |
 | [Configuration](docs/configuration.md) | every `ktesio.toml` section |
 | [For agents](docs/agents.md) | the MCP tools, their JSON, and the plan input |
 | [Benchmarks](docs/benchmarks/README.md) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |

@@ -1,4 +1,4 @@
-//! `ktesio import --from bmad|speckit`: turn another framework's documents
+//! `ktb import --from bmad|speckit`: turn another framework's documents
 //! into Ktesio Build records. Specs, PRDs, epics and stories become intents with
 //! acceptance checks; architecture, ADRs, research and the constitution
 //! become decisions; answered clarifications become decisions and open
@@ -725,7 +725,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
     }
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
-            return Err(Error::env("no .ktesio/ folder; run `ktesio init` first"));
+            return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
         for it in items.iter_mut().filter(|i| i.state != "same") {
             let r = ktesio_model::record(
