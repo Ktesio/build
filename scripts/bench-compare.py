@@ -145,13 +145,44 @@ def left_in(led):
     return min(d["cap"] - d["outer"] - sum(d["nested"]), global_left())
 
 
+# USD per million tokens (input, output, cache read, cache write), list
+# prices. Only used to price a call that was killed before it reported its
+# cost; a model not listed is priced as the dearest one, so the cap holds.
+PRICES = {
+    "opus": (4.0, 20.0, 0.20, 8.0),
+    "sonnet": (2.0, 10.0, 0.10, 2.50),
+}
+
+
+def price_partial(stdout):
+    """Cost of a killed stream-json call: each message's last usage."""
+    msgs = {}
+    for line in stdout.splitlines():
+        try:
+            v = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(v, dict) or v.get("type") != "assistant":
+            continue
+        m = v.get("message") or {}
+        msgs[m.get("id", len(msgs))] = (m.get("model", ""), m.get("usage") or {})
+    usd, tok = 0.0, 0
+    dear = max(PRICES.values(), key=lambda p: p[1])
+    for model, u in msgs.values():
+        pr = next((p for k, p in PRICES.items() if k in model), dear)
+        parts = [u.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+        tok += sum(parts)
+        usd += sum(n * r for n, r in zip(parts, pr)) / 1e6
+    return usd, tok
+
+
 def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None):
     """One outer call. Its budget is the run's cap less everything spent in the
     run so far, the nested `ktesio run` calls included."""
     left = left_in(led)
     # Only the repo's own MCP servers (Ktesio's, for that flow): the user's
     # connectors are not part of any flow and would only add context and risk.
-    args = [REAL_CLAUDE, "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
+    args = [REAL_CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
             "--permission-prompts", "none", "--allowedTools", TOOLS, "--strict-mcp-config",
             "--max-budget-usd", f"{max(left, 0.01):.2f}"]
     mcp = os.path.join(repo, ".mcp.json")
@@ -159,22 +190,48 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None
         args += ["--mcp-config", mcp]
     if session:
         args += ["--resume", session]
+    # KTESIO_CLAUDE_BIN: `ktesio run` reaches the counting shim even from a
+    # shell that resets PATH (a backgrounded Bash call).
     env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
-               KC_LEDGER=led, KC_REAL_CLAUDE=REAL_CLAUDE, **(extra_env or {}))
+               KC_LEDGER=led, KC_REAL_CLAUDE=REAL_CLAUDE,
+               KTESIO_CLAUDE_BIN=os.path.join(bindir, "claude"), **(extra_env or {}))
     if GLOBAL_LEDGER:
         env["KC_GLOBAL_LEDGER"] = GLOBAL_LEDGER
     t0 = time.time()
-    p = subprocess.run(args, cwd=repo, input=prompt, capture_output=True, text=True, timeout=timeout, env=env)
+    p = subprocess.Popen(args, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, env=env, start_new_session=True)
+    killed = False
     try:
-        v = json.loads(p.stdout.strip().splitlines()[-1])
-    except (json.JSONDecodeError, IndexError):
-        v = {"is_error": True, "result": (p.stdout + p.stderr)[-1500:]}
-    u = v.get("usage", {})
+        out, err = p.communicate(prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        killed = True
+        os.killpg(p.pid, 9)
+        out, err = p.communicate()
+    v = None
+    for line in reversed(out.splitlines()):
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(x, dict) and x.get("type") == "result":
+            v = x
+            break
+    if v is None:
+        usd, tok = price_partial(out)
+        sid = next((json.loads(l).get("session_id") for l in out.splitlines() if '"session_id"' in l), None)
+        v = {"is_error": True, "session_id": sid, "total_cost_usd": usd, "priced": True,
+             "result": ("killed after %ss; " % timeout if killed else "") + (out + err)[-1200:]}
+        tokens = tok
+    else:
+        u = v.get("usage", {})
+        tokens = sum(u.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     return {
         "session": v.get("session_id"),
         "ok": not v.get("is_error", True),
         "usd": v.get("total_cost_usd") or 0.0,
-        "tokens": sum(u.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
+        "priced_from_stream": bool(v.get("priced")),
+        "killed": killed,
+        "tokens": tokens,
         "models": sorted((v.get("modelUsage") or {}).keys()),
         "turns": v.get("num_turns", 0),
         "seconds": round(time.time() - t0, 1),
@@ -371,13 +428,18 @@ def one(ktesio, flow, name, keep, budget, prev=None):
             if left_in(led) <= 0:
                 res["error"] = "budget reached"
                 break
-            c = claude(repo, prompt, bindir, led, session, extra_env=env)
+            c = claude(repo, prompt, bindir, led, session, timeout=spec.get("timeout_s", 3600), extra_env=env)
             # A resumed session's total_cost_usd is the session's running
             # total, not this call's: keep the reported figure and count only
-            # the difference. (Its usage block is per call already.)
-            c["session_usd"] = c["usd"]
-            if session and c["session"] == session:
+            # the difference. (Its usage block is per call already.) A call
+            # priced from its stream (it was killed) holds this call only.
+            prev_usd = 0.0
+            if session and c["session"] in (session, None):
                 prev_usd = next((x["session_usd"] for x in reversed(res["calls"]) if x["session"] == session), 0.0)
+            if c["priced_from_stream"]:
+                c["session_usd"] = prev_usd + c["usd"]
+            else:
+                c["session_usd"] = c["usd"]
                 c["usd"] = max(c["session_usd"] - prev_usd, 0.0)
             d = ledger(led)
             d["outer"] += c["usd"]

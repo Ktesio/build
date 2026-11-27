@@ -91,6 +91,160 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
     v
 }
 
+/// What a Cargo test run must cover for a set of changed files.
+#[derive(Debug, PartialEq)]
+pub enum CargoScope {
+    /// The whole workspace (a root manifest, lockfile or toolchain changed).
+    Full,
+    /// No crate changed (docs, scripts, records): nothing for Cargo to test.
+    Skip,
+    /// These packages, plus every workspace crate that depends on them.
+    Packages(Vec<String>),
+}
+
+struct Crate {
+    name: String,
+    dir: String,
+    /// Workspace crates this one depends on, by directory.
+    deps: Vec<String>,
+}
+
+fn rel_dir(root: &Path, p: &Path) -> String {
+    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let r = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    c.strip_prefix(&r)
+        .map(|x| x.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default()
+}
+
+fn crates(root: &Path) -> Vec<Crate> {
+    let root_toml: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_default();
+    let ws_deps = root_toml
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.as_table())
+        .cloned()
+        .unwrap_or_default();
+    let mut manifests = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0)];
+    while let Some((d, depth)) = stack.pop() {
+        if d.join("Cargo.toml").is_file() && d != root {
+            manifests.push(d.clone());
+        }
+        if depth >= 4 {
+            continue;
+        }
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let n = name.to_string_lossy();
+            if n.starts_with('.') || matches!(n.as_ref(), "target" | "node_modules") {
+                continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push((e.path(), depth + 1));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for m in manifests {
+        let Some(t) = std::fs::read_to_string(m.join("Cargo.toml"))
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+        else {
+            continue;
+        };
+        let Some(name) = t
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str())
+        else {
+            continue;
+        };
+        let mut deps = Vec::new();
+        for sect in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for (k, v) in t.get(sect).and_then(|d| d.as_table()).into_iter().flatten() {
+                let path = match v.get("path").and_then(|p| p.as_str()) {
+                    Some(p) => Some(m.join(p)),
+                    None if v.get("workspace").and_then(|w| w.as_bool()) == Some(true) => ws_deps
+                        .get(k)
+                        .and_then(|d| d.get("path"))
+                        .and_then(|p| p.as_str())
+                        .map(|p| root.join(p)),
+                    None => None,
+                };
+                if let Some(p) = path {
+                    deps.push(rel_dir(root, &p));
+                }
+            }
+        }
+        out.push(Crate {
+            name: name.to_string(),
+            dir: rel_dir(root, &m),
+            deps,
+        });
+    }
+    out
+}
+
+/// Which crates a change touches in a Cargo workspace, with their
+/// dependents. A single-crate repo always runs in full.
+pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
+    let cs = crates(root);
+    if cs.is_empty() {
+        return CargoScope::Full;
+    }
+    let mut hit: Vec<usize> = Vec::new();
+    for f in files.iter().filter(|f| !f.starts_with(".ktesio/")) {
+        let owner = cs
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| f.starts_with(&format!("{}/", c.dir)))
+            .max_by_key(|(_, c)| c.dir.len())
+            .map(|(i, _)| i);
+        match owner {
+            Some(i) => hit.push(i),
+            None => {
+                let top = f.split('/').next().unwrap_or("");
+                if matches!(
+                    f.as_str(),
+                    "Cargo.toml"
+                        | "Cargo.lock"
+                        | "rust-toolchain"
+                        | "rust-toolchain.toml"
+                        | "build.rs"
+                ) || top == ".cargo"
+                    || f.ends_with(".rs")
+                {
+                    return CargoScope::Full;
+                }
+            }
+        }
+    }
+    if hit.is_empty() {
+        return CargoScope::Skip;
+    }
+    // Dependents, transitively.
+    let mut i = 0;
+    while i < hit.len() {
+        let dir = cs[hit[i]].dir.clone();
+        for (j, c) in cs.iter().enumerate() {
+            if c.deps.contains(&dir) && !hit.contains(&j) {
+                hit.push(j);
+            }
+        }
+        i += 1;
+    }
+    if hit.len() == cs.len() {
+        return CargoScope::Full;
+    }
+    let mut names: Vec<String> = hit.iter().map(|i| cs[*i].name.clone()).collect();
+    names.sort();
+    CargoScope::Packages(names)
+}
+
 /// Run `cmd` through `sh` in `root`: (ok, ms, stdout and stderr together).
 /// A command past its timeout is killed, with its process group, and fails.
 pub fn run_cmd(root: &Path, cmd: &str, timeout_s: u64) -> Result<(bool, u64, String)> {
@@ -160,6 +314,50 @@ mod tests {
         assert!(!run_cmd(&d, "exit 3", 5).unwrap().0);
         let (ok, ms, out) = run_cmd(&d, "sleep 5", 1).unwrap();
         assert!(!ok && ms < 3000 && out.contains("timed out"));
+    }
+
+    #[test]
+    fn cargo_scope_follows_dependents() {
+        let d = std::env::temp_dir().join(format!("ktesio-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let w = |p: &str, t: &str| {
+            let f = d.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        };
+        w(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\ncore = { path = \"crates/core\" }\n",
+        );
+        w("crates/core/Cargo.toml", "[package]\nname = \"core\"\n");
+        w(
+            "crates/engine/Cargo.toml",
+            "[package]\nname = \"engine\"\n[dependencies]\ncore.workspace = true\n",
+        );
+        w(
+            "crates/cli/Cargo.toml",
+            "[package]\nname = \"cli\"\n[dependencies]\nengine = { path = \"../engine\" }\n",
+        );
+        w(
+            "crates/docs-only/Cargo.toml",
+            "[package]\nname = \"docs-only\"\n",
+        );
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            cargo_scope(&d, &f(&["crates/engine/src/lib.rs"])),
+            CargoScope::Packages(vec!["cli".into(), "engine".into()])
+        );
+        assert_eq!(
+            cargo_scope(&d, &f(&["docs/guide.md", "CHANGELOG.md"])),
+            CargoScope::Skip
+        );
+        assert_eq!(cargo_scope(&d, &f(&["Cargo.lock"])), CargoScope::Full);
+        // core is used by engine, and so by cli: all but docs-only.
+        assert_eq!(
+            cargo_scope(&d, &f(&["crates/core/src/lib.rs"])),
+            CargoScope::Packages(vec!["cli".into(), "core".into(), "engine".into()])
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

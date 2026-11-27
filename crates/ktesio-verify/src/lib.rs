@@ -433,7 +433,24 @@ pub fn verify(
         cmds.push(t.check.trim().to_string());
     }
     let repo_cmds = if cfg.verify.commands.is_empty() {
-        detect_commands(&repo.root)
+        // A detected workspace-wide cargo test runs only for the crates the
+        // change touches and their dependents.
+        let mut v = detect_commands(&repo.root);
+        if let Some(i) = v.iter().position(|c| c == "cargo test --quiet") {
+            match run::cargo_scope(&repo.root, &files) {
+                run::CargoScope::Full => {}
+                run::CargoScope::Skip => {
+                    v.remove(i);
+                }
+                run::CargoScope::Packages(ps) => {
+                    v[i] = format!(
+                        "cargo test --quiet{}",
+                        ps.iter().map(|p| format!(" -p {p}")).collect::<String>()
+                    );
+                }
+            }
+        }
+        v
     } else {
         cfg.verify.commands.clone()
     };

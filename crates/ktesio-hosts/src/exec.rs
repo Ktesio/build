@@ -75,6 +75,15 @@ const PROMPT_ARG: &str = "\u{0}prompt";
 /// In an argv: replaced by a fresh file the host writes its usage to.
 const USAGE_ARG: &str = "\u{0}usage";
 
+/// The host's binary: `KTESIO_<HOST>_BIN` when set (an absolute path that
+/// survives a shell that resets PATH), else the name on PATH.
+fn bin(name: &str) -> String {
+    std::env::var(format!("KTESIO_{}_BIN", name.to_ascii_uppercase()))
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| name.to_string())
+}
+
 impl Runner {
     /// The argv for one task on this tier.
     pub fn argv(&self, tier_name: &str, t: &Tier) -> Vec<String> {
@@ -83,7 +92,7 @@ impl Runner {
             Runner::Claude => {
                 // Streamed, so a killed attempt still shows the tokens it used.
                 let mut v = vec![
-                    s("claude"),
+                    bin("claude"),
                     s("-p"),
                     s("--output-format"),
                     s("stream-json"),
@@ -111,7 +120,7 @@ impl Runner {
             }
             Runner::Codex { profile } => {
                 let mut v = vec![
-                    s("codex"),
+                    bin("codex"),
                     s("exec"),
                     s("--json"),
                     s("--sandbox"),
@@ -132,7 +141,7 @@ impl Runner {
             }
             Runner::Copilot => {
                 let mut v = vec![
-                    s("copilot"),
+                    bin("copilot"),
                     s("-p"),
                     s(PROMPT_ARG),
                     s("--output-format"),

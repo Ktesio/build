@@ -248,6 +248,7 @@ dependencies = [
  "ktesio-store",
  "serde",
  "serde_json",
+ "toml",
  "xxhash-rust",
 ]
 
