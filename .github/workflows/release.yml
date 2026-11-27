@@ -181,14 +181,14 @@ jobs:
           if [ ${#flags[@]} -gt 0 ]; then cargo publish --locked "${flags[@]}"; fi
 
   # Writes Formula/ktb.rb from the release checksums and pushes it to
-  # Ktesio/homebrew-tap with a deploy key that can write only that repository.
-  # Pull requests write and print the formula without pushing. Brew downloads
-  # the archives anonymously, so a private repository's tag skips the push.
-  # A full runner, not ubuntu-slim: the push needs an ssh client.
+  # Ktesio/homebrew-tap with a short-lived token from a GitHub App installed
+  # only on that repository. Pull requests write and print the formula without
+  # pushing. Brew downloads the archives anonymously, so a private
+  # repository's tag skips the push.
   homebrew:
     needs: [meta, publish]
     if: github.event_name == 'pull_request' || (github.ref_type == 'tag' && needs.meta.outputs.prerelease == 'false')
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
       TAG: ${{ needs.meta.outputs.version }}
@@ -248,21 +248,30 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           PRIVATE: ${{ github.event.repository.private }}
-          KEY_SET: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+          APP_SET: ${{ vars.TAP_APP_CLIENT_ID != '' && secrets.TAP_APP_PRIVATE_KEY != '' }}
         run: |
           if [ "$PRIVATE" = true ]; then
             echo "::notice::Repository is private, so Homebrew can't download the archives. Formula not pushed."
-          elif [ "$KEY_SET" != true ]; then
-            echo "::error::Set the HOMEBREW_TAP_DEPLOY_KEY secret: a write deploy key on Ktesio/homebrew-tap."
+          elif [ "$APP_SET" != true ]; then
+            echo "::error::Set the TAP_APP_CLIENT_ID variable and TAP_APP_PRIVATE_KEY secret for the GitHub App installed on Ktesio/homebrew-tap."
             exit 1
           else
             echo "push=true" >> "$GITHUB_OUTPUT"
           fi
+      - id: app
+        if: steps.push.outputs.push == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: Ktesio
+          repositories: homebrew-tap
+          permission-contents: write
       - if: steps.push.outputs.push == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ktesio/homebrew-tap
-          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          token: ${{ steps.app.outputs.token }}
           path: tap
       - if: steps.push.outputs.push == 'true'
         working-directory: tap
