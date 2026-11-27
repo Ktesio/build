@@ -8,12 +8,12 @@ description: Build any unit of work with Ktesio: plan it into tasks, run each on
 Rust decides tiers, models, asks and parallel groups; you describe the work. Without MCP, every tool below is `ktesio <tool> --json` (plan reads its JSON on stdin).
 
 1. **Context.** `pack` with the goal (or intent id) and `tier: "balanced"`. Read what it points to, not the whole repo.
-2. **Describe.** Split into small tasks, a walking skeleton first: `{goal, files, check, depends, kind, acs}`. `check` is a command that proves the task done; `acs` are the intent's acceptance ids it satisfies. List every choice you would make without asking as a call: `{text, confidence, direction, tags, recommend, options}`. Be honest about confidence.
+2. **Describe.** Split into small tasks, a walking skeleton first: `{goal, files, check, depends, kind, acs}`. `check` is a command that proves the task done; `acs` are the intent's acceptance ids it satisfies. List every choice you would make without asking as a call: `{text, confidence, depends, direction, tags, recommend, options}`; `depends` lists the tasks that build on it (empty means all, which raises its cost). Be honest about confidence.
 3. **Plan.** Call `plan` with `{intent, tasks, calls}`.
    - `card` not empty: show it exactly as given and stop until the person answers. Record each answer as a decision (with `subject`), then call `plan` again with the same `slice`.
    - A task with `needs_triage`: dispatch the `kb-triage` agent with the task and its `why`; pass its verdicts back as `plan` `triage` with the same `slice`.
    - Calls marked `settled` cite a decision: follow it. `assume` calls were recorded with a leash.
-4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. For each task follow `run`:
+4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended (no one to answer): `ktesio run <slice> --json` does steps 4 and 5 headless. Otherwise, for each task follow `run`:
    - `subagent`: dispatch the agent named in `with` (kb-fast, kb-balanced, kb-deep) with the task id, goal and files.
    - `exec`: run the command in `with`, task prompt on stdin.
    - `inline`: do it yourself, after `pack` with the task id and its `tier`.

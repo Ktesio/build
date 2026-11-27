@@ -3,10 +3,14 @@
 
 mod caps;
 mod detect;
+mod exec;
 mod install;
 
 pub use caps::{Cap, State, caps};
 pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version};
+pub use exec::{
+    ExecOut, Limits, Runner, Usage, codex_rollout_usage, exec, parse_claude, parse_codex,
+};
 pub use install::{
     AGENTS, MCP_ARGS, MCP_CMD, Op, SKILLS, Step, StepState, apply, codex_has_mcp, plan,
 };

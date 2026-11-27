@@ -25,6 +25,9 @@ Commands
   ktesio plan [--file F]      plan a slice from JSON (stdin): tiers, asks, groups
   ktesio verify TASK [--commit] [--tokens N]
                               tests, checks, controls; commit with trailers
+  ktesio run [SLICE|TASK] [--host H] [--dry-run]
+                              run planned tasks headless on their tiers:
+                              verify, retry, escalate, stop a branch
   ktesio check [--all]        drift between records and code
   ktesio digest [--since D] [--peek]
   ktesio accept ASM [--note T]

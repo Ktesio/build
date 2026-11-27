@@ -1,0 +1,667 @@
+//! Headless adapters: run one task on a host's CLI at a given model and
+//! effort, and read back the real token use (and cost, when the host
+//! reports it). Claude Code: `claude -p --output-format stream-json`.
+//! Codex: `codex exec --json`. Any other host: a command from `[run] cmd` that
+//! gets the prompt on stdin.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ktesio_model::{Error, Result, Tier};
+use serde::Serialize;
+use serde_json::Value;
+
+/// Tools a headless Claude Code task may use without a prompt.
+const CLAUDE_TOOLS: &str = "Read Edit Write Glob Grep Bash";
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Reported by the host (Claude Code); None when it reports none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usd: Option<f64>,
+    /// The model that actually ran, when the host says.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+}
+
+impl Usage {
+    /// Every token the task moved, cached or not.
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ExecOut {
+    pub ok: bool,
+    /// Stopped for taking too long or for changing no file (a looping agent).
+    pub stuck: bool,
+    /// The host's last message, cut to 2,000 bytes.
+    pub reply: String,
+    pub usage: Usage,
+    pub ms: u64,
+}
+
+/// How long one attempt may run.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub timeout_s: u64,
+    /// Seconds without a file change before the attempt counts as stuck; 0 = off.
+    pub stall_s: u64,
+}
+
+/// What runs a task: a known host or a custom command.
+#[derive(Clone, Debug)]
+pub enum Runner {
+    Claude,
+    Codex { profile: bool },
+    Cmd(String),
+}
+
+impl Runner {
+    /// The argv for one task on this tier.
+    pub fn argv(&self, tier_name: &str, t: &Tier) -> Vec<String> {
+        let s = |x: &str| x.to_string();
+        match self {
+            Runner::Claude => {
+                // Streamed, so a killed attempt still shows the tokens it used.
+                let mut v = vec![
+                    s("claude"),
+                    s("-p"),
+                    s("--output-format"),
+                    s("stream-json"),
+                    s("--verbose"),
+                ];
+                if !t.model.is_empty() && t.model != "default" {
+                    v.extend([s("--model"), t.model.clone()]);
+                }
+                if !t.effort.is_empty() {
+                    v.extend([s("--effort"), t.effort.clone()]);
+                }
+                // The pack is in the prompt, so no MCP servers are needed;
+                // nothing may wait on a permission prompt.
+                v.extend([
+                    s("--permission-mode"),
+                    s("acceptEdits"),
+                    s("--permission-prompts"),
+                    s("none"),
+                    s("--allowedTools"),
+                    s(CLAUDE_TOOLS),
+                    s("--strict-mcp-config"),
+                    s("--no-session-persistence"),
+                ]);
+                v
+            }
+            Runner::Codex { profile } => {
+                let mut v = vec![
+                    s("codex"),
+                    s("exec"),
+                    s("--json"),
+                    s("--sandbox"),
+                    s("workspace-write"),
+                ];
+                if *profile {
+                    v.extend([s("--profile"), format!("kb-{tier_name}")]);
+                } else {
+                    if !t.model.is_empty() && t.model != "default" {
+                        v.extend([s("-m"), t.model.clone()]);
+                    }
+                    if !t.effort.is_empty() {
+                        v.extend([s("-c"), format!("model_reasoning_effort={}", t.effort)]);
+                    }
+                }
+                v.push(s("-"));
+                v
+            }
+            Runner::Cmd(c) => vec![s("sh"), s("-c"), c.clone()],
+        }
+    }
+
+    pub fn key(&self) -> &str {
+        match self {
+            Runner::Claude => "claude",
+            Runner::Codex { .. } => "codex",
+            Runner::Cmd(_) => "cmd",
+        }
+    }
+}
+
+fn u(v: &Value, k: &str) -> u64 {
+    v.get(k).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Claude Code's result object (`json`, or the last event of `stream-json`).
+/// With no result (the run was killed), usage is summed over the assistant
+/// messages streamed so far, and the cost is unknown.
+pub fn parse_claude(stdout: &str) -> (bool, String, Usage) {
+    let result = stdout
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("type").and_then(Value::as_str) == Some("result"))
+        .or_else(|| serde_json::from_str(stdout).ok());
+    let Some(v) = result else {
+        return (false, String::new(), claude_partial(stdout));
+    };
+    let us = &v["usage"];
+    let usage = Usage {
+        input: u(us, "input_tokens"),
+        output: u(us, "output_tokens"),
+        cache_read: u(us, "cache_read_input_tokens"),
+        cache_write: u(us, "cache_creation_input_tokens"),
+        usd: v.get("total_cost_usd").and_then(Value::as_f64),
+        model: v
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .and_then(|m| {
+                m.iter()
+                    .max_by_key(|(_, x)| u(x, "outputTokens"))
+                    .map(|(k, _)| k.clone())
+            })
+            .unwrap_or_default(),
+    };
+    let ok = v.get("type").and_then(Value::as_str) == Some("result")
+        && v.get("is_error").and_then(Value::as_bool) == Some(false);
+    let reply = v
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (ok, reply, usage)
+}
+
+/// Codex `exec --json` events: usage is summed over `turn.completed`.
+pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
+    let mut usage = Usage::default();
+    let mut reply = String::new();
+    let mut done = false;
+    let mut failed = false;
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str).unwrap_or("") {
+            "turn.completed" => {
+                let us = &v["usage"];
+                let cached = u(us, "cached_input_tokens");
+                usage.input += u(us, "input_tokens").saturating_sub(cached);
+                usage.cache_read += cached;
+                usage.cache_write += u(us, "cache_write_input_tokens");
+                usage.output += u(us, "output_tokens");
+                done = true;
+            }
+            "turn.failed" | "error" => failed = true,
+            "item.completed" if v["item"]["type"] == "agent_message" => {
+                reply = v["item"]["text"].as_str().unwrap_or("").to_string();
+            }
+            _ => {}
+        }
+    }
+    (done && !failed, reply, usage)
+}
+
+/// Tokens of a Claude stream that never reached its result: each message's
+/// last usage, by message id.
+fn claude_partial(stdout: &str) -> Usage {
+    let mut msgs: std::collections::BTreeMap<String, (String, Usage)> = Default::default();
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let m = &v["message"];
+        let us = &m["usage"];
+        let id = m["id"].as_str().unwrap_or("").to_string();
+        msgs.insert(
+            id,
+            (
+                m["model"].as_str().unwrap_or("").to_string(),
+                Usage {
+                    input: u(us, "input_tokens"),
+                    output: u(us, "output_tokens"),
+                    cache_read: u(us, "cache_read_input_tokens"),
+                    cache_write: u(us, "cache_creation_input_tokens"),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    let mut out = Usage::default();
+    let mut by_model: std::collections::BTreeMap<String, u64> = Default::default();
+    for (model, x) in msgs.values() {
+        out.input += x.input;
+        out.output += x.output;
+        out.cache_read += x.cache_read;
+        out.cache_write += x.cache_write;
+        *by_model.entry(model.clone()).or_default() += x.output;
+    }
+    out.model = by_model
+        .into_iter()
+        .filter(|(m, _)| !m.is_empty())
+        .max_by_key(|(_, n)| *n)
+        .map(|(m, _)| m)
+        .unwrap_or_default();
+    out
+}
+
+/// What a Codex run's session log (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`)
+/// says: the model that ran (`turn_context`, which no `exec --json` event
+/// names) and the last cumulative token count, which a killed run never
+/// reports on stdout.
+pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
+    let thread = stdout.lines().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        (v["type"] == "thread.started")
+            .then(|| v["thread_id"].as_str().map(str::to_string))
+            .flatten()
+    })?;
+    let file = find_file(&codex_home.join("sessions"), &format!("{thread}.jsonl"), 4)?;
+    let text = std::fs::read_to_string(file).ok()?;
+    let (mut total, mut model) = (None, None);
+    for l in text.lines().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        let p = &v["payload"];
+        if total.is_none()
+            && p["type"] == "token_count"
+            && p["info"]["total_token_usage"].is_object()
+        {
+            total = Some(p["info"]["total_token_usage"].clone());
+        }
+        if model.is_none() && v["type"] == "turn_context" {
+            model = p["model"].as_str().map(str::to_string);
+        }
+        if total.is_some() && model.is_some() {
+            break;
+        }
+    }
+    let total = total.unwrap_or(Value::Null);
+    let cached = u(&total, "cached_input_tokens");
+    Some(Usage {
+        input: u(&total, "input_tokens").saturating_sub(cached),
+        cache_read: cached,
+        output: u(&total, "output_tokens"),
+        model: model.unwrap_or_default(),
+        ..Default::default()
+    })
+}
+
+fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            dirs.push(p);
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(suffix))
+        {
+            return Some(p);
+        }
+    }
+    // Newest first: session folders are named by date.
+    dirs.sort();
+    dirs.into_iter()
+        .rev()
+        .filter(|_| depth > 0)
+        .find_map(|d| find_file(&d, suffix, depth - 1))
+}
+
+/// A cheap fingerprint of the working tree's changes: changed paths with
+/// their size and modified time. None when `root` is not a git work tree.
+fn tree_print(root: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let o = Command::new("git")
+        .args(["status", "--porcelain", "-uall", "-z"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in o.stdout.split(|b| *b == 0).filter(|e| e.len() > 3) {
+        let path = String::from_utf8_lossy(&e[3..]);
+        if path.contains("__pycache__/")
+            || path.ends_with(".pyc")
+            || path.contains(".pytest_cache/")
+        {
+            continue;
+        }
+        e.hash(&mut h);
+        if let Ok(m) = std::fs::metadata(root.join(path.as_ref())) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        return s.to_string();
+    }
+    let mut e = n;
+    while !s.is_char_boundary(e) {
+        e -= 1;
+    }
+    s[..e].to_string()
+}
+
+/// Run one task: prompt on stdin, in `root`. Killed after `timeout_s`, or
+/// after `stall_s` without any file in the work tree changing.
+pub fn exec(
+    runner: &Runner,
+    root: &Path,
+    tier_name: &str,
+    tier: &Tier,
+    prompt: &str,
+    lim: Limits,
+    env: &[(&str, String)],
+) -> Result<ExecOut> {
+    let timeout_s = lim.timeout_s;
+    let t0 = Instant::now();
+    let argv = runner.argv(tier_name, tier);
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    let mut child = c
+        .spawn()
+        .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let p = prompt.to_string();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(p.as_bytes());
+    });
+    let mut so = child.stdout.take().expect("piped");
+    let mut se = child.stderr.take().expect("piped");
+    let ro = std::thread::spawn(move || {
+        let mut b = String::new();
+        let _ = so.read_to_string(&mut b);
+        b
+    });
+    let re = std::thread::spawn(move || {
+        let mut b = String::new();
+        let _ = se.read_to_string(&mut b);
+        b
+    });
+    let limit = Duration::from_secs(timeout_s.max(1));
+    let stall = Duration::from_secs(lim.stall_s);
+    let every = Duration::from_secs(10).min(stall.max(Duration::from_secs(1)));
+    let mut print = if lim.stall_s > 0 {
+        tree_print(root)
+    } else {
+        None
+    };
+    let (mut changed_at, mut looked_at) = (Instant::now(), Instant::now());
+    let mut stalled = false;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        if print.is_some() && looked_at.elapsed() >= every {
+            looked_at = Instant::now();
+            let now = tree_print(root);
+            if now != print {
+                print = now;
+                changed_at = Instant::now();
+            } else if changed_at.elapsed() >= stall {
+                stalled = true;
+            }
+        }
+        if stalled || t0.elapsed() >= limit {
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = writer.join();
+    let stdout = ro.join().unwrap_or_default();
+    let stderr = re.join().unwrap_or_default();
+    let exited_ok = status.is_some_and(|s| s.success());
+    let (ok, reply, mut usage) = match runner {
+        Runner::Claude => parse_claude(&stdout),
+        Runner::Codex { .. } => parse_codex(&stdout),
+        Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
+    };
+    if matches!(runner, Runner::Codex { .. }) {
+        let home = env
+            .iter()
+            .find(|(k, _)| *k == "CODEX_HOME")
+            .map(|(_, v)| std::path::PathBuf::from(v))
+            .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into))
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")));
+        if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
+            if usage.total() == 0 {
+                usage = Usage {
+                    model: String::new(),
+                    ..u.clone()
+                };
+            }
+            usage.model = u.model;
+        }
+    }
+    let mut reply = reply;
+    if stalled {
+        reply = format!("stuck: no file changed in {} s", lim.stall_s);
+    } else if status.is_none() {
+        reply = format!("timed out after {timeout_s} s");
+    } else if !exited_ok && reply.is_empty() {
+        reply = stderr
+            .lines()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    Ok(ExecOut {
+        ok: ok && exited_ok,
+        stuck: status.is_none(),
+        reply: clip(&reply, 2000),
+        usage,
+        ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_json() {
+        let out = r#"{"type":"result","subtype":"success","is_error":false,"result":"Ok.","total_cost_usd":0.00607787,"usage":{"input_tokens":2,"cache_creation_input_tokens":29150,"cache_read_input_tokens":24467,"output_tokens":6},"modelUsage":{"claude-haiku-5-5":{"outputTokens":6}}}"#;
+        let (ok, reply, u) = parse_claude(out);
+        assert!(ok);
+        assert_eq!(reply, "Ok.");
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_write),
+            (2, 6, 24467, 29150)
+        );
+        assert_eq!(u.usd, Some(0.00607787));
+        assert_eq!(u.model, "claude-haiku-5-5");
+        assert_eq!(u.total(), 53625);
+    }
+
+    #[test]
+    fn claude_stream_killed() {
+        let out = concat!(
+            r#"{"type":"system","subtype":"init","session_id":"s"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":1}}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":40}}}"#,
+            "\n",
+            r#"{"type":"user","message":{"content":[]}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#,
+            "\n"
+        );
+        let (ok, reply, u) = parse_claude(out);
+        assert!(!ok);
+        assert_eq!(reply, "");
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_write),
+            (5, 45, 100, 110)
+        );
+        assert_eq!(u.usd, None);
+        assert_eq!(u.model, "claude-sonnet-5-5");
+        // A finished stream reads its result event.
+        let done = format!(
+            "{out}{}\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Ok.","total_cost_usd":0.01,"usage":{"input_tokens":5,"output_tokens":45},"modelUsage":{}}"#
+        );
+        let (ok, reply, u) = parse_claude(&done);
+        assert!(ok);
+        assert_eq!(reply, "Ok.");
+        assert_eq!(u.usd, Some(0.01));
+    }
+
+    #[test]
+    fn codex_rollout_after_kill() {
+        let home = std::env::temp_dir().join(format!("kt-codex-{}", std::process::id()));
+        let day = home.join("sessions/2026/11/27");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-11-27T08-00-00-th1.jsonl"),
+            concat!(
+                r#"{"type":"turn_context","payload":{"model":"glm-5.3-flash","effort":"medium"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":900,"output_tokens":7}}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":4500,"output_tokens":20}}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let out =
+            "{\"type\":\"thread.started\",\"thread_id\":\"th1\"}\n{\"type\":\"turn.started\"}\n";
+        let (ok, _, u0) = parse_codex(out);
+        assert!(!ok);
+        assert_eq!(u0.total(), 0);
+        let u = codex_rollout_usage(out, &home).unwrap();
+        assert_eq!((u.input, u.cache_read, u.output), (500, 4500, 20));
+        assert_eq!(u.model, "glm-5.3-flash");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stall_stops_an_idle_agent() {
+        let d = std::env::temp_dir().join(format!("kt-stall-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let g = |a: &[&str]| {
+            Command::new("git")
+                .args(a)
+                .current_dir(&d)
+                .output()
+                .unwrap()
+        };
+        g(&["init", "-q"]);
+        let t0 = Instant::now();
+        let out = exec(
+            &Runner::Cmd("sleep 30".into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            Limits {
+                timeout_s: 30,
+                stall_s: 1,
+            },
+            &[],
+        )
+        .unwrap();
+        assert!(!out.ok && out.stuck);
+        assert!(out.reply.starts_with("stuck"), "{}", out.reply);
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn codex_jsonl() {
+        let out = "{\"type\":\"thread.started\",\"thread_id\":\"x\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"Ok\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":15014,\"cached_input_tokens\":14000,\"cache_write_input_tokens\":0,\"output_tokens\":3,\"reasoning_output_tokens\":2}}\n";
+        let (ok, reply, u) = parse_codex(out);
+        assert!(ok);
+        assert_eq!(reply, "Ok");
+        assert_eq!((u.input, u.cache_read, u.output), (1014, 14000, 3));
+        assert_eq!(u.usd, None);
+    }
+
+    #[test]
+    fn argv_per_host() {
+        let t = Tier::new("haiku", "low");
+        let a = Runner::Claude.argv("fast", &t).join(" ");
+        assert!(
+            a.starts_with(
+                "claude -p --output-format stream-json --verbose --model haiku --effort low"
+            ),
+            "{a}"
+        );
+        let t = Tier::new("default", "high");
+        let a = Runner::Codex { profile: false }.argv("deep", &t).join(" ");
+        assert_eq!(
+            a,
+            "codex exec --json --sandbox workspace-write -c model_reasoning_effort=high -"
+        );
+        let a = Runner::Codex { profile: true }.argv("deep", &t).join(" ");
+        assert_eq!(
+            a,
+            "codex exec --json --sandbox workspace-write --profile kb-deep -"
+        );
+    }
+
+    #[test]
+    fn custom_command() {
+        let d = std::env::temp_dir();
+        let out = exec(
+            &Runner::Cmd("cat; echo \" $KT_X\"".into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "hello",
+            Limits {
+                timeout_s: 5,
+                stall_s: 0,
+            },
+            &[("KT_X", "y".into())],
+        )
+        .unwrap();
+        assert!(out.ok);
+        assert_eq!(out.reply, "hello y");
+    }
+}
