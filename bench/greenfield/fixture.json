@@ -58,5 +58,6 @@
       "body": "The tool must run on a bare python3. Tests use unittest."
     }
   ],
-  "accept": "python3 -m unittest discover -s accept -t . -q"
+  "accept": "python3 -m unittest discover -s accept -t . -q",
+  "goal": "Build wordfreq, a Python command-line tool (standard library only, tests with unittest under tests/): `wordfreq.cli.main(argv)` returns 2 and prints usage to stderr when no file is given; `wordfreq.core.count(text)` returns a dict of lowercased words to counts, splitting on anything that is not a letter, digit or apostrophe and stripping apostrophes at word edges; main(argv) reads the UTF-8 file argv[0] and prints the top N words (`--top N` after the path, default 10) as `word<TAB>count`, sorted by count descending then word ascending, returning 0."
 }

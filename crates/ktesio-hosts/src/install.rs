@@ -44,6 +44,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         "kb-migrate",
         include_str!("../../../packages/skills/kb-migrate/SKILL.md"),
     ),
+    (
+        "kb-learn",
+        include_str!("../../../packages/skills/kb-learn/SKILL.md"),
+    ),
 ];
 
 /// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.
@@ -68,6 +72,12 @@ pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
         "kb-triage",
         None,
         include_str!("../../../packages/agents/kb-triage.md"),
+    ),
+    // Review lenses need judgment, not breadth: the balanced tier.
+    (
+        "kb-review",
+        Some("balanced"),
+        include_str!("../../../packages/agents/kb-review.md"),
     ),
 ];
 

@@ -727,8 +727,8 @@ pub fn verify(
     store
         .conn
         .execute(
-            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)",
+            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
             params![
                 now(),
                 if t.id.is_empty() { a.task.clone() } else { t.id.clone() },
@@ -744,7 +744,9 @@ pub fn verify(
                 out.sha,
                 host.unwrap_or(""),
                 model,
-                a.usd.unwrap_or(0.0)
+                a.usd.unwrap_or(0.0),
+                // What failed, in one line, for the learn step.
+                out.failure.lines().find(|l| !l.trim().is_empty() && !l.starts_with("$ ")).unwrap_or("").chars().take(200).collect::<String>()
             ],
         )
         .map_err(st)?;
