@@ -14,13 +14,13 @@ Rust decides tiers, models, asks and parallel groups; you describe the work. Wit
      Unattended (print mode, or told nobody will answer): do not stop; take each recommended option, record it as a decision tagged `unattended`, and re-plan.
    - A task with `needs_triage`: dispatch the `kb-triage` agent with the task and its `why`; pass its verdicts back as `plan` `triage` with the same `slice`.
    - Calls marked `settled` cite a decision: follow it. `assume` calls were recorded with a leash.
-4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended (no one to answer): `ktesio run <slice> --json` does steps 4 and 5 headless. Otherwise, for each task follow `run`:
+4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended (no one to answer): `ktesio run <slice> --json` does steps 4 and 5 headless; its tasks are verified and committed, so do not verify them again. Otherwise, for each task follow `run`:
    - `subagent`: dispatch the agent named in `with` (kb-fast, kb-balanced, kb-deep) with the task id, goal and files.
    - `exec`: run the command in `with`, task prompt on stdin.
    - `inline`: do it yourself, after `pack` with the task id and its `tier`.
 5. **Verify** each task: `verify {task, commit: true, tokens}` (tokens if the host reports them). Act on `next`:
    - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop this branch only and report it; other branches continue.
    - `review.when` is `task`: review now, before moving on: one `kb-review` agent per lens in `review.lenses`, in parallel, each given the diff and its lens. Fix blockers, then verify again. At most 2 review rounds.
-6. **Finish.** Review the slice diff the same way with the lenses from the last verify (Codex: review inline, one lens at a time). Then run kb-learn if anything retried or stopped, and show `digest` `text` with `peek: true`.
+6. **Finish.** Review the slice diff the same way with the lenses from the last verify, if any (Codex: review inline, one lens at a time). Then run kb-learn if anything retried or stopped, and show `digest` `text` with `peek: true`.
 
 Never skip verify, never commit by hand, never edit an existing record (supersede it). Reply in at most 8 lines: tasks done, commits, anything paused and why.
