@@ -225,7 +225,7 @@ fn codex_toml(root: &Path) -> Result<Op> {
         })
         .unwrap_or(false);
     // Codex exec runs with approval policy "never" and then refuses MCP
-    // calls that need approval. Ktesio's tools only read records or write
+    // calls that need approval. Ktesio Build's tools only read records or write
     // inside .ktesio/, so they are pre-approved.
     let approve_ok = cur
         .and_then(|t| t.get("default_tools_approval_mode"))
@@ -344,7 +344,8 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
                         ("balanced", &tiers.balanced),
                         ("deep", &tiers.deep),
                     ] {
-                        let mut s = format!("# Ktesio {tier} tier. Written by `ktesio init`.\n");
+                        let mut s =
+                            format!("# Ktesio Build {tier} tier. Written by `ktesio init`.\n");
                         if t.model != "default" {
                             s.push_str(&format!("model = {:?}\n", t.model));
                         }

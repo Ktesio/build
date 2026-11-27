@@ -1,6 +1,6 @@
 ---
 name: kb-sync
-description: Update the Ktesio index after edits, a pull or a branch switch. Use when the user asks to sync, or context packs look stale.
+description: Update the Ktesio Build index after edits, a pull or a branch switch. Use when the user asks to sync, or context packs look stale.
 ---
 
 # kb-sync

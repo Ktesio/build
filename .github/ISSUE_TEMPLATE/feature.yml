@@ -1,0 +1,35 @@
+name: Feature request
+description: Suggest a change or something new.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How you would like it to work. Commands, flags, record fields or tool replies are all welcome.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Records and memory
+        - Index and context packs
+        - Routing and cost
+        - Verification
+        - Hosts and init
+        - Skills and agents
+        - CLI or MCP tools
+        - Docs
+        - Other
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you use now, or other designs you considered.

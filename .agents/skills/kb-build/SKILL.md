@@ -1,6 +1,6 @@
 ---
 name: kb-build
-description: Build any unit of work with Ktesio: plan it into tasks, run each on the cheapest reliable tier, verify and commit each task. Use for features, fixes, refactors, or an intent id.
+description: Build any unit of work with Ktesio Build: plan it into tasks, run each on the cheapest reliable tier, verify and commit each task. Use for features, fixes, refactors, or an intent id.
 ---
 
 # kb-build

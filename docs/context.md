@@ -16,7 +16,7 @@ Sync is incremental. An unchanged file costs a `stat`. Vectors are keyed by the 
 
 ## Embeddings
 
-Embeddings run locally inside the binary. Ktesio uses static [model2vec](https://github.com/MinishLab/model2vec) embeddings, `minishlab/potion-base-8M` by default. The model is fetched once per machine with `curl` into the user cache folder and converted to a compact file. Set `KTESIO_HOME` to change that folder.
+Embeddings run locally inside the binary. Ktesio Build uses static [model2vec](https://github.com/MinishLab/model2vec) embeddings, `minishlab/potion-base-8M` by default. The model is fetched once per machine with `curl` into the user cache folder and converted to a compact file. Set `KTESIO_HOME` to change that folder.
 
 There is no ONNX runtime and no network at query time. Set `[index] model` to `off`, or to a local folder. Without a model, search falls back to full-text plus graph walks, and `ktesio doctor` says so.
 

@@ -1,6 +1,6 @@
 ---
 name: kb-check
-description: Find Ktesio records that drifted from the code - stale, contradictory, broken or pointing at deleted files - and fix them. Use before a release, after a big merge, or when the user asks to check memory.
+description: Find Ktesio Build records that drifted from the code - stale, contradictory, broken or pointing at deleted files - and fix them. Use before a release, after a big merge, or when the user asks to check memory.
 ---
 
 # kb-check

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Ktesio/build/security/advisories/new
+    about: Report it privately. Please don't open a public issue.
+  - name: Documentation
+    url: https://github.com/Ktesio/build#documentation
+    about: How Ktesio Build works, its records, configuration and MCP tools.

@@ -1,6 +1,6 @@
 [package]
 name = "ktesio-mcp"
-description = "Ktesio MCP server over stdio"
+description = "Ktesio Build MCP server over stdio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

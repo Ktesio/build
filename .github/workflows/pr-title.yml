@@ -1,0 +1,29 @@
+name: pr-title
+# Pull requests are squash-merged, so the title becomes the commit on main.
+# Keep it in Conventional Commits form: it groups the generated release notes.
+# The same job checks that the AI assistance section of the template is filled in.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+jobs:
+  pr-title:
+    runs-on: ubuntu-slim
+    timeout-minutes: 1
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
+          if [[ ! $TITLE =~ $re ]]; then
+            echo "::error::PR title must look like 'feat: ...' or 'fix(scope): ...' (types: feat fix perf refactor docs test build ci chore revert). Got: $TITLE"
+            exit 1
+          fi
+      - if: github.event.pull_request.user.type != 'Bot'
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if ! grep -qE '^- \[[xX]\] (None|Assisted|Generated)' <<< "$BODY"; then
+            echo "::error::Tick one box under 'AI assistance' in the PR description: None, Assisted or Generated. See CONTRIBUTING.md."
+            exit 1
+          fi

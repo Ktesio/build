@@ -151,7 +151,7 @@ fn tier_cfg(cfg: &Config, host: &str, tier: &str) -> Tier {
 
 fn prompt(repo: &Repo, t: &ktesio_guard::Task, pack: &str, failure: &str) -> Result<String> {
     let mut p = format!(
-        "You are doing one task in this repository, headless. Ktesio already gathered the context below; open other files only if the task needs them.\n\nTask {}: {}\n",
+        "You are doing one task in this repository, headless. Ktesio Build already gathered the context below; open other files only if the task needs them.\n\nTask {}: {}\n",
         t.id, t.goal
     );
     if !t.files.is_empty() {

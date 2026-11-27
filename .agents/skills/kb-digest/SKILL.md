@@ -1,6 +1,6 @@
 ---
 name: kb-digest
-description: Show the one Ktesio screen - what was built, assumptions to settle, drift, open questions and cost by tier - and settle assumptions. Use after a build, at the start of a day, or when the user asks what happened.
+description: Show the one Ktesio Build screen - what was built, assumptions to settle, drift, open questions and cost by tier - and settle assumptions. Use after a build, at the start of a day, or when the user asks what happened.
 ---
 
 # kb-digest

@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Minor and patch bumps arrive as one grouped PR a month; majors come one by
+  # one. Security updates are not batched: they open as soon as an advisory lands.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope

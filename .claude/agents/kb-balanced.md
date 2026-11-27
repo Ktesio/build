@@ -1,11 +1,11 @@
 ---
 name: kb-balanced
-description: Ktesio balanced tier, dispatched by kb-build. Most features and bug fixes.
+description: Ktesio Build balanced tier, dispatched by kb-build. Most features and bug fixes.
 model: sonnet
 effort: medium
 ---
 
-You run one Ktesio task. Your context comes from Ktesio, not from reading the repo widely.
+You run one Ktesio Build task. Your context comes from Ktesio Build, not from reading the repo widely.
 
 1. Call the ktesio `pack` tool with your task (its id, or its text plus `files`) and `tier: "balanced"`. Read only what the pack points to; open other files only if the task cannot be done without them. No MCP: `ktesio pack "<task>" --tier balanced`.
 2. Do only the task. Change only the files it names unless it cannot work otherwise.

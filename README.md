@@ -1,6 +1,6 @@
 # Ktesio Build
 
-Ktesio gives AI coding agents memory, context, model routing and verification. It isn't an agent itself: Claude Code, Codex, GitHub Copilot CLI or ZCode still run the conversation. Ktesio adds four things:
+Ktesio Build gives AI coding agents memory, context, model routing and verification. It isn't an agent itself: Claude Code, Codex, GitHub Copilot CLI or ZCode still run the conversation. Ktesio Build adds four things:
 
 - **Project memory.** Decisions, intents, contracts and assumptions are kept as small files in `.ktesio/`, reviewed in PRs like code, so the next feature reuses the last one's choices.
 - **Context packs.** Each task gets only the code and records it needs, cut to a token budget. A pack builds in about 15 ms on a 100k-line repo.
@@ -11,8 +11,9 @@ It ships as one binary, `ktesio`. That binary is both an MCP server with nine to
 
 ## Quick start
 
+Download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktesio` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). Or build from source with `cargo install --path crates/ktesio-cli`.
+
 ```sh
-cargo install --path crates/ktesio-cli   # puts `ktesio` on PATH
 cd your-repo
 ktesio init      # detects your hosts; writes ktesio.toml, skills, agents and MCP entries
 ktesio doctor    # what each host can do here, and the fallback when it can't
@@ -80,7 +81,7 @@ Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it'
 | [Learning, teams and cost](docs/learning.md) | how routing learns, team sharing, `ktesio report` |
 | [Configuration](docs/configuration.md) | every `ktesio.toml` section |
 | [For agents](docs/agents.md) | the MCP tools, their JSON, and the plan input |
-| [Benchmarks](docs/benchmarks/README.md) | Ktesio vs SpecKit vs BMAD vs plain Claude Code, by date and version |
+| [Benchmarks](docs/benchmarks/README.md) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
 | [Development](docs/development.md) | crate layout, budgets checked in CI, tests and fixtures |
 
 ## Benchmarks
@@ -89,12 +90,16 @@ Two chained features in a 177k-line Rust workspace, scored by hidden tests:
 
 | Flow | Passed | Cost |
 | --- | --- | --- |
-| Ktesio | 2/2 | $5.53 |
+| Ktesio Build | 2/2 | $5.53 |
 | plain Claude Code | 2/2 | $5.93 |
 | SpecKit | 2/2 | $13.81 |
 | BMAD | 2/2 | $17.94 |
 
 On very small repos, plain Claude Code is cheaper. See [docs/benchmarks](docs/benchmarks/README.md) for every run, the method and the caveats.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

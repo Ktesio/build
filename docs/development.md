@@ -18,7 +18,7 @@ bench/                end-to-end fixtures with hidden acceptance tests
 scripts/              benchmarks and budget checks
 ```
 
-Ktesio records its own design decisions in `.ktesio/decisions/`. Read the relevant ones before you change a part of the code.
+Ktesio Build records its own design decisions in `.ktesio/decisions/`. Read the relevant ones before you change a part of the code.
 
 ## Checks
 
@@ -50,4 +50,26 @@ Each fixture gets `ktesio init`, a plan of tasks and calls with no tiers, `ktesi
 
 `--host solution` replays reference solutions instead of a model. CI runs it at zero tokens, along with forced-retry and forced-escalation variants.
 
-`scripts/bench-compare.py` compares Ktesio with SpecKit, BMAD and plain Claude Code. See [Benchmarks](benchmarks/README.md).
+`scripts/bench-compare.py` compares Ktesio Build with SpecKit, BMAD and plain Claude Code. See [Benchmarks](benchmarks/README.md).
+
+## Releases
+
+Tags drive `.github/workflows/release.yml`:
+
+| Tag | Publishes |
+| --- | --- |
+| `v0.2.0` | a release, marked latest |
+| `v0.2.0-rc.1`, `v0.2.0-beta.1` | a pre-release |
+
+The tag must equal the workspace `version` in `Cargo.toml`, with a `v` in front. The workflow checks that before it builds. To cut one:
+
+1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge that in a `chore: release v0.2.0` pull request.
+2. Tag the merge commit and push the tag:
+
+   ```sh
+   git switch main && git pull
+   git tag -s v0.2.0 -m v0.2.0
+   git push origin v0.2.0
+   ```
+
+The workflow builds `ktesio` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and writes release notes from the pull request titles. A pull request that changes the workflow builds every target without publishing.

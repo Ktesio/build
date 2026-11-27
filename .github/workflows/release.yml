@@ -1,0 +1,139 @@
+name: release
+# A tag vX.Y.Z publishes a release; vX.Y.Z-<pre> (for example v0.2.0-rc.1)
+# publishes a pre-release. Pull requests that change this file build every
+# target without publishing, so a broken pipeline shows up before a tag does.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+  pull_request:
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  meta:
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+      # Checked before any build, so a mistyped tag costs seconds, not runner minutes.
+      - id: v
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "v$crate" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $crate in Cargo.toml"
+              exit 1
+            fi
+            version=$GITHUB_REF_NAME
+          else
+            version=v$crate-dev.${GITHUB_SHA::7}
+          fi
+          case $version in *-*) pre=true ;; *) pre=false ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: meta
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Native runners for every target: no cross toolchains to install.
+          # Linux builds on 22.04 so the binary needs only glibc 2.35. GitHub
+          # removes the 22.04 images on 17 Apr 2027 (brownouts 23 and 30 Mar,
+          # 6 and 13 Apr 2027); move to 24.04 or a 22.04 sysroot before then.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: true }
+          - { target: aarch64-apple-darwin, os: macos-26, run: true }
+          - { target: x86_64-apple-darwin, os: macos-26, run: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, run: true }
+    env:
+      NAME: ktesio-${{ needs.meta.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          targets: ${{ matrix.target }}
+      # No build cache here on purpose: release binaries are built from a
+      # clean tree, so a poisoned cache can never reach a published binary.
+      - run: cargo build --release --locked -p ktesio-cli --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p "dist/$NAME"
+          bin=target/${{ matrix.target }}/release/ktesio
+          [ -f "$bin.exe" ] && bin=$bin.exe
+          cp "$bin" LICENSE README.md "dist/$NAME/"
+          if [ "${{ matrix.run }}" = true ]; then "dist/$NAME/$(basename "$bin")" --version; fi
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip -bso0 "$NAME.zip" "$NAME"
+            sha256sum "$NAME.zip" > "$NAME.zip.sha256"
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+            shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          fi
+          rm -rf "$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs on pull requests too, up to the checksums, so the whole path is tested.
+  # Light jobs run on ubuntu-slim: a 1-vCPU container that starts fastest.
+  publish:
+    needs: [meta, build]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh --version
+      - name: Checksums
+        working-directory: dist
+        run: |
+          cat *.sha256 | sort -k2 > SHA256SUMS
+          rm *.sha256
+          cat SHA256SUMS
+      # Build provenance, checkable with `gh attestation verify`. GitHub
+      # offers attestations on public repositories (and on Enterprise plans).
+      - if: github.ref_type == 'tag' && !github.event.repository.private
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/ktesio-*
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.version }}
+        run: |
+          flags=(--verify-tag --generate-notes --title "$TAG")
+          if [ "${{ needs.meta.outputs.prerelease }}" = true ]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" dist/* "${flags[@]}"

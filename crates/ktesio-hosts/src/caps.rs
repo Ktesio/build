@@ -25,7 +25,7 @@ impl State {
 pub struct Cap {
     pub name: &'static str,
     pub state: State,
-    /// How Ktesio uses it on this host, or why it is limited.
+    /// How Ktesio Build uses it on this host, or why it is limited.
     pub how: String,
     /// What happens instead when the state is not `yes`.
     #[serde(skip_serializing_if = "String::is_empty")]

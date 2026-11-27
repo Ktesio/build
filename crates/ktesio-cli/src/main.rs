@@ -1,4 +1,4 @@
-//! `ktesio`: the one binary behind every Ktesio skill. Each MCP tool has a
+//! `ktesio`: the one binary behind every Ktesio Build skill. Each MCP tool has a
 //! command of the same name with the same JSON. Output is JSON when stdout
 //! is not a terminal (or with --json) and one short screen when it is.
 //!
