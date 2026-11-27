@@ -1,6 +1,6 @@
 [package]
 name = "ktesio-model"
-description = "Ktesio record types, the .ktesio/ file format, ktesio.toml and the record store"
+description = "Ktesio Build record types, the .ktesio/ file format, ktesio.toml and the record store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,12 +1,12 @@
-# Benchmarks: Ktesio vs SpecKit vs BMAD vs plain Claude Code
+# Benchmarks: Ktesio Build vs SpecKit vs BMAD vs plain Claude Code
 
 Every run has its own page, named `<date>-<ktesio version>-<commit>.md`, so results can be compared across releases. Each flow builds the same features, from the same prompt, in a fresh copy of the repo. Every run is scored by hidden acceptance tests that the agent never sees.
 
 ## Runs
 
-| Date | ktesio | Suite | Flows | Ktesio | plain | SpecKit | BMAD |
+| Date | ktesio | Suite | Flows | Ktesio Build | plain | SpecKit | BMAD |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-11-27 | [0.0.1 `a57d7a6`](2026-11-27-0.0.1-a57d7a6.md) | real repo, 2 chained features | Ktesio | **2/2, $5.53** | n/a | n/a | n/a |
+| 2026-11-27 | [0.0.1 `a57d7a6`](2026-11-27-0.0.1-a57d7a6.md) | real repo, 2 chained features | Ktesio Build | **2/2, $5.53** | n/a | n/a | n/a |
 | 2026-11-27 | [0.0.1 dev](2026-11-27-0.0.1-dev.md) | real repo, 2 chained features | all | 2/2*, ~$7–9 | 2/2, $5.93 | 2/2, $13.81 | 2/2, $17.94 |
 | 2026-11-27 | [0.0.1 dev](2026-11-27-0.0.1-dev.md) | `bench/`, 3 fixtures | all | 3/3, $2.42 | 3/3, $1.02 | 3/3, $4.79 | 3/3, $5.27 |
 
@@ -23,7 +23,7 @@ A flow that didn't run is marked n/a. To compare across flows, read a row agains
 Caveats:
 
 - **One sample.** Each row is a single run per fixture, so expect run-to-run variance.
-- **Mixed builds.** A row that re-runs only Ktesio compares against the other flows' last run, which may have used an older Ktesio build.
+- **Mixed builds.** A row that re-runs only Ktesio Build compares against the other flows' last run, which may have used an older Ktesio Build build.
 
 ## Adding a run
 

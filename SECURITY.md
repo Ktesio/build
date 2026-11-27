@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Ktesio is before 1.0. Security fixes land in the newest release, and in the newest pre-release when one is ahead of it. Please upgrade to get a fix; older versions are not patched.
+Ktesio Build is before 1.0. Security fixes land in the newest release, and in the newest pre-release when one is ahead of it. Please upgrade to get a fix; older versions are not patched.
 
 ## Reporting a vulnerability
 
@@ -24,12 +24,12 @@ Include what you can of:
 
 ## What is in scope
 
-Ktesio runs on your machine with your permissions. Some of what it does is by design:
+Ktesio Build runs on your machine with your permissions. Some of what it does is by design:
 
 - `verify` and `run` execute your repo's test commands, the `commands` in `ktesio.toml` and the `check` of each control record. A cloned repo's `ktesio.toml` and `.ktesio/` deserve the same trust as its build scripts.
 - `run` starts the host CLIs you configured (Claude Code, Codex, ...), which then act with their own permissions.
 
-A report is in scope when Ktesio does more than that. For example: running a command it was not configured to run, writing outside the repo or the Ktesio cache, leaking file contents or secrets into a context pack, tool reply or shared `.ktesio/learned/` file that should not hold them, or a crash or hang from a crafted file or MCP message.
+A report is in scope when Ktesio Build does more than that. For example: running a command it was not configured to run, writing outside the repo or the Ktesio Build cache, leaking file contents or secrets into a context pack, tool reply or shared `.ktesio/learned/` file that should not hold them, or a crash or hang from a crafted file or MCP message.
 
 ## Verifying release binaries
 

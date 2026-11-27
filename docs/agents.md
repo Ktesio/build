@@ -1,6 +1,6 @@
 # For agents
 
-Hosts start Ktesio as an MCP server over stdio (`ktesio mcp`). The server has nine tools, and their schemas cost about 1,250 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktesio <tool> --json`. `plan` reads its input on stdin.
+Hosts start Ktesio Build as an MCP server over stdio (`ktesio mcp`). The server has nine tools, and their schemas cost about 1,250 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktesio <tool> --json`. `plan` reads its input on stdin.
 
 ## Tools
 

@@ -1,5 +1,5 @@
 name: Bug report
-description: Ktesio did something wrong, crashed or got slower.
+description: Ktesio Build did something wrong, crashed or got slower.
 labels: [bug]
 body:
   - type: textarea

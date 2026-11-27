@@ -24,7 +24,7 @@ struct HostOut<'a> {
     signals: String,
 }
 
-/// The repo root: an existing Ktesio repo above `cwd`, else the git root,
+/// The repo root: an existing Ktesio Build repo above `cwd`, else the git root,
 /// else `cwd` itself.
 fn root_for(cwd: &Path) -> PathBuf {
     if let Ok(r) = Repo::discover(cwd) {
@@ -60,7 +60,7 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     Ok(v)
 }
 
-/// One-line suggestions for layouts Ktesio can migrate from.
+/// One-line suggestions for layouts Ktesio Build can migrate from.
 fn hints(root: &Path) -> Vec<&'static str> {
     let mut h = Vec::new();
     if root.join(".specify").is_dir() {

@@ -78,7 +78,7 @@ impl Model {
     pub fn load(dir: &Path) -> Result<Model> {
         let path = dir.join(MODEL_FILE);
         let f = fs::File::open(&path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
-        // SAFETY: the file is only read; Ktesio replaces it by rename, never in place.
+        // SAFETY: the file is only read; Ktesio Build replaces it by rename, never in place.
         let map = unsafe { memmap2::Mmap::map(&f)? };
         let b = &map[..];
         if b.len() < 24 || &b[..4] != MAGIC {

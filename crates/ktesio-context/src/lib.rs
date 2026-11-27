@@ -813,7 +813,7 @@ fn build(
     }
 
     // --- Budget: keep by priority, full form when it fits, else short.
-    let header = "# Ktesio context pack\n";
+    let header = "# Ktesio Build context pack\n";
     let mut used = est_tokens(header) + 16;
     let mut idx: Vec<usize> = (0..secs.len()).collect();
     idx.sort_by_key(|&i| (secs[i].prio, secs[i].order));

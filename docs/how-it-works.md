@@ -2,7 +2,7 @@
 
 A unit of work, such as a feature, a fix or a refactor, goes through four steps:
 
-1. **Plan:** the host model describes the tasks and the calls it would make, and Ktesio decides the rest.
+1. **Plan:** the host model describes the tasks and the calls it would make, and Ktesio Build decides the rest.
 2. **Guard:** each call is assumed, probed or asked, depending on what it costs to get it wrong.
 3. **Run and verify:** each task runs on its tier, is checked, and is committed.
 4. **Settle:** assumptions get accepted or rejected, and drift gets fixed.

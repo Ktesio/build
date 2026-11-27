@@ -108,7 +108,7 @@ fn trailer<'a>(body: &'a str, key: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// Commits since `since` that carry Ktesio trailers.
+/// Commits since `since` that carry Ktesio Build trailers.
 fn built(repo: &Repo, since: i64) -> Vec<Built> {
     let s = format!("--since=@{since}");
     let Some(log) = git(

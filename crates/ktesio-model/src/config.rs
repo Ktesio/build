@@ -263,7 +263,7 @@ impl Config {
         let b = Budgets::default();
         let mut s = format!(
             "# Ktesio Build config. Written by `ktesio init`; edit freely.\n\
-             # Tiers map Ktesio's fast/balanced/deep to each host's model and effort.\n\n\
+             # Tiers map Ktesio Build's fast/balanced/deep to each host's model and effort.\n\n\
              [budgets]\n\
              fast = {}      # context pack tokens per tier\n\
              balanced = {}\n\

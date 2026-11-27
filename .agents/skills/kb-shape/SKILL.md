@@ -1,6 +1,6 @@
 ---
 name: kb-shape
-description: Shape a new product or a big feature into Ktesio intents with acceptance checks, plus the decisions it rests on. Use before kb-build when the work is more than one slice or the scope is unclear.
+description: Shape a new product or a big feature into Ktesio Build intents with acceptance checks, plus the decisions it rests on. Use before kb-build when the work is more than one slice or the scope is unclear.
 ---
 
 # kb-shape

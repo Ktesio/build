@@ -39,11 +39,11 @@ python3 scripts/bench-pack.py target/release/ktesio
 python3 scripts/bench-e2e.py target/release/ktesio --host solution
 ```
 
-A change that makes Ktesio slower or its replies bigger needs a reason in the pull request.
+A change that makes Ktesio Build slower or its replies bigger needs a reason in the pull request.
 
 ## Design records
 
-Ktesio records its own design decisions in `.ktesio/decisions/`. Read the ones that touch the code you change. If your change makes a new choice, such as a format, a default or a trade-off, record it in the same pull request:
+Ktesio Build records its own design decisions in `.ktesio/decisions/`. Read the ones that touch the code you change. If your change makes a new choice, such as a format, a default or a trade-off, record it in the same pull request:
 
 ```sh
 ktesio record decision --title "Short statement of the choice" --path crates/ktesio-index/src/sync.rs < why.md
@@ -72,7 +72,7 @@ Then add the same key to GitHub as a **signing** key.
 
 ## License
 
-Ktesio is licensed under [Apache-2.0](LICENSE). By contributing, you agree that your contribution is licensed the same way, as section 5 of the license states.
+Ktesio Build is licensed under [Apache-2.0](LICENSE). By contributing, you agree that your contribution is licensed the same way, as section 5 of the license states.
 
 ## Code of conduct
 

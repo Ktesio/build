@@ -1,5 +1,5 @@
 # Ktesio Build config. Written by `ktesio init`; edit freely.
-# Tiers map Ktesio's fast/balanced/deep to each host's model and effort.
+# Tiers map Ktesio Build's fast/balanced/deep to each host's model and effort.
 
 [budgets]
 fast = 4000      # context pack tokens per tier

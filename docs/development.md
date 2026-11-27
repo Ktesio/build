@@ -18,7 +18,7 @@ bench/                end-to-end fixtures with hidden acceptance tests
 scripts/              benchmarks and budget checks
 ```
 
-Ktesio records its own design decisions in `.ktesio/decisions/`. Read the relevant ones before you change a part of the code.
+Ktesio Build records its own design decisions in `.ktesio/decisions/`. Read the relevant ones before you change a part of the code.
 
 ## Checks
 
@@ -50,7 +50,7 @@ Each fixture gets `ktesio init`, a plan of tasks and calls with no tiers, `ktesi
 
 `--host solution` replays reference solutions instead of a model. CI runs it at zero tokens, along with forced-retry and forced-escalation variants.
 
-`scripts/bench-compare.py` compares Ktesio with SpecKit, BMAD and plain Claude Code. See [Benchmarks](benchmarks/README.md).
+`scripts/bench-compare.py` compares Ktesio Build with SpecKit, BMAD and plain Claude Code. See [Benchmarks](benchmarks/README.md).
 
 ## Releases
 

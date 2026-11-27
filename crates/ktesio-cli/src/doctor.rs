@@ -1,4 +1,4 @@
-//! `ktesio doctor`: tests each host capability and Ktesio's own parts, and
+//! `ktesio doctor`: tests each host capability and Ktesio Build's own parts, and
 //! prints the yes / partial / no matrix with the fallback in effect.
 
 use std::fs;
@@ -65,7 +65,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         .unwrap_or_else(|| cwd.to_path_buf());
     let mut k = Vec::new();
 
-    // --- Ktesio's own parts
+    // --- Ktesio Build's own parts
     let cfg = match &repo {
         None => {
             k.push(row(
@@ -437,7 +437,7 @@ fn human(o: &Out) -> String {
         ));
     };
     s.push_str(&format!(
-        "Ktesio {}  {}\n",
+        "Ktesio Build {}  {}\n",
         ktesio_model::VERSION,
         o.root.as_deref().unwrap_or("(no repo)")
     ));

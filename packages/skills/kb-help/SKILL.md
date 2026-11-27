@@ -14,7 +14,7 @@ description: "Ktesio Build guide. Use when the user asks what to run next, which
    - `findings` > 0: fix the files listed in `invalid`, then rerun `ktesio status`.
    - open `questions` > 0: `ktesio recall --kind question` and answer them.
    - open `assumptions` > 0: `ktesio recall --kind assumption` to confirm or reject them.
-   - Ktesio itself looks broken (tool missing, errors): `ktesio doctor`.
+   - Ktesio Build itself looks broken (tool missing, errors): `ktesio doctor`.
    - otherwise: the next slice of work, `/kb-build <goal>` (Codex: `$kb-build`).
 3. If that skill is not installed, say to run `ktesio init`, and give the CLI step that does the same today.
 

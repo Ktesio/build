@@ -1,5 +1,5 @@
 //! `ktesio import --from bmad|speckit`: turn another framework's documents
-//! into Ktesio records. Specs, PRDs, epics and stories become intents with
+//! into Ktesio Build records. Specs, PRDs, epics and stories become intents with
 //! acceptance checks; architecture, ADRs, research and the constitution
 //! become decisions; answered clarifications become decisions and open
 //! ones questions; API contracts become contracts. Every record keeps a
