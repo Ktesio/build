@@ -112,7 +112,7 @@ Teams share what each clone learned through git, with no server. `ktesio share` 
 
 `scripts/bench-e2e.py KTESIO --host claude|codex` runs three fixtures from `bench/`, each a fresh git repo: a greenfield CLI, a feature in an existing repo (money-tagged, reusing a recorded decision), and a refactor. Each gets `ktesio init`, a plan of tasks and calls (no tiers), `ktesio run`, then hidden acceptance tests. It reports pass, the tiers each task used, attempts, tokens, cost and time. `--host solution` replays reference solutions instead of a model; CI runs it, plus forced-retry and forced-escalation variants, at zero tokens.
 
-`scripts/bench-compare.py` compares Ktesio with SpecKit, BMAD and plain Claude Code on the same fixtures, scored by hidden tests; results are in [docs/benchmarks.md](docs/benchmarks.md).
+`scripts/bench-compare.py` compares Ktesio with SpecKit, BMAD and plain Claude Code on the same fixtures, scored by hidden tests; results, one page per date and version, are in [docs/benchmarks/](docs/benchmarks/README.md).
 
 ## Budgets (checked in CI)
 
