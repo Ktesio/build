@@ -172,7 +172,11 @@ jobs:
           for p in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name'); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -A 'ktesio-build-release (github.com/ktesio/build)' \
               "https://crates.io/api/v1/crates/$p/$v")
-            if [ "$code" = 200 ]; then echo "$p $v is already on crates.io"; else flags+=(-p "$p"); fi
+            case $code in
+              200) echo "$p $v is already on crates.io" ;;
+              404) flags+=(-p "$p") ;;
+              *) echo "::error::crates.io answered $code for $p $v"; exit 1 ;;
+            esac
           done
           if [ ${#flags[@]} -gt 0 ]; then cargo publish --locked "${flags[@]}"; fi
 
@@ -180,10 +184,11 @@ jobs:
   # Ktesio/homebrew-tap with a deploy key that can write only that repository.
   # Pull requests write and print the formula without pushing. Brew downloads
   # the archives anonymously, so a private repository's tag skips the push.
+  # A full runner, not ubuntu-slim: the push needs an ssh client.
   homebrew:
     needs: [meta, publish]
     if: github.event_name == 'pull_request' || (github.ref_type == 'tag' && needs.meta.outputs.prerelease == 'false')
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     env:
       TAG: ${{ needs.meta.outputs.version }}
@@ -262,6 +267,7 @@ jobs:
       - if: steps.push.outputs.push == 'true'
         working-directory: tap
         run: |
+          mkdir -p Formula
           cp ../Formula/ktb.rb Formula/ktb.rb
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
