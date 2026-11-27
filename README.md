@@ -2,7 +2,7 @@
 
 Memory, context, routing and verification for AI coding hosts. Ktesio is not an agent loop: Claude Code, Codex and others run the conversation, and Ktesio supplies a living model of the project, small context packs, the cheapest model tier that can do each task, and verification instead of document gates.
 
-Status: **M3, routing.** One binary, `ktesio`; nine MCP tools (`status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check`, `digest`), each with a command of the same name; the skills `kb-help`, `kb-sync`, `kb-shape`, `kb-build`, `kb-check`, `kb-digest` and `kb-migrate`. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
+Status: **M4 and M5: Copilot and ZCode hosts, comparison harness, learning router, team sharing, cost per change.** One binary, `ktesio`; nine MCP tools (`status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check`, `digest`), each with a command of the same name; the skills `kb-help`, `kb-sync`, `kb-shape`, `kb-build`, `kb-check`, `kb-digest`, `kb-migrate` and `kb-learn`. A context pack builds in ~15 ms on a 100k-line repo (budget: 1 s, checked in CI). Private until the first release.
 
 ## Install and set up a repo
 
@@ -17,7 +17,7 @@ ktesio doctor        # what each host can do here, and the fallback when it can'
 
 | Host | Skills | Tier routing | MCP entry |
 | --- | --- | --- | --- |
-| Claude Code | `.claude/skills/<name>` symlinked to `.agents/skills/<name>` | `.claude/agents/kb-{fast,balanced,deep,triage}.md` with `model` and `effort` | `.mcp.json` |
+| Claude Code | `.claude/skills/<name>` symlinked to `.agents/skills/<name>` | `.claude/agents/kb-{fast,balanced,deep,triage,review}.md` with `model` and `effort` | `.mcp.json` |
 | Codex | `.agents/skills/<name>` | `~/.codex/kb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile kb-fast` | `.codex/config.toml` (loaded for trusted projects) |
 | GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/kb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
 | ZCode | `.agents/skills/<name>` | `.zcode/agents/kb-*.md` with `model` and `effort` | `.agents/mcp.json` |
