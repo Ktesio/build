@@ -2,3 +2,4 @@
 
 # Local benchmark fixtures built from private repos (never committed)
 bench-real/
+__pycache__/
