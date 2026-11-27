@@ -58,6 +58,26 @@ Don't edit a decision other code relies on. Record a new one with `--supersedes 
 - Update the README and `docs/` when a command, flag, tool reply or file format changes. They are written for developers and for agents, so keep them short and exact.
 - A maintainer reviews every pull request. Once CI is green and the review is done, it is squash-merged and the branch is deleted.
 
+## AI assistance
+
+You are welcome to use AI tools to write code, tests and docs. Ktesio Build is built with them. We ask for two things.
+
+**Disclose it.** Fill in the AI assistance section of the pull request template; CI checks that one box is ticked. When an AI tool wrote a commit, or a large part of it, add a trailer that names the tool and model:
+
+```
+Assisted-by: Claude Code (claude-opus-5-5)
+```
+
+A `Co-Authored-By:` trailer from your tool is accepted too.
+
+**Own it.** Whoever opens the pull request is responsible for it, however it was written. Before you open one:
+
+- read every line, run it, and test it; you should be able to explain any part of it in review;
+- make sure you have the right to contribute it under Apache-2.0, including anything the tool reproduced from elsewhere;
+- keep it to the size you would write by hand, and to one change.
+
+Pull requests that look generated and unreviewed, such as bulk changes nobody ran, invented APIs or replies pasted from a chat, are closed without a detailed review. The same goes for issues and security reports that an AI tool produced and the reporter didn't check.
+
 ## Signed commits
 
 `main` accepts only signed commits. Squash merges are signed by GitHub, so your branch can still be merged if its commits aren't signed, but we ask you to sign them anyway. GitHub explains how with [SSH or GPG keys](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits). For SSH:
