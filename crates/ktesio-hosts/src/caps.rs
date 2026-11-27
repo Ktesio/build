@@ -126,5 +126,70 @@ pub fn caps(h: Host) -> Vec<Cap> {
                 "numbers estimated from pack sizes and labelled",
             ),
         ],
+        Host::Copilot => vec![
+            cap(
+                "per-task model",
+                Partial,
+                "copilot -p --model per tier; custom agents in .github/agents/",
+                "routing is advice inside a live session",
+            ),
+            cap(
+                "per-task effort",
+                Partial,
+                "copilot -p --effort per tier",
+                "live session runs at its own effort",
+            ),
+            cap(
+                "subagents",
+                Yes,
+                "custom agents kb-fast, kb-balanced, kb-deep (.github/agents/)",
+                "",
+            ),
+            cap(
+                "parallel subagents",
+                Partial,
+                "parallel copilot -p runs",
+                "tasks run in sequence",
+            ),
+            cap("skills", Yes, ".agents/skills/", ""),
+            cap("mcp client", Yes, ".mcp.json (workspace)", ""),
+            cap("headless runs", Yes, "copilot -p", ""),
+            cap(
+                "token usage",
+                Partial,
+                "copilot -p --usage-output-file; cost is premium requests, not USD",
+                "numbers estimated from pack sizes and labelled",
+            ),
+        ],
+        Host::Zcode => vec![
+            cap(
+                "per-task model",
+                Partial,
+                "model and effort in each .zcode/agents/kb-*.md",
+                "headless zcode -p has no model flag: one model per run",
+            ),
+            cap(
+                "per-task effort",
+                Partial,
+                "effort in each .zcode/agents/kb-*.md",
+                "headless runs use the provider's effort",
+            ),
+            cap(
+                "subagents",
+                Yes,
+                "tier agents kb-fast, kb-balanced, kb-deep (.zcode/agents/)",
+                "",
+            ),
+            cap("parallel subagents", Yes, "background agents", ""),
+            cap("skills", Yes, ".agents/skills/", ""),
+            cap("mcp client", Yes, ".agents/mcp.json", ""),
+            cap("headless runs", Yes, "zcode -p --json", ""),
+            cap(
+                "token usage",
+                Partial,
+                "read from zcode -p --json when it reports usage",
+                "numbers estimated from pack sizes and labelled",
+            ),
+        ],
     }
 }

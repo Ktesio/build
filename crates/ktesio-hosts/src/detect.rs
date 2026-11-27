@@ -67,6 +67,8 @@ impl Env {
         let (var, dir) = match h {
             Host::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
             Host::Codex => ("CODEX_HOME", ".codex"),
+            Host::Copilot => ("COPILOT_HOME", ".copilot"),
+            Host::Zcode => ("ZCODE_HOME", ".zcode"),
         };
         self.var(var)
             .map(PathBuf::from)
@@ -187,11 +189,20 @@ pub fn detect(root: &Path, env: &Env) -> Vec<Detected> {
                 Host::Codex => [".codex", "AGENTS.md"]
                     .iter()
                     .any(|f| root.join(f).exists()),
+                Host::Copilot => [".github/copilot-instructions.md", ".github/agents"]
+                    .iter()
+                    .any(|f| root.join(f).exists()),
+                Host::Zcode => root.join(".zcode").exists(),
+            };
+            let cli = match h {
+                // ZCode bundles its CLI inside the app rather than on PATH.
+                Host::Zcode => env.which("zcode").or_else(|| crate::zcode_cli(env)),
+                _ => env.which(h.bin()),
             };
             Detected {
                 host: h,
                 active: active == Some(h),
-                cli: env.which(h.bin()),
+                cli,
                 home: env.host_home(h).filter(|p| p.is_dir()),
                 repo,
             }
@@ -213,6 +224,19 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
         // ktesio.toml carries no machine-specific model names into git.
         // Set a model per tier in ktesio.toml to pin one.
         Host::Codex => Tiers {
+            fast: Tier::new("default", "low"),
+            balanced: Tier::new("default", "medium"),
+            deep: Tier::new("default", "high"),
+        },
+        // Copilot's models depend on the plan (or a BYOK provider), so
+        // tiers differ by effort; pin models per tier in ktesio.toml.
+        Host::Copilot => Tiers {
+            fast: Tier::new("default", "low"),
+            balanced: Tier::new("default", "medium"),
+            deep: Tier::new("default", "high"),
+        },
+        // ZCode picks its GLM model itself; agents carry model and effort.
+        Host::Zcode => Tiers {
             fast: Tier::new("default", "low"),
             balanced: Tier::new("default", "medium"),
             deep: Tier::new("default", "high"),

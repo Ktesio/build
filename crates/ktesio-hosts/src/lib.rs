@@ -1,5 +1,7 @@
 //! Host and model detection, per-host installers, and the static part of
-//! the host capability matrix. Claude Code and Codex ship in M0.
+//! the host capability matrix. Claude Code and Codex ship in M0, GitHub
+//! Copilot CLI in M4, ZCode in M5. T3 Code drives Claude Code or Codex, so
+//! it works through those.
 
 mod caps;
 mod detect;
@@ -9,7 +11,8 @@ mod install;
 pub use caps::{Cap, State, caps};
 pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version};
 pub use exec::{
-    ExecOut, Limits, Runner, Usage, codex_rollout_usage, exec, parse_claude, parse_codex,
+    ExecOut, Limits, Runner, Usage, codex_rollout_usage, copilot_usage, exec, parse_claude,
+    parse_codex, parse_copilot, zcode_cli,
 };
 pub use install::{
     AGENTS, MCP_ARGS, MCP_CMD, Op, SKILLS, Step, StepState, apply, codex_has_mcp, plan,
@@ -21,16 +24,20 @@ use std::fmt;
 pub enum Host {
     Claude,
     Codex,
+    Copilot,
+    Zcode,
 }
 
 impl Host {
-    pub const ALL: [Host; 2] = [Host::Claude, Host::Codex];
+    pub const ALL: [Host; 4] = [Host::Claude, Host::Codex, Host::Copilot, Host::Zcode];
 
     /// Key used in ktesio.toml and on the command line.
     pub fn key(self) -> &'static str {
         match self {
             Host::Claude => "claude",
             Host::Codex => "codex",
+            Host::Copilot => "copilot",
+            Host::Zcode => "zcode",
         }
     }
 
@@ -38,6 +45,8 @@ impl Host {
         match self {
             Host::Claude => "Claude Code",
             Host::Codex => "Codex",
+            Host::Copilot => "GitHub Copilot CLI",
+            Host::Zcode => "ZCode",
         }
     }
 

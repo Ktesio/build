@@ -41,7 +41,7 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
         let v: Vec<Host> = found.iter().filter(|d| d.found()).map(|d| d.host).collect();
         if v.is_empty() {
             return Err(Error::env(
-                "no supported host found (Claude Code, Codex); pass --host claude or --host codex",
+                "no supported host found (Claude Code, Codex, Copilot CLI, ZCode); pass --host claude, codex, copilot or zcode",
             ));
         }
         return Ok(v);
@@ -49,7 +49,9 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     let mut v = Vec::new();
     for h in arg.split(',') {
         let h = Host::parse(h.trim()).ok_or_else(|| {
-            Error::usage(format!("unknown host {h:?}; use auto, claude or codex"))
+            Error::usage(format!(
+                "unknown host {h:?}; use auto, claude, codex, copilot or zcode"
+            ))
         })?;
         if !v.contains(&h) {
             v.push(h);

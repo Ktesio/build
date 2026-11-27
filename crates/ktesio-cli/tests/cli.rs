@@ -151,6 +151,30 @@ fn init_is_idempotent_and_merges() {
 }
 
 #[test]
+fn init_copilot_and_zcode() {
+    let s = Sandbox::new("init-more");
+    let first = s.json(&["init", "--host", "claude,copilot,zcode"], "");
+    let st = states(&first);
+    assert_eq!(
+        st.iter().filter(|(p, _)| p == ".mcp.json").count(),
+        1,
+        "one .mcp.json step for Claude and Copilot"
+    );
+    let r = s.repo();
+    let agent = std::fs::read_to_string(r.join(".github/agents/kb-fast.agent.md")).unwrap();
+    assert!(agent.contains("\neffort: low\n") && !agent.contains("model:"));
+    assert!(r.join(".zcode/agents/kb-deep.md").is_file());
+    let mcp: Value =
+        serde_json::from_str(&std::fs::read_to_string(r.join(".agents/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(mcp["mcpServers"]["ktesio"]["command"], "ktesio");
+    let again = s.json(&["init", "--host", "claude,copilot,zcode"], "");
+    for (p, st) in states(&again) {
+        assert_eq!(st, "unchanged", "{p} rewritten on rerun");
+    }
+}
+
+#[test]
 fn record_recall_status_roundtrip() {
     let s = Sandbox::new("rrs");
     s.json(&["init", "--host", "claude"], "");

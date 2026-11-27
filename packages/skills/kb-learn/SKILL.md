@@ -1,6 +1,6 @@
 ---
 name: kb-learn
-description: Turn what went wrong, and what keeps repeating, into Ktesio lessons, controls or new skills. Use at the end of a slice, after a stopped or escalated task, or when the user asks to learn from recent work.
+description: "Turn what went wrong, and what keeps repeating, into Ktesio lessons, controls or new skills. Use at the end of a slice, after a stopped or escalated task, or when the user asks to learn from recent work."
 ---
 
 # kb-learn

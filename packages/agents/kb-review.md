@@ -1,6 +1,6 @@
 ---
 name: kb-review
-description: Ktesio reviewer, dispatched by kb-build with one lens after verify passes. Fresh context; reads only the diff and what the lens needs.
+description: "Ktesio reviewer, dispatched by kb-build with one lens after verify passes. Fresh context; reads only the diff and what the lens needs."
 model: {model}
 effort: {effort}
 ---

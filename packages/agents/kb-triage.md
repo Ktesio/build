@@ -1,6 +1,6 @@
 ---
 name: kb-triage
-description: Ktesio triage, used by kb-build when plan marks a task needs_triage. Picks tier, effort and task kind.
+description: "Ktesio triage, used by kb-build when plan marks a task needs_triage. Picks tier, effort and task kind."
 model: {model}
 effort: {effort}
 ---

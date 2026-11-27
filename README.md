@@ -9,7 +9,7 @@ Status: **M3, routing.** One binary, `ktesio`; nine MCP tools (`status`, `recall
 ```sh
 cargo install --path crates/ktesio-cli   # puts `ktesio` on PATH; hosts start it as `ktesio mcp`
 cd your-repo
-ktesio init          # detects Claude Code and Codex, writes config, skills, agents, MCP entries
+ktesio init          # detects Claude Code, Codex, Copilot CLI and ZCode, writes config, skills, agents, MCP entries
 ktesio doctor        # what each host can do here, and the fallback when it can't
 ```
 
@@ -19,11 +19,15 @@ ktesio doctor        # what each host can do here, and the fallback when it can'
 | --- | --- | --- | --- |
 | Claude Code | `.claude/skills/<name>` symlinked to `.agents/skills/<name>` | `.claude/agents/kb-{fast,balanced,deep,triage}.md` with `model` and `effort` | `.mcp.json` |
 | Codex | `.agents/skills/<name>` | `~/.codex/kb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile kb-fast` | `.codex/config.toml` (loaded for trusted projects) |
+| GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/kb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
+| ZCode | `.agents/skills/<name>` | `.zcode/agents/kb-*.md` with `model` and `effort` | `.agents/mcp.json` |
+
+T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is.
 
 ## Commands
 
 ```
-ktesio init [--host auto|claude|codex[,..]] [--yes] [--dry-run]
+ktesio init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
 ktesio doctor [--json]
 ktesio status [--json]
 ktesio recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
@@ -33,7 +37,7 @@ ktesio sync [--full]
 ktesio pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktesio plan [--file F] < plan.json
 ktesio verify TASK [--commit] [--tokens N]
-ktesio run [SLICE|TASK] [--host claude|codex] [--dry-run]
+ktesio run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
 ktesio check [--all]
 ktesio digest [--since D] [--peek]
 ktesio accept ASM [--note T]
@@ -88,7 +92,7 @@ Embeddings run locally inside the binary: static [model2vec](https://github.com/
 
 `verify` runs the task's own check, then the repo's tests, type checks and lint (from `[verify] commands`, or detected: Cargo, npm/pnpm/yarn/bun scripts, pytest, ruff, Go, Gradle, Maven), per-path rules (`[[verify.rules]]` levels and coverage floors), and `control` records in scope. With `require_ac_tests` (default on) each acceptance check must be cited by a test as `<intent-id>#ac1`. Passing commands are cached by the tree's content hash, so an unchanged tree is not tested twice. On a pass with `--commit` it makes one commit per task with `Ktesio-Task`, `Ktesio-Slice`, `Ktesio-Intent` and `Ktesio-Assumption` trailers (plus the tracker reference from the intent's `ref`), and it stores the outcome. On a fail it says `retry`, then `escalate` one tier, then `stop`.
 
-`run` drives a planned slice headless, with no model choice by hand. For each task in group order it builds the prompt from the task and its context pack (computed in Rust, zero tokens), runs it on the tier `plan` chose through the host's CLI (`claude -p --model M --effort E --output-format json`, or `codex exec --json -c model_reasoning_effort=E`, or `--profile kb-<tier>` when those profiles exist, or any command in `[run] cmd`), reads the real token use and cost back, and calls `verify`. A failure retries once at the same tier with the failure in the prompt, then escalates one tier, then stops that branch only: its work is stashed and its dependents are skipped. A task waiting on an assumption whose leash is spent is paused before anything runs.
+`run` drives a planned slice headless, with no model choice by hand. For each task in group order it builds the prompt from the task and its context pack (computed in Rust, zero tokens), runs it on the tier `plan` chose through the host's CLI (`claude -p --model M --effort E --output-format stream-json`, `codex exec --json -c model_reasoning_effort=E` or `--profile kb-<tier>` when those profiles exist, `copilot -p --model M --effort E`, `zcode -p --json`, or any command in `[run] cmd`), reads the real token use and cost back, and calls `verify`. A failure retries once at the same tier with the failure in the prompt, then escalates one tier, then stops that branch only: its work is stashed and its dependents are skipped. An attempt that changes no file for `[run] stall_s` seconds (600) is stopped as stuck and escalates straight away, and its tokens are still counted. A task waiting on an assumption whose leash is spent is paused before anything runs.
 
 `check` finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, spent leashes. `digest` is the one screen: commits built since the last digest, assumptions to settle, drift, open questions, tokens by tier with the planning and rolled-back shares (estimates unless the host reports tokens). `accept` turns an assumption into a decision; `reject` writes a "Rejected:" decision with the reason, lists the commits built on it (`git log --grep "Ktesio-Assumption: <id>"`), and with `--revert` reverts their code in one commit while keeping every record.
 
