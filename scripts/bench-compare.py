@@ -26,8 +26,8 @@ UNATTENDED = (
 )
 
 
-def sh(args, cwd, stdin=None, check=True, timeout=None):
-    p = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=timeout)
+def sh(args, cwd, stdin=None, check=True, timeout=None, env=None):
+    p = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=timeout, env=env)
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(args)} failed ({p.returncode}):\n{p.stdout[-2000:]}\n{p.stderr[-2000:]}")
     return p
@@ -105,7 +105,7 @@ def ledger(led):
     return json.load(open(led))
 
 
-def claude(repo, prompt, bindir, led, session=None, timeout=3600):
+def claude(repo, prompt, bindir, led, session=None, timeout=3600, extra_env=None):
     """One outer call. Its budget is the run's cap less everything spent in the
     run so far, the nested `ktesio run` calls included."""
     d = ledger(led)
@@ -121,7 +121,7 @@ def claude(repo, prompt, bindir, led, session=None, timeout=3600):
     if session:
         args += ["--resume", session]
     env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
-               KC_LEDGER=led, KC_REAL_CLAUDE=REAL_CLAUDE)
+               KC_LEDGER=led, KC_REAL_CLAUDE=REAL_CLAUDE, **(extra_env or {}))
     t0 = time.time()
     p = subprocess.run(args, cwd=repo, input=prompt, capture_output=True, text=True, timeout=timeout, env=env)
     try:
@@ -165,8 +165,10 @@ def setup_speckit(repo, ktesio, spec):
     else:
         src = "git+https://github.com/github/spec-kit.git" + (f"@{SPECKIT_REF}" if SPECKIT_REF else "")
         cmd = [uvx(), "--from", src, "specify"]
-    sh([*cmd, "init", "--here",
-        "--ai", "claude", "--script", "sh", "--force", "--ignore-agent-tools"], repo, timeout=600)
+    # specify-cli 1.4: --integration replaced --ai, and --non-interactive keeps a
+    # headless init from waiting on a prompt.
+    sh([*cmd, "init", "--here", "--force", "--non-interactive", "--integration", "claude",
+        "--script", "sh", "--ignore-agent-tools"], repo, timeout=600)
 
 
 # A local BMAD install to copy the framework scripts from. Hekma's renderer
@@ -192,6 +194,8 @@ def setup_bmad(repo, ktesio, spec):
     neutral config: no config.user.toml, custom files, manifests, render cache
     or anything else that holds another project's content."""
     dst = os.path.join(repo, "_bmad")
+    if os.path.exists(os.path.join(dst, "scripts", "render_skill.py")):
+        return  # the project's own BMAD install (a real repo) is used as it is
     shutil.copytree(os.path.join(BMAD_SRC, "scripts"), os.path.join(dst, "scripts"),
                     ignore=shutil.ignore_patterns("tests", "__pycache__"))
     with open(os.path.join(dst, "config.toml"), "w") as f:
@@ -217,7 +221,8 @@ def tooling(flow, ktesio):
             pv = "?"
         return f"bmad-method plugin {pv}; _bmad scripts from {BMAD_SRC} (installer {ver})"
     if flow == "speckit":
-        return f"spec-kit {SPECKIT_REF}"
+        v = subprocess.run(["specify", "--version"], capture_output=True, text=True).stdout.strip() if shutil.which("specify") else ""
+        return f"spec-kit {SPECKIT_REF or '?'} ({v or 'uvx'})"
     return "claude code"
 
 
@@ -230,10 +235,10 @@ def notes(spec):
 FLOWS = {
     "ktesio": (setup_ktesio, lambda g, s: [f"/kb-build {g}{UNATTENDED}"]),
     "speckit": (setup_speckit, lambda g, s: [
-        f"/speckit.specify {g}{notes(s)}{UNATTENDED}",
-        f"/speckit.plan Python standard library only; unittest tests under tests/.{UNATTENDED}",
-        f"/speckit.tasks{UNATTENDED}",
-        f"/speckit.implement{UNATTENDED}",
+        f"/speckit-specify {g}{notes(s)}{UNATTENDED}",
+        f"/speckit-plan Python standard library only; unittest tests under tests/.{UNATTENDED}",
+        f"/speckit-tasks{UNATTENDED}",
+        f"/speckit-implement{UNATTENDED}",
     ]),
     "bmad": (setup_bmad, lambda g, s: [
         f"/bmad-method:bmad-spec {g}{notes(s)}{UNATTENDED}",
@@ -243,29 +248,80 @@ FLOWS = {
 }
 
 
-def one(ktesio, flow, name, keep, budget):
+def fixture_env(spec):
+    """Extra environment a fixture asks for (a shared CARGO_TARGET_DIR, say),
+    the same for every flow."""
+    return {k: os.path.expanduser(v) for k, v in spec.get("env", {}).items()}
+
+
+def accept(repo, fx, spec, env):
+    """Score the repo with the hidden tests. Fixtures with `accept_install`
+    put test files into the source tree; the flow's state is committed first
+    and restored afterwards, so a chained step starts from the flow's own
+    work and never sees the hidden tests."""
+    install = spec.get("accept_install")
+    if not install:
+        shutil.copytree(os.path.join(fx, "accept"), os.path.join(repo, "accept"), dirs_exist_ok=True)
+        return sh(spec["accept"].split(), repo, check=False, env=env)
+    sh(["git", "add", "-A"], repo)
+    sh(["git", "commit", "-qm", "bench: end of step", "--allow-empty", "--no-verify"], repo)
+    for item in install:
+        dst = os.path.join(repo, item["dst"])
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(os.path.join(fx, item["src"]), dst)
+    for item in spec.get("accept_append", []):
+        with open(os.path.join(repo, item["file"]), "a") as f:
+            f.write(item["text"])
+    try:
+        return sh(spec["accept"].split(), repo, check=False, env=env, timeout=spec.get("accept_timeout_s", 1800))
+    finally:
+        sh(["git", "reset", "-q", "--hard"], repo)
+        sh(["git", "clean", "-qfd"], repo)
+
+
+def one(ktesio, flow, name, keep, budget, prev=None):
+    """One flow on one fixture. A fixture with `chain` continues in a copy of
+    the repo that flow left after the chained fixture, in a new session."""
     fx = os.path.join(BENCH, name)
     spec = json.load(open(os.path.join(fx, "fixture.json")))
+    env = fixture_env(spec)
     tmp = tempfile.mkdtemp(prefix=f"kc-{flow}-{name}-")
     repo = os.path.join(tmp, "repo")
-    shutil.copytree(os.path.join(fx, "repo"), repo)
-    for a in (["init", "-q"], ["config", "user.email", "bench@example.com"], ["config", "user.name", "bench"],
-              ["add", "-A"], ["commit", "-qm", "start", "--allow-empty"]):
-        sh(["git", *a], repo)
+    res = {"flow": flow, "name": name, "tooling": tooling(flow, ktesio), "calls": [], "error": ""}
+    chained = spec.get("chain")
+    if chained:
+        res["chain"] = chained
+        if not prev or not prev.get("dir"):
+            res.update({"error": f"no kept repo from {flow}/{chained} to continue", "pass": False, "usd": 0.0,
+                        "nested_usd": 0.0, "nested_calls": 0, "tokens": 0, "seconds": 0.0, "turns": 0, "models": []})
+            return res
+        shutil.copytree(prev["dir"], repo, symlinks=True)
+    else:
+        shutil.copytree(os.path.join(fx, spec.get("repo", "repo")), repo, symlinks=True)
+        for a in (["init", "-q"], ["config", "user.email", "bench@example.com"], ["config", "user.name", "bench"],
+                  ["add", "-A"], ["commit", "-qm", "start", "--allow-empty", "--no-verify"]):
+            sh(["git", *a], repo)
     bindir, led = make_bin(tmp, ktesio, budget)
     setup, steps = FLOWS[flow]
-    res = {"flow": flow, "name": name, "tooling": tooling(flow, ktesio), "calls": [], "error": ""}
     try:
-        setup(repo, ktesio, spec)
-        sh(["git", "add", "-A"], repo)
-        sh(["git", "commit", "-qm", f"{flow} setup", "--allow-empty"], repo)
+        if not chained:
+            setup(repo, ktesio, spec)
+            sh(["git", "add", "-A"], repo)
+            sh(["git", "commit", "-qm", f"{flow} setup", "--allow-empty", "--no-verify"], repo)
         session = None
         for prompt in steps(spec["goal"], spec):
             d = ledger(led)
             if d["cap"] - d["outer"] - sum(d["nested"]) <= 0:
                 res["error"] = "budget reached"
                 break
-            c = claude(repo, prompt, bindir, led, session)
+            c = claude(repo, prompt, bindir, led, session, extra_env=env)
+            # A resumed session's total_cost_usd is the session's running
+            # total, not this call's: keep the reported figure and count only
+            # the difference. (Its usage block is per call already.)
+            c["session_usd"] = c["usd"]
+            if session and c["session"] == session:
+                prev_usd = next((x["session_usd"] for x in reversed(res["calls"]) if x["session"] == session), 0.0)
+                c["usd"] = max(c["session_usd"] - prev_usd, 0.0)
             d = ledger(led)
             d["outer"] += c["usd"]
             json.dump(d, open(led, "w"))
@@ -275,8 +331,11 @@ def one(ktesio, flow, name, keep, budget):
                 break
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         res["error"] = str(e)[-1500:]
-    shutil.copytree(os.path.join(fx, "accept"), os.path.join(repo, "accept"), dirs_exist_ok=True)
-    acc = sh(spec["accept"].split(), repo, check=False)
+    acc_env = dict(os.environ, **env)
+    try:
+        acc = accept(repo, fx, spec, acc_env)
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        acc = subprocess.CompletedProcess([], 1, "", f"acceptance did not run: {e}"[-1500:])
     ld = ledger(led)
     nested = ld["nested"]
     res.update({
@@ -314,18 +373,45 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--budget-usd", type=float, default=20.0, help="hard cap on the total, nested ktesio runs included")
+    ap.add_argument("--bench", help="fixtures folder (default: bench/); bench-real/ holds local, untracked ones")
     a = ap.parse_args()
+    global BENCH
+    if a.bench:
+        BENCH = os.path.abspath(a.bench)
     ktesio = os.path.abspath(a.ktesio)
-    names = sorted(d for d in os.listdir(BENCH) if os.path.isfile(os.path.join(BENCH, d, "fixture.json")))
+    specs = {d: json.load(open(os.path.join(BENCH, d, "fixture.json")))
+             for d in os.listdir(BENCH) if os.path.isfile(os.path.join(BENCH, d, "fixture.json"))}
+    names = sorted(specs)
     if a.only:
-        names = [n for n in names if n == a.only]
-    results, spent = [], 0.0
-    for name in names:
+        wanted = set(a.only.split(","))
+        # A chained fixture brings the fixture it continues from.
+        for n in list(wanted):
+            while specs.get(n, {}).get("chain"):
+                n = specs[n]["chain"]
+                wanted.add(n)
+        names = [n for n in names if n in wanted]
+    # Chain sources run first and keep their repo for the step that continues it.
+    order, seen = [], set()
+    def visit(n):
+        if n in seen:
+            return
+        seen.add(n)
+        if specs[n].get("chain"):
+            visit(specs[n]["chain"])
+        order.append(n)
+    for n in names:
+        visit(n)
+    sources = {specs[n]["chain"] for n in order if specs[n].get("chain")}
+    results, spent, kept = [], 0.0, {}
+    for name in order:
         for flow in a.flows.split(","):
             if spent >= a.budget_usd:
                 print(f"budget of ${a.budget_usd} reached; skipping {flow}/{name}")
                 continue
-            r = one(ktesio, flow, name, a.keep, a.budget_usd - spent)
+            prev = kept.get((flow, specs[name].get("chain")))
+            r = one(ktesio, flow, name, a.keep or name in sources, a.budget_usd - spent, prev)
+            if name in sources:
+                kept[(flow, name)] = r
             spent += r["usd"]
             results.append(r)
             print(f"{name:<11} {flow:<8} {'PASS' if r['pass'] else 'FAIL'}  ${r['usd']:<8.3f} (nested ${r['nested_usd']:.3f}) {r['tokens']:>9} tok  {r['seconds']:>7} s  {','.join(r['models'])}")
