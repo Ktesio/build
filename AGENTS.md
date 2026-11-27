@@ -1,0 +1,39 @@
+# AGENTS.md
+
+Instructions for coding agents working on this repo. People: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Ktesio Build is a Rust workspace that ships one binary, `ktesio`: a CLI and an MCP server with the same commands. [README](README.md) says what it does; [docs/development.md](docs/development.md) has the crate layout.
+
+## Commands
+
+Run these before you commit. CI runs the same:
+
+```sh
+cargo fmt --all
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+When you touch indexing, packs, startup or the run loop, also run the budget checks:
+
+```sh
+cargo build --release --locked
+python3 scripts/cold-start.py target/release/ktesio      # < 20 ms
+python3 scripts/bench-pack.py target/release/ktesio      # < 1 s on 100k lines
+python3 scripts/bench-e2e.py target/release/ktesio --host solution
+```
+
+## Rules
+
+- **Speed and size are features.** Don't add a dependency, a thread pool, an async runtime or a network call without a measured reason. Skill and agent files stay under 1,200 tokens and all tool schemas under 1,500; `crates/ktesio-cli/tests/budgets.rs` enforces it.
+- **Read the decisions first.** `.ktesio/decisions/` records why the code is the way it is. Read the ones for the area you change. Records are never edited once used: write a new one with `--supersedes`. Record any new design choice in the same PR.
+- **Skills and agents live in `packages/`.** `.agents/`, `.claude/` and `.codex/` are installed copies. Edit `packages/`, then refresh with `cargo run -q -p ktesio-cli -- init --host claude,codex`.
+- **Names.** The product is Ktesio Build in prose. `ktesio` is the command. Commit trailers `Ktesio-Task:`, `Ktesio-Intent:` and `Ktesio-Assumption:` are parsed by `digest`: don't rename them.
+- **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/` when a command, flag, reply or file format changes.
+- **Never commit** `bench-real/`, private repo code or anything with secrets.
+
+## Commits and pull requests
+
+- PR titles use Conventional Commits (`feat:`, `fix(index):`, `docs:`, ...). CI checks them, and PRs are squash-merged, so the title becomes the commit.
+- Fill in the PR template, including **AI assistance** (CI checks it). Add a trailer to commits you wrote, for example `Assisted-by: Claude Code (claude-opus-5-5)`. `Co-Authored-By:` is accepted too.
+- One change per PR, with tests. The person who opens it must have read and run it.
