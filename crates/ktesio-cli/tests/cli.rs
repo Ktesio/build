@@ -344,6 +344,78 @@ fn old_ktesio_mcp_entries_are_flagged_then_rewritten() {
     assert!(codex.contains("command = \"ktb\"") && !codex.contains("\"ktesio\""));
 }
 
+/// A BMAD repo: AGENTS.md already says "never work outside a BMAD
+/// workflow". Init must not add the opposite rule next to it.
+#[test]
+fn init_defers_to_an_existing_bmad_block() {
+    let s = Sandbox::new("bmad-block");
+    let agents = s.repo().join("AGENTS.md");
+    let bmad = "# Repo\n\n<!-- bmad:context -->\n## Workflow\n\n- Never plan, implement or review outside a BMAD workflow.\n<!-- /bmad:context -->\n";
+    std::fs::write(&agents, bmad).unwrap();
+    let out = s.json(&["init", "--host", "claude", "--json"], "");
+    assert!(
+        out["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h.as_str().unwrap().contains("defers")),
+        "{out}"
+    );
+    let text = std::fs::read_to_string(&agents).unwrap();
+    assert!(text.starts_with(bmad), "the BMAD block is left alone");
+    assert!(
+        text.contains("BMAD block in AGENTS.md stays in charge"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Don't run other workflow frameworks"),
+        "{text}"
+    );
+    let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let own = |n: &str| {
+        v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == n)
+            .map(|c| c["state"].clone())
+    };
+    assert_eq!(own("rules"), Some("yes".into()), "{v}");
+    assert_eq!(own("rules conflict"), Some("partial".into()), "{v}");
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"x"}}}"#;
+    let o = s.run(&["mcp"], init, &[]);
+    let first: Value =
+        serde_json::from_slice(o.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    let ins = first["result"]["instructions"].as_str().unwrap();
+    assert!(
+        ins.contains("BMAD workflow block in AGENTS.md stays in charge"),
+        "{ins}"
+    );
+    // After the move the block goes, and init writes the normal rules.
+    let t = std::fs::read_to_string(&agents).unwrap();
+    let b = t.find("<!-- bmad:context -->").unwrap();
+    let e = t.find("<!-- /bmad:context -->\n").unwrap() + "<!-- /bmad:context -->\n".len();
+    std::fs::write(&agents, format!("{}{}", &t[..b], &t[e..])).unwrap();
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let text = std::fs::read_to_string(&agents).unwrap();
+    assert!(
+        text.contains("Don't run other workflow frameworks"),
+        "{text}"
+    );
+    assert!(!text.contains("stays in charge"), "{text}");
+    let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["name"] != "rules conflict"),
+        "{v}"
+    );
+}
+
 #[test]
 fn mcp_over_stdio() {
     let s = Sandbox::new("mcp");
@@ -671,6 +743,214 @@ fn import_speckit_is_idempotent() {
             .unwrap()
             .contains("ac1: Given rows, When export, Then a CSV with headers downloads")
     );
+}
+
+fn put(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// BMAD with its output moved by config, a tracker, ADRs outside docs/adr,
+/// a stale SpecKit plan next to it, and cleanup that keeps customisations.
+#[test]
+fn import_bmad_from_configured_folders() {
+    let s = Sandbox::new("import-bmad");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    // First import from the default folder, as a symlink workaround did.
+    let story = "# Story X-1.1: Sign in\n\n## Acceptance Criteria\n\n### AC1 — Home\n\n**Given** a user\n**When** they sign in\n**Then** they see home\n";
+    put(
+        &r,
+        "_bmad-output/implementation-artifacts/1-1-sign-in.md",
+        story,
+    );
+    put(&r, "_bmad/core/x.md", "# x\n");
+    let first = s.json(&["import", "--from", "bmad", "--json"], "");
+    assert_eq!(first["counts"]["intent:new"], 1, "{first}");
+    // Then the real layout: output in docs/_bmad, named by the config.
+    std::fs::remove_dir_all(r.join("_bmad-output")).unwrap();
+    put(
+        &r,
+        "_bmad/bmm/config.yaml",
+        "planning_artifacts: \"{project-root}/docs/_bmad/planning-artifacts\"\nimplementation_artifacts: \"{project-root}/docs/_bmad/implementation-artifacts\"\noutput_folder: \"{project-root}/docs/_bmad\"\n",
+    );
+    put(
+        &r,
+        "_bmad/custom/bmad-build.toml",
+        "[workflow]\nreview = \"always\"\n",
+    );
+    let ia = "docs/_bmad/implementation-artifacts";
+    put(&r, &format!("{ia}/1-1-sign-in.md"), story);
+    put(
+        &r,
+        &format!("{ia}/sprint-status.yaml"),
+        "development_status:\n  1-1-sign-in: done\n  1-2-later: backlog\n",
+    );
+    put(
+        &r,
+        &format!("{ia}/1-1-review-matrix.md"),
+        "# Review matrix\n\n## Rows\n\n- a\n",
+    );
+    put(
+        &r,
+        "docs/decision-records/adrs/0001-old.md",
+        "# ADR 0001: Old\n\nStatus: Superseded by ADR 0002\n",
+    );
+    put(
+        &r,
+        "docs/decision-records/adrs/0002-new.md",
+        "# ADR 0002: New\n\nStatus: Accepted\n",
+    );
+    put(
+        &r,
+        "specs/001-old/spec.md",
+        "# Feature Specification: Old plan\n\n**Status**: Superseded by ADR 0001\n\nOld.\n",
+    );
+    // Both frameworks and no --from: name both, ask which.
+    let o = s.run(&["import", "--dry-run", "--json"], "", &[]);
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
+    assert!(err.contains("BMAD (") && err.contains("SpecKit ("), "{err}");
+    assert!(err.contains("newest 20"), "{err}");
+    assert!(err.contains("--from bmad or --from speckit"), "{err}");
+
+    let dry = s.json(&["import", "--from", "bmad", "--dry-run", "--json"], "");
+    assert_eq!(dry["folders"][0], "docs/_bmad", "{dry}");
+    assert_eq!(dry["tracker"]["matched"], 1, "{dry}");
+    assert_eq!(dry["tracker"]["keys_without_file"][0], "1-2-later");
+    assert_eq!(dry["skipped"][0], format!("{ia}/1-1-review-matrix.md"));
+    assert_eq!(dry["kept"][0], "_bmad/custom");
+    assert_eq!(dry["by_type"]["adr"], 2, "{dry}");
+    // The moved story supersedes its old record instead of duplicating it.
+    assert_eq!(dry["counts"]["intent:changed"], 1, "{dry}");
+    assert!(dry["counts"].get("intent:new").is_none(), "{dry}");
+
+    let out = s.json(&["import", "--from", "bmad", "--cleanup", "--json"], "");
+    assert_eq!(out["removed"], true);
+    assert!(!r.join("_bmad/core").exists());
+    assert!(r.join("_bmad/custom/bmad-build.toml").is_file());
+    let intents = s.json(&["recall", "--kind", "intent", "--full", "--json"], "");
+    let recs = intents["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 1, "{intents}");
+    let body = recs[0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("ac1: Home — Given a user When they sign in Then they see home"),
+        "{body}"
+    );
+    assert!(
+        recs[0]["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "status-done"),
+        "{intents}"
+    );
+    let decs = s.json(&["recall", "--kind", "decision", "--json"], "");
+    let titles: Vec<&str> = decs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.contains(&"ADR 0002: New"), "{titles:?}");
+    assert!(!titles.contains(&"ADR 0001: Old"), "superseded: {titles:?}");
+    assert!(
+        titles.contains(&"BMAD customisation bmad-build: workflow"),
+        "{titles:?}"
+    );
+    let c = s.json(&["check", "--all", "--json"], "");
+    assert_eq!(c["ok"], true, "{c}");
+    // Re-imports keep the superseded ADR settled instead of reviving it.
+    for _ in 0..2 {
+        let again = s.json(&["import", "--from", "bmad", "--json"], "");
+        let counts = again["counts"].as_object().unwrap();
+        assert!(counts.keys().all(|k| k.ends_with(":same")), "{again}");
+    }
+    let decs = s.json(&["recall", "--kind", "decision", "--json"], "");
+    assert!(
+        !decs.to_string().contains("ADR 0001: Old"),
+        "revived: {decs}"
+    );
+}
+
+/// Re-imports follow edits that only change a status, and a generic file
+/// name in another folder is a new document, not a move.
+#[test]
+fn reimport_follows_status_edits_and_not_name_clashes() {
+    let s = Sandbox::new("reimport");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    let dw = "_bmad-output/implementation-artifacts/deferred-work.md";
+    // Two entries with the same title stay two records.
+    let twin = "- Add retry to the uploader. The API too.\n";
+    put(
+        &r,
+        dw,
+        &format!("# Deferred Work\n\n- Add retry to the uploader\n{twin}"),
+    );
+    put(&r, "_bmad/core/x.md", "# x\n");
+    s.json(&["import", "--from", "bmad", "--json"], "");
+    let same = s.json(&["import", "--from", "bmad", "--dry-run", "--json"], "");
+    assert_eq!(same["counts"]["intent:same"], 2, "{same}");
+    put(
+        &r,
+        dw,
+        &format!("# Deferred Work\n\n- ~~Add retry to the uploader~~\n{twin}"),
+    );
+    let out = s.json(&["import", "--from", "bmad", "--json"], "");
+    assert_eq!(out["counts"]["intent:changed"], 1, "{out}");
+    let rec = s.json(&["recall", "--kind", "intent", "--full", "--json"], "");
+    assert!(rec.to_string().contains("status-done"), "{rec}");
+
+    let t = Sandbox::new("reimport-speckit");
+    t.json(&["init", "--host", "claude", "--json"], "");
+    let r = t.repo();
+    let spec = |name: &str| {
+        format!(
+            "# Feature Specification: {name}\n\n## Requirements\n\n- **FR-001**: System MUST {name}.\n"
+        )
+    };
+    put(
+        &r,
+        ".specify/memory/constitution.md",
+        "# C\n\n## Principles\n\nTests first.\n",
+    );
+    put(&r, "specs/001-a/spec.md", &spec("Export"));
+    put(&r, "specs/002-b/spec.md", &spec("Import"));
+    t.json(&["import", "--from", "speckit", "--json"], "");
+    std::fs::remove_dir_all(r.join("specs/001-a")).unwrap();
+    put(&r, "specs/003-c/spec.md", &spec("Billing"));
+    let dry = t.json(&["import", "--from", "speckit", "--dry-run", "--json"], "");
+    assert_eq!(dry["counts"]["intent:new"], 1, "{dry}");
+    assert!(dry["counts"].get("intent:changed").is_none(), "{dry}");
+}
+
+/// Without an install manifest, cleanup removes only BMAD's own folders and
+/// config, never files the person added.
+#[test]
+fn cleanup_keeps_files_bmad_did_not_install() {
+    let s = Sandbox::new("cleanup");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    put(
+        &r,
+        "_bmad-output/planning-artifacts/prd.md",
+        "# PRD\n\n## Goals\n\n- Fast\n",
+    );
+    put(&r, "_bmad/core/x.md", "# x\n");
+    put(&r, "_bmad/config.yaml", "x: 1\n");
+    put(&r, "_bmad/myscripts/deploy.sh", "echo\n");
+    put(&r, "_bmad/NOTES.txt", "mine\n");
+    let out = s.json(&["import", "--from", "bmad", "--cleanup", "--json"], "");
+    assert_eq!(
+        out["kept"],
+        serde_json::json!(["_bmad/NOTES.txt", "_bmad/myscripts"]),
+        "{out}"
+    );
+    assert!(!r.join("_bmad/core").exists() && !r.join("_bmad/config.yaml").exists());
+    assert!(r.join("_bmad/myscripts/deploy.sh").is_file());
+    assert!(r.join("_bmad/NOTES.txt").is_file());
 }
 
 #[test]

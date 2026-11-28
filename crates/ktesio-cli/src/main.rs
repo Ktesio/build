@@ -291,11 +291,15 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let from = match from {
                 Some(f) => f,
-                None => import::detect(&repo.root)
-                    .ok_or_else(|| {
-                        Error::usage("no BMAD or SpecKit files found; pass --from bmad|speckit")
-                    })?
-                    .to_string(),
+                None => match import::detect(&repo.root)[..] {
+                    [] => {
+                        return Err(Error::usage(
+                            "no BMAD or SpecKit files found; pass --from bmad|speckit",
+                        ));
+                    }
+                    [one] => one.to_string(),
+                    ref many => return Err(Error::usage(import::ambiguous(&repo.root, many))),
+                },
             };
             let out = import::import(&repo, &from, dry, cleanup)?;
             if !dry {
@@ -325,6 +329,39 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 }
                 let c: Vec<String> = out.counts.iter().map(|(k, v)| format!("{v} {k}")).collect();
                 s.push_str(&format!("{}: {}\n", out.from, c.join(", ")));
+                let t: Vec<String> = out
+                    .by_type
+                    .iter()
+                    .map(|(k, v)| format!("{v} {k}"))
+                    .collect();
+                s.push_str(&format!("by type: {}\n", t.join(", ")));
+                if !out.folders.is_empty() {
+                    s.push_str(&format!("folders: {}\n", out.folders.join(" ")));
+                }
+                if let Some(t) = &out.tracker {
+                    s.push_str(&format!(
+                        "tracker {}: {} keys matched, {} without a file, {} story files not tracked\n",
+                        t.file,
+                        t.matched,
+                        t.keys_without_file.len(),
+                        t.files_without_key.len()
+                    ));
+                }
+                if !out.skipped.is_empty() {
+                    s.push_str(&format!(
+                        "skipped {} non-story files (see --json)\n",
+                        out.skipped.len()
+                    ));
+                }
+                if !out.stale.is_empty() {
+                    s.push_str(&format!(
+                        "stale (from files now skipped): {}\n",
+                        out.stale.join(" ")
+                    ));
+                }
+                if !out.kept.is_empty() {
+                    s.push_str(&format!("kept by cleanup: {}\n", out.kept.join(" ")));
+                }
                 if !out.scaffolding.is_empty() {
                     let verb = if out.removed {
                         "removed"

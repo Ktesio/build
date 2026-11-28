@@ -15,7 +15,7 @@ struct Out<'a> {
     dry_run: bool,
     steps: Vec<Step>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    hints: Vec<&'static str>,
+    hints: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -61,16 +61,21 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
 }
 
 /// One-line suggestions for layouts Ktesio Build can migrate from.
-fn hints(root: &Path) -> Vec<&'static str> {
+fn hints(root: &Path) -> Vec<String> {
     let mut h = Vec::new();
     if root.join(".specify").is_dir() {
-        h.push("SpecKit layout found: /kb-migrate will import it");
+        h.push("SpecKit layout found: /kb-migrate will import it".into());
     }
     if ["_bmad", ".bmad-core", "bmad"]
         .iter()
         .any(|d| root.join(d).is_dir())
     {
-        h.push("BMAD layout found: /kb-migrate will import it");
+        h.push("BMAD layout found: /kb-migrate will import it".into());
+    }
+    if let Some((fw, file)) = ktesio_model::framework_block(root) {
+        h.push(format!(
+            "{file} has a {fw} workflow block: the Ktesio Build block defers to it until /kb-migrate finishes"
+        ));
     }
     h
 }

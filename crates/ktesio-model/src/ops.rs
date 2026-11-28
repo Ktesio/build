@@ -190,6 +190,9 @@ pub struct RecallItem {
     pub links: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<String>,
+    /// Tags (full form), e.g. an imported intent's `status-done`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub superseded: bool,
 }
@@ -227,6 +230,7 @@ fn item(r: Record, full: bool, superseded: bool) -> RecallItem {
         body: if full { Some(body) } else { None },
         links: if full { meta.links } else { Vec::new() },
         supersedes: if full { meta.supersedes } else { Vec::new() },
+        tags: if full { meta.tags } else { Vec::new() },
         id: meta.id,
         kind: meta.kind,
         title: meta.title,
@@ -363,8 +367,9 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         leash: a.leash,
     };
     // The same record twice (a host that records a choice in two steps)
-    // would split recall and leashes between two ids.
-    if meta.supersedes.is_empty() {
+    // would split recall and leashes between two ids. Imported records are
+    // matched by their source instead: two documents may share a title.
+    if meta.supersedes.is_empty() && meta.source.is_empty() {
         let (all, _) = repo.load(&[meta.kind])?;
         let gone: std::collections::BTreeSet<&str> = all
             .iter()

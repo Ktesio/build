@@ -31,6 +31,9 @@ pub struct Item {
     body: String,
     #[serde(skip)]
     tags: Vec<String>,
+    /// Source paths of items this one fully supersedes (ADRs).
+    #[serde(skip)]
+    replaces: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -39,25 +42,172 @@ pub struct ImportOut {
     pub dry_run: bool,
     pub items: Vec<Item>,
     pub counts: BTreeMap<String, usize>,
+    /// Items by what they came from: story, epic, adr, change-proposal, ...
+    pub by_type: BTreeMap<String, usize>,
+    /// Document folders read, as resolved from the framework's config.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// How the build tracker (BMAD sprint-status.yaml) matched story files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<Tracker>,
+    /// Files in story folders that are not stories (reviews, runbooks, evidence).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    /// Records an earlier import made from files now skipped; supersede or
+    /// drop them by hand.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<String>,
     /// Framework scaffolding (agents, commands, templates); removed only with --cleanup.
     pub scaffolding: Vec<String>,
+    /// Framework folders cleanup leaves alone: your customisations and files
+    /// the framework did not install.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
     pub removed: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Tracker {
+    pub file: String,
+    pub matched: usize,
+    /// Tracker keys with no story file or epic.
+    pub keys_without_file: Vec<String>,
+    /// Imported story files the tracker does not list.
+    pub files_without_key: Vec<String>,
 }
 
 struct Section {
     level: usize,
     head: String,
     body: Vec<String>,
+    /// 1-based file line of the heading (front matter lines for the preamble);
+    /// body line `i` is at `line + 1 + i`.
+    line: usize,
 }
 
-fn sections(text: &str) -> Vec<Section> {
+/// A parsed Markdown file: front matter scalars and heading sections.
+struct Doc {
+    fm: BTreeMap<String, String>,
+    secs: Vec<Section>,
+}
+
+impl Doc {
+    fn parse(text: &str) -> Doc {
+        let (fm, rest, skip) = front_matter(text);
+        Doc {
+            fm,
+            secs: sections(rest, skip),
+        }
+    }
+
+    /// `status` from front matter, a `Status:` line before the first H2, or a
+    /// `## Status` section.
+    fn status(&self) -> Option<String> {
+        if let Some(s) = self.fm.get("status") {
+            return Some(s.clone());
+        }
+        for s in self.secs.iter().take_while(|s| s.level < 2) {
+            for l in &s.body {
+                let t = clean(l.trim());
+                if let Some(v) = t
+                    .strip_prefix("Status:")
+                    .or_else(|| t.strip_prefix("Status "))
+                {
+                    let v = v.trim().trim_matches(['`', '*', '_']).trim();
+                    if !v.is_empty() {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+        self.secs
+            .iter()
+            .find(|s| s.head.eq_ignore_ascii_case("status"))
+            .map(|s| para(&s.body))
+            .filter(|p| !p.is_empty())
+    }
+}
+
+/// Leading `---` YAML front matter: top-level `key: value` scalars only (lists
+/// and nested maps are skipped). Returns them, the rest of the text and the
+/// number of lines the block took.
+fn front_matter(text: &str) -> (BTreeMap<String, String>, &str, usize) {
+    let mut m = BTreeMap::new();
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return (m, text, 0);
+    };
+    // A leading `---` is also a Markdown rule: front matter must open
+    // with a `key:` line.
+    let first = rest.lines().next().unwrap_or("");
+    let key_line = first.split_once(':').is_some_and(|(k, _)| {
+        !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))
+    });
+    if !key_line {
+        return (m, text, 0);
+    }
+    let mut off = text.len() - rest.len();
+    for (n, l) in rest.split_inclusive('\n').enumerate() {
+        off += l.len();
+        let t = l.trim_end();
+        if t == "---" || t == "..." {
+            return (m, &text[off..], n + 2);
+        }
+        if l.starts_with([' ', '\t', '-', '#']) {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let v = scalar(v);
+            if !v.is_empty() {
+                m.insert(k.trim().to_ascii_lowercase(), v);
+            }
+        }
+    }
+    (BTreeMap::new(), text, 0)
+}
+
+/// A YAML or TOML scalar without quotes or a trailing ` #` comment.
+fn scalar(v: &str) -> String {
+    let v = v.trim();
+    match v.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let mut out = String::new();
+            let mut it = v[1..].chars().peekable();
+            while let Some(c) = it.next() {
+                if c == q {
+                    // YAML escapes a single quote by doubling it.
+                    if q == '\'' && it.peek() == Some(&'\'') {
+                        it.next();
+                        out.push(c);
+                        continue;
+                    }
+                    break;
+                }
+                if c == '\\' && q == '"' {
+                    if let Some(n) = it.next() {
+                        out.push(n);
+                    }
+                    continue;
+                }
+                out.push(c);
+            }
+            out.trim().to_string()
+        }
+        _ => v.split(" #").next().unwrap_or("").trim().to_string(),
+    }
+}
+
+fn sections(text: &str, skip: usize) -> Vec<Section> {
     let mut v = vec![Section {
         level: 0,
         head: String::new(),
         body: vec![],
+        line: skip,
     }];
     let mut fence = false;
-    for l in text.lines() {
+    for (i, l) in text.lines().enumerate() {
         if l.trim_start().starts_with("```") {
             fence = !fence;
         }
@@ -65,14 +215,24 @@ fn sections(text: &str) -> Vec<Section> {
         if !fence && (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
             v.push(Section {
                 level: hashes,
-                head: clean(&l[hashes..]),
+                head: heading(&l[hashes..]),
                 body: vec![],
+                line: skip + i + 1,
             });
         } else {
             v.last_mut().expect("non-empty").body.push(l.to_string());
         }
     }
     v
+}
+
+/// A heading's text without markup or a trailing `*(mandatory)*` note.
+fn heading(s: &str) -> String {
+    let h = clean(s);
+    match h.rfind(" *(") {
+        Some(i) if h.ends_with(")*") => h[..i].trim().to_string(),
+        _ => h,
+    }
 }
 
 fn clean(s: &str) -> String {
@@ -86,18 +246,22 @@ fn clean(s: &str) -> String {
 
 fn strip_prefix_ci<'a>(s: &'a str, prefixes: &[&str]) -> &'a str {
     for p in prefixes {
-        if s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p) {
+        if s.len() >= p.len() && s.is_char_boundary(p.len()) && s[..p.len()].eq_ignore_ascii_case(p)
+        {
             return s[p.len()..].trim_start_matches([':', ' ', '-', '—']).trim();
         }
     }
     s
 }
 
-fn title_of(secs: &[Section], fallback: &str) -> String {
-    let h = secs
+/// The H1, else the front matter `title`, else `fallback`.
+fn title_of(doc: &Doc, fallback: &str) -> String {
+    let h = doc
+        .secs
         .iter()
         .find(|s| s.level == 1)
         .map(|s| s.head.as_str())
+        .or(doc.fm.get("title").map(String::as_str))
         .unwrap_or(fallback);
     let t = strip_prefix_ci(
         h,
@@ -126,25 +290,101 @@ fn clip(s: &str, n: usize) -> String {
     format!("{}...", &s[..e])
 }
 
-/// Top-level list items, markdown stripped.
-fn items(lines: &[String]) -> Vec<String> {
-    lines
-        .iter()
-        .filter_map(|l| {
-            let t = l
-                .strip_prefix("- ")
-                .or_else(|| l.strip_prefix("* "))
-                .or_else(|| {
-                    let d = l.chars().take_while(char::is_ascii_digit).count();
-                    (d > 0).then(|| l[d..].strip_prefix(". ")).flatten()
-                })?;
-            let t = t
-                .trim_start_matches("[ ] ")
-                .trim_start_matches("[x] ")
-                .trim_start_matches("[X] ");
-            let t = clean(t);
-            (!t.is_empty()).then_some(t)
+/// `- x`, `* x`, `+ x` or `1. x` at the start of `l`: the item text.
+fn marker(l: &str) -> Option<&str> {
+    l.strip_prefix("- ")
+        .or_else(|| l.strip_prefix("* "))
+        .or_else(|| l.strip_prefix("+ "))
+        .or_else(|| {
+            let d = l.chars().take_while(char::is_ascii_digit).count();
+            (d > 0)
+                .then(|| {
+                    l[d..]
+                        .strip_prefix(". ")
+                        .or_else(|| l[d..].strip_prefix(") "))
+                })
+                .flatten()
         })
+}
+
+fn unbox(t: &str) -> &str {
+    t.trim_start_matches("[ ] ")
+        .trim_start_matches("[x] ")
+        .trim_start_matches("[X] ")
+}
+
+/// `**Label:**` or `**Label**:` alone on a line: a bold pseudo-heading.
+fn pseudo(l: &str) -> Option<&str> {
+    let (label, after) = l.trim().strip_prefix("**")?.split_once("**")?;
+    let label = label.trim().trim_end_matches(':').trim();
+    // `**AC2 — title.**` opens a check, it is not a label.
+    (matches!(after.trim(), "" | ":")
+        && !label.is_empty()
+        && label.len() <= 80
+        && ac_id(label).is_none())
+    .then_some(label)
+}
+
+/// Top-level list items, markdown stripped, with their wrapped and nested
+/// lines joined on: `(text, body index)`.
+fn items(lines: &[String]) -> Vec<(String, usize)> {
+    let mut v: Vec<(String, usize)> = Vec::new();
+    let mut open = false;
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(t) = marker(l) {
+            v.push((unbox(t).to_string(), i));
+            open = true;
+            continue;
+        }
+        let t = l.trim();
+        if !open {
+            continue;
+        }
+        if t.is_empty() || t.starts_with("```") || t.starts_with('|') || pseudo(t).is_some() {
+            open = false;
+        } else if let Some((last, _)) = v.last_mut() {
+            last.push(' ');
+            last.push_str(unbox(marker(t).unwrap_or(t)));
+        }
+    }
+    v.into_iter()
+        .filter_map(|(t, i)| {
+            let t = clean(&t);
+            (!t.is_empty()).then_some((t, i))
+        })
+        .collect()
+}
+
+/// Blank-line separated paragraphs (list markers stripped), skipping quotes,
+/// tables, fences, HTML and pseudo-headings: `(text, body index)`.
+fn paragraphs(lines: &[String]) -> Vec<(String, usize)> {
+    let mut v: Vec<(String, usize)> = Vec::new();
+    let mut cur: Option<(String, usize)> = None;
+    let mut fence = false;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if t.starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        let skip = fence || t.starts_with(['>', '|', '<']) || pseudo(t).is_some() || t == "---";
+        if t.is_empty() || skip {
+            v.extend(cur.take());
+            continue;
+        }
+        let t = unbox(marker(t).unwrap_or(t));
+        match &mut cur {
+            Some((p, _)) => {
+                p.push(' ');
+                p.push_str(t);
+            }
+            None => cur = Some((t.to_string(), i)),
+        }
+    }
+    v.extend(cur);
+    v.into_iter()
+        .map(|(p, i)| (clean(&p), i))
+        .filter(|(p, _)| !p.is_empty())
         .collect()
 }
 
@@ -152,74 +392,277 @@ fn para(lines: &[String]) -> String {
     let text: Vec<&str> = lines
         .iter()
         .map(|l| l.trim())
-        .skip_while(|l| l.is_empty())
+        .skip_while(|l| l.is_empty() || l.starts_with('<'))
         .take_while(|l| !l.is_empty())
         .filter(|l| {
             !l.starts_with('>')
+                && !l.starts_with('<')
                 && !l.starts_with("**Feature Branch")
                 && !l.starts_with("**Created")
                 && !l.starts_with("**Status")
+                && !l.starts_with("Status:")
         })
         .collect();
-    clip(&clean(&text.join(" ")), 600)
+    let p = clean(&text.join(" "));
+    let p = p
+        .strip_prefix("Input: User description:")
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .unwrap_or(p);
+    clip(&p, 600)
 }
 
-/// An intent from a spec-like document: summary plus `acN:` checks taken
-/// from acceptance, criteria and requirement sections.
-fn intent_body(secs: &[Section], src: &str) -> String {
+const AC_HEADS: &[&str] = &[
+    "acceptance",
+    "criteria",
+    "functional requirements",
+    "success",
+    "outcomes",
+];
+const AC_MAX: usize = 240;
+
+fn ac_like(h: &str) -> bool {
+    let h = h.to_ascii_lowercase();
+    AC_HEADS.iter().any(|k| h.contains(k))
+}
+
+/// `AC1 — text`, `AC 2: text`, `AC-3 text`: the text after the id.
+fn ac_id(h: &str) -> Option<&str> {
+    if h.len() < 3 || !h.is_char_boundary(2) || !h[..2].eq_ignore_ascii_case("ac") {
+        return None;
+    }
+    let rest = h[2..].trim_start_matches([' ', '-', '#']);
+    let d = rest.chars().take_while(char::is_ascii_digit).count();
+    let rest = &rest[d..];
+    (d > 0 && !rest.starts_with(|c: char| c.is_ascii_alphanumeric())).then(|| {
+        rest.trim_start_matches([' ', ':', '-', '—', '–', '.', ')'])
+            .trim()
+    })
+}
+
+/// Acceptance checks, `(text, file line)`, in document order: `AC1 …`
+/// sub-headings (heading plus its Given/When/Then), and list items (or
+/// `Given …` paragraphs) under acceptance-like headings or bold labels such
+/// as `**Acceptance Scenarios**:`.
+fn checks(secs: &[Section]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for s in secs {
+        let at = |i: usize| s.line + 1 + i;
+        if let Some(rest) = ac_id(&s.head) {
+            let p = paragraphs(&s.body)
+                .into_iter()
+                .next()
+                .map(|p| p.0)
+                .unwrap_or_default();
+            let t = match (rest.is_empty(), p.is_empty()) {
+                (_, true) => s.head.clone(),
+                (true, false) => p,
+                (false, false) => format!("{rest} — {p}"),
+            };
+            out.push((t, s.line));
+            continue;
+        }
+        // Blocks split at bold labels; the labelled acceptance blocks win.
+        let mut blocks: Vec<(Option<&str>, usize, usize)> = vec![(None, 0, s.body.len())];
+        for (i, l) in s.body.iter().enumerate() {
+            if let Some(label) = pseudo(l) {
+                blocks.last_mut().expect("non-empty").2 = i;
+                blocks.push((Some(label), i + 1, s.body.len()));
+            }
+        }
+        let picked: Vec<(usize, usize)> = blocks
+            .iter()
+            .filter(|b| b.0.is_some_and(ac_like))
+            .map(|b| (b.1, b.2))
+            .collect();
+        let picked = if !picked.is_empty() {
+            picked
+        } else if ac_like(&s.head) {
+            vec![(0, s.body.len())]
+        } else {
+            continue;
+        };
+        for (a, b) in picked {
+            let lines = &s.body[a..b];
+            let (ps, ids) = ac_paragraphs(lines);
+            let found = if ids {
+                ps
+            } else {
+                let it = items(lines);
+                if it.is_empty() { ps } else { it }
+            };
+            out.extend(found.into_iter().map(|(t, i)| (t, at(a + i))));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|(t, _)| seen.insert(t.clone()));
+    out
+}
+
+/// Paragraph checks: `AC1 — title. Given …` paragraphs, with the
+/// Given/When/Then paragraphs that follow joined on, and bare `Given …`
+/// paragraphs.
+fn ac_paragraphs(lines: &[String]) -> (Vec<(String, usize)>, bool) {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    let mut open = false;
+    let mut ids = false;
+    for (p, i) in paragraphs(lines) {
+        let l = p.to_ascii_lowercase();
+        let gwt = ["given", "when", "then", "and "]
+            .iter()
+            .any(|k| l.starts_with(k));
+        if let Some(rest) = ac_id(&p).filter(|r| !r.is_empty()) {
+            out.push((rest.to_string(), i));
+            open = true;
+            ids = true;
+        } else if gwt && open {
+            let last = &mut out.last_mut().expect("open").0;
+            last.push(' ');
+            last.push_str(&p);
+        } else if l.starts_with("given") {
+            out.push((p, i));
+            open = false;
+        } else {
+            open = false;
+        }
+    }
+    (out, ids)
+}
+
+/// An intent from a spec-like document: summary plus `acN:` checks.
+fn intent_body(doc: &Doc, src: &str, status: Option<&str>) -> String {
+    let secs = &doc.secs;
     let summary = secs
         .iter()
         .find(|s| {
             let h = s.head.to_ascii_lowercase();
-            [
-                "summary",
-                "overview",
-                "goal",
-                "story",
-                "user scenarios",
-                "description",
-                "introduction",
-            ]
-            .iter()
-            .any(|k| h.contains(k))
+            // An H1 such as `Story X: title` is the title, not the summary.
+            s.level > 1
+                && [
+                    "summary",
+                    "overview",
+                    "goal",
+                    "intent",
+                    "story",
+                    "user scenarios",
+                    "description",
+                    "introduction",
+                ]
+                .iter()
+                .any(|k| h.contains(k))
         })
         .map(|s| para(&s.body))
         .filter(|p| !p.is_empty())
         .or_else(|| secs.iter().map(|s| para(&s.body)).find(|p| !p.is_empty()))
         .unwrap_or_default();
-    let mut acs = Vec::new();
-    for s in secs {
-        let h = s.head.to_ascii_lowercase();
-        if [
-            "acceptance",
-            "criteria",
-            "functional requirements",
-            "success",
-        ]
-        .iter()
-        .any(|k| h.contains(k))
-        {
-            acs.extend(items(&s.body));
-        }
-    }
-    acs.dedup();
+    let acs = checks(secs);
     let mut b = summary;
     if !acs.is_empty() {
         b.push_str("\n\nAcceptance checks:\n");
-        for (i, a) in acs.iter().take(ACS_MAX).enumerate() {
-            b.push_str(&format!("ac{}: {}\n", i + 1, clip(a, 240)));
+        for (i, (a, line)) in acs.iter().take(ACS_MAX).enumerate() {
+            let a = if a.len() > AC_MAX {
+                format!("{} (line {line})", clip(a, AC_MAX))
+            } else {
+                a.clone()
+            };
+            b.push_str(&format!("ac{}: {a}\n", i + 1));
         }
         if acs.len() > ACS_MAX {
             b.push_str(&format!("({} more in {src})\n", acs.len() - ACS_MAX));
         }
     }
+    if let Some(st) = status {
+        b.push_str(&format!("\nStatus: {st}"));
+    }
     b.push_str(&format!("\nFull text: {src}"));
     b
 }
 
-fn section_body(s: &Section, src: &str) -> String {
-    let t = s.body.join("\n");
-    let t = t.trim();
+/// `done`, `in-progress`, `open` or `dropped` from a framework's status word.
+fn norm_status(raw: &str) -> Option<&'static str> {
+    let s = raw
+        .trim()
+        .trim_matches(['`', '*', '\'', '"', '_'])
+        .to_ascii_lowercase();
+    let any = |ks: &[&str]| ks.iter().any(|k| s.starts_with(k));
+    if any(&[
+        "superseded",
+        "cancel",
+        "withdrawn",
+        "rejected",
+        "obsolete",
+        "retired",
+        "dropped",
+        "abandoned",
+        "deprecated",
+        "won't",
+        "wont",
+    ]) {
+        Some("dropped")
+    } else if any(&[
+        "done",
+        "complete",
+        "closed",
+        "merged",
+        "shipped",
+        "released",
+        "implemented",
+        "delivered",
+    ]) {
+        Some("done")
+    } else if any(&[
+        "review",
+        "in-review",
+        "in review",
+        "in-progress",
+        "in progress",
+        "in_progress",
+        "wip",
+        "started",
+        "active",
+        "implementing",
+        "doing",
+    ]) {
+        Some("in-progress")
+    } else if any(&[
+        "backlog",
+        "ready",
+        "todo",
+        "to-do",
+        "to do",
+        "draft",
+        "planned",
+        "proposed",
+        "open",
+        "new",
+        "not started",
+        "not-started",
+        "pending",
+        "hold",
+        "on-hold",
+        "blocked",
+        "approved",
+        "accepted",
+    ]) {
+        Some("open")
+    } else {
+        None
+    }
+}
+
+/// A `status-<word>` tag from a decision's status line, e.g. `status-accepted`.
+fn status_tag(raw: &str) -> Option<String> {
+    let w: String = raw
+        .trim()
+        .trim_matches(['`', '*', '\'', '"', '_'])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (!w.is_empty()).then(|| format!("status-{w}"))
+}
+
+fn section_body(text: &str, src: &str) -> String {
+    let t = text.trim();
     if t.len() > BODY_MAX {
         format!("{}\n\nFull text: {src}", clip(t, BODY_MAX))
     } else {
@@ -227,18 +670,144 @@ fn section_body(s: &Section, src: &str) -> String {
     }
 }
 
+/// A section's body with its sub-sections folded in under their headings.
+fn folded(secs: &[Section], i: usize) -> String {
+    let mut t = secs[i].body.join("\n");
+    for c in secs[i + 1..].iter().take_while(|c| c.level > secs[i].level) {
+        t.push_str(&format!(
+            "\n\n{} {}\n{}",
+            "#".repeat(c.level),
+            c.head,
+            c.body.join("\n")
+        ));
+    }
+    t
+}
+
+/// Reads like a story: a `Story …` heading, acceptance criteria or `AC1` headings.
+fn story_like(doc: &Doc) -> bool {
+    doc.secs.iter().any(|s| {
+        let h = s.head.to_ascii_lowercase();
+        h.starts_with("story") || h.contains("acceptance") || ac_id(&s.head).is_some()
+    })
+}
+
+/// The first sentence of `s`, for a title.
+fn sentence(s: &str) -> &str {
+    // Skip a short lead such as `Phase 1 — ` before looking for the end.
+    let end = [". ", " — ", "; "]
+        .iter()
+        .filter_map(|p| s.match_indices(p).map(|m| m.0).find(|&i| i >= 24))
+        .min()
+        .unwrap_or(s.len());
+    s[..end].trim()
+}
+
+/// `ADR 0001`, `0002 and ADR-0003`, `[ADR 4](0004-x.md)`: the numbers, or
+/// `None` when other words qualify them ("ADR 0001 only for X").
+fn adr_refs(s: &str) -> Option<Vec<u32>> {
+    let mut t = s.to_string();
+    while let Some(i) = t.find("](") {
+        let end = t[i..].find(')').map_or(t.len(), |e| i + e + 1);
+        t.replace_range(i + 1..end, "");
+    }
+    let mut nums = Vec::new();
+    for tok in t.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '&' | '/')) {
+        let w = tok
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .to_ascii_lowercase();
+        if matches!(w.as_str(), "" | "adr" | "adrs" | "and") {
+            continue;
+        }
+        let n = w.trim_start_matches("adr").trim_start_matches('-');
+        match n.parse::<u32>() {
+            Ok(n) => nums.push(n),
+            Err(_) => return None,
+        }
+    }
+    (!nums.is_empty()).then_some(nums)
+}
+
+/// The leading number of an ADR file name: `0004-retire-x` -> 4.
+fn adr_number(p: &Path) -> Option<u32> {
+    let stem = p.file_stem()?.to_str()?.to_ascii_lowercase();
+    let stem = stem
+        .trim_start_matches("adr")
+        .trim_start_matches(['-', '_']);
+    let d: String = stem.chars().take_while(char::is_ascii_digit).collect();
+    d.parse().ok()
+}
+
 struct Ctx<'a> {
     root: &'a Path,
     out: Vec<Item>,
+    /// Files already read (canonical), so a symlinked or twice-listed file
+    /// is imported once.
+    seen: std::collections::HashSet<PathBuf>,
+    /// Source locations used so far, to keep `path@key` unique.
+    locs: BTreeMap<String, usize>,
+    /// Newest modification time of the files read, seconds since the epoch.
+    newest: u64,
+    /// BMAD sprint-status.yaml `development_status`: key -> status.
+    tracker: BTreeMap<String, String>,
+    tracker_file: String,
+    used_keys: std::collections::BTreeSet<String>,
+    untracked: Vec<String>,
+    skipped: Vec<String>,
+    kept: Vec<String>,
+    folders: Vec<String>,
+    /// ADRs that say they are superseded: (path, by number).
+    superseded_by: Vec<(String, u32)>,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    fn new(root: &'a Path) -> Self {
+        Ctx {
+            root,
+            out: Vec::new(),
+            seen: Default::default(),
+            locs: BTreeMap::new(),
+            newest: 0,
+            tracker: BTreeMap::new(),
+            tracker_file: String::new(),
+            used_keys: Default::default(),
+            untracked: Vec::new(),
+            skipped: Vec::new(),
+            kept: Vec::new(),
+            folders: Vec::new(),
+            superseded_by: Vec::new(),
+        }
+    }
+
     fn rel(&self, p: &Path) -> String {
         p.strip_prefix(self.root)
             .unwrap_or(p)
             .to_string_lossy()
             .replace('\\', "/")
     }
+
+    fn unsee(&mut self, p: &Path) {
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        self.seen.remove(&key);
+    }
+
+    /// The file's text, once per file.
+    fn read(&mut self, p: &Path) -> Option<String> {
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if !self.seen.insert(key) {
+            return None;
+        }
+        let text = std::fs::read_to_string(p).ok()?;
+        if let Some(t) = std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        {
+            self.newest = self.newest.max(t.as_secs());
+        }
+        Some(text)
+    }
+
     fn push(
         &mut self,
         kind: Kind,
@@ -248,16 +817,41 @@ impl Ctx<'_> {
         key: &str,
         tags: &[&str],
     ) {
+        self.push_tags(
+            kind,
+            title,
+            body,
+            src_path,
+            key,
+            tags.iter().map(|s| s.to_string()).collect(),
+        );
+    }
+
+    fn push_tags(
+        &mut self,
+        kind: Kind,
+        title: String,
+        body: String,
+        src_path: &str,
+        key: &str,
+        tags: Vec<String>,
+    ) {
         if title.trim().is_empty() || body.trim().is_empty() {
             return;
         }
         let h = xxh3_64(format!("{key}\0{body}").as_bytes());
-        // `path` alone when one record per file, `path@key` for sections.
-        let at = if key.is_empty() {
+        // `path` alone when one record per file, `path@key` for sections;
+        // a repeated key gets `~2`, `~3`, ... in document order.
+        let mut at = if key.is_empty() {
             src_path.to_string()
         } else {
             format!("{src_path}@{}", clip(key, 60))
         };
+        let n = self.locs.entry(at.clone()).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            at = format!("{at}~{n}");
+        }
         self.out.push(Item {
             kind,
             title,
@@ -266,16 +860,30 @@ impl Ctx<'_> {
             id: String::new(),
             old: String::new(),
             body,
-            tags: tags.iter().map(|s| s.to_string()).collect(),
+            tags,
+            replaces: Vec::new(),
         });
     }
 
+    /// One intent for a spec, PRD or story.
     fn spec_like(&mut self, p: &Path, tag: &str) {
-        let Ok(text) = std::fs::read_to_string(p) else {
-            return;
-        };
+        if let Some(text) = self.read(p) {
+            self.spec_text(p, &text, &[tag], None, true);
+        }
+    }
+
+    /// `status` is the tracker's; with `own_wins` the file's own (front
+    /// matter, a Status: line) wins over it.
+    fn spec_text(
+        &mut self,
+        p: &Path,
+        text: &str,
+        tags: &[&str],
+        status: Option<String>,
+        own_wins: bool,
+    ) {
         let src = self.rel(p);
-        let secs = sections(&text);
+        let doc = Doc::parse(text);
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("spec");
         let fallback = p
             .parent()
@@ -283,34 +891,89 @@ impl Ctx<'_> {
             .and_then(|s| s.to_str())
             .filter(|_| stem == "spec")
             .unwrap_or(stem);
-        self.push(
+        let status = if own_wins {
+            doc.status().or(status)
+        } else {
+            status.or_else(|| doc.status())
+        };
+        let first = tags.first().copied().unwrap_or("import").to_string();
+        let mut tags: Vec<String> = tags.iter().map(|s| s.to_string()).collect();
+        if let Some(t) = doc.fm.get("type").and_then(|t| status_tag(t)) {
+            tags.push(t.replacen("status-", "type-", 1));
+        }
+        if let Some(n) = status.as_deref().and_then(norm_status) {
+            tags.push(format!("status-{n}"));
+        }
+        self.push_tags(
             Kind::Intent,
-            title_of(&secs, fallback),
-            intent_body(&secs, &src),
+            title_of(&doc, fallback),
+            intent_body(&doc, &src, status.as_deref()),
             &src,
             "",
-            &[tag],
+            tags,
         );
-        self.clarifications(&secs, &text, &src, tag);
+        self.clarifications(&doc.secs, text, &src, &first);
+    }
+
+    /// A BMAD spec or PRD; quick-flow specs (`spec-11-1-…`) can be tracked
+    /// under the key without `spec-`.
+    fn bmad_spec(&mut self, p: &Path) {
+        let Some(text) = self.read(p) else {
+            return;
+        };
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let key = stem.strip_prefix("spec-").unwrap_or(stem);
+        let status = self.tracker.get(key).cloned();
+        if status.is_some() {
+            self.used_keys.insert(key.to_string());
+        }
+        self.spec_text(p, &text, &["bmad"], status, true);
+    }
+
+    /// A BMAD story file. With a tracker, its key gives the status; a file
+    /// that is neither tracked nor reads like a story (a review matrix, a
+    /// runbook, evidence) is skipped.
+    fn story(&mut self, p: &Path) {
+        let Some(text) = self.read(p) else {
+            return;
+        };
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let status = self.tracker.get(stem).cloned();
+        let named = stem.to_ascii_lowercase().starts_with("story");
+        if status.is_none() && !named && !story_like(&Doc::parse(&text)) {
+            self.skipped.push(self.rel(p));
+            return;
+        }
+        if status.is_some() {
+            self.used_keys.insert(stem.to_string());
+        } else if !self.tracker.is_empty() {
+            self.untracked.push(self.rel(p));
+        }
+        self.spec_text(p, &text, &["bmad", "story"], status, true);
     }
 
     fn clarifications(&mut self, secs: &[Section], text: &str, src: &str, tag: &str) {
-        for s in secs
-            .iter()
-            .filter(|s| s.head.to_ascii_lowercase().starts_with("clarification"))
-        {
-            for it in items(&s.body) {
-                let it = it.trim_start_matches("Q:").trim();
-                if let Some((q, a)) = it.split_once("→ A:").or_else(|| it.split_once("-> A:")) {
-                    let title = clip(&format!("{} {}", q.trim(), a.trim()), 110);
-                    self.push(
-                        Kind::Decision,
-                        title,
-                        format!("Q: {}\nA: {}\n\nSource: {src}", q.trim(), a.trim()),
-                        src,
-                        q.trim(),
-                        &[tag, "clarification"],
-                    );
+        for (i, s) in secs.iter().enumerate() {
+            if !s.head.to_ascii_lowercase().starts_with("clarification") {
+                continue;
+            }
+            // SpecKit nests answers under `### Session <date>`.
+            let sub = secs[i + 1..].iter().take_while(|c| c.level > s.level);
+            for b in std::iter::once(s).chain(sub) {
+                for (it, _) in items(&b.body) {
+                    let it = it.trim_start_matches("Q:").trim();
+                    if let Some((q, a)) = it.split_once("→ A:").or_else(|| it.split_once("-> A:"))
+                    {
+                        let title = clip(&format!("{} {}", q.trim(), a.trim()), 110);
+                        self.push(
+                            Kind::Decision,
+                            title,
+                            format!("Q: {}\nA: {}\n\nSource: {src}", q.trim(), a.trim()),
+                            src,
+                            q.trim(),
+                            &[tag, "clarification"],
+                        );
+                    }
                 }
             }
         }
@@ -340,71 +1003,306 @@ impl Ctx<'_> {
         }
     }
 
-    /// Each H2 (or H3 under a single H2) section becomes a decision.
+    /// Each H2 (or H3 under a single H2) becomes a decision, with deeper
+    /// sections folded in. An H2 with H3s becomes one decision per H3, plus
+    /// one for its own text when it has some.
     fn decisions_by_section(&mut self, p: &Path, prefix: &str, tag: &str) {
-        let Ok(text) = std::fs::read_to_string(p) else {
+        let Some(text) = self.read(p) else {
             return;
         };
         let src = self.rel(p);
-        let secs = sections(&text);
+        let secs = Doc::parse(&text).secs;
         let level = if secs.iter().filter(|s| s.level == 2).count() <= 1 {
             3
         } else {
             2
         };
-        for s in secs.iter().filter(|s| s.level == level) {
-            let lines = s.body.iter().filter(|l| !l.trim().is_empty()).count();
-            let h = s.head.to_ascii_lowercase();
-            if lines < 2
-                || [
-                    "table of contents",
-                    "change log",
-                    "changelog",
-                    "introduction",
-                    "overview",
-                    "next steps",
-                ]
-                .iter()
-                .any(|k| h.contains(k))
-            {
+        let skip = |h: &str| {
+            let h = h.to_ascii_lowercase();
+            [
+                "table of contents",
+                "change log",
+                "changelog",
+                "introduction",
+                "overview",
+                "next steps",
+            ]
+            .iter()
+            .any(|k| h.contains(k))
+        };
+        let lines = |b: &[String]| b.iter().filter(|l| !l.trim().is_empty()).count();
+        let title = |h: &str| {
+            if prefix.is_empty() {
+                clip(h, 110)
+            } else {
+                clip(&format!("{prefix}: {h}"), 110)
+            }
+        };
+        for i in (0..secs.len()).filter(|&i| secs[i].level == level) {
+            let s = &secs[i];
+            if skip(&s.head) {
                 continue;
             }
-            let title = if prefix.is_empty() {
-                clip(&s.head, 110)
-            } else {
-                clip(&format!("{prefix}: {}", s.head), 110)
-            };
-            self.push(
-                Kind::Decision,
-                title,
-                section_body(s, &src),
-                &src,
-                &s.head,
-                &[tag],
-            );
+            let kids: Vec<usize> = (i + 1..secs.len())
+                .take_while(|&j| secs[j].level > level)
+                .filter(|&j| secs[j].level == level + 1)
+                .collect();
+            if kids.is_empty() {
+                let body = folded(&secs, i);
+                if lines(&body.lines().map(str::to_string).collect::<Vec<_>>()) >= 2 {
+                    self.push(
+                        Kind::Decision,
+                        title(&s.head),
+                        section_body(&body, &src),
+                        &src,
+                        &s.head,
+                        &[tag],
+                    );
+                }
+                continue;
+            }
+            if lines(&s.body) >= 2 {
+                self.push(
+                    Kind::Decision,
+                    title(&s.head),
+                    section_body(&s.body.join("\n"), &src),
+                    &src,
+                    &s.head,
+                    &[tag],
+                );
+            }
+            for j in kids {
+                let c = &secs[j];
+                let body = folded(&secs, j);
+                if skip(&c.head) || body.lines().filter(|l| !l.trim().is_empty()).count() < 2 {
+                    continue;
+                }
+                self.push(
+                    Kind::Decision,
+                    title(&c.head),
+                    section_body(&body, &src),
+                    &src,
+                    &format!("{}/{}", s.head, c.head),
+                    &[tag],
+                );
+            }
         }
     }
 
     fn whole_decision(&mut self, p: &Path, tag: &str) {
-        let Ok(text) = std::fs::read_to_string(p) else {
+        let Some(text) = self.read(p) else {
             return;
         };
         let src = self.rel(p);
-        let secs = sections(&text);
+        let doc = Doc::parse(&text);
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("decision");
         let body = clip(text.trim(), BODY_MAX);
-        self.push(
+        let status = doc.status();
+        let mut tags = vec![tag.to_string()];
+        tags.extend(status.as_deref().and_then(status_tag));
+        self.push_tags(
             Kind::Decision,
-            title_of(&secs, stem),
+            title_of(&doc, stem),
             format!("{body}\n\nSource: {src}"),
             &src,
             "",
-            &[tag],
+            tags,
+        );
+        if tag != "adr" {
+            return;
+        }
+        // Full supersession only: `Status: Superseded by ADR 0004`, or a
+        // `Supersedes: ADR 0002` line with nothing qualifying it.
+        let dir = p.parent().unwrap_or(self.root).to_path_buf();
+        if let Some(by) = status.as_deref().and_then(|st| {
+            let l = st.to_ascii_lowercase();
+            l.find("superseded by")
+                .and_then(|i| adr_refs(&st[i + "superseded by".len()..]))
+        }) {
+            for n in by {
+                self.superseded_by.push((src.clone(), n));
+            }
+        }
+        let line = doc.fm.get("supersedes").cloned().or_else(|| {
+            doc.secs
+                .iter()
+                .take_while(|s| s.level < 2)
+                .flat_map(|s| &s.body)
+                .map(|l| clean(l.trim()))
+                .find_map(|l| l.strip_prefix("Supersedes:").map(str::to_string))
+        });
+        if let Some(nums) = line.as_deref().and_then(adr_refs) {
+            let olds: Vec<String> = md_files(&dir)
+                .iter()
+                .filter(|f| adr_number(f).is_some_and(|n| nums.contains(&n)) && *f != p)
+                .map(|f| self.rel(f))
+                .collect();
+            if let Some(it) = self.out.last_mut() {
+                it.replaces.extend(olds);
+            }
+        }
+    }
+
+    /// Turn `Superseded by N` lines into links on ADR N, once all are read.
+    fn link_adrs(&mut self) {
+        for (old, n) in std::mem::take(&mut self.superseded_by) {
+            let dir = Path::new(&old)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            if let Some(it) = self.out.iter_mut().find(|i| {
+                let loc = i.source.split('#').next().unwrap_or("");
+                i.tags.iter().any(|t| t == "adr")
+                    && Path::new(loc).parent() == Some(dir.as_path())
+                    && adr_number(Path::new(loc)) == Some(n)
+                    && loc != old
+            }) && !it.replaces.contains(&old)
+            {
+                it.replaces.push(old);
+            }
+        }
+    }
+
+    /// A sprint change proposal or course correction: one decision from its
+    /// summary, approach, decisions, rulings and approval sections.
+    fn change(&mut self, p: &Path, tag: &str) {
+        let Some(text) = self.read(p) else {
+            return;
+        };
+        let src = self.rel(p);
+        let doc = Doc::parse(&text);
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("change");
+        let t = title_of(&doc, stem);
+        let t = strip_prefix_ci(&t, &["Sprint Change Proposal", "Course Correction"]);
+        let label = if tag == "course-correction" {
+            "Course correction"
+        } else {
+            "Change proposal"
+        };
+        let mut body = String::new();
+        let status = doc.status();
+        if let Some(st) = &status {
+            body.push_str(&format!("Status: {st}\n"));
+        }
+        for (i, s) in doc.secs.iter().enumerate() {
+            let h = s.head.to_ascii_lowercase();
+            let keep = [
+                "summary",
+                "approach",
+                "decision",
+                "ruling",
+                "approval",
+                "resolution",
+            ]
+            .iter()
+            .any(|k| h.contains(k));
+            if s.level >= 2 && keep && !body.contains(&format!("## {}\n", s.head)) {
+                body.push_str(&format!(
+                    "\n## {}\n{}\n",
+                    s.head,
+                    folded(&doc.secs, i).trim()
+                ));
+            }
+        }
+        if body.lines().count() < 3 {
+            body = text.trim().to_string();
+        }
+        let mut tags = vec!["bmad".to_string(), tag.to_string()];
+        tags.extend(status.as_deref().and_then(status_tag));
+        self.push_tags(
+            Kind::Decision,
+            clip(&format!("{label}: {t}"), 110),
+            section_body(&body, &src),
+            &src,
+            "",
+            tags,
         );
     }
 
+    /// The deferred-work ledger: each entry an intent tagged `deferred`,
+    /// done when struck through or marked closed.
+    fn deferred(&mut self, p: &Path) {
+        let Some(text) = self.read(p) else {
+            return;
+        };
+        let src = self.rel(p);
+        let doc = Doc::parse(&text);
+        for s in &doc.secs {
+            for (it, _) in items(&s.body) {
+                let closed = it.starts_with("~~")
+                    || ["CLOSED", "RESOLVED", "LANDED", "✅"]
+                        .iter()
+                        .any(|k| it.contains(k));
+                let it = it.replace("~~", "");
+                let from = if s.head.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nDeferred from: {}", s.head)
+                };
+                let (status, word) = if closed {
+                    ("status-done", "done")
+                } else {
+                    ("status-open", "open")
+                };
+                // Ledger entries written as `source_spec: … summary: …`
+                // are titled by their summary.
+                let lead = it
+                    .split_once("summary:")
+                    .map_or(it.as_str(), |x| x.1.trim());
+                self.push_tags(
+                    Kind::Intent,
+                    clip(&format!("Deferred: {}", sentence(lead)), 110),
+                    format!("{}\n{from}\nStatus: {word}\nSource: {src}", clip(&it, 600)),
+                    &src,
+                    &clip(&it, 40),
+                    vec!["bmad".into(), "deferred".into(), status.into()],
+                );
+            }
+        }
+    }
+
+    /// `_bmad/custom/*.toml`: one decision per table, so review rules and
+    /// workflow overrides survive the move.
+    fn custom(&mut self, p: &Path) {
+        let Some(text) = self.read(p) else {
+            return;
+        };
+        let src = self.rel(p);
+        let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("custom");
+        let mut chunks: Vec<(String, Vec<&str>)> = vec![(String::new(), vec![])];
+        for l in text.lines() {
+            if l.starts_with('[') {
+                chunks.push((l.trim_matches(['[', ']', ' ']).to_string(), vec![l]));
+            } else {
+                chunks.last_mut().expect("non-empty").1.push(l);
+            }
+        }
+        for (table, lines) in chunks {
+            let real = lines
+                .iter()
+                .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .count();
+            if real == 0 || (table.is_empty() && real < 2) {
+                continue;
+            }
+            let title = if table.is_empty() {
+                format!("BMAD customisation {name}")
+            } else {
+                format!("BMAD customisation {name}: {table}")
+            };
+            self.push(
+                Kind::Decision,
+                clip(&title, 110),
+                section_body(&lines.join("\n"), &src),
+                &src,
+                &table,
+                &["bmad", "bmad-custom"],
+            );
+        }
+    }
+
     fn contract(&mut self, p: &Path, tag: &str) {
-        let Ok(text) = std::fs::read_to_string(p) else {
+        let Some(text) = self.read(p) else {
             return;
         };
         let src = self.rel(p);
@@ -419,13 +1317,16 @@ impl Ctx<'_> {
         );
     }
 
-    /// `## Epic N: title` sections in one file, one intent each.
-    fn epics_file(&mut self, p: &Path) {
-        let Ok(text) = std::fs::read_to_string(p) else {
-            return;
+    /// `## Epic N: title` sections in one file, one intent each. Story
+    /// sections inside an epic are left to the story files.
+    fn epics_file(&mut self, p: &Path) -> usize {
+        let Some(text) = self.read(p) else {
+            return 0;
         };
         let src = self.rel(p);
-        let secs = sections(&text);
+        let doc = Doc::parse(&text);
+        let secs = &doc.secs;
+        let before = self.out.len();
         for (i, s) in secs.iter().enumerate() {
             // `## Epic 3: …` is an epic; `## Epic List` and the like are not.
             let head = s.head.to_ascii_lowercase();
@@ -436,31 +1337,46 @@ impl Ctx<'_> {
             if !(s.level == 2 && is_epic) {
                 continue;
             }
-            let sub: Vec<Section> = std::iter::once(Section {
-                level: 1,
-                head: s.head.clone(),
-                body: s.body.clone(),
-            })
-            .chain(
-                secs[i + 1..]
-                    .iter()
-                    .take_while(|x| x.level > 2)
-                    .map(|x| Section {
-                        level: x.level,
-                        head: x.head.clone(),
-                        body: x.body.clone(),
-                    }),
-            )
-            .collect();
-            self.push(
+            let copy = |x: &Section, level| Section {
+                level,
+                head: x.head.clone(),
+                body: x.body.clone(),
+                line: x.line,
+            };
+            let sub = Doc {
+                fm: BTreeMap::new(),
+                secs: std::iter::once(copy(s, 1))
+                    .chain(
+                        secs[i + 1..]
+                            .iter()
+                            .take_while(|x| x.level > 2)
+                            .filter(|x| !x.head.to_ascii_lowercase().starts_with("story"))
+                            .map(|x| copy(x, x.level)),
+                    )
+                    .collect(),
+            };
+            let n: String = head["epic".len()..]
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let key = format!("epic-{}", n.trim_start_matches('0'));
+            let status = self.tracker.get(&key).cloned();
+            let mut tags = vec!["bmad".to_string(), "epic".to_string()];
+            if let Some(st) = status.as_deref().and_then(norm_status) {
+                self.used_keys.insert(key);
+                tags.push(format!("status-{st}"));
+            }
+            self.push_tags(
                 Kind::Intent,
                 title_of(&sub, &s.head),
-                intent_body(&sub, &src),
+                intent_body(&sub, &src, status.as_deref()),
                 &src,
                 &s.head,
-                &["bmad", "epic"],
+                tags,
             );
         }
+        self.out.len() - before
     }
 }
 
@@ -488,6 +1404,43 @@ fn dirs(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// A SpecKit feature's build state from its tasks.md checkboxes:
+/// `done (tasks.md 30/30)`, `in-progress (…)` or `open (…)`.
+fn tasks_status(text: &str) -> Option<String> {
+    let (mut done, mut open) = (0, 0);
+    for l in text.lines() {
+        let t = l.trim_start();
+        let t = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .unwrap_or("");
+        if t.starts_with("[x]") || t.starts_with("[X]") {
+            done += 1;
+        } else if t.starts_with("[ ]") {
+            open += 1;
+        }
+    }
+    let word = match (done, open) {
+        (0, 0) => return None,
+        (_, 0) => "done",
+        (0, _) => "open",
+        _ => "in-progress",
+    };
+    Some(format!("{word} (tasks.md {done}/{})", done + open))
+}
+
+/// SpecKit command names from before the `speckit.` prefix.
+const SPECKIT_OLD: &[&str] = &[
+    "specify",
+    "plan",
+    "tasks",
+    "clarify",
+    "analyze",
+    "implement",
+    "constitution",
+    "checklist",
+];
+
 fn speckit(c: &mut Ctx) -> Vec<String> {
     let root = c.root.to_path_buf();
     let constitution = root.join(".specify/memory/constitution.md");
@@ -496,8 +1449,18 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
     }
     for f in dirs(&root.join("specs")) {
         let spec = f.join("spec.md");
-        if spec.is_file() {
-            c.spec_like(&spec, "speckit");
+        if let Some(text) = c.read(&spec) {
+            // A superseded or finished spec says so; otherwise tasks.md
+            // tells how far the build got (the template's `Draft` stays).
+            let own = Doc::parse(&text).status();
+            let tasks = std::fs::read_to_string(f.join("tasks.md"))
+                .ok()
+                .and_then(|t| tasks_status(&t));
+            let status = match own.as_deref().and_then(norm_status) {
+                Some("done" | "dropped") => own,
+                _ => tasks.or(own),
+            };
+            c.spec_text(&spec, &text, &["speckit"], status, false);
         }
         let plan = f.join("plan.md");
         if plan.is_file() {
@@ -525,63 +1488,350 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
             c.contract(&p, "speckit");
         }
     }
-    let mut scaffold: Vec<String> = [".specify/scripts", ".specify/templates"]
-        .iter()
-        .filter(|p| root.join(p).exists())
-        .map(|s| s.to_string())
+    for p in adr_files(&root) {
+        c.whole_decision(&p, "adr");
+    }
+    c.link_adrs();
+    // Everything under .specify/ but memory/ is SpecKit's tooling.
+    let mut scaffold: Vec<String> = std::fs::read_dir(root.join(".specify"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n != "memory")
+        .map(|n| format!(".specify/{n}"))
         .collect();
-    for d in [
-        ".claude/commands",
-        ".github/prompts",
-        ".codex/prompts",
-        ".cursor/commands",
-    ] {
+    for d in AGENT_DIRS {
         for e in std::fs::read_dir(root.join(d))
             .into_iter()
             .flatten()
             .flatten()
         {
             let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("speckit") {
+            let stem = n.split('.').next().unwrap_or("");
+            let old = SPECKIT_OLD.contains(&stem)
+                && std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(".specify/"));
+            if n.starts_with("speckit") || old {
                 scaffold.push(format!("{d}/{n}"));
             }
         }
     }
+    scaffold.sort();
     scaffold
+}
+
+/// BMAD's document folders, from its own config: v6 `_bmad/bmm/config.yaml`,
+/// 6.12+ `_bmad/config.toml`, `_bmad/core/config.yaml`, v4
+/// `.bmad-core/core-config.yaml`. Falls back to `_bmad-output/` when no
+/// config names one.
+#[derive(Debug, Default)]
+pub struct BmadFolders {
+    pub planning: Vec<PathBuf>,
+    pub implementation: Vec<PathBuf>,
+    pub output: Vec<PathBuf>,
+    pub from_config: bool,
+}
+
+pub fn bmad_folders(root: &Path) -> BmadFolders {
+    let mut vals: BTreeMap<&str, String> = BTreeMap::new();
+    const KEYS: &[&str] = &[
+        "output_folder",
+        "planning_artifacts",
+        "implementation_artifacts",
+        "devStoryLocation",
+    ];
+    for cfg in [
+        "_bmad/bmm/config.yaml",
+        "_bmad/config.toml",
+        "_bmad/core/config.yaml",
+        ".bmad-core/core-config.yaml",
+    ] {
+        let Ok(text) = std::fs::read_to_string(root.join(cfg)) else {
+            continue;
+        };
+        for l in text.lines() {
+            let t = l.trim();
+            for k in KEYS {
+                if vals.contains_key(k) {
+                    continue;
+                }
+                if let Some(v) = t.strip_prefix(k).and_then(|r| {
+                    let r = r.trim_start();
+                    r.strip_prefix(':').or_else(|| r.strip_prefix('='))
+                }) {
+                    let v = scalar(v);
+                    if !v.is_empty() {
+                        vals.insert(k, v);
+                    }
+                }
+            }
+        }
+    }
+    let out = vals.get("output_folder").cloned();
+    let resolve = |v: &str| -> PathBuf {
+        let v = v.replace("{project-root}", "");
+        let v = match &out {
+            Some(o) => v.replace("{output_folder}", &o.replace("{project-root}", "")),
+            None => v,
+        };
+        root.join(v.trim_start_matches(['/', '\\']))
+    };
+    let mut f = BmadFolders {
+        from_config: !vals.is_empty(),
+        ..Default::default()
+    };
+    let keep = |p: PathBuf, v: &mut Vec<PathBuf>| {
+        if p.is_dir() && !v.contains(&p) {
+            v.push(p);
+        }
+    };
+    if let Some(v) = vals.get("planning_artifacts") {
+        keep(resolve(v), &mut f.planning);
+    }
+    for k in ["implementation_artifacts", "devStoryLocation"] {
+        if let Some(v) = vals.get(k) {
+            keep(resolve(v), &mut f.implementation);
+        }
+    }
+    if let Some(v) = &out {
+        keep(resolve(v), &mut f.output);
+    }
+    if f.planning.is_empty() && f.implementation.is_empty() && f.output.is_empty() {
+        f.from_config = false;
+        keep(
+            root.join("_bmad-output/planning-artifacts"),
+            &mut f.planning,
+        );
+        keep(
+            root.join("_bmad-output/implementation-artifacts"),
+            &mut f.implementation,
+        );
+        keep(root.join("_bmad-output"), &mut f.output);
+    }
+    f
+}
+
+/// `development_status:` from BMAD's sprint-status.yaml: key -> status.
+fn dev_status(text: &str) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    let mut on = false;
+    for l in text.lines() {
+        if !on {
+            on = l.trim_end() == "development_status:";
+            continue;
+        }
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !l.starts_with([' ', '\t']) {
+            break;
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let v = scalar(v);
+            if !v.is_empty() {
+                m.insert(k.trim().trim_matches(['"', '\'']).to_string(), v);
+            }
+        }
+    }
+    m
+}
+
+const ADR_DIRS: &[&str] = &[
+    "adr",
+    "adrs",
+    "decisions",
+    "decision-records",
+    "architecture-decisions",
+];
+const WALK_SKIP: &[&str] = &[
+    "node_modules",
+    "target",
+    "vendor",
+    "dist",
+    "build",
+    "_bmad",
+    "_bmad-output",
+    "superseded",
+    "archive",
+];
+
+/// ADR files (`NNNN-*.md`, `adr-*.md`) in any folder named like an ADR
+/// folder, skipping dot folders, dependencies, build output and archives.
+/// Symlinks are not followed.
+fn adr_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 6 {
+            return;
+        }
+        let mut es: Vec<_> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        es.sort_by_key(|e| e.file_name());
+        for e in es {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with('.') || WALK_SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            let p = e.path();
+            if ADR_DIRS.contains(&name.as_str()) {
+                out.extend(md_files(&p).into_iter().filter(|f| adr_number(f).is_some()));
+            }
+            walk(&p, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out
+}
+
+/// What cleanup may remove under `_bmad/`, and what it keeps: `custom/`
+/// always, and any folder holding files BMAD's install manifest does not
+/// list (archives, notes). Without a manifest, folders with Markdown that
+/// are not BMAD modules are kept.
+fn bmad_scaffold(root: &Path) -> (Vec<String>, Vec<String>) {
+    let b = root.join("_bmad");
+    if !b.is_dir() {
+        return (vec![], vec![]);
+    }
+    let manifest: std::collections::HashSet<String> =
+        std::fs::read_to_string(b.join("_config/files-manifest.csv"))
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split(',').nth(3))
+            .map(|p| p.trim().trim_matches('"').to_string())
+            .collect();
+    fn files(d: &Path, base: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files(&p, base, out);
+            } else {
+                out.push(
+                    p.strip_prefix(base)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    const MODULES: &[&str] = &["core", "bmm", "bmb", "cis", "tea", "gds"];
+    const CONFIG: &[&str] = &[
+        "config.yaml",
+        "config.user.yaml",
+        "config.toml",
+        "manifest.yaml",
+    ];
+    let (mut scaffold, mut kept) = (vec![], vec![]);
+    let mut es: Vec<_> = std::fs::read_dir(&b)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    es.sort_by_key(|e| e.file_name());
+    for e in es {
+        let name = e.file_name().to_string_lossy().to_string();
+        let rel = format!("_bmad/{name}");
+        let p = e.path();
+        // Only what BMAD installed is scaffolding: `_config`, the files the
+        // manifest lists, BMAD's own config files, and the module folders
+        // when there is no manifest to check them against. Anything else
+        // the person added is kept.
+        let ok = if name == "custom" {
+            false
+        } else if name == "_config" {
+            true
+        } else if !p.is_dir() {
+            manifest.contains(&name) || CONFIG.contains(&name.as_str())
+        } else if manifest.is_empty() {
+            MODULES.contains(&name.as_str())
+        } else {
+            let mut fs = vec![];
+            files(&p, &b, &mut fs);
+            fs.iter().all(|f| {
+                manifest.contains(f) || f.rsplit('/').next().is_some_and(|n| CONFIG.contains(&n))
+            })
+        };
+        if ok {
+            scaffold.push(rel);
+        } else {
+            kept.push(rel);
+        }
+    }
+    if kept.is_empty() {
+        scaffold = vec!["_bmad".into()];
+    }
+    (scaffold, kept)
 }
 
 fn bmad(c: &mut Ctx) -> Vec<String> {
     let root = c.root.to_path_buf();
-    // v4 keeps docs/; v6 writes _bmad-output/{planning,implementation}-artifacts.
-    let mut docs: Vec<PathBuf> = vec![root.join("docs")];
-    for d in [
-        "_bmad-output/planning-artifacts",
-        "_bmad-output/implementation-artifacts",
-        "_bmad-output",
-    ] {
-        if root.join(d).is_dir() {
-            docs.push(root.join(d));
+    let f = bmad_folders(&root);
+    for d in f.output.iter().chain(&f.planning).chain(&f.implementation) {
+        let r = c.rel(d);
+        if !c.folders.contains(&r) {
+            c.folders.push(r);
         }
     }
+    if let Some((p, text)) = f
+        .implementation
+        .iter()
+        .chain(&f.output)
+        .chain(&f.planning)
+        .map(|d| d.join("sprint-status.yaml"))
+        .find_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t)))
+    {
+        c.tracker = dev_status(&text);
+        c.tracker_file = c.rel(&p);
+    }
+    // v4 keeps docs/; v6 writes the configured output folders.
+    let mut docs: Vec<PathBuf> = vec![root.join("docs")];
+    for d in f.output.iter().chain(&f.planning).chain(&f.implementation) {
+        if !docs.contains(d) {
+            docs.push(d.clone());
+        }
+    }
+    let lower = |p: &Path| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let changes = |c: &mut Ctx, p: &Path| -> bool {
+        let n = lower(p);
+        if n.starts_with("sprint-change-proposal") {
+            c.change(p, "change-proposal");
+        } else if n.starts_with("course-correction") {
+            c.change(p, "course-correction");
+        } else if n.starts_with("deferred-work") {
+            c.deferred(p);
+        } else {
+            return false;
+        }
+        true
+    };
     for d in &docs {
+        let stories = f.implementation.contains(d);
         for p in md_files(d) {
-            let n = p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if n.starts_with("prd") || n.contains("product-brief") || n.starts_with("spec") {
-                c.spec_like(&p, "bmad");
+            let n = lower(&p);
+            if changes(c, &p) {
+            } else if n.starts_with("prd") || n.contains("product-brief") || n.starts_with("spec") {
+                c.bmad_spec(&p);
             } else if n.starts_with("architecture") || n.contains("tech-spec") {
                 c.decisions_by_section(&p, "Architecture", "bmad");
             } else if n.starts_with("epics") {
                 c.epics_file(&p);
             } else if n.starts_with("story")
-                || n.chars().next().is_some_and(|ch| ch.is_ascii_digit())
-                    && n.contains('.')
-                    && d.ends_with("implementation-artifacts")
+                || stories && n.chars().next().is_some_and(|ch| ch.is_ascii_digit())
             {
-                c.spec_like(&p, "bmad");
+                c.story(&p);
             }
         }
         for (sub, what) in [
@@ -597,13 +1847,25 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
                     "arch" => c.decisions_by_section(&p, "Architecture", "bmad"),
                     "adr" => c.whole_decision(&p, "adr"),
                     "epic" => {
-                        let before = c.out.len();
-                        c.epics_file(&p);
-                        if c.out.len() == before {
+                        if c.epics_file(&p) == 0 {
+                            c.unsee(&p);
                             c.spec_like(&p, "bmad");
                         }
                     }
+                    "story" => c.story(&p),
                     _ => c.spec_like(&p, "bmad"),
+                }
+            }
+        }
+        // Course corrections and proposals kept in folders of their own
+        // (`pivot/`, `change-proposals/`), not in archives.
+        if d != &root.join("docs") {
+            for sd in dirs(d) {
+                let n = lower(&sd);
+                if !n.starts_with("superseded") && !n.starts_with("archive") {
+                    for p in md_files(&sd) {
+                        changes(c, &p);
+                    }
                 }
             }
         }
@@ -611,45 +1873,55 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
     // BMAD 6.12+ keeps each planning artifact in a folder of its own:
     // planning-artifacts/{architecture,prds,briefs}/<name>/<main file>. Only
     // the main file is read, not its reviews, addenda or memlog.
-    let planning = root.join("_bmad-output/planning-artifacts");
-    for (sub, mains) in [
-        (
-            "architecture",
-            &["architecture-spine.md", "architecture.md"][..],
-        ),
-        ("prds", &["prd.md"][..]),
-        ("briefs", &["brief.md"][..]),
-    ] {
-        for d in dirs(&planning.join(sub)) {
-            for p in md_files(&d) {
-                let n = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if !mains.contains(&n.as_str()) {
-                    continue;
-                }
-                if sub == "architecture" {
-                    c.decisions_by_section(&p, "Architecture", "bmad");
-                } else {
-                    c.spec_like(&p, "bmad");
+    for planning in &f.planning {
+        for (sub, mains) in [
+            (
+                "architecture",
+                &["architecture-spine.md", "architecture.md"][..],
+            ),
+            ("prds", &["prd.md"][..]),
+            ("briefs", &["brief.md"][..]),
+        ] {
+            for d in dirs(&planning.join(sub)) {
+                for p in md_files(&d) {
+                    if !mains.contains(&lower(&p).as_str()) {
+                        continue;
+                    }
+                    if sub == "architecture" {
+                        c.decisions_by_section(&p, "Architecture", "bmad");
+                    } else {
+                        c.spec_like(&p, "bmad");
+                    }
                 }
             }
         }
     }
-    let mut scaffold: Vec<String> = [".bmad-core", "_bmad", "bmad", "web-bundles"]
-        .iter()
-        .filter(|p| root.join(p).is_dir())
-        .map(|s| s.to_string())
-        .collect();
-    for d in [
-        ".claude/commands",
-        ".claude/skills",
-        ".github/prompts",
-        ".codex/prompts",
-        ".cursor/rules",
-    ] {
+    for p in adr_files(&root) {
+        c.whole_decision(&p, "adr");
+    }
+    c.link_adrs();
+    for p in std::fs::read_dir(root.join("_bmad/custom"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = lower(p);
+            n.ends_with(".toml") && !n.ends_with(".user.toml")
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        c.custom(&p);
+    }
+    let (mut scaffold, kept) = bmad_scaffold(&root);
+    c.kept = kept;
+    scaffold.extend(
+        [".bmad-core", "bmad", "web-bundles"]
+            .iter()
+            .filter(|p| root.join(p).is_dir())
+            .map(|s| s.to_string()),
+    );
+    for d in AGENT_DIRS {
         for e in std::fs::read_dir(root.join(d))
             .into_iter()
             .flatten()
@@ -661,18 +1933,114 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
             }
         }
     }
+    scaffold.sort();
     scaffold
 }
 
-pub fn detect(root: &Path) -> Option<&'static str> {
-    ktesio_model::import_source(root)
+/// Where hosts keep skills, commands, prompts and rules a framework installs.
+const AGENT_DIRS: &[&str] = &[
+    ".claude/commands",
+    ".claude/skills",
+    ".claude/agents",
+    ".agents/skills",
+    ".agents/commands",
+    ".github/prompts",
+    ".github/agents",
+    ".github/chatmodes",
+    ".codex/prompts",
+    ".cursor/commands",
+    ".cursor/rules",
+    ".gemini/commands",
+    ".windsurf/workflows",
+    ".opencode/command",
+    ".qwen/commands",
+    ".roo/commands",
+    ".kilocode/workflows",
+    ".augment/commands",
+    ".amazonq/prompts",
+];
+
+/// Frameworks with documents here: every one found, so a repo with both
+/// can be asked which is live.
+pub fn detect(root: &Path) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if [".bmad-core", "_bmad", "_bmad-output", "bmad"]
+        .iter()
+        .any(|d| root.join(d).is_dir())
+    {
+        v.push("bmad");
+    }
+    if root.join(".specify").is_dir()
+        || dirs(&root.join("specs"))
+            .iter()
+            .any(|d| d.join("spec.md").is_file())
+    {
+        v.push("speckit");
+    }
+    v
+}
+
+/// The error for a repo with more than one framework: each one's counts and
+/// newest document, so the person can tell which is live.
+pub fn ambiguous(root: &Path, found: &[&str]) -> String {
+    let parts: Vec<String> = found
+        .iter()
+        .map(|f| {
+            let mut c = Ctx::new(root);
+            if *f == "bmad" {
+                bmad(&mut c);
+            } else {
+                speckit(&mut c);
+            }
+            let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+            for it in &c.out {
+                *n.entry(it.kind.as_str()).or_insert(0) += 1;
+            }
+            let counts: Vec<String> = n.iter().map(|(k, v)| format!("{v} {k}")).collect();
+            let newest = if c.newest > 0 {
+                format!(", newest {}", ktesio_model::date(c.newest))
+            } else {
+                String::new()
+            };
+            format!(
+                "{} ({}{newest})",
+                if *f == "bmad" { "BMAD" } else { "SpecKit" },
+                if counts.is_empty() {
+                    "no documents".to_string()
+                } else {
+                    counts.join(", ")
+                }
+            )
+        })
+        .collect();
+    format!(
+        "found {}; pass --from {} to pick the one in use",
+        parts.join(" and "),
+        found.join(" or --from ")
+    )
+}
+
+/// Groups for `by_type`, most specific first.
+const GROUPS: &[&str] = &[
+    "epic",
+    "story",
+    "deferred",
+    "change-proposal",
+    "course-correction",
+    "bmad-custom",
+    "adr",
+    "clarification",
+    "constitution",
+    "public-api",
+];
+
+/// `path@key~n` without the hash.
+fn loc(source: &str) -> &str {
+    source.rsplit_once('#').map_or(source, |x| x.0)
 }
 
 pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<ImportOut> {
-    let mut c = Ctx {
-        root: &repo.root,
-        out: Vec::new(),
-    };
+    let mut c = Ctx::new(&repo.root);
     let scaffolding = match from {
         "speckit" => speckit(&mut c),
         "bmad" => bmad(&mut c),
@@ -690,16 +2058,24 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
-    let by_loc: BTreeMap<&str, &Record> = records
+    let live: Vec<&Record> = records
         .iter()
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
-        .filter_map(|r| r.meta.source.rsplit_once('#').map(|(loc, _)| (loc, r)))
+        .collect();
+    let by_loc: BTreeMap<&str, &Record> = live.iter().map(|r| (loc(&r.meta.source), *r)).collect();
+    // A document whose records were all superseded by another document (an
+    // ADR replaced by a later one) stays settled: it is never revived.
+    let settled: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !by_loc.contains_key(loc(&r.meta.source)))
+        .map(|r| (loc(&r.meta.source), r))
         .collect();
     let mut seen = std::collections::BTreeSet::new();
     items.retain(|i| seen.insert(i.source.clone()));
+    let mut taken = std::collections::BTreeSet::new();
     for it in &mut items {
-        let loc = it.source.rsplit_once('#').map(|x| x.0).unwrap_or("");
-        if let Some(r) = by_loc.get(loc) {
+        if let Some(r) = by_loc.get(loc(&it.source)) {
+            taken.insert(r.meta.id.clone());
             if r.meta.source == it.source {
                 it.state = "same";
                 it.id = r.meta.id.clone();
@@ -707,38 +2083,157 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 it.state = "changed";
                 it.old = r.meta.id.clone();
             }
+        } else if let Some(r) = settled.get(loc(&it.source)) {
+            it.state = "same";
+            it.id = r.meta.id.clone();
+        }
+    }
+    // A file that moved (a renamed output folder, a removed symlink) keeps
+    // its records: match an old source whose path is gone, or is the same
+    // file, by file name and section key, nearest path first. A match on
+    // the file name alone (`spec.md` in another feature folder) also needs
+    // the same title.
+    let split = |l: &str| -> (String, String) {
+        let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
+        (path.to_string(), key.to_string())
+    };
+    for it in items.iter_mut().filter(|i| i.state == "new") {
+        let (ip, ik) = split(loc(&it.source));
+        let iname = Path::new(&ip).file_name();
+        let canon = std::fs::canonicalize(repo.root.join(&ip)).ok();
+        let mut best: Option<(usize, &Record)> = None;
+        let mut tie = false;
+        for r in &live {
+            if taken.contains(&r.meta.id) || r.meta.kind != it.kind {
+                continue;
+            }
+            let (rp, rk) = split(loc(&r.meta.source));
+            if rk != ik || Path::new(&rp).file_name() != iname {
+                continue;
+            }
+            let old = repo.root.join(&rp);
+            if old.exists() && std::fs::canonicalize(&old).ok() != canon {
+                continue;
+            }
+            let common = Path::new(&rp)
+                .components()
+                .rev()
+                .zip(Path::new(&ip).components().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            if common < 2 && r.meta.title != it.title {
+                continue;
+            }
+            match best {
+                Some((n, _)) if n == common => tie = true,
+                Some((n, _)) if n > common => {}
+                _ => {
+                    best = Some((common, r));
+                    tie = false;
+                }
+            }
+        }
+        if let (Some((_, r)), false) = (best, tie) {
+            taken.insert(r.meta.id.clone());
+            it.state = "changed";
+            it.old = r.meta.id.clone();
         }
     }
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
-        for it in items.iter_mut().filter(|i| i.state != "same") {
+        // Superseded ADRs are written before the ones that replace them.
+        let mut ids: BTreeMap<String, String> = items
+            .iter()
+            .filter(|i| i.state == "same")
+            .map(|i| (loc(&i.source).to_string(), i.id.clone()))
+            .collect();
+        let order: Vec<usize> = (0..items.len())
+            .filter(|&i| items[i].replaces.is_empty())
+            .chain((0..items.len()).filter(|&i| !items[i].replaces.is_empty()))
+            .collect();
+        for i in order {
+            if items[i].state == "same" {
+                continue;
+            }
+            let it = &items[i];
+            let mut supersedes: Vec<String> = Vec::new();
+            if !it.old.is_empty() {
+                supersedes.push(it.old.clone());
+            }
+            for l in &it.replaces {
+                let id = ids
+                    .get(l.as_str())
+                    .cloned()
+                    .or_else(|| by_loc.get(l.as_str()).map(|r| r.meta.id.clone()));
+                if let Some(id) = id
+                    && !supersedes.contains(&id)
+                    && !gone.contains(id.as_str())
+                {
+                    supersedes.push(id);
+                }
+            }
             let r = ktesio_model::record(
                 repo,
                 RecordArgs {
                     kind: it.kind,
                     title: it.title.clone(),
                     body: it.body.clone(),
-                    supersedes: if it.old.is_empty() {
-                        vec![]
-                    } else {
-                        vec![it.old.clone()]
-                    },
+                    supersedes,
                     tags: it.tags.clone(),
                     source: it.source.clone(),
                     ..Default::default()
                 },
             )?;
-            it.id = r.id;
+            ids.insert(loc(&it.source).to_string(), r.id.clone());
+            items[i].id = r.id;
         }
     }
     let mut counts = BTreeMap::new();
+    let mut by_type = BTreeMap::new();
     for it in &items {
         *counts
             .entry(format!("{}:{}", it.kind.as_str(), it.state))
             .or_insert(0) += 1;
+        let g = GROUPS
+            .iter()
+            .find(|g| it.tags.iter().any(|t| t == *g))
+            .copied()
+            .unwrap_or(it.kind.as_str());
+        *by_type.entry(g.to_string()).or_insert(0) += 1;
     }
+    let tracker = (!c.tracker_file.is_empty()).then(|| Tracker {
+        file: c.tracker_file.clone(),
+        matched: c.used_keys.len(),
+        keys_without_file: c
+            .tracker
+            .iter()
+            .filter(|(k, v)| {
+                !c.used_keys.contains(*k)
+                    && !k.ends_with("-retrospective")
+                    && norm_status(v).is_some()
+            })
+            .map(|(k, _)| k.clone())
+            .collect(),
+        files_without_key: std::mem::take(&mut c.untracked),
+    });
+    // Records from an earlier import of files now skipped as non-stories.
+    let skipped_names: std::collections::BTreeSet<&std::ffi::OsStr> = c
+        .skipped
+        .iter()
+        .filter_map(|p| Path::new(p).file_name())
+        .collect();
+    let stale: Vec<String> = live
+        .iter()
+        .filter(|r| {
+            let path = loc(&r.meta.source).split('@').next().unwrap_or("");
+            Path::new(path)
+                .file_name()
+                .is_some_and(|n| skipped_names.contains(n))
+        })
+        .map(|r| r.meta.id.clone())
+        .collect();
     let mut removed = false;
     if cleanup && !dry_run && !scaffolding.is_empty() {
         for s in &scaffolding {
@@ -756,7 +2251,13 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         dry_run,
         items,
         counts,
+        by_type,
+        folders: std::mem::take(&mut c.folders),
+        tracker,
+        skipped: std::mem::take(&mut c.skipped),
+        stale,
         scaffolding,
+        kept: std::mem::take(&mut c.kept),
         removed,
     })
 }
@@ -765,12 +2266,32 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
 mod tests {
     use super::*;
 
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("kt-import-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn acs(body: &str) -> Vec<&str> {
+        body.lines()
+            .filter_map(|l| l.split_once(": ").filter(|(k, _)| k.starts_with("ac")))
+            .map(|(_, v)| v)
+            .collect()
+    }
+
     #[test]
     fn speckit_spec_to_intent() {
         let spec = "# Feature Specification: CSV export\n\n**Feature Branch**: `001-csv`\n\n## User Scenarios & Testing\n\nUsers export their ledger rows as CSV.\n\n### Acceptance Scenarios\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n2. **Given** no rows, **When** export, **Then** an empty file with headers\n\n## Clarifications\n\n- Q: Which delimiter? → A: Comma\n\nDates use [NEEDS CLARIFICATION: which timezone?]\n";
-        let secs = sections(spec);
-        assert_eq!(title_of(&secs, "x"), "CSV export");
-        let b = intent_body(&secs, "specs/001-csv/spec.md");
+        let doc = Doc::parse(spec);
+        assert_eq!(title_of(&doc, "x"), "CSV export");
+        let b = intent_body(&doc, "specs/001-csv/spec.md", None);
         assert!(
             b.starts_with("Users export their ledger rows as CSV."),
             "{b}"
@@ -781,11 +2302,8 @@ mod tests {
         );
         assert!(b.contains("ac2: "));
         let root = PathBuf::from("/");
-        let mut c = Ctx {
-            root: &root,
-            out: vec![],
-        };
-        c.clarifications(&secs, spec, "s.md", "speckit");
+        let mut c = Ctx::new(&root);
+        c.clarifications(&doc.secs, spec, "s.md", "speckit");
         let kinds: Vec<(Kind, &str)> = c.out.iter().map(|i| (i.kind, i.title.as_str())).collect();
         assert_eq!(
             kinds,
@@ -796,9 +2314,184 @@ mod tests {
         );
     }
 
+    /// The current SpecKit template: bold `**Acceptance Scenarios**:` labels
+    /// under each user story, outcomes under `### Measurable Outcomes`, and
+    /// answers under `### Session <date>`.
+    #[test]
+    fn speckit_current_template() {
+        let spec = "# Feature Specification: Ledger export\n\n**Feature Branch**: `002-export`\n**Created**: 2026-05-25\n**Status**: Draft\n**Input**: User description: \"Export the ledger\"\n\n## Clarifications\n\n### Session 2026-05-25\n\n- Q: Which format? → A: CSV only\n\n## User Scenarios & Testing *(mandatory)*\n\n### User Story 1 - Export rows (Priority: P1)\n\nA user exports rows.\n\n**Why this priority**: core value\n\n**Acceptance Scenarios**:\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n\n---\n\n### Edge Cases\n\n- What happens with no rows?\n\n## Requirements *(mandatory)*\n\n### Functional Requirements\n\n- **FR-001**: System MUST export CSV\n\n## Success Criteria *(mandatory)*\n\n### Measurable Outcomes\n\n- **SC-001**: Export takes under 2 s\n";
+        let doc = Doc::parse(spec);
+        assert_eq!(doc.status().as_deref(), Some("Draft"));
+        let b = intent_body(&doc, "s.md", None);
+        assert!(b.starts_with("Export the ledger"), "{b}");
+        assert_eq!(
+            acs(&b),
+            [
+                "Given rows, When export, Then a CSV downloads",
+                "FR-001: System MUST export CSV",
+                "SC-001: Export takes under 2 s"
+            ],
+            "{b}"
+        );
+        assert!(
+            doc.secs
+                .iter()
+                .any(|s| s.head == "User Scenarios & Testing"),
+            "heading notes are dropped"
+        );
+        let root = PathBuf::from("/");
+        let mut c = Ctx::new(&root);
+        c.clarifications(&doc.secs, spec, "s.md", "speckit");
+        assert_eq!(c.out[0].title, "Which format? CSV only");
+    }
+
+    /// A BMAD story where each AC is its own `### AC1 — …` heading with a
+    /// Given/When/Then paragraph, under a `## Acceptance Criteria` that holds
+    /// only a quote.
+    #[test]
+    fn ac_sub_headings_become_checks() {
+        let story = "# Story X-6.19: Reclaim\n\n## Story\n\nAs an operator I want slots freed.\n\n## Acceptance Criteria\n\n> All ACs marked (BUILD) run offline.\n\n### AC1 — Reclaim frees the slot (BUILD)\n\n**Given** a completed container\n**When** the run reaches terminal\n**Then** the DO **disposes** it\n\n### AC2: The diagnosis is authored\n\n**Given** an open question, **When** staged, **Then** a runbook exists\n\n## Tasks / Subtasks\n\n- [ ] T1 not a check\n";
+        let doc = Doc::parse(story);
+        let b = intent_body(&doc, "s.md", None);
+        assert_eq!(
+            acs(&b),
+            [
+                "Reclaim frees the slot (BUILD) — Given a completed container When the run reaches terminal Then the DO disposes it",
+                "The diagnosis is authored — Given an open question, When staged, Then a runbook exists"
+            ],
+            "{b}"
+        );
+        assert!(b.starts_with("As an operator"), "{b}");
+    }
+
+    /// BMAD stories: hard-wrapped list items keep their continuation
+    /// lines; a check still too long is clipped and cites its line.
+    #[test]
+    fn wrapped_list_items_are_joined() {
+        let story = "# Story\n\n## Acceptance Criteria\n\n1. **Given** the tree,\n   **When** reviewed,\n   **Then** three packages are present at exact\n   pins *(AC1)*\n- Given a body, when inspected, then every element\nis enumerated in the one schema literal\n  - and nested detail stays with it\n\nNot part of an item.\n- Given a very long check, when written, then it goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on\n";
+        let doc = Doc::parse(story);
+        let b = intent_body(&doc, "s.md", None);
+        let got = acs(&b);
+        assert_eq!(
+            got[0],
+            "Given the tree, When reviewed, Then three packages are present at exact pins *(AC1)*"
+        );
+        assert_eq!(
+            got[1],
+            "Given a body, when inspected, then every element is enumerated in the one schema literal and nested detail stays with it"
+        );
+        assert!(got[2].ends_with("... (line 14)"), "{}", got[2]);
+        assert_eq!(got.len(), 3, "{b}");
+    }
+
+    /// BMAD quick-flow specs: YAML front matter, `## Tasks & Acceptance`
+    /// with `**Execution:**` and `**Acceptance Criteria:**` labels.
+    #[test]
+    fn front_matter_and_labelled_blocks() {
+        let spec = "---\ntitle: 'APP-14.7: The invite gate replaces the shared password'\ntype: 'feature'\nstatus: 'in-review'\ncontext:\n  - '{project-root}/x.md'\n---\n\n<frozen-after-approval reason=\"human-owned\">\n\n## Intent\n\n**Problem:** Only a shared password keeps strangers out.\n\n## Tasks & Acceptance\n\n**Execution:**\n- [x] migration and hook\n\n**Acceptance Criteria:**\n- Given an uninvited address, when sign-up is called, then it is refused.\n- Given an invited address, when it signs up, then the account exists.\n";
+        let doc = Doc::parse(spec);
+        assert_eq!(doc.fm["type"], "feature");
+        assert_eq!(
+            title_of(&doc, "14-7-the-invite-gate"),
+            "APP-14.7: The invite gate replaces the shared password"
+        );
+        assert_eq!(doc.status().as_deref(), Some("in-review"));
+        let b = intent_body(&doc, "s.md", doc.status().as_deref());
+        assert!(b.starts_with("Problem: Only a shared password"), "{b}");
+        assert_eq!(acs(&b).len(), 2, "{b}");
+        assert!(!b.contains("migration and hook"), "{b}");
+        assert!(b.contains("\nStatus: in-review\n"), "{b}");
+        assert_eq!(norm_status("in-review"), Some("in-progress"));
+        assert_eq!(norm_status("ready-for-dev"), Some("open"));
+        assert_eq!(norm_status("Superseded by ADR 0001"), Some("dropped"));
+        assert_eq!(norm_status("done"), Some("done"));
+        assert_eq!(norm_status("optional"), None);
+        // The front matter's line count keeps line numbers true to the file.
+        let ac = doc
+            .secs
+            .iter()
+            .find(|s| s.head == "Tasks & Acceptance")
+            .unwrap();
+        assert_eq!(ac.line, 15);
+    }
+
+    /// BMAD epics: `**Acceptance Criteria:**` followed by Given/When/Then
+    /// paragraphs, no list.
+    #[test]
+    fn given_paragraphs_under_a_label() {
+        let doc = Doc::parse(
+            "# Story 1.1: Sign in\n\nAs a user I sign in.\n\n**Acceptance Criteria:**\n\n**Given** a user\n**When** they sign in\n**Then** they see home\n\n**Given** a bad password\n**When** they sign in\n**Then** they see an error\n",
+        );
+        let b = intent_body(&doc, "s.md", None);
+        assert_eq!(acs(&b).len(), 2, "{b}");
+        assert!(b.contains("ac1: Given a user When they sign in Then they see home"));
+    }
+
+    /// BMAD stories: `**AC1 — title.** Given …` paragraphs, or
+    /// a bold AC line with its Given/When/Then paragraph below; a numbered
+    /// list of test notes in the same section is not taken.
+    #[test]
+    fn bold_ac_paragraphs() {
+        let doc = Doc::parse(
+            "# Story\n\n## Acceptance Criteria\n\n**AC1 — Manifest storage.** Given a Run, when stored,\nthen it has an ID.\n\n**AC2 — the validator accepts tools.**\n\n**Given** a request with tools\n**When** validated\n**Then** it passes\n\nNotes:\n\n1. `router.test.ts:190` changes\n",
+        );
+        let b = intent_body(&doc, "s.md", None);
+        assert_eq!(
+            acs(&b),
+            [
+                "Manifest storage. Given a Run, when stored, then it has an ID.",
+                "the validator accepts tools. Given a request with tools When validated Then it passes"
+            ],
+            "{b}"
+        );
+    }
+
+    #[test]
+    fn decisions_split_sub_sections_and_keys_stay_unique() {
+        let root = tmp("sections");
+        write(
+            &root,
+            "c.md",
+            "# Constitution\n\n## Core Principles\n\n### I. Library first\nEvery feature starts as a library.\nTested alone.\n\n### II. Test first\nTests come first.\n\n#### Detail\nRed, green, refactor.\n\n## Governance\n\nAmendments need a PR.\nAnd a version bump.\n\n### Rationale\nOne.\nTwo.\n\n## Other\n\n### Rationale\nThree.\nFour.\n",
+        );
+        let mut c = Ctx::new(&root);
+        c.decisions_by_section(&root.join("c.md"), "Principle", "constitution");
+        let got: Vec<(&str, &str)> = c
+            .out
+            .iter()
+            .map(|i| (i.title.as_str(), i.source.split('#').next().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "Principle: I. Library first",
+                    "c.md@Core Principles/I. Library first"
+                ),
+                (
+                    "Principle: II. Test first",
+                    "c.md@Core Principles/II. Test first"
+                ),
+                ("Principle: Governance", "c.md@Governance"),
+                ("Principle: Rationale", "c.md@Governance/Rationale"),
+                ("Principle: Rationale", "c.md@Other/Rationale"),
+            ]
+        );
+        assert!(
+            c.out[1].body.contains("#### Detail\nRed, green"),
+            "deeper sections fold in"
+        );
+        c.push(Kind::Decision, "a".into(), "x".into(), "f.md", "k", &[]);
+        c.push(Kind::Decision, "b".into(), "y".into(), "f.md", "k", &[]);
+        assert!(c.out[c.out.len() - 1].source.starts_with("f.md@k~2#"));
+        // A file is read once, even through a second path.
+        assert!(c.read(&root.join("c.md")).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn bmad_nested_planning_folders_and_epic_headings() {
-        let tmp = std::env::temp_dir().join(format!("kt-import-bmad-{}", std::process::id()));
+        let tmp = tmp("bmad");
         let pa = tmp.join("_bmad-output/planning-artifacts");
         std::fs::create_dir_all(pa.join("architecture/arch-x/reviews")).unwrap();
         std::fs::create_dir_all(pa.join("prds/prd-x")).unwrap();
@@ -819,13 +2512,10 @@ mod tests {
         .unwrap();
         std::fs::write(
             pa.join("epics.md"),
-            "# Epics\n\n## Epic List\n\n- one\n\n## Epic 1: First\n\nDo the first.\n",
+            "# Epics\n\n## Epic List\n\n- one\n\n## Epic 1: First\n\nDo the first.\n\n### Story 1.1: Sign in\n\n**Acceptance Criteria:**\n\n**Given** a user\n**When** they sign in\n**Then** home\n",
         )
         .unwrap();
-        let mut c = Ctx {
-            root: &tmp,
-            out: vec![],
-        };
+        let mut c = Ctx::new(&tmp);
         bmad(&mut c);
         let got: Vec<(Kind, &str)> = c.out.iter().map(|i| (i.kind, i.title.as_str())).collect();
         assert!(
@@ -842,6 +2532,12 @@ mod tests {
             "{got:?}"
         );
         assert!(got.contains(&(Kind::Intent, "1: First")), "{got:?}");
+        let epic = c.out.iter().find(|i| i.title == "1: First").unwrap();
+        assert!(
+            !epic.body.contains("ac1"),
+            "story ACs stay with the story: {}",
+            epic.body
+        );
         assert!(
             !got.iter()
                 .any(|(_, t)| t.contains("Finding") || *t == "List"),
@@ -850,9 +2546,365 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// A BMAD 6.12 repo: output in docs/_bmad from
+    /// the config, a tracker, companions, ADRs elsewhere, change proposals,
+    /// a deferral ledger and customisations.
+    fn bmad_v6_like(root: &Path) {
+        write(
+            root,
+            "_bmad/bmm/config.yaml",
+            "planning_artifacts: \"{project-root}/docs/_bmad/planning-artifacts\"\nimplementation_artifacts: \"{project-root}/docs/_bmad/implementation-artifacts\"\noutput_folder: \"{project-root}/docs/_bmad\"\n",
+        );
+        write(
+            root,
+            "_bmad/_config/files-manifest.csv",
+            "type,name,module,path,hash\n\"md\",\"x\",\"core\",\"core/x.md\",\"h\"\n\"py\",\"s\",\"scripts\",\"scripts/s.py\",\"h\"\n",
+        );
+        write(root, "_bmad/core/x.md", "# x\n");
+        write(root, "_bmad/scripts/s.py", "print()\n");
+        write(root, "_bmad/docs-archive/old-prd.md", "# Old PRD\n");
+        write(
+            root,
+            "_bmad/custom/bmad-build.toml",
+            "# Review rules for this repo.\n# Two layers always run.\n\n[workflow]\nreview = \"always\"\n\n[[workflow.review_layers]]\nname = \"edge\"\n\n[[workflow.review_layers]]\nname = \"ux\"\n",
+        );
+        write(
+            root,
+            "_bmad/custom/config.user.toml",
+            "[me]\nname = \"x\"\n",
+        );
+        let ia = "docs/_bmad/implementation-artifacts";
+        write(
+            root,
+            &format!("{ia}/sprint-status.yaml"),
+            "# big comment\ngenerated: x\ndevelopment_status:\n  epic-1: done\n  1-1-sign-in: done\n  1-2-sign-out: review  # in review\n  1-3-missing: backlog\n  epic-1-retrospective: optional\nstory_notes:\n  1-1-sign-in: x\n",
+        );
+        write(
+            root,
+            &format!("{ia}/1-1-sign-in.md"),
+            "# Story X-1.1: Sign in\n\n## Story\n\nUsers sign in.\n\n## Acceptance Criteria\n\n1. Given a user, when they sign in, then they see home\n",
+        );
+        write(
+            root,
+            &format!("{ia}/1-2-sign-out.md"),
+            "---\ntitle: 'X-1.2: Sign out'\nstatus: 'done'\n---\n\n## Intent\n\nUsers sign out.\n\n## Tasks & Acceptance\n\n**Acceptance Criteria:**\n- Given a session, when they sign out, then it ends\n",
+        );
+        write(
+            root,
+            &format!("{ia}/1-4-untracked.md"),
+            "# Story X-1.4: Untracked\n\n## Acceptance Criteria\n\n- Given x, then y\n",
+        );
+        write(
+            root,
+            &format!("{ia}/1-1-findings.md"),
+            "# X-1.1 findings\n\n## Open findings\n\n- F-1 a finding\n",
+        );
+        write(
+            root,
+            &format!("{ia}/deferred-work.md"),
+            "# Deferred Work\n\n## Deferred from: code review of 1-1 (2026-07-02)\n\n- ~~Bodies are not size-bounded in the adapter.~~\n  **CLOSED 2026-08-13** by ADR 0004.\n- Destructive confirmation uses a local dialog\n  rather than a server-minted token. The owner decides.\n",
+        );
+        let pa = "docs/_bmad/planning-artifacts";
+        write(
+            root,
+            &format!("{pa}/epics.md"),
+            "# Epics\n\n## Epic 1: Accounts\n\nPeople have accounts.\n",
+        );
+        write(
+            root,
+            &format!("{pa}/sprint-change-proposal-2026-11-23-pg-net.md"),
+            "---\ntitle: \"Sprint Change Proposal: close pg_net\"\nstatus: \"approved\"\n---\n\n# Sprint Change Proposal: close pg_net\n\n## 1. Issue summary\n\nThe API roles reach pg_net.\n\n## 2. Impact analysis\n\nLots of detail that is not the ruling.\n\n## 3. Recommended approach\n\nClose them in a small story (R-1).\n",
+        );
+        write(
+            root,
+            &format!("{pa}/superseded/sprint-change-proposal-old.md"),
+            "# Sprint Change Proposal: old\n\n## Recommended approach\n\nOld.\n",
+        );
+        write(
+            root,
+            "docs/_bmad/pivot/course-correction-surface.md",
+            "# Course Correction: Surface\n\n## 3. Accepted Decisions\n\nThe surface is the web app.\nThe engine is the worker.\n",
+        );
+        let adrs = "docs/decision-records/adrs";
+        write(
+            root,
+            &format!("{adrs}/0001-surface.md"),
+            "# ADR 0001: Surface\n\nStatus: Superseded by ADR 0003\n\n## Context\n\nx\n",
+        );
+        write(
+            root,
+            &format!("{adrs}/0002-runtime.md"),
+            "# ADR 0002: Runtime\n\nStatus: Accepted\n\nSupersedes: ADR 0001 only for runtime platform direction\n",
+        );
+        write(
+            root,
+            &format!("{adrs}/0003-surface-again.md"),
+            "# ADR 0003: Surface again\n\nStatus: Accepted\n",
+        );
+        write(
+            root,
+            "node_modules/pkg/adr/0001-dep.md",
+            "# ADR 0001: Dependency\n",
+        );
+    }
+
+    #[test]
+    fn bmad_v6_layout() {
+        let root = tmp("bmad-v6");
+        bmad_v6_like(&root);
+        let mut c = Ctx::new(&root);
+        let scaffold = bmad(&mut c);
+        let by_title = |t: &str| {
+            c.out.iter().find(|i| i.title == t).unwrap_or_else(|| {
+                panic!(
+                    "{t}: {:#?}",
+                    c.out.iter().map(|i| &i.title).collect::<Vec<_>>()
+                )
+            })
+        };
+        // Gap 1: folders come from the config.
+        assert_eq!(
+            c.folders,
+            [
+                "docs/_bmad",
+                "docs/_bmad/planning-artifacts",
+                "docs/_bmad/implementation-artifacts"
+            ]
+        );
+        // Gaps 5 and 6: tracker status, front matter status wins.
+        let s11 = by_title("X-1.1: Sign in");
+        assert!(
+            s11.source
+                .starts_with("docs/_bmad/implementation-artifacts/1-1-sign-in.md#")
+        );
+        assert!(
+            s11.tags.contains(&"status-done".to_string()),
+            "{:?}",
+            s11.tags
+        );
+        assert!(s11.tags.contains(&"story".to_string()));
+        let s12 = by_title("X-1.2: Sign out");
+        assert!(
+            s12.tags.contains(&"status-done".to_string()),
+            "{:?}",
+            s12.tags
+        );
+        assert!(s12.body.contains("ac1: Given a session"), "{}", s12.body);
+        assert!(
+            by_title("1: Accounts")
+                .tags
+                .contains(&"status-done".to_string())
+        );
+        assert_eq!(
+            c.untracked,
+            ["docs/_bmad/implementation-artifacts/1-4-untracked.md"]
+        );
+        assert!(c.tracker.contains_key("1-3-missing"));
+        assert!(!c.used_keys.contains("1-3-missing"));
+        // Gap 9: companions are skipped.
+        assert_eq!(
+            c.skipped,
+            ["docs/_bmad/implementation-artifacts/1-1-findings.md"]
+        );
+        // Gap 7: ADRs found outside docs/adr, with full supersession only.
+        let a1 = "docs/decision-records/adrs/0001-surface.md";
+        assert_eq!(by_title("ADR 0003: Surface again").replaces, [a1]);
+        assert!(by_title("ADR 0002: Runtime").replaces.is_empty());
+        assert!(
+            by_title("ADR 0001: Surface")
+                .tags
+                .contains(&"status-superseded".to_string())
+        );
+        assert!(!c.out.iter().any(|i| i.title.contains("Dependency")));
+        // Gap 8: proposals, course corrections and deferrals.
+        let cp = by_title("Change proposal: close pg_net");
+        assert!(
+            cp.body.contains("Close them in a small story"),
+            "{}",
+            cp.body
+        );
+        assert!(!cp.body.contains("Lots of detail"), "{}", cp.body);
+        assert!(cp.tags.contains(&"status-approved".to_string()));
+        assert!(
+            by_title("Course correction: Surface")
+                .body
+                .contains("The engine is the worker.")
+        );
+        assert!(!c.out.iter().any(|i| i.title.contains("old")));
+        let d1 = by_title("Deferred: Bodies are not size-bounded in the adapter");
+        assert!(d1.tags.contains(&"status-done".to_string()));
+        let d2 = by_title(
+            "Deferred: Destructive confirmation uses a local dialog rather than a server-minted token",
+        );
+        assert!(d2.tags.contains(&"status-open".to_string()));
+        assert!(
+            d2.body.contains("Deferred from: code review of 1-1"),
+            "{}",
+            d2.body
+        );
+        // Gap 10: customisations imported, kept by cleanup.
+        let custom: Vec<&str> = c
+            .out
+            .iter()
+            .filter(|i| i.tags.iter().any(|t| t == "bmad-custom"))
+            .map(|i| i.title.as_str())
+            .collect();
+        assert_eq!(
+            custom,
+            [
+                "BMAD customisation bmad-build: workflow",
+                "BMAD customisation bmad-build: workflow.review_layers",
+                "BMAD customisation bmad-build: workflow.review_layers",
+            ]
+        );
+        assert_eq!(c.kept, ["_bmad/custom", "_bmad/docs-archive"]);
+        assert!(scaffold.contains(&"_bmad/core".to_string()), "{scaffold:?}");
+        assert!(
+            scaffold.contains(&"_bmad/scripts".to_string()),
+            "{scaffold:?}"
+        );
+        assert!(!scaffold.contains(&"_bmad".to_string()), "{scaffold:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A leading `---` that is a Markdown rule is not front matter.
+    #[test]
+    fn a_leading_rule_is_not_front_matter() {
+        let doc =
+            Doc::parse("---\n\n# Billing PRD\n\nWe bill: monthly.\n\n---\n## Goals\n\n- Fast\n");
+        assert!(doc.fm.is_empty(), "{:?}", doc.fm);
+        assert_eq!(title_of(&doc, "prd"), "Billing PRD");
+        let doc = Doc::parse("---\ntitle: X\n---\n\nBody\n");
+        assert_eq!(doc.fm["title"], "X");
+    }
+
+    /// A SpecKit repo laid out as the current release writes it.
+    #[test]
+    fn speckit_realistic_layout() {
+        let root = tmp("speckit");
+        write(
+            &root,
+            ".specify/memory/constitution.md",
+            "# Ledger Constitution\n\n## Core Principles\n\n### I. Library-First\nEvery feature starts as a library.\nLibraries are self-contained.\n\n### II. Test-First (NON-NEGOTIABLE)\nTDD is mandatory.\nRed, green, refactor.\n\n## Additional Constraints\n\nRust only.\nNo network calls.\n\n## Governance\n\nThe constitution wins.\nAmendments need a PR.\n\n**Version**: 1.0.0 | **Ratified**: 2026-01-01\n",
+        );
+        write(&root, ".specify/scripts/bash/common.sh", "#!/bin/sh\n");
+        write(
+            &root,
+            ".specify/templates/spec-template.md",
+            "# Feature Specification: [FEATURE NAME]\n",
+        );
+        write(&root, ".specify/feature.json", "{}\n");
+        let spec = "# Feature Specification: CSV export\n\n**Feature Branch**: `001-csv-export`\n**Created**: 2026-01-02\n**Status**: Draft\n**Input**: User description: \"Export rows as CSV\"\n\n## Clarifications\n\n### Session 2026-01-03\n\n- Q: Which delimiter? → A: Comma\n\n## User Scenarios & Testing *(mandatory)*\n\n### User Story 1 - Export rows (Priority: P1)\n\nA user exports rows.\n\n**Acceptance Scenarios**:\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n\n## Requirements *(mandatory)*\n\n### Functional Requirements\n\n- **FR-001**: System MUST write a header row\n- **FR-002**: System MUST quote fields [NEEDS CLARIFICATION: always or when needed?]\n";
+        write(&root, "specs/001-csv-export/spec.md", spec);
+        write(
+            &root,
+            "specs/001-csv-export/tasks.md",
+            "# Tasks: CSV export\n\n## Phase 1\n\n- [X] T001 Create module\n- [x] T002 [P] Write test\n- [ ] T003 Wire CLI\n",
+        );
+        write(
+            &root,
+            "specs/001-csv-export/plan.md",
+            "# Implementation Plan: CSV export\n\n## Summary\n\nA writer module.\nStreams rows.\n\n## Technical Context\n\n**Language/Version**: Rust 1.85\n**Storage**: none\n",
+        );
+        write(
+            &root,
+            "specs/001-csv-export/checklists/requirements.md",
+            "# Checklist\n\n- [x] CHK001 No details\n",
+        );
+        write(
+            &root,
+            "specs/001-csv-export/contracts/export.yaml",
+            "openapi: 3.0.0\n",
+        );
+        write(
+            &root,
+            "specs/002-old/spec.md",
+            "# Feature Specification: Old\n\n**Status**: Superseded by ADR 0001\n\n## User Scenarios & Testing\n\nOld.\n",
+        );
+        write(&root, "specs/002-old/tasks.md", "- [ ] T001 never done\n");
+        write(
+            &root,
+            "docs/adr/0001-csv.md",
+            "# ADR 0001: CSV\n\nStatus: Accepted\n",
+        );
+        write(&root, ".claude/commands/speckit.plan.md", "plan\n");
+        write(
+            &root,
+            ".claude/commands/specify.md",
+            "Run .specify/scripts/bash/create.sh\n",
+        );
+        write(&root, ".claude/commands/plan.md", "my own plan command\n");
+        write(&root, ".agents/skills/speckit-plan/SKILL.md", "x\n");
+        write(&root, ".gemini/commands/speckit.specify.toml", "x\n");
+        let mut c = Ctx::new(&root);
+        let scaffold = speckit(&mut c);
+        let titles: Vec<&str> = c.out.iter().map(|i| i.title.as_str()).collect();
+        // Principles under one H2 split per H3; the other H2s stay whole.
+        for t in [
+            "Principle: I. Library-First",
+            "Principle: II. Test-First (NON-NEGOTIABLE)",
+            "Principle: Additional Constraints",
+            "Principle: Governance",
+            "Which delimiter? Comma",
+            "always or when needed?",
+            "Plan 001-csv-export: Summary",
+            "ADR 0001: CSV",
+            "API contract export.yaml",
+        ] {
+            assert!(titles.contains(&t), "{t}: {titles:?}");
+        }
+        let csv = c.out.iter().find(|i| i.title == "CSV export").unwrap();
+        assert!(
+            csv.tags.contains(&"status-in-progress".to_string()),
+            "{:?}",
+            csv.tags
+        );
+        assert!(
+            csv.body.contains("Status: in-progress (tasks.md 2/3)"),
+            "{}",
+            csv.body
+        );
+        assert_eq!(acs(&csv.body).len(), 3, "{}", csv.body);
+        let old = c.out.iter().find(|i| i.title == "Old").unwrap();
+        assert!(
+            old.tags.contains(&"status-dropped".to_string()),
+            "{:?}",
+            old.tags
+        );
+        assert!(!titles.iter().any(|t| t.contains("CHK001")));
+        assert_eq!(
+            scaffold,
+            [
+                ".agents/skills/speckit-plan",
+                ".claude/commands/specify.md",
+                ".claude/commands/speckit.plan.md",
+                ".gemini/commands/speckit.specify.toml",
+                ".specify/feature.json",
+                ".specify/scripts",
+                ".specify/templates",
+            ]
+        );
+        assert_eq!(
+            tasks_status("- [x] a\n- [X] b\n").as_deref(),
+            Some("done (tasks.md 2/2)")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adr_refs_only_full_supersession() {
+        assert_eq!(adr_refs("ADR 0002 and ADR 0003"), Some(vec![2, 3]));
+        assert_eq!(adr_refs("[ADR-4](0004-x.md), 5"), Some(vec![4, 5]));
+        assert_eq!(
+            adr_refs("ADR 0001 only for runtime platform direction"),
+            None
+        );
+        assert_eq!(adr_number(Path::new("adr-012-x.md")), Some(12));
+    }
+
     #[test]
     fn code_fences_hide_headings() {
-        let s = sections("# A\n```\n# not a heading\n```\n## B\nx\n");
+        let s = sections("# A\n```\n# not a heading\n```\n## B\nx\n", 0);
         assert_eq!(
             s.iter().map(|s| s.head.as_str()).collect::<Vec<_>>(),
             ["", "A", "B"]

@@ -33,10 +33,16 @@ pub(crate) fn is_id_char(c: u8) -> bool {
 
 /// Today's UTC date as YYYY-MM-DD, without a date crate.
 pub fn today() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    date(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    )
+}
+
+/// The UTC date of `secs` since the epoch, as YYYY-MM-DD.
+pub fn date(secs: u64) -> String {
     let (y, m, d) = civil_from_days((secs / 86_400) as i64);
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -55,6 +61,34 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
+/// A framework's own workflow block in the repo's agent rules, with the file
+/// it is in (AGENTS.md or CLAUDE.md): `BMAD` for a `<!-- bmad:context -->`
+/// block, `SpecKit` for a `<!-- SPECKIT START -->` block. Only the markers
+/// count, so prose that mentions a framework does not. Ktesio Build's own
+/// block is ignored.
+pub fn framework_block(root: &std::path::Path) -> Option<(&'static str, &'static str)> {
+    for f in ["AGENTS.md", "CLAUDE.md"] {
+        let Ok(text) = std::fs::read_to_string(root.join(f)) else {
+            continue;
+        };
+        let text = match (
+            text.find("<!-- ktesio-build:begin"),
+            text.find("<!-- ktesio-build:end -->"),
+        ) {
+            (Some(b), Some(e)) if e > b => format!("{}{}", &text[..b], &text[e..]),
+            _ => text,
+        };
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("<!-- bmad:context -->") {
+            return Some(("BMAD", f));
+        }
+        if lower.contains("<!-- speckit start -->") {
+            return Some(("SpecKit", f));
+        }
+    }
+    None
+}
+
 /// Token estimate used for budgets: bytes / 3.5, rounded up. Conservative
 /// for English Markdown and JSON on current tokenizers; always labelled
 /// "estimated" wherever it is shown.
@@ -65,6 +99,44 @@ pub fn est_tokens(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framework_blocks() {
+        let d = std::env::temp_dir().join(format!("kt-fw-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(framework_block(&d), None);
+        std::fs::write(
+            d.join("AGENTS.md"),
+            "# Repo\n\n<!-- ktesio-build:begin (x) -->\nNo BMAD workflow here.\n<!-- ktesio-build:end -->\n",
+        )
+        .unwrap();
+        assert_eq!(framework_block(&d), None, "our own block does not count");
+        std::fs::write(
+            d.join("AGENTS.md"),
+            "<!-- SPECKIT START -->\nplan\n<!-- SPECKIT END -->\n",
+        )
+        .unwrap();
+        assert_eq!(framework_block(&d), Some(("SpecKit", "AGENTS.md")));
+        std::fs::write(
+            d.join("AGENTS.md"),
+            "We moved off the BMAD workflow last year.\n",
+        )
+        .unwrap();
+        assert_eq!(framework_block(&d), None, "prose is not a block");
+        std::fs::write(
+            d.join("CLAUDE.md"),
+            "<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
+        )
+        .unwrap();
+        assert_eq!(framework_block(&d), Some(("BMAD", "CLAUDE.md")));
+        std::fs::write(
+            d.join("AGENTS.md"),
+            "<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
+        )
+        .unwrap();
+        assert_eq!(framework_block(&d), Some(("BMAD", "AGENTS.md")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn civil_dates() {

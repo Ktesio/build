@@ -53,7 +53,7 @@ Then, in your agent:
 | `kb-learn` | turn repeated procedures into skills |
 | `kb-help` | ask what to run next |
 
-`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `kb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. Only the text between the markers is managed; the rest of the file is yours.
+`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `kb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, the Ktesio Build block defers to it until `kb-migrate` finishes. Only the text between the markers is managed; the rest of the file is yours.
 
 Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 

@@ -1,0 +1,12 @@
++++
+id = "dec-63gc2e"
+kind = "decision"
+title = "Keep sessions on Ktesio Build with always-loaded rules that defer to an existing framework block"
+created = "2026-11-28"
+supersedes = ["dec-djba3r"]
+paths = ["crates/ktesio-hosts/src/install.rs", "crates/ktesio-mcp/src/lib.rs"]
+tags = ["migrate"]
+subject = "session-rules"
++++
+
+So agent sessions don't drift from the workflow, init keeps a managed block in AGENTS.md (CLAUDE.md imports it) and the MCP server sends the same rule as instructions; doctor reports a missing or stale block. While AGENTS.md or CLAUDE.md holds a BMAD (bmad:context) or SpecKit (SPECKIT START) block marker, the block and the instructions defer to that framework until kb-migrate removes it, and doctor shows a rules conflict. Blocking PreToolUse hooks were left out: they only work in Claude Code and would interrupt every quick edit. Why: two opposite always-loaded rules ("only BMAD" and "never BMAD") leave agents guessing.
