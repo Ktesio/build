@@ -859,13 +859,20 @@ impl<'a> Ctx<'a> {
     /// One intent for a spec, PRD or story.
     fn spec_like(&mut self, p: &Path, tag: &str) {
         if let Some(text) = self.read(p) {
-            self.spec_text(p, &text, &[tag], None);
+            self.spec_text(p, &text, &[tag], None, true);
         }
     }
 
-    /// `status` is the tracker's; the file's own (front matter, a Status:
-    /// line) wins over it.
-    fn spec_text(&mut self, p: &Path, text: &str, tags: &[&str], status: Option<String>) {
+    /// `status` is the tracker's; with `own_wins` the file's own (front
+    /// matter, a Status: line) wins over it.
+    fn spec_text(
+        &mut self,
+        p: &Path,
+        text: &str,
+        tags: &[&str],
+        status: Option<String>,
+        own_wins: bool,
+    ) {
         let src = self.rel(p);
         let doc = Doc::parse(text);
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("spec");
@@ -875,7 +882,11 @@ impl<'a> Ctx<'a> {
             .and_then(|s| s.to_str())
             .filter(|_| stem == "spec")
             .unwrap_or(stem);
-        let status = doc.status().or(status);
+        let status = if own_wins {
+            doc.status().or(status)
+        } else {
+            status.or_else(|| doc.status())
+        };
         let first = tags.first().copied().unwrap_or("import").to_string();
         let mut tags: Vec<String> = tags.iter().map(|s| s.to_string()).collect();
         if let Some(t) = doc.fm.get("type").and_then(|t| status_tag(t)) {
@@ -907,7 +918,7 @@ impl<'a> Ctx<'a> {
         if status.is_some() {
             self.used_keys.insert(key.to_string());
         }
-        self.spec_text(p, &text, &["bmad"], status);
+        self.spec_text(p, &text, &["bmad"], status, true);
     }
 
     /// A BMAD story file. With a tracker, its key gives the status; a file
@@ -929,7 +940,7 @@ impl<'a> Ctx<'a> {
         } else if !self.tracker.is_empty() {
             self.untracked.push(self.rel(p));
         }
-        self.spec_text(p, &text, &["bmad", "story"], status);
+        self.spec_text(p, &text, &["bmad", "story"], status, true);
     }
 
     fn clarifications(&mut self, secs: &[Section], text: &str, src: &str, tag: &str) {
@@ -1380,6 +1391,43 @@ fn dirs(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// A SpecKit feature's build state from its tasks.md checkboxes:
+/// `done (tasks.md 30/30)`, `in-progress (…)` or `open (…)`.
+fn tasks_status(text: &str) -> Option<String> {
+    let (mut done, mut open) = (0, 0);
+    for l in text.lines() {
+        let t = l.trim_start();
+        let t = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .unwrap_or("");
+        if t.starts_with("[x]") || t.starts_with("[X]") {
+            done += 1;
+        } else if t.starts_with("[ ]") {
+            open += 1;
+        }
+    }
+    let word = match (done, open) {
+        (0, 0) => return None,
+        (_, 0) => "done",
+        (0, _) => "open",
+        _ => "in-progress",
+    };
+    Some(format!("{word} (tasks.md {done}/{})", done + open))
+}
+
+/// SpecKit command names from before the `speckit.` prefix.
+const SPECKIT_OLD: &[&str] = &[
+    "specify",
+    "plan",
+    "tasks",
+    "clarify",
+    "analyze",
+    "implement",
+    "constitution",
+    "checklist",
+];
+
 fn speckit(c: &mut Ctx) -> Vec<String> {
     let root = c.root.to_path_buf();
     let constitution = root.join(".specify/memory/constitution.md");
@@ -1388,8 +1436,18 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
     }
     for f in dirs(&root.join("specs")) {
         let spec = f.join("spec.md");
-        if spec.is_file() {
-            c.spec_like(&spec, "speckit");
+        if let Some(text) = c.read(&spec) {
+            // A superseded or finished spec says so; otherwise tasks.md
+            // tells how far the build got (the template's `Draft` stays).
+            let own = Doc::parse(&text).status();
+            let tasks = std::fs::read_to_string(f.join("tasks.md"))
+                .ok()
+                .and_then(|t| tasks_status(&t));
+            let status = match own.as_deref().and_then(norm_status) {
+                Some("done" | "dropped") => own,
+                _ => tasks.or(own),
+            };
+            c.spec_text(&spec, &text, &["speckit"], status, false);
         }
         let plan = f.join("plan.md");
         if plan.is_file() {
@@ -1417,28 +1475,35 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
             c.contract(&p, "speckit");
         }
     }
-    let mut scaffold: Vec<String> = [".specify/scripts", ".specify/templates"]
-        .iter()
-        .filter(|p| root.join(p).exists())
-        .map(|s| s.to_string())
+    for p in adr_files(&root) {
+        c.whole_decision(&p, "adr");
+    }
+    c.link_adrs();
+    // Everything under .specify/ but memory/ is SpecKit's tooling.
+    let mut scaffold: Vec<String> = std::fs::read_dir(root.join(".specify"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n != "memory")
+        .map(|n| format!(".specify/{n}"))
         .collect();
-    for d in [
-        ".claude/commands",
-        ".github/prompts",
-        ".codex/prompts",
-        ".cursor/commands",
-    ] {
+    for d in AGENT_DIRS {
         for e in std::fs::read_dir(root.join(d))
             .into_iter()
             .flatten()
             .flatten()
         {
             let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("speckit") {
+            let stem = n.split('.').next().unwrap_or("");
+            let old = SPECKIT_OLD.contains(&stem)
+                && std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(".specify/"));
+            if n.starts_with("speckit") || old {
                 scaffold.push(format!("{d}/{n}"));
             }
         }
     }
+    scaffold.sort();
     scaffold
 }
 
@@ -2659,6 +2724,119 @@ mod tests {
             "{scaffold:?}"
         );
         assert!(!scaffold.contains(&"_bmad".to_string()), "{scaffold:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A SpecKit repo laid out as the current release writes it.
+    #[test]
+    fn speckit_realistic_layout() {
+        let root = tmp("speckit");
+        write(
+            &root,
+            ".specify/memory/constitution.md",
+            "# Ledger Constitution\n\n## Core Principles\n\n### I. Library-First\nEvery feature starts as a library.\nLibraries are self-contained.\n\n### II. Test-First (NON-NEGOTIABLE)\nTDD is mandatory.\nRed, green, refactor.\n\n## Additional Constraints\n\nRust only.\nNo network calls.\n\n## Governance\n\nThe constitution wins.\nAmendments need a PR.\n\n**Version**: 1.0.0 | **Ratified**: 2026-01-01\n",
+        );
+        write(&root, ".specify/scripts/bash/common.sh", "#!/bin/sh\n");
+        write(
+            &root,
+            ".specify/templates/spec-template.md",
+            "# Feature Specification: [FEATURE NAME]\n",
+        );
+        write(&root, ".specify/feature.json", "{}\n");
+        let spec = "# Feature Specification: CSV export\n\n**Feature Branch**: `001-csv-export`\n**Created**: 2026-01-02\n**Status**: Draft\n**Input**: User description: \"Export rows as CSV\"\n\n## Clarifications\n\n### Session 2026-01-03\n\n- Q: Which delimiter? → A: Comma\n\n## User Scenarios & Testing *(mandatory)*\n\n### User Story 1 - Export rows (Priority: P1)\n\nA user exports rows.\n\n**Acceptance Scenarios**:\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n\n## Requirements *(mandatory)*\n\n### Functional Requirements\n\n- **FR-001**: System MUST write a header row\n- **FR-002**: System MUST quote fields [NEEDS CLARIFICATION: always or when needed?]\n";
+        write(&root, "specs/001-csv-export/spec.md", spec);
+        write(
+            &root,
+            "specs/001-csv-export/tasks.md",
+            "# Tasks: CSV export\n\n## Phase 1\n\n- [X] T001 Create module\n- [x] T002 [P] Write test\n- [ ] T003 Wire CLI\n",
+        );
+        write(
+            &root,
+            "specs/001-csv-export/plan.md",
+            "# Implementation Plan: CSV export\n\n## Summary\n\nA writer module.\nStreams rows.\n\n## Technical Context\n\n**Language/Version**: Rust 1.85\n**Storage**: none\n",
+        );
+        write(
+            &root,
+            "specs/001-csv-export/checklists/requirements.md",
+            "# Checklist\n\n- [x] CHK001 No details\n",
+        );
+        write(
+            &root,
+            "specs/001-csv-export/contracts/export.yaml",
+            "openapi: 3.0.0\n",
+        );
+        write(
+            &root,
+            "specs/002-old/spec.md",
+            "# Feature Specification: Old\n\n**Status**: Superseded by ADR 0001\n\n## User Scenarios & Testing\n\nOld.\n",
+        );
+        write(&root, "specs/002-old/tasks.md", "- [ ] T001 never done\n");
+        write(
+            &root,
+            "docs/adr/0001-csv.md",
+            "# ADR 0001: CSV\n\nStatus: Accepted\n",
+        );
+        write(&root, ".claude/commands/speckit.plan.md", "plan\n");
+        write(
+            &root,
+            ".claude/commands/specify.md",
+            "Run .specify/scripts/bash/create.sh\n",
+        );
+        write(&root, ".claude/commands/plan.md", "my own plan command\n");
+        write(&root, ".agents/skills/speckit-plan/SKILL.md", "x\n");
+        write(&root, ".gemini/commands/speckit.specify.toml", "x\n");
+        let mut c = Ctx::new(&root);
+        let scaffold = speckit(&mut c);
+        let titles: Vec<&str> = c.out.iter().map(|i| i.title.as_str()).collect();
+        // Principles under one H2 split per H3; the other H2s stay whole.
+        for t in [
+            "Principle: I. Library-First",
+            "Principle: II. Test-First (NON-NEGOTIABLE)",
+            "Principle: Additional Constraints",
+            "Principle: Governance",
+            "Which delimiter? Comma",
+            "always or when needed?",
+            "Plan 001-csv-export: Summary",
+            "ADR 0001: CSV",
+            "API contract export.yaml",
+        ] {
+            assert!(titles.contains(&t), "{t}: {titles:?}");
+        }
+        let csv = c.out.iter().find(|i| i.title == "CSV export").unwrap();
+        assert!(
+            csv.tags.contains(&"status-in-progress".to_string()),
+            "{:?}",
+            csv.tags
+        );
+        assert!(
+            csv.body.contains("Status: in-progress (tasks.md 2/3)"),
+            "{}",
+            csv.body
+        );
+        assert_eq!(acs(&csv.body).len(), 3, "{}", csv.body);
+        let old = c.out.iter().find(|i| i.title == "Old").unwrap();
+        assert!(
+            old.tags.contains(&"status-dropped".to_string()),
+            "{:?}",
+            old.tags
+        );
+        assert!(!titles.iter().any(|t| t.contains("CHK001")));
+        assert_eq!(
+            scaffold,
+            [
+                ".agents/skills/speckit-plan",
+                ".claude/commands/specify.md",
+                ".claude/commands/speckit.plan.md",
+                ".gemini/commands/speckit.specify.toml",
+                ".specify/feature.json",
+                ".specify/scripts",
+                ".specify/templates",
+            ]
+        );
+        assert_eq!(
+            tasks_status("- [x] a\n- [X] b\n").as_deref(),
+            Some("done (tasks.md 2/2)")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
