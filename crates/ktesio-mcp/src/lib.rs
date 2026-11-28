@@ -22,7 +22,7 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 /// Tool definitions, kept terse: they sit in every host session's context.
 /// CI holds all tools under 1,500 tokens (estimated).
 pub const TOOLS: &str = r#"[
-{"name":"status","description":"Ktesio Build repo state: host, tier models, last sync, open assumptions and questions, findings.","inputSchema":{"type":"object","properties":{}}},
+{"name":"status","description":"Ktesio Build repo state: host, tiers, sync, open assumptions and questions, findings, and next (one action and its command). left: also list unfinished intents and tree signals.","inputSchema":{"type":"object","properties":{"left":{"type":"boolean"}}}},
 {"name":"recall","description":"Get Ktesio Build records by id, active records by kind, by text search, or by walking links from an id. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"text":{"type":"string"},"from":{"type":"string"},"edge":{"type":"string"},"depth":{"type":"integer"},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
 {"name":"record","description":"Write a Ktesio Build record; returns id and path. Assumptions need confidence (0-1) and leash (tasks that may build on it).","inputSchema":{"type":"object","properties":{"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"title":{"type":"string"},"body":{"type":"string"},"links":{"type":"array","items":{"type":"string"},"description":"rel:id, rel one of implements, depends_on, touches, verified_by"},"supersedes":{"type":"array","items":{"type":"string"}},"paths":{"type":"array","items":{"type":"string"},"description":"repo paths it applies to"},"tags":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"ref":{"type":"string","description":"tracker id"},"source":{"type":"string"},"check":{"type":"string","description":"controls: command verify runs"},"severity":{"enum":["error","warn"]},"confidence":{"type":"number"},"leash":{"type":"integer"}},"required":["kind","title","body"]}},
 {"name":"sync","description":"Update the Ktesio Build index from changed files and records. Returns counts and affected record ids.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"}}}},
@@ -133,7 +133,14 @@ impl Server {
         self.repo()?;
         let (repo, cfg) = self.repo.as_ref().expect("loaded");
         let v = match name {
-            "status" => serde_json::to_value(model::status(repo, cfg, host.as_deref())?),
+            "status" => {
+                let mut a: model::StatusArgs = serde_json::from_value(args).map_err(bad)?;
+                a.slice = match &self.store {
+                    Some(s) => ktesio_guard::open_slice(s)?,
+                    None => ktesio_guard::open_slice_at(&repo.root),
+                };
+                serde_json::to_value(model::status(repo, cfg, host.as_deref(), a)?)
+            }
             "recall" => {
                 let mut a: model::RecallArgs = serde_json::from_value(args).map_err(bad)?;
                 if let Some(t) = a.text.take() {

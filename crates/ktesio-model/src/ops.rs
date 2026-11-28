@@ -26,6 +26,22 @@ pub struct StatusOut {
     pub findings: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub invalid: Vec<String>,
+    /// The one thing to do next, and the command for it.
+    pub next: crate::progress::Next,
+    /// What's left, when asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<crate::progress::Left>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusArgs {
+    /// Also list unfinished intents and tree signals.
+    #[serde(default)]
+    pub left: bool,
+    /// Newest open slice from local run state; filled by the caller.
+    #[serde(skip)]
+    pub slice: Option<crate::progress::OpenSlice>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -41,7 +57,7 @@ fn superseded(records: &[Record]) -> HashSet<&str> {
         .collect()
 }
 
-pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>) -> Result<StatusOut> {
+pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> Result<StatusOut> {
     let (records, bad) = repo.load(&Kind::ALL)?;
     let gone = superseded(&records);
     let mut open = Open::default();
@@ -63,11 +79,30 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>) -> Result<StatusOut
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let (next, left) = crate::progress::progress(
+        &repo.root,
+        &records,
+        crate::progress::ProgressArgs {
+            // Skill syntax: the host in use, else the only one configured.
+            host: host.or_else(|| {
+                (cfg.tiers.len() == 1)
+                    .then(|| cfg.tiers.keys().next().map(String::as_str))
+                    .flatten()
+            }),
+            left: a.left,
+            slice: a.slice,
+            findings: bad.len(),
+            questions: open.questions,
+            assumptions: open.assumptions,
+        },
+    );
     Ok(StatusOut {
         host: host.map(str::to_string),
         tiers,
         synced,
         open,
+        next,
+        left,
         findings: bad.len(),
         invalid: bad
             .into_iter()
@@ -441,7 +476,7 @@ mod tests {
         assert!(a.path.starts_with(".ktesio/assumptions/asm-"));
 
         let cfg = Config::default();
-        let s = status(&repo, &cfg, None).unwrap();
+        let s = status(&repo, &cfg, None, StatusArgs::default()).unwrap();
         assert_eq!(
             (s.open.assumptions, s.open.questions, s.findings),
             (0, 1, 0)
@@ -499,7 +534,12 @@ mod tests {
         let _ = q;
 
         fs::write(repo.root.join(".ktesio/decisions/dec-broken.md"), "nope").unwrap();
-        assert_eq!(status(&repo, &cfg, None).unwrap().findings, 1);
+        assert_eq!(
+            status(&repo, &cfg, None, StatusArgs::default())
+                .unwrap()
+                .findings,
+            1
+        );
         let _ = fs::remove_dir_all(&repo.root);
     }
 

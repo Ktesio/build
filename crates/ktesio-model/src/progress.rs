@@ -1,0 +1,714 @@
+//! What's left and what's next, derived from committed data only: intents
+//! and their `acN:` checks, tests that cite `<intent-id>#acN`, and
+//! `Ktesio-Intent:` commit trailers. Local run state only adds a resume
+//! hint. Nothing here is stored, so every clone gives the same answer.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::record::{Kind, Record};
+use crate::util::git;
+
+/// Unfinished intents listed in a `left` reply; the rest are counted.
+const LEFT_MAX: usize = 20;
+/// Locations shown per tree signal.
+const TOP: usize = 5;
+const LINE_MAX: usize = 100;
+
+/// Paths that hold Ktesio Build's own records and installed copies.
+const SKIP: &[&str] = &[
+    ":(exclude).ktesio",
+    ":(exclude).agents",
+    ":(exclude).claude",
+    ":(exclude).codex",
+];
+
+/// One action, the command for it and why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Next {
+    pub action: String,
+    pub cmd: String,
+    pub why: String,
+}
+
+/// The newest open slice that still has planned tasks (from local state).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OpenSlice {
+    pub id: String,
+    pub intent: String,
+    pub planned: u32,
+    pub stopped: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct IntentLeft {
+    pub id: String,
+    pub title: String,
+    /// todo, doing or done.
+    pub state: String,
+    /// Cited checks over all checks, e.g. `1/3`; empty when it has none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub acs: String,
+    /// Checks no tracked test cites yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// Intents it depends on that are done, over all of them (a goal).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parts: String,
+    /// Unfinished intents it waits on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Signal {
+    /// marker, skipped-test or unchecked.
+    pub kind: String,
+    pub n: usize,
+    /// Up to five `path:line: text` locations.
+    pub top: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Left {
+    /// Unfinished intents in build order.
+    pub intents: Vec<IntentLeft>,
+    /// Unfinished intents not listed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
+    pub done: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<OpenSlice>,
+    /// Read from the tree: what a repo without records can still tell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<Signal>,
+    /// Release files the repo does not have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// A BMAD or SpecKit source `ktb import` would read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Acceptance check ids in an intent body: lines like `ac1: ...`.
+pub fn acs_of(body: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    for l in body.lines() {
+        let l = l.trim_start_matches(|c: char| c.is_whitespace() || c == '-' || c == '*');
+        let Some((head, _)) = l.split_once(':') else {
+            continue;
+        };
+        let head = head.trim().to_ascii_lowercase();
+        if head.len() > 2
+            && head.starts_with("ac")
+            && head[2..].bytes().all(|b| b.is_ascii_digit())
+            && !v.contains(&head)
+        {
+            v.push(head);
+        }
+    }
+    v
+}
+
+/// `<intent-id>#acN` citations in one line of text.
+fn citations(line: &str, out: &mut HashSet<String>) {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while let Some(p) = line[i..].find("int-") {
+        let s = i + p;
+        let id_end = s + 10;
+        if b.len() > id_end + 3
+            && b[s + 4..id_end].iter().all(|c| crate::util::is_id_char(*c))
+            && &line[id_end..id_end + 3] == "#ac"
+        {
+            let mut e = id_end + 3;
+            while e < b.len() && b[e].is_ascii_digit() {
+                e += 1;
+            }
+            if e > id_end + 3 {
+                out.insert(line[s..e].to_string());
+            }
+        }
+        i = s + 4;
+    }
+}
+
+/// Fixed strings for one fast `git grep -F`; `classify` and `citations`
+/// then match exactly (whole words, Markdown items) in Rust. A regex here
+/// costs several times more on a large tree.
+const CITE: &str = "#ac";
+const SIGNALS: &[&str] = &[
+    "TODO",
+    "FIXME",
+    "XXX",
+    "HACK",
+    "todo!(",
+    "unimplemented!(",
+    "#[ignore",
+    "mark.skip",
+    "unittest.skip",
+    "@Disabled",
+    "@Ignore",
+    ".skip(",
+    "xit(",
+    "xdescribe(",
+    "t.Skip(",
+    "[ ]",
+];
+
+fn classify(path: &str, text: &str) -> Option<&'static str> {
+    let has_word = |w: &str| {
+        text.match_indices(w).any(|(i, _)| {
+            let b = text.as_bytes();
+            (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+                && b.get(i + w.len())
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+        })
+    };
+    let t = text.trim_start();
+    if path.ends_with(".md") && (t.starts_with("- [ ]") || t.starts_with("* [ ]")) {
+        // Template checklists are meant to stay unchecked.
+        let tpl = path.to_ascii_lowercase().contains("template");
+        return (!tpl).then_some("unchecked");
+    }
+    if [
+        "#[ignore",
+        "mark.skip",
+        "unittest.skip",
+        "@Disabled",
+        "@Ignore",
+        ".skip(",
+        "t.Skip(",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+        || has_word("xit(")
+        || has_word("xdescribe(")
+    {
+        return Some("skipped-test");
+    }
+    if ["TODO", "FIXME", "XXX", "HACK"].iter().any(|w| has_word(w))
+        || text.contains("todo!(")
+        || text.contains("unimplemented!(")
+    {
+        return Some("marker");
+    }
+    None
+}
+
+fn clip(s: &str) -> String {
+    let s = s.trim();
+    if s.len() <= LINE_MAX {
+        return s.to_string();
+    }
+    let mut e = LINE_MAX - 3;
+    while !s.is_char_boundary(e) {
+        e -= 1;
+    }
+    format!("{}...", &s[..e])
+}
+
+/// One `git grep` over tracked files: citations, and tree signals when asked.
+fn scan(root: &Path, signals: bool) -> (HashSet<String>, Vec<Signal>) {
+    let mut args = vec!["grep", "-n", "-I", "-F", "-e", CITE];
+    if signals {
+        for p in SIGNALS {
+            args.push("-e");
+            args.push(p);
+        }
+    }
+    args.push("--");
+    args.push(".");
+    args.extend(SKIP);
+    let out = git(root, &args).unwrap_or_default();
+    let mut cited = HashSet::new();
+    let mut sig: BTreeMap<&'static str, Signal> = BTreeMap::new();
+    for line in out.lines() {
+        if line.contains("int-") {
+            citations(line, &mut cited);
+        }
+        if !signals {
+            continue;
+        }
+        let mut parts = line.splitn(3, ':');
+        let (Some(path), Some(no), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if let Some(k) = classify(path, text) {
+            let s = sig.entry(k).or_insert_with(|| Signal {
+                kind: k.into(),
+                ..Default::default()
+            });
+            s.n += 1;
+            if s.top.len() < TOP {
+                s.top.push(clip(&format!("{path}:{no}: {}", text.trim())));
+            }
+        }
+    }
+    let order = ["marker", "skipped-test", "unchecked"];
+    let mut v: Vec<Signal> = sig.into_values().collect();
+    v.sort_by_key(|s| order.iter().position(|o| *o == s.kind));
+    (cited, v)
+}
+
+/// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a date).
+fn built(root: &Path, since: &str) -> HashSet<String> {
+    let since = format!("--since={since}");
+    let out = git(
+        root,
+        &[
+            "log",
+            &since,
+            "--format=%(trailers:key=Ktesio-Intent,valueonly)",
+        ],
+    )
+    .unwrap_or_default();
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Release files a repo usually has before it ships.
+pub fn missing_release_files(root: &Path) -> Vec<String> {
+    let names: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(|s| s.to_ascii_uppercase()))
+        .collect();
+    let has = |pre: &[&str]| names.iter().any(|n| pre.iter().any(|p| n.starts_with(p)));
+    let ci = [
+        ".github/workflows",
+        ".gitlab-ci.yml",
+        ".circleci",
+        "azure-pipelines.yml",
+        "Jenkinsfile",
+        ".buildkite",
+        "bitbucket-pipelines.yml",
+        ".woodpecker.yml",
+    ]
+    .iter()
+    .any(|p| root.join(p).exists());
+    let mut v = Vec::new();
+    for (name, pre) in [
+        ("README", &["README"][..]),
+        ("LICENSE", &["LICENSE", "LICENCE", "COPYING"][..]),
+        (
+            "CHANGELOG",
+            &["CHANGELOG", "CHANGES", "HISTORY", "RELEASES"][..],
+        ),
+    ] {
+        if !has(pre) {
+            v.push(name.to_string());
+        }
+    }
+    if !ci {
+        v.push("CI".into());
+    }
+    v
+}
+
+/// The BMAD or SpecKit source `ktb import` would read, if any.
+pub fn import_source(root: &Path) -> Option<&'static str> {
+    let specs = root.join("specs");
+    let speckit = root.join(".specify").is_dir()
+        || std::fs::read_dir(&specs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().join("spec.md").is_file());
+    if speckit {
+        Some("speckit")
+    } else if [".bmad-core", "_bmad", "_bmad-output", "bmad"]
+        .iter()
+        .any(|d| root.join(d).is_dir())
+    {
+        Some("bmad")
+    } else {
+        None
+    }
+}
+
+struct State<'a> {
+    rec: &'a Record,
+    acs: Vec<String>,
+    missing: Vec<String>,
+    deps: Vec<&'a str>,
+    done: bool,
+    started: bool,
+}
+
+/// Active intents in build order: depth first from the intents nothing
+/// depends on (oldest first), dependencies in link order before each intent.
+fn order<'a>(intents: &[&'a Record]) -> Vec<&'a Record> {
+    let by_id: HashMap<&str, &Record> = intents.iter().map(|r| (r.meta.id.as_str(), *r)).collect();
+    let deps = |r: &'a Record| -> Vec<&'a Record> {
+        r.meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+            .filter_map(|id| by_id.get(id).copied())
+            .collect()
+    };
+    let depended: HashSet<&str> = intents
+        .iter()
+        .flat_map(|r| deps(r))
+        .map(|r| r.meta.id.as_str())
+        .collect();
+    let mut roots: Vec<&Record> = intents
+        .iter()
+        .copied()
+        .filter(|r| !depended.contains(r.meta.id.as_str()))
+        .collect();
+    // A cycle leaves no root; fall back to every intent.
+    let mut rest: Vec<&Record> = intents.to_vec();
+    let key = |r: &&Record| (r.meta.created.clone(), r.meta.id.clone());
+    roots.sort_by_key(key);
+    rest.sort_by_key(key);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    fn visit<'a>(
+        r: &'a Record,
+        deps: &dyn Fn(&'a Record) -> Vec<&'a Record>,
+        seen: &mut HashSet<&'a str>,
+        out: &mut Vec<&'a Record>,
+    ) {
+        if !seen.insert(r.meta.id.as_str()) {
+            return;
+        }
+        for d in deps(r) {
+            visit(d, deps, seen, out);
+        }
+        out.push(r);
+    }
+    for r in roots.into_iter().chain(rest) {
+        visit(r, &deps, &mut seen, &mut out);
+    }
+    out
+}
+
+/// Inputs beyond the records: the host (for skill syntax), local state.
+pub struct ProgressArgs<'a> {
+    pub host: Option<&'a str>,
+    pub left: bool,
+    pub slice: Option<OpenSlice>,
+    pub findings: usize,
+    pub questions: usize,
+    pub assumptions: usize,
+}
+
+/// `next`, and `left` when asked. At most two git processes.
+pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Option<Left>) {
+    let gone: HashSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let intents: Vec<&Record> = records
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
+        .collect();
+    let empty = intents.is_empty();
+    let want_signals = a.left || empty;
+    let (cited, signals) = if empty && !want_signals {
+        (HashSet::new(), Vec::new())
+    } else {
+        scan(root, want_signals)
+    };
+    let since = intents
+        .iter()
+        .map(|r| r.meta.created.as_str())
+        .filter(|c| !c.is_empty())
+        .min()
+        .unwrap_or("");
+    let built = if empty {
+        HashSet::new()
+    } else {
+        built(root, since)
+    };
+
+    // State per intent, dependencies first.
+    let ordered = order(&intents);
+    let ids: HashSet<&str> = ordered.iter().map(|r| r.meta.id.as_str()).collect();
+    let mut st: Vec<State> = Vec::with_capacity(ordered.len());
+    let mut done_of: HashMap<&str, bool> = HashMap::new();
+    for r in &ordered {
+        let id = r.meta.id.as_str();
+        let acs = acs_of(&r.body);
+        let missing: Vec<String> = acs
+            .iter()
+            .filter(|ac| !cited.contains(&format!("{id}#{ac}")))
+            .cloned()
+            .collect();
+        let deps: Vec<&str> = r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+            .filter(|d| ids.contains(d))
+            .collect();
+        let deps_done = deps
+            .iter()
+            .all(|d| done_of.get(d).copied().unwrap_or(false));
+        let has_commit = built.contains(id);
+        let done = if acs.is_empty() {
+            if deps.is_empty() {
+                has_commit
+            } else {
+                deps_done
+            }
+        } else {
+            missing.is_empty() && deps_done
+        };
+        let started = done
+            || has_commit
+            || missing.len() < acs.len()
+            || deps
+                .iter()
+                .any(|d| done_of.get(d).copied().unwrap_or(false));
+        done_of.insert(id, done);
+        st.push(State {
+            rec: r,
+            acs,
+            missing,
+            deps,
+            done,
+            started,
+        });
+    }
+    let total = st.len();
+    let done_n = st.iter().filter(|s| s.done).count();
+    let ready = |s: &State| {
+        !s.done
+            && s.deps
+                .iter()
+                .all(|d| done_of.get(d).copied().unwrap_or(false))
+    };
+    // Prefer finishing a started intent; a goal (all parts done, own
+    // checks left) counts as started.
+    let pick = st
+        .iter()
+        .find(|s| ready(s) && s.started)
+        .or_else(|| st.iter().find(|s| ready(s)));
+
+    let skill = |name: &str| {
+        let sigil = if a.host == Some("codex") { "$" } else { "/" };
+        format!("{sigil}{name}")
+    };
+    // The unfinished intent with the most parts that waits on `id`.
+    let goal_of = |id: &str| -> Option<&State> {
+        st.iter()
+            .filter(|g| g.deps.contains(&id) && !g.done)
+            .max_by_key(|g| g.deps.len())
+    };
+    let import = import_source(root);
+    let slice = a.slice.filter(|s| {
+        s.planned > 0
+            && (s.intent.is_empty() || !done_of.get(s.intent.as_str()).copied().unwrap_or(false))
+    });
+
+    let next = if a.findings > 0 {
+        Next {
+            action: format!("fix {} invalid record file(s)", a.findings),
+            cmd: "ktb check".into(),
+            why: "records that fail to parse are left out of recall, packs and progress".into(),
+        }
+    } else if let Some(s) = &slice {
+        Next {
+            action: "resume the open slice".into(),
+            cmd: format!("ktb run {}", s.id),
+            why: format!(
+                "{} planned task(s){}{}",
+                s.planned,
+                if s.intent.is_empty() {
+                    String::new()
+                } else {
+                    format!(" for {}", s.intent)
+                },
+                if s.stopped > 0 {
+                    format!(", {} stopped", s.stopped)
+                } else {
+                    String::new()
+                }
+            ),
+        }
+    } else if let Some(s) = pick {
+        let id = s.rec.meta.id.as_str();
+        let mut why = Vec::new();
+        if let Some(g) = goal_of(id) {
+            let gd = g
+                .deps
+                .iter()
+                .filter(|d| done_of.get(*d).copied().unwrap_or(false))
+                .count();
+            why.push(format!(
+                "part of {} ({gd}/{} done)",
+                g.rec.meta.id,
+                g.deps.len()
+            ));
+        }
+        if !s.acs.is_empty() {
+            why.push(format!(
+                "{}/{} checks cited{}",
+                s.acs.len() - s.missing.len(),
+                s.acs.len(),
+                if s.missing.is_empty() {
+                    String::new()
+                } else {
+                    format!(", missing {}", s.missing.join(" "))
+                }
+            ));
+        }
+        why.push(format!("{done_n}/{total} intents done"));
+        Next {
+            action: format!("build: {}", s.rec.meta.title),
+            cmd: format!("{} {id}", skill("kb-build")),
+            why: why.join("; "),
+        }
+    } else if !empty && done_n < total {
+        Next {
+            action: "untangle intents that wait on each other".into(),
+            cmd: "ktb status --left".into(),
+            why: format!(
+                "{} unfinished intent(s), none ready: a depends_on cycle",
+                total - done_n
+            ),
+        }
+    } else if !empty && a.questions > 0 {
+        Next {
+            action: format!("answer {} open question(s)", a.questions),
+            cmd: "ktb recall --kind question".into(),
+            why: format!("all {total} intents done"),
+        }
+    } else if !empty && a.assumptions > 0 {
+        Next {
+            action: format!("settle {} assumption(s)", a.assumptions),
+            cmd: "ktb digest".into(),
+            why: format!("all {total} intents done"),
+        }
+    } else if !empty {
+        Next {
+            action: "shape the next goal".into(),
+            cmd: format!("{} <goal>", skill("kb-shape")),
+            why: format!("all {total} intents done"),
+        }
+    } else if let Some(src) = import {
+        Next {
+            action: format!("import the {src} specs as intents"),
+            cmd: format!("ktb import --from {src}"),
+            why: "no intents yet, but the repo has a spec source".into(),
+        }
+    } else {
+        let found: Vec<String> = signals
+            .iter()
+            .map(|s| format!("{} {}", s.n, s.kind))
+            .collect();
+        Next {
+            action: "find what's left and shape it into intents".into(),
+            cmd: format!("{} \"what's left\"", skill("kb-shape")),
+            why: if found.is_empty() {
+                "no intents yet".into()
+            } else {
+                format!(
+                    "no intents yet; the tree has {} (`ktb status --left`)",
+                    found.join(", ")
+                )
+            },
+        }
+    };
+
+    let left = a.left.then(|| {
+        let unfinished: Vec<&State> = st.iter().filter(|s| !s.done).collect();
+        let intents = unfinished
+            .iter()
+            .take(LEFT_MAX)
+            .map(|s| IntentLeft {
+                id: s.rec.meta.id.clone(),
+                title: s.rec.meta.title.clone(),
+                state: if s.started { "doing" } else { "todo" }.into(),
+                acs: if s.acs.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}/{}", s.acs.len() - s.missing.len(), s.acs.len())
+                },
+                missing: s.missing.clone(),
+                parts: if s.deps.is_empty() {
+                    String::new()
+                } else {
+                    let d = s
+                        .deps
+                        .iter()
+                        .filter(|d| done_of.get(*d).copied().unwrap_or(false))
+                        .count();
+                    format!("{d}/{}", s.deps.len())
+                },
+                waits: s
+                    .deps
+                    .iter()
+                    .filter(|d| !done_of.get(*d).copied().unwrap_or(false))
+                    .map(|d| d.to_string())
+                    .collect(),
+            })
+            .collect();
+        Left {
+            intents,
+            more: unfinished.len().saturating_sub(LEFT_MAX),
+            done: done_n,
+            slice,
+            signals,
+            missing: missing_release_files(root),
+            import: import.map(str::to_string),
+        }
+    });
+    (next, left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acs_parse() {
+        let b = "Why.\nOut of scope: x\nac1: a\n- ac2: b\n  AC3: c\nacx: no\nac: no\n";
+        assert_eq!(acs_of(b), vec!["ac1", "ac2", "ac3"]);
+    }
+
+    #[test]
+    fn citations_parse() {
+        let mut s = HashSet::new();
+        citations(
+            "// int-abc123#ac1 and int-zzzzzz#ac12, int-abc#ac1, int-abc123#acx",
+            &mut s,
+        );
+        let mut v: Vec<_> = s.into_iter().collect();
+        v.sort();
+        assert_eq!(v, vec!["int-abc123#ac1", "int-zzzzzz#ac12"]);
+    }
+
+    #[test]
+    fn classify_lines() {
+        assert_eq!(classify("a.rs", "    // TODO: x"), Some("marker"));
+        assert_eq!(classify("a.rs", "let todos = 1;"), None);
+        assert_eq!(classify("a.rs", "unimplemented!()"), Some("marker"));
+        assert_eq!(classify("a.rs", "#[ignore]"), Some("skipped-test"));
+        assert_eq!(
+            classify("a.js", "  it.skip('x', () => {})"),
+            Some("skipped-test")
+        );
+        assert_eq!(classify("a.js", "  xit('x')"), Some("skipped-test"));
+        assert_eq!(classify("a.js", "  exit(1)"), None);
+        assert_eq!(classify("ROADMAP.md", "- [ ] ship it"), Some("unchecked"));
+        assert_eq!(classify("a.rs", "- [ ] not markdown"), None);
+        assert_eq!(
+            classify(".github/pull_request_template.md", "- [ ] x"),
+            None
+        );
+    }
+}
