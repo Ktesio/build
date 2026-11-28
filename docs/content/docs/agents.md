@@ -6,6 +6,8 @@ weight: 60
 
 Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools, and their schemas cost about 1,250 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktb <tool> --json`. `plan` reads its input on stdin.
 
+To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md): it is written for agents and ends with `ktb init` and `ktb doctor`.
+
 ## Tools
 
 | Tool | Does |

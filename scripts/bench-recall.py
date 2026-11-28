@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Retrieval quality: how often `ktb recall` and `ktb pack` put the right answer near the top.
+
+scripts/bench-recall.json holds "recall" entries [question, [accepted record ids]] and
+"pack" entries [task, expected file]. Every target is checked first; a missing record
+or file means the set is stale. A committed clone of the repo (HEAD; uncommitted changes
+are not measured, and the script warns about them) is indexed once and each query runs
+against it. Prints count, hit@1/3/5, MRR and median ms per call for each
+set, then the misses with their top 3 results.
+
+Usage: bench-recall.py path/to/ktb [--model SPEC]
+  --model SPEC  set model = "SPEC" under [index] in the clone's ktesio.toml ("off" disables
+                embeddings). Reports only: the floors apply to the repo's own model.
+Exit: 0 ok, 1 stale targets, a floor missed, or embeddings off without --model.
+"""
+import argparse, glob, json, os, shutil, statistics, subprocess, sys, tempfile, time
+
+# Floors for the repo's own model, as {k: min hit@k}. Measured 2026-11-28:
+# potion-base-8M recall hit@1 79% hit@5 95%, pack hit@5 86%; no model 62%, 81%, 77%.
+# Each floor sits above the no-model result, so broken embeddings fail.
+FLOORS = {"recall": {1: 0.70, 5: 0.88}, "pack": {5: 0.80}}
+
+def set_model(path, spec):
+    lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
+    out, in_index = [], False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("["):
+            in_index = s == "[index]"
+            out.append(line)
+            if in_index:
+                out.append(f'model = "{spec}"')
+            continue
+        if in_index and s.startswith("model"):
+            continue
+        out.append(line)
+    if "[index]" not in [l.strip() for l in out]:
+        out += ["", "[index]", f'model = "{spec}"']
+    open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+def call(args, cwd):
+    t = time.perf_counter()
+    res = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    ms = (time.perf_counter() - t) * 1000
+    if res.returncode != 0:
+        sys.exit(f"command failed: {' '.join(args)}\n{res.stderr}")
+    return json.loads(res.stdout), ms
+
+def report(name, ranks, ms, misses, floors):
+    n = len(ranks)
+    hit = lambda k: sum(1 for r in ranks if r and r <= k) / n
+    mrr = sum(1 / r for r in ranks if r) / n
+    print(f"{name}: n={n} hit@1 {hit(1):.0%} hit@3 {hit(3):.0%} hit@5 {hit(5):.0%} "
+          f"MRR {mrr:.3f} median {statistics.median(ms):.0f} ms/call")
+    for query, expected, top in misses:
+        print(f"  miss {query!r}: expected {expected}, top 3 {top}")
+    low = [f"hit@{k} {hit(k):.0%} < {f:.0%}" for k, f in (floors or {}).items() if hit(k) < f]
+    for x in low:
+        print(f"  FLOOR {name} {x}")
+    return not low
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ktb")
+    ap.add_argument("--model")
+    a = ap.parse_args()
+    ktb = os.path.abspath(a.ktb)
+    repo = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    data = json.load(open(os.path.join(repo, "scripts", "bench-recall.json"), encoding="utf-8"))
+    if subprocess.run(["git", "-C", repo, "status", "--porcelain"], capture_output=True, text=True).stdout.strip():
+        print("warning: uncommitted changes are not measured (the benchmark runs on a clone of HEAD)")
+    tmp = tempfile.mkdtemp(prefix="ktesio-recall-")
+    try:
+        clone = os.path.join(tmp, "repo")
+        subprocess.run(["git", "clone", "--local", "-q", repo, clone], check=True)
+        stale = [f"record {r}" for _, ids in data["recall"] for r in ids
+                 if not glob.glob(os.path.join(clone, ".ktesio", "*", f"{r}.md"))]
+        stale += [f"file {p}" for _, p in data["pack"] if not os.path.exists(os.path.join(clone, p))]
+        if stale:
+            print("stale targets (not in HEAD), update scripts/bench-recall.json:", *stale, sep="\n  ")
+            return 1
+        if a.model:
+            set_model(os.path.join(clone, "ktesio.toml"), a.model)
+        sync, _ = call([ktb, "sync", "--json"], clone)
+        print(f"embeddings: {sync.get('embeddings')}")
+        off = str(sync.get("embeddings") or "off").lower().startswith("off")
+        if off and not a.model:
+            print("embeddings are off; pass --model off to run without them")
+            return 1
+        floors = FLOORS if not a.model else {}
+        rranks, rms, rmiss, pranks, pms, pmiss = [], [], [], [], [], []
+        for q, ids in data["recall"]:
+            out, ms = call([ktb, "recall", "--text", q, "--limit", "10", "--json"], clone)
+            got = [r["id"] for r in out["records"]]
+            rank = next((i + 1 for i, g in enumerate(got) if g in ids), None)
+            rranks.append(rank); rms.append(ms)
+            if rank is None or rank > 5:
+                rmiss.append((q, ids, got[:3]))
+        for q, path in data["pack"]:
+            out, ms = call([ktb, "pack", q, "--json"], clone)
+            files = out["files"]
+            rank = files.index(path) + 1 if path in files else None
+            pranks.append(rank); pms.append(ms)
+            if rank is None or rank > 5:
+                pmiss.append((q, path, files[:3]))
+        ok = report("recall", rranks, rms, rmiss, floors.get("recall"))
+        ok = report("pack", pranks, pms, pmiss, floors.get("pack")) and ok
+        if a.model:
+            print(f"floors skipped (--model {a.model})")
+        return 0 if ok else 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+if __name__ == "__main__":
+    sys.exit(main())

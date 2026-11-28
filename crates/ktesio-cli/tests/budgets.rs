@@ -86,3 +86,18 @@ fn always_loaded_rules_fit() {
     let mcp = est_tokens(ktesio_mcp::INSTRUCTIONS);
     assert!(mcp < 80, "MCP instructions ~{mcp} tokens, budget 80");
 }
+
+/// docs/static/install.md is the guide agents fetch from
+/// build.ktesio.dev/install.md. An agent reads all of it, so it keeps the
+/// skill budget, and it must list every host `init` takes.
+#[test]
+fn install_guide_fits_and_lists_every_host() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/static/install.md");
+    let guide = std::fs::read_to_string(path).expect("docs/static/install.md");
+    let t = est_tokens(&guide);
+    assert!(t < SKILL_MAX, "install.md: ~{t} tokens, budget {SKILL_MAX}");
+    for h in ktesio_hosts::Host::ALL {
+        let row = format!("| {} | `{}` |", h.label(), h.key());
+        assert!(guide.contains(&row), "install.md: no row {row}");
+    }
+}
