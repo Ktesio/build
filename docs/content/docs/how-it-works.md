@@ -68,7 +68,7 @@ At most 3 asks reach the person, as one card with lettered options. The rest wai
 
 Cargo tests are scoped to the touched crates and their dependents. With `require_ac_tests` (on by default), every acceptance check must be cited by a test as `<intent-id>#ac1`. A `docs` or `chore` task is exempt: its commit claims its checks instead. Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
 
-**On a pass** with `--commit`, verify makes one commit per task, with these trailers:
+**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them, cut at a word to 72 bytes; when a recent commit has the same subject, it adds the task's first file. These trailers follow:
 
 - `Ktesio-Task`
 - `Ktesio-Slice`
@@ -116,14 +116,14 @@ The run stops on its own:
 
 A goal run will not start without a cap from a flag or from `[run] max_usd` / `max_tokens`. The cap counts the spend of every run of that goal, so a rerun can't start it over; `--reset-spend` stops counting the earlier runs. Every call it causes is metered in the run state: its own sessions, each attempt of the `ktb run` they start (`KTESIO_GOAL_RUN` names the run; a nested run refuses to start when it names no running goal run), and calls that were killed or timed out. A session killed at `[run] session_s` also ends the agents its nested run started. Tasks a nested run doesn't start because of the cap get the status `capped` and keep their work in the tree.
 
-The reply has `pass`, `stopped` (why it ended early), `steps` (one per session: `intent`, `done`, `tokens`, `usd`, `ms`, `reply`), `cap` and `spent` (across the goal's counted runs: `tokens`, `usd`, plus `usd_partial` and `unmetered` when some call reported no cost or no usage). Running the same command again resumes at the first unfinished intent. `--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
+The reply has `pass`, `stopped` (why it ended early), `stashes` (work of stopped tasks kept in `git stash`, when any), `steps` (one per session: `intent`, `done`, `tokens`, `usd`, `ms`, `reply`), `cap` and `spent` (across the goal's counted runs: `tokens`, `usd`, plus `usd_partial` and `unmetered` when some call reported no cost or no usage). Running the same command again resumes at the first unfinished intent. `--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
 
 ## Settle and check
 
 - **`digest`** is the one screen to read after a build. It shows the commits built since the last digest, assumptions to settle, drift, open questions, and tokens by tier, with the planning and rolled-back shares.
 - **`accept ASM`** turns an assumption into a decision.
 - **`reject ASM`** writes a "Rejected:" decision with the reason, and lists the commits built on the assumption (`git log --grep "Ktesio-Assumption: <id>"`). With `--revert`, it reverts their code in one commit and keeps every record.
-- **`check`** finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, and spent leashes.
+- **`check`** finds drift: invalid files, broken links, two active decisions on one `subject` where neither `depends_on` the other, `paths` that match no file, records whose code changed after they were written, and spent leashes.
 
 ## What's left and what's next
 
@@ -149,10 +149,10 @@ A repo with no intents, such as a brownfield repo right after `ktb init`, gets `
 | Signal | Matches |
 | --- | --- |
 | `marker` | `TODO`, `FIXME`, `XXX`, `HACK`, `todo!(`, `unimplemented!(` |
-| `skipped-test` | `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `.skip(`, `xit(`, `xdescribe(`, `t.Skip(` |
+| `skipped-test` | `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `it.skip(`, `describe.skip(`, `test.skip(`, `xit(`, `xdescribe(`, `t.Skip(` |
 | `unchecked` | `- [ ]` items in Markdown, except in templates |
 
-Each signal has a count and up to five locations. `left` also names the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a spec source to import. `.ktesio/` and the installed skill folders are not scanned. At most 20 unfinished intents are listed; `more` counts the rest.
+Markers and skipped tests count in code only, not in docs folders, Markdown or text files, changelogs, READMEs or man pages. Each signal has a count and up to five locations. `left` also names the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a spec source to import. `.ktesio/` and the installed skill folders are not scanned. At most 20 unfinished intents are listed; `more` counts the rest.
 
 ## Import from BMAD or SpecKit
 

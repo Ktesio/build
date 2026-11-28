@@ -114,6 +114,6 @@ ktb update [--dry-run]
 ktb mcp
 ```
 
-Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it's one short screen. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`).
+`ktb <command> --help` prints that command's lines. Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it's one short screen. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`).
 
 Next: [How it works](@/docs/how-it-works.md).

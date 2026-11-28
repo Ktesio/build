@@ -108,15 +108,35 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         }
     }
     let act = active(&records);
-    let mut subjects: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut subjects: BTreeMap<String, Vec<&ktesio_model::Record>> = BTreeMap::new();
     for r in act.iter().filter(|r| {
         matches!(r.meta.kind, Kind::Decision | Kind::Contract) && !r.meta.subject.is_empty()
     }) {
         subjects
             .entry(r.meta.subject.to_ascii_lowercase())
             .or_default()
-            .push(&r.meta.id);
+            .push(r);
     }
+    // A decision that `depends_on` another on its subject extends it: only
+    // the ones nothing on the subject builds on can contradict each other.
+    let subjects: BTreeMap<String, Vec<&str>> = subjects
+        .into_iter()
+        .map(|(s, rs)| {
+            let heads = rs
+                .iter()
+                .filter(|r| {
+                    !rs.iter().any(|o| {
+                        o.meta
+                            .links
+                            .iter()
+                            .any(|l| l.strip_prefix("depends_on:") == Some(r.meta.id.as_str()))
+                    })
+                })
+                .map(|r| r.meta.id.as_str())
+                .collect();
+            (s, heads)
+        })
+        .collect();
     for (s, v) in subjects.iter().filter(|(_, v)| v.len() > 1) {
         out.findings.push(f(
             "contradiction",

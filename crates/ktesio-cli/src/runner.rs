@@ -377,7 +377,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             }
             let mut fail = v.failure.clone();
             if !ex.ok && !v.pass && fail.is_empty() {
-                fail = format!("host run failed: {}", ex.reply);
+                fail = if ex.reply.trim().is_empty() {
+                    "host run failed with no reply".to_string()
+                } else {
+                    format!("host run failed: {}", ex.reply)
+                };
             }
             tr.attempts.push(Attempt {
                 tier: t.tier.clone(),

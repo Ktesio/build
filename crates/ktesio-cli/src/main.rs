@@ -43,7 +43,13 @@ fn main() -> ExitCode {
 
 fn run(cmd: &str, mut a: Args) -> Result<u8> {
     if a.flag("help") {
-        return print_help();
+        return match command_help(cmd) {
+            Some(h) => {
+                print!("{h}");
+                Ok(0)
+            }
+            None => print_help(),
+        };
     }
     let json = a.flag("json") || !std::io::stdout().is_terminal();
     let cwd = std::env::current_dir()?;
@@ -653,6 +659,42 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
         v.review.when
     ));
     s
+}
+
+/// The help lines for one command (`ktb run --help`): its usage entries
+/// and their indented continuations, then the footer. None for a command
+/// the help doesn't list.
+fn command_help(cmd: &str) -> Option<String> {
+    let start = format!("  ktb {cmd}");
+    let mut out = String::new();
+    let mut inside = false;
+    for l in HELP.lines() {
+        if l.starts_with("  ktb ") {
+            let rest = &l[start.len().min(l.len())..];
+            inside = l.starts_with(&start) && (rest.is_empty() || rest.starts_with(' '));
+        } else if !l.starts_with("    ") {
+            inside = false;
+        }
+        if inside {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let n = if matches!(cmd, "record" | "recall") {
+        3
+    } else {
+        2
+    };
+    let foot: Vec<&str> = HELP.lines().rev().take(n).collect();
+    out.push('\n');
+    for l in foot.into_iter().rev() {
+        out.push_str(l);
+        out.push('\n');
+    }
+    Some(out)
 }
 
 fn print_help() -> Result<u8> {

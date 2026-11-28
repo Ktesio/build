@@ -48,7 +48,7 @@ Ids are random, so records made on different branches never collide. A record is
 | `supersedes` | no | Ids of the records this one replaces. Each must exist and must not be this record. |
 | `paths` | no | Files, folder prefixes or `*` globs, relative to the repo, `/` separators, no `..`. Packs for tasks that touch them include the record, and `check` flags it when they change. |
 | `tags` | no | Lowercase letters, digits and `-`. Risk tags change routing, the guard and review (see below). |
-| `subject` | no | A short key for what a decision or contract settles. Two active ones must not share a subject. A call whose subject matches an active decision is settled by it. |
+| `subject` | no | A short key for what a decision or contract settles. Two active ones must not share a subject, unless one `depends_on` the other: it extends it. A call whose subject matches an active decision is settled by it. |
 | `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`. Verify adds it to commits when `[trackers]` is set. |
 | `source` | no | Where an imported record came from, as `path[@key[~n]]#hash`: the file, the section key when one file gives several records, and a content hash. Import uses it to skip unchanged files and supersede changed ones. |
 | `check` | controls only | The command `verify` runs to enforce the control. |

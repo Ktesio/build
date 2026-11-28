@@ -153,6 +153,10 @@ fn tree_key(repo: &Repo, files: &[String]) -> u64 {
 }
 
 fn cut(out: &str) -> String {
+    if out.trim().is_empty() {
+        // Still a reason to show and to learn from.
+        return "it failed and printed nothing".into();
+    }
     let lines: Vec<&str> = out.lines().collect();
     let key: Vec<&str> = lines
         .iter()
@@ -277,10 +281,7 @@ pub fn lenses(files: &[String], tags: &BTreeSet<String>) -> Review {
 }
 
 /// Conventional-commit prefix when the repo's history uses them.
-fn conventional(repo: &Repo) -> bool {
-    let Some(log) = git(&repo.root, &["log", "-50", "--format=%s"]) else {
-        return false;
-    };
+fn conventional(log: &str) -> bool {
     let subjects: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
     if subjects.len() < 5 {
         return false;
@@ -301,6 +302,26 @@ fn conventional(repo: &Repo) -> bool {
     conv * 10 >= subjects.len() * 6
 }
 
+/// `s` cut to 72 bytes for a commit subject, at a word boundary.
+fn subject_cut(s: &str) -> &str {
+    subject_cut_to(s, 72)
+}
+
+fn subject_cut_to(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut e = max;
+    while !s.is_char_boundary(e) {
+        e -= 1;
+    }
+    let head = &s[..e];
+    match head.rfind(' ') {
+        Some(i) if i > max / 2 => head[..i].trim_end_matches([',', ';', ':', '-', ' ']),
+        _ => head,
+    }
+}
+
 /// A docs or chore task with acceptance checks meets them by its commit
 /// (a changelog entry, a version bump): no test can sensibly cite them.
 fn claims_checks(t: &Task) -> bool {
@@ -309,7 +330,9 @@ fn claims_checks(t: &Task) -> bool {
 
 fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> String {
     let mut subject = t.goal.lines().next().unwrap_or("").trim().to_string();
-    if conventional(repo) {
+    // One `git log` for the style and for repeated subjects.
+    let log = git(&repo.root, &["log", "-50", "--format=%s"]).unwrap_or_default();
+    if conventional(&log) {
         let p = match t.kind.as_str() {
             "fix" => "fix",
             "test" => "test",
@@ -325,13 +348,19 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
             .unwrap_or_default();
         subject = format!("{p}: {lower}");
     }
-    if subject.len() > 72 {
-        let mut e = 69;
-        while !subject.is_char_boundary(e) {
-            e -= 1;
-        }
-        subject = format!("{}...", &subject[..e]);
+    // A subject that a recent commit already has names what differs.
+    if log.lines().take(20).any(|l| l == subject_cut(&subject)) {
+        let what = t
+            .files
+            .first()
+            .map(|f| f.rsplit('/').next().unwrap_or(f).to_string())
+            .unwrap_or_else(|| t.id.clone());
+        subject = format!(
+            "{} ({what})",
+            subject_cut_to(&subject, 72usize.saturating_sub(what.len() + 3).max(24))
+        );
     }
+    subject = subject_cut(&subject).to_string();
     let mut m = format!(
         "{subject}\n\nKtesio-Task: {}\nKtesio-Slice: {}\n",
         t.id, t.slice
@@ -887,5 +916,18 @@ mod tests {
         assert!(cut(&s).ends_with("line 99"));
         let e = "ok\nerror[E1]: bad\nmore\nerror: x\nthread panicked at y\n";
         assert_eq!(cut(e), "error[E1]: bad\nerror: x\nthread panicked at y");
+        // int-3naq4k#ac2: a silent failure still has a reason.
+        assert_eq!(cut(" \n"), "it failed and printed nothing");
+    }
+
+    /// int-3naq4k#ac3
+    #[test]
+    fn subjects_cut_at_words() {
+        let s = "Add the release notes generator that reads every merged pull request title";
+        assert_eq!(
+            subject_cut(s),
+            "Add the release notes generator that reads every merged pull request"
+        );
+        assert_eq!(subject_cut("short"), "short");
     }
 }

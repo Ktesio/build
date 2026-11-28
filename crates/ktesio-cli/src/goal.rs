@@ -206,6 +206,9 @@ pub struct GoalOut {
     pub order: Vec<String>,
     pub cap: Cap,
     pub spent: Spent,
+    /// Work of stopped tasks, kept in `git stash`: `stash@{n} ktb: stopped tsk-...`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stashes: Vec<String>,
     pub ms: u64,
 }
 
@@ -317,6 +320,15 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     );
     let _ = std::fs::remove_file(&pids);
     out.spent = spent(store, &id)?;
+    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%gd %s"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (at, msg) = l.split_once(' ')?;
+            let i = msg.find("ktb: stopped ")?;
+            Some(format!("{at} {}", &msg[i..]))
+        })
+        .collect();
     let status = match (&res, out.pass) {
         (Err(_), _) => "error",
         (_, true) => "done",
@@ -519,6 +531,9 @@ pub fn human(o: &GoalOut) -> String {
     }
     if !o.stopped.is_empty() {
         s.push_str(&format!("stopped: {}\n", o.stopped));
+    }
+    for st in &o.stashes {
+        s.push_str(&format!("stashed: {st} (`git stash pop` to restore)\n"));
     }
     let cap = match (o.cap.usd > 0.0, o.cap.tokens > 0) {
         (true, true) => format!("${:.2} / {} tokens", o.cap.usd, o.cap.tokens),
