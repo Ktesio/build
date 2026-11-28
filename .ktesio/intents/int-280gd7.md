@@ -11,4 +11,4 @@ tags = ["run"]
 Goal trials stopped at the first blocked part with budget left, and each rerun started the cap over.
 ac1: a goal run passes over a part left unfinished and builds the parts that don't depend on it.
 ac2: the cap counts every run of a goal until `--reset-spend`.
-ac3: a check that needs a clean tree stops the task at once; kb-shape asks for checks that can pass before release.
+ac3: a check that needs a clean tree stops at once; kb-shape writes only checks that can succeed before release.
