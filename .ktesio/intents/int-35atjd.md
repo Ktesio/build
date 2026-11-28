@@ -8,8 +8,8 @@ paths = ["crates/ktesio-verify/src/lib.rs", "crates/ktesio-verify/src/run.rs", "
 tags = ["run"]
 +++
 
-Goal trials lost paid attempts to doubled check ids, a wrong pytest guess, retries of a missing tool and tests forced on changelog tasks.
+Goal trials paid for doubled check ids, a wrong pytest guess, a missing program and changelog tests.
 ac1: plan stores bare acceptance ids, rejects ids the intent lacks, and verify never doubles the intent.
 ac2: pytest is chosen only when the repo configures or imports it.
-ac3: a check that fails on a missing tool stops the task instead of retrying.
+ac3: a check that fails on a missing program stops the task.
 ac4: a docs or chore task claims its checks with a Ktesio-Checks trailer, and status counts them.
