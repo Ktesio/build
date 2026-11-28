@@ -69,7 +69,7 @@ Tags drive `.github/workflows/release.yml`:
 
 The tag must equal the workspace `version` in `Cargo.toml`, with a `v` in front. The workflow checks that before it builds. To cut one:
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it; `crates/ktesio-cli/tests/release.rs` checks they match), run `cargo check` to update `Cargo.lock`, and merge that in a `chore: release v0.2.0` pull request.
+1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it); `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`, and merge that in a `chore: release v0.2.0` pull request.
 2. Tag the merge commit and push the tag:
 
    ```sh

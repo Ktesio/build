@@ -19,4 +19,11 @@ fn internal_dependencies_carry_the_workspace_version() {
     for line in internal {
         assert!(line.contains(&want), "{line}: needs {want}");
     }
+    // The docs site shows the version in its header.
+    let site = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/config.toml");
+    let site = std::fs::read_to_string(site).expect("docs/config.toml");
+    assert!(
+        site.lines().any(|l| l == want),
+        "docs/config.toml: [extra] needs {want}"
+    );
 }
