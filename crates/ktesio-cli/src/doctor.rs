@@ -411,11 +411,22 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
         let n = n.to_ascii_lowercase();
         NAMES.iter().any(|w| n.contains(w))
     };
+    // `_bmad/` counts while BMAD itself is installed; cleanup leaves your
+    // customisations there.
+    let installed = |d: &str| {
+        let p = root.join(d);
+        p.is_dir()
+            && (d != "_bmad"
+                || ["_config", "core", "bmm"]
+                    .iter()
+                    .any(|m| p.join(m).is_dir()))
+    };
     let mut found: Vec<String> = [".specify", "_bmad", ".bmad-core", "bmad"]
         .iter()
-        .filter(|d| root.join(d).is_dir())
+        .filter(|d| installed(d))
         .map(|d| format!("{d}/"))
         .collect();
+    let bmad = found.iter().any(|f| f != ".specify/");
     for dir in [".claude/skills", ".agents/skills", ".claude/commands"] {
         for e in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
@@ -439,10 +450,25 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
         return row("other workflows", State::Yes, "none found", "");
     }
     found.truncate(3);
+    let mut detail = format!("{} compete with the kb skills", found.join(", "));
+    if bmad {
+        // Where import will read BMAD documents, so a wrong guess shows first.
+        let f = crate::import::bmad_folders(root);
+        let rel: Vec<String> = f
+            .output
+            .iter()
+            .chain(&f.planning)
+            .chain(&f.implementation)
+            .map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string())
+            .collect();
+        if !rel.is_empty() {
+            detail.push_str(&format!("; BMAD documents in {}", rel.join(", ")));
+        }
+    }
     row(
         "other workflows",
         State::Partial,
-        format!("{} compete with the kb skills", found.join(", ")),
+        detail,
         "run /kb-migrate, then remove or disable them",
     )
 }

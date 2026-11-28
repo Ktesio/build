@@ -673,6 +673,124 @@ fn import_speckit_is_idempotent() {
     );
 }
 
+fn put(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// BMAD with its output moved by config, a tracker, ADRs outside docs/adr,
+/// a stale SpecKit plan next to it, and cleanup that keeps customisations.
+#[test]
+fn import_bmad_from_configured_folders() {
+    let s = Sandbox::new("import-bmad");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    // First import from the default folder, as a symlink workaround did.
+    let story = "# Story X-1.1: Sign in\n\n## Acceptance Criteria\n\n### AC1 — Home\n\n**Given** a user\n**When** they sign in\n**Then** they see home\n";
+    put(
+        &r,
+        "_bmad-output/implementation-artifacts/1-1-sign-in.md",
+        story,
+    );
+    put(&r, "_bmad/core/x.md", "# x\n");
+    let first = s.json(&["import", "--from", "bmad", "--json"], "");
+    assert_eq!(first["counts"]["intent:new"], 1, "{first}");
+    // Then the real layout: output in docs/_bmad, named by the config.
+    std::fs::remove_dir_all(r.join("_bmad-output")).unwrap();
+    put(
+        &r,
+        "_bmad/bmm/config.yaml",
+        "planning_artifacts: \"{project-root}/docs/_bmad/planning-artifacts\"\nimplementation_artifacts: \"{project-root}/docs/_bmad/implementation-artifacts\"\noutput_folder: \"{project-root}/docs/_bmad\"\n",
+    );
+    put(
+        &r,
+        "_bmad/custom/bmad-build.toml",
+        "[workflow]\nreview = \"always\"\n",
+    );
+    let ia = "docs/_bmad/implementation-artifacts";
+    put(&r, &format!("{ia}/1-1-sign-in.md"), story);
+    put(
+        &r,
+        &format!("{ia}/sprint-status.yaml"),
+        "development_status:\n  1-1-sign-in: done\n  1-2-later: backlog\n",
+    );
+    put(
+        &r,
+        &format!("{ia}/1-1-review-matrix.md"),
+        "# Review matrix\n\n## Rows\n\n- a\n",
+    );
+    put(
+        &r,
+        "docs/decision-records/adrs/0001-old.md",
+        "# ADR 0001: Old\n\nStatus: Superseded by ADR 0002\n",
+    );
+    put(
+        &r,
+        "docs/decision-records/adrs/0002-new.md",
+        "# ADR 0002: New\n\nStatus: Accepted\n",
+    );
+    put(
+        &r,
+        "specs/001-old/spec.md",
+        "# Feature Specification: Old plan\n\n**Status**: Superseded by ADR 0001\n\nOld.\n",
+    );
+    // Both frameworks and no --from: name both, ask which.
+    let o = s.run(&["import", "--dry-run", "--json"], "", &[]);
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
+    assert!(err.contains("BMAD (") && err.contains("SpecKit ("), "{err}");
+    assert!(err.contains("newest 20"), "{err}");
+    assert!(err.contains("--from bmad or --from speckit"), "{err}");
+
+    let dry = s.json(&["import", "--from", "bmad", "--dry-run", "--json"], "");
+    assert_eq!(dry["folders"][0], "docs/_bmad", "{dry}");
+    assert_eq!(dry["tracker"]["matched"], 1, "{dry}");
+    assert_eq!(dry["tracker"]["keys_without_file"][0], "1-2-later");
+    assert_eq!(dry["skipped"][0], format!("{ia}/1-1-review-matrix.md"));
+    assert_eq!(dry["kept"][0], "_bmad/custom");
+    assert_eq!(dry["by_type"]["adr"], 2, "{dry}");
+    // The moved story supersedes its old record instead of duplicating it.
+    assert_eq!(dry["counts"]["intent:changed"], 1, "{dry}");
+    assert!(dry["counts"].get("intent:new").is_none(), "{dry}");
+
+    let out = s.json(&["import", "--from", "bmad", "--cleanup", "--json"], "");
+    assert_eq!(out["removed"], true);
+    assert!(!r.join("_bmad/core").exists());
+    assert!(r.join("_bmad/custom/bmad-build.toml").is_file());
+    let intents = s.json(&["recall", "--kind", "intent", "--full", "--json"], "");
+    let recs = intents["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 1, "{intents}");
+    let body = recs[0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("ac1: Home — Given a user When they sign in Then they see home"),
+        "{body}"
+    );
+    assert!(
+        recs[0]["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "status-done"),
+        "{intents}"
+    );
+    let decs = s.json(&["recall", "--kind", "decision", "--json"], "");
+    let titles: Vec<&str> = decs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.contains(&"ADR 0002: New"), "{titles:?}");
+    assert!(!titles.contains(&"ADR 0001: Old"), "superseded: {titles:?}");
+    assert!(
+        titles.contains(&"BMAD customisation bmad-build: workflow"),
+        "{titles:?}"
+    );
+    let c = s.json(&["check", "--all", "--json"], "");
+    assert_eq!(c["ok"], true, "{c}");
+}
+
 #[test]
 fn answering_a_card_and_planning_again_reuses_the_slice() {
     let s = Sandbox::new("card");

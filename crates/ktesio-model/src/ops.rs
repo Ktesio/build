@@ -155,6 +155,9 @@ pub struct RecallItem {
     pub links: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<String>,
+    /// Tags (full form), e.g. an imported intent's `status-done`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub superseded: bool,
 }
@@ -192,6 +195,7 @@ fn item(r: Record, full: bool, superseded: bool) -> RecallItem {
         body: if full { Some(body) } else { None },
         links: if full { meta.links } else { Vec::new() },
         supersedes: if full { meta.supersedes } else { Vec::new() },
+        tags: if full { meta.tags } else { Vec::new() },
         id: meta.id,
         kind: meta.kind,
         title: meta.title,

@@ -33,10 +33,16 @@ pub(crate) fn is_id_char(c: u8) -> bool {
 
 /// Today's UTC date as YYYY-MM-DD, without a date crate.
 pub fn today() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    date(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    )
+}
+
+/// The UTC date of `secs` since the epoch, as YYYY-MM-DD.
+pub fn date(secs: u64) -> String {
     let (y, m, d) = civil_from_days((secs / 86_400) as i64);
     format!("{y:04}-{m:02}-{d:02}")
 }

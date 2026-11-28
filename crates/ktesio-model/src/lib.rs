@@ -20,7 +20,7 @@ pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusOut, recall, record, status,
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
-pub use util::{est_tokens, git, new_id, path_matches, today};
+pub use util::{date, est_tokens, git, new_id, path_matches, today};
 
 /// Version of this build, shared by every crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
