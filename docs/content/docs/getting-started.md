@@ -15,6 +15,14 @@ The script upgrades a `ktb` already on your PATH the way it was installed. Other
 
 Options: `--method brew|binary|cargo`, `--version vX.Y.Z` and `--dir DIR`, passed as `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`, or the variables `KTB_INSTALL_METHOD`, `KTB_VERSION` and `KTB_INSTALL_DIR`, which are the only form on Windows. `KTB_DOWNLOAD_URL` points at a mirror.
 
+Or let your coding agent do it. Tell it:
+
+```text
+Install Ktesio Build from https://build.ktesio.dev/install.md
+```
+
+[install.md](https://build.ktesio.dev/install.md) is a short guide written for agents. The agent checks that its host is supported, runs the script above for your OS, then `ktb init` and `ktb doctor` in your repo, and tells you what it did. It asks you before it installs Rust or writes a user-level file. The same text is at `/install.txt`.
+
 Or install by hand:
 
 ```sh

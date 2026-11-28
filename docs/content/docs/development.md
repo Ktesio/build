@@ -38,6 +38,7 @@ cargo test
 | --- | --- | --- |
 | Cold start | < 20 ms median (`ktb status`) | `scripts/cold-start.py` |
 | Each skill or agent file | < 1,200 tokens (estimated) | `crates/ktesio-cli/tests/budgets.rs` |
+| The agent install guide, `docs/static/install.md` | < 1,200 tokens (estimated) | `crates/ktesio-cli/tests/budgets.rs` |
 | All 9 tool schemas | < 1,500 tokens (estimated) | same |
 | One tool reply | < 2,000 tokens unless asked for more | `ktesio.toml` `budgets.reply` |
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
