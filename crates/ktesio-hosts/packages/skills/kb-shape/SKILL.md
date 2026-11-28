@@ -14,7 +14,7 @@ Shape only: never build, plan or run tasks here, even when the ask says to close
 2. Find the choices that change scope or user-facing behaviour, or are hard to undo (data model, public API, money, auth, new dependencies). Answer the rest yourself.
 3. Ask at most 3 of them, in one message, each with 2 to 4 lettered options and your recommendation. The person replies with letters, or "ok" for all recommendations. Do not ask twice.
 4. Write records with the `record` tool (CLI: `ktb record <kind> --title T < body`):
-   - One **intent** per outcome a user can see. Title: the outcome. Body: one paragraph of why and who, an `Out of scope:` line, then one acceptance check per line as `ac1: <observable result>`. Keep checks testable: a test will cite `<intent-id>#ac1`.
+   - One **intent** per outcome a user can see. Title: the outcome. Body: one paragraph of why and who, an `Out of scope:` line, then one acceptance check per line as `ac1: <observable result>`. Keep checks testable: a test will cite `<intent-id>#ac1`. Each must be able to pass here, before release: on an uncommitted tree, with tools the repo already has, without publishing or the network, and without contradicting another check.
    - One **decision** per settled choice, with `subject` (a short key like `money-type`), `paths` it governs, and `tags` (`money`, `auth`, `schema`, `public-api`, ...). A choice that replaces an old one uses `supersedes`.
    - Unanswered but not blocking: a **question**.
    - Broad goal: write the part intents first, then one **goal** intent (title: the goal; `acN` lines optional) with a `depends_on:<id>` link per part, in build order. `status` then reports the goal's progress and its next part.

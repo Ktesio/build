@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS asm_uses(asm TEXT NOT NULL, task TEXT NOT NULL, PRIMA
 CREATE TABLE IF NOT EXISTS verify_cache(key INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS goal_runs(
   id TEXT PRIMARY KEY, goal TEXT NOT NULL, at INTEGER NOT NULL, max_usd REAL NOT NULL,
-  max_tokens INTEGER NOT NULL, status TEXT NOT NULL) WITHOUT ROWID;
+  max_tokens INTEGER NOT NULL, status TEXT NOT NULL, counted INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS spend(
   id INTEGER PRIMARY KEY, run TEXT NOT NULL, at INTEGER NOT NULL, what TEXT NOT NULL,
   tokens INTEGER NOT NULL, usd REAL, open INTEGER NOT NULL DEFAULT 0);
@@ -151,6 +151,7 @@ impl Store {
             ("outcomes", "model", "TEXT NOT NULL DEFAULT ''"),
             ("outcomes", "usd", "REAL NOT NULL DEFAULT 0"),
             ("outcomes", "note", "TEXT NOT NULL DEFAULT ''"),
+            ("goal_runs", "counted", "INTEGER NOT NULL DEFAULT 1"),
         ] {
             let has: bool = self
                 .conn

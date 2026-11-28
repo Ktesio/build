@@ -20,7 +20,7 @@ if [ -n "$KTESIO_TASK" ]; then
   exit 0
 fi
 if [ -n "$FAKE_SLEEP" ]; then echo "ktesio-usage: 1000 0.5"; sleep 20; fi
-if [ -z "$FAKE_NOOP" ]; then
+if [ -z "$FAKE_NOOP" ] && [ "$KTESIO_INTENT" != "$FAKE_SKIP" ]; then
   acs=$(printf '%s\n' "$prompt" | grep -o "$KTESIO_INTENT#ac[0-9]*" | sed 's/.*#//' | sort -u | sed 's/.*/"&"/' | paste -sd, -)
   printf '{"intent":"%s","tasks":[{"goal":"build %s","files":["tests/cited.rs"],"check":"%s","acs":[%s]}]}' \
     "$KTESIO_INTENT" "$KTESIO_INTENT" "${FAKE_CHECK:-true}" "$acs" | ktb plan --json > "$FAKE_TMP/plan.out"
@@ -294,7 +294,9 @@ fn killed_session_is_metered() {
             .contains("timed out"),
         "{out}"
     );
-    assert_eq!(out["spent"]["tokens"], 1000, "{out}");
+    // Both parts are independent, so each gets a session, killed and metered.
+    assert_eq!(out["steps"].as_array().unwrap().len(), 2, "{out}");
+    assert_eq!(out["spent"]["tokens"], 2000, "{out}");
 }
 
 /// int-vj7tyd#ac3: a call that reports no usage stops the run, since the
@@ -499,4 +501,54 @@ fn docs_task_claims_its_checks() {
         .map(|i| i["id"].as_str().unwrap())
         .collect();
     assert!(!open.contains(&a.as_str()), "{left}");
+}
+
+/// int-280gd7#ac1: a part left unfinished is passed over; parts that don't
+/// depend on it are still built, and the stop names the blocked part.
+#[test]
+fn goal_run_passes_over_a_blocked_part() {
+    let r = Repo::new("skip", 60);
+    let (g, a, b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-usd", "5"],
+        &[("FAKE_SKIP", a.as_str())],
+    );
+    assert_eq!(out["pass"], false, "{out}");
+    assert_eq!(ids(&out), vec![a.clone(), b.clone()], "{out}");
+    assert_eq!(out["steps"][1]["done"], true, "{out}");
+    let stopped = out["stopped"].as_str().unwrap();
+    assert!(
+        stopped.starts_with(&format!("{a} is not done after its session")),
+        "{stopped}"
+    );
+}
+
+/// int-280gd7#ac2: the cap counts every run of the goal, so a rerun can't
+/// start it over; `--reset-spend` does.
+#[test]
+fn goal_cap_spans_reruns() {
+    let r = Repo::new("rerun", 60);
+    let (g, _a, _b) = r.goal();
+    let run = |extra: &[&str]| {
+        let mut a = vec!["run", "--intent", g.as_str(), "--max-usd", "0.6"];
+        a.extend(extra);
+        r.ktb(&a, &[("FAKE_NOOP", "1")])
+    };
+    let first = run(&[]);
+    assert_eq!(first["steps"].as_array().unwrap().len(), 2, "{first}");
+    let again = run(&[]);
+    assert!(again["steps"].as_array().unwrap().is_empty(), "{again}");
+    let why = again["stopped"].as_str().unwrap();
+    assert!(
+        why.contains("cost cap reached: $1.00 of $0.60") && why.contains("--reset-spend"),
+        "{why}"
+    );
+    let reset = run(&["--reset-spend"]);
+    assert_eq!(reset["steps"].as_array().unwrap().len(), 2, "{reset}");
+    assert!(
+        (reset["spent"]["usd"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+        "{reset}"
+    );
+    let shape = include_str!("../../ktesio-hosts/packages/skills/kb-shape/SKILL.md");
+    assert!(shape.contains("on an uncommitted tree, with tools the repo already has"));
 }

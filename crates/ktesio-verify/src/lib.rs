@@ -444,8 +444,8 @@ pub fn verify(
         return Ok(out);
     }
     let mut failure = String::new();
-    // A tool the checks need and the machine lacks: (tool, command).
-    let mut missing: Option<(String, String)> = None;
+    // Why no attempt can make a failed check pass (a missing tool, say).
+    let mut hopeless: Option<String> = None;
 
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
@@ -544,9 +544,7 @@ pub fn verify(
                     .map_err(st)?;
             } else {
                 failure = format!("$ {c}\n{}", cut(&text));
-                if let Some(tool) = run::missing_tool(c, &text) {
-                    missing = Some((tool, c.clone()));
-                }
+                hopeless = run::cannot_pass(c, &text);
                 break;
             }
         }
@@ -666,9 +664,7 @@ pub fn verify(
                     c.meta.id, c.meta.title
                 ));
             } else {
-                if let Some(tool) = run::missing_tool(&c.meta.check, &text) {
-                    missing = Some((tool, c.meta.check.clone()));
-                }
+                hopeless = run::cannot_pass(&c.meta.check, &text);
                 failure = format!(
                     "control {} ({}) failed\n$ {}\n{}",
                     c.meta.id,
@@ -710,13 +706,11 @@ pub fn verify(
         .chars()
         .take(200)
         .collect();
-    // A missing tool stops now: no attempt may install it.
-    out.failure = match &missing {
-        Some((tool, cmd)) => {
+    // A failure no attempt can fix stops now instead of retrying.
+    out.failure = match &hopeless {
+        Some(why) => {
             out.next = "stop".into();
-            format!(
-                "stopped: `{tool}` is not installed, and `{cmd}` needs it. Install it for this repo (mise.toml, a venv, the project toolchain) or change the check, then run the task again.\n{failure}"
-            )
+            format!("stopped: {why}, then run the task again.\n{failure}")
         }
         None => failure,
     };

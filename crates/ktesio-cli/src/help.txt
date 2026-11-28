@@ -29,7 +29,7 @@ Commands
   ktb run [SLICE|TASK] [--host H] [--dry-run]
                            run planned tasks headless on their tiers:
                            verify, retry, escalate, stop a branch
-  ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run]
+  ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
                            build a goal: one headless session per
                            unfinished intent under it, stop at the cap
   ktb check [--all]        drift between records and code
