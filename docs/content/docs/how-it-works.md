@@ -137,7 +137,7 @@ The reply has `pass`, `stopped` (why it ended early), `stashes` (work of stopped
 
 ## What's left and what's next
 
-`status` always answers with `next`: one `action`, the `cmd` for it and `why`. `status {left: true}` (`ktb status --left`) also lists what's left. Both are worked out on every call from committed data, so every clone gives the same answer, and they cost no tokens and at most two `git` processes.
+`status` always answers with `next`: one `action`, the `cmd` for it and `why`. `status {left: true}` (`ktb status --left`) also lists what's left. Both are worked out on every call from committed data, so every clone gives the same answer, and they cost no tokens and at most two `git` processes. Matches in tracked files are cached in `.ktesio/cache/scan` under each file's blob id from the git index, so a call greps only files changed since the last one; with none changed it reads the index instead of running `git grep`. The cache never changes an answer: deleting it only makes the next call slower.
 
 An intent's state comes from its `acN` checks and the tracked tests that cite them as `<intent-id>#acN`:
 
@@ -155,7 +155,7 @@ Build order walks each goal's `depends_on` links in order, parts before the goal
 4. build the first unfinished intent whose dependencies are done, preferring one already started (`/kb-build <id>`);
 5. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
 
-A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `kb-shape "what's left"`. `left` then reports what the tree itself shows, from one `git grep` over tracked files:
+A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `kb-shape "what's left"`. `left` then reports what the tree itself shows, from tracked files (the same cached scan):
 
 | Signal | Matches |
 | --- | --- |
