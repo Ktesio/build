@@ -55,6 +55,18 @@ pub const SKILLS: &[(&str, &str)] = &[
 /// The always-loaded rule block init keeps in AGENTS.md (Claude Code gets it
 /// through an `@AGENTS.md` import in CLAUDE.md).
 pub const RULES: &str = include_str!("../packages/rules.md");
+/// The block while another framework's own block is still in the file:
+/// it defers to that block until kb-migrate finishes, so a session never
+/// gets two opposite rules. `{framework}` is BMAD or SpecKit.
+pub const RULES_PENDING: &str = include_str!("../packages/rules-pending.md");
+
+/// The block init writes for this repo.
+pub fn rules_for(root: &Path) -> String {
+    match ktesio_model::framework_block(root) {
+        Some(fw) => RULES_PENDING.replace("{framework}", fw),
+        None => RULES.to_string(),
+    }
+}
 pub const RULES_BEGIN: &str = "<!-- ktesio-build:begin (managed by `ktb init`) -->";
 pub const RULES_END: &str = "<!-- ktesio-build:end -->";
 const MARK_BEGIN: &str = "<!-- ktesio-build:begin";
@@ -353,7 +365,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
         ));
     }
     // Every host reads AGENTS.md (Claude Code through the import below).
-    ops.push(block_op(root, "AGENTS.md", RULES));
+    ops.push(block_op(root, "AGENTS.md", &rules_for(root)));
     for h in hosts {
         let tiers = cfg
             .tiers

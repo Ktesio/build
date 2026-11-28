@@ -344,6 +344,78 @@ fn old_ktesio_mcp_entries_are_flagged_then_rewritten() {
     assert!(codex.contains("command = \"ktb\"") && !codex.contains("\"ktesio\""));
 }
 
+/// heronis.run: AGENTS.md already says "never work outside a BMAD
+/// workflow". Init must not add the opposite rule next to it.
+#[test]
+fn init_defers_to_an_existing_bmad_block() {
+    let s = Sandbox::new("bmad-block");
+    let agents = s.repo().join("AGENTS.md");
+    let bmad = "# Repo\n\n<!-- bmad:context -->\n## Workflow\n\n- Never plan, implement or review outside a BMAD workflow.\n<!-- /bmad:context -->\n";
+    std::fs::write(&agents, bmad).unwrap();
+    let out = s.json(&["init", "--host", "claude", "--json"], "");
+    assert!(
+        out["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h.as_str().unwrap().contains("defers")),
+        "{out}"
+    );
+    let text = std::fs::read_to_string(&agents).unwrap();
+    assert!(text.starts_with(bmad), "the BMAD block is left alone");
+    assert!(
+        text.contains("BMAD block in this file stays in charge"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Don't run other workflow frameworks"),
+        "{text}"
+    );
+    let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let own = |n: &str| {
+        v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == n)
+            .map(|c| c["state"].clone())
+    };
+    assert_eq!(own("rules"), Some("yes".into()), "{v}");
+    assert_eq!(own("rules conflict"), Some("partial".into()), "{v}");
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"x"}}}"#;
+    let o = s.run(&["mcp"], init, &[]);
+    let first: Value =
+        serde_json::from_slice(o.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    let ins = first["result"]["instructions"].as_str().unwrap();
+    assert!(
+        ins.contains("BMAD workflow block in AGENTS.md stays in charge"),
+        "{ins}"
+    );
+    // After the move the block goes, and init writes the normal rules.
+    let t = std::fs::read_to_string(&agents).unwrap();
+    let b = t.find("<!-- bmad:context -->").unwrap();
+    let e = t.find("<!-- /bmad:context -->\n").unwrap() + "<!-- /bmad:context -->\n".len();
+    std::fs::write(&agents, format!("{}{}", &t[..b], &t[e..])).unwrap();
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let text = std::fs::read_to_string(&agents).unwrap();
+    assert!(
+        text.contains("Don't run other workflow frameworks"),
+        "{text}"
+    );
+    assert!(!text.contains("stays in charge"), "{text}");
+    let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["name"] != "rules conflict"),
+        "{v}"
+    );
+}
+
 #[test]
 fn mcp_over_stdio() {
     let s = Sandbox::new("mcp");

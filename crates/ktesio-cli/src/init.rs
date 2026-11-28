@@ -72,6 +72,15 @@ fn hints(root: &Path) -> Vec<&'static str> {
     {
         h.push("BMAD layout found: /kb-migrate will import it");
     }
+    match ktesio_model::framework_block(root) {
+        Some("BMAD") => h.push(
+            "AGENTS.md has a BMAD workflow block: the Ktesio Build block defers to it until /kb-migrate finishes",
+        ),
+        Some(_) => h.push(
+            "AGENTS.md has a SpecKit block: the Ktesio Build block defers to it until /kb-migrate finishes",
+        ),
+        None => {}
+    }
     h
 }
 

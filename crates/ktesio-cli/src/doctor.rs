@@ -134,7 +134,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     }
     if let Some(r) = &repo {
         k.push(
-            match hosts::block_current(&r.root, "AGENTS.md", hosts::RULES) {
+            match hosts::block_current(&r.root, "AGENTS.md", &hosts::rules_for(&r.root)) {
                 Some(true) => row("rules", State::Yes, "AGENTS.md block is current", ""),
                 Some(false) => row(
                     "rules",
@@ -150,6 +150,16 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 ),
             },
         );
+        if let Some(fw) = ktesio_model::framework_block(&r.root) {
+            k.push(row(
+                "rules conflict",
+                State::Partial,
+                format!(
+                    "AGENTS.md also has a {fw} workflow block; the Ktesio Build block defers to it until the move"
+                ),
+                "run /kb-migrate; it removes that block and reruns ktb init",
+            ));
+        }
         k.push(other_workflows(&r.root, &env));
     }
     k.push(match env.which(hosts::MCP_CMD) {
