@@ -118,6 +118,8 @@ fn brownfield_without_records() {
         "// TODO: real parser\npub fn parse() {}\n#[ignore]\nfn slow() {}\n",
     );
     r.write(".github/pull_request_template.md", "- [ ] tests pass\n");
+    r.write("src/env.rs", "// TODO: rotate the api_key\n");
+    r.write("docs/a:b.md", "* [ ] colon in the path\n");
     r.commit("start");
     r.ktb(&["init", "--host", "claude"], "");
 
@@ -125,7 +127,7 @@ fn brownfield_without_records() {
     let (cmd, why) = next(&st);
     assert!(cmd.starts_with("/kb-shape"), "{st}");
     assert!(
-        why.contains("1 marker") && why.contains("1 skipped-test"),
+        why.contains("2 marker") && why.contains("1 skipped-test"),
         "{why}"
     );
     assert!(st.get("left").is_none(), "left only on request: {st}");
@@ -141,19 +143,24 @@ fn brownfield_without_records() {
             .cloned()
             .unwrap_or(Value::Null)
     };
-    assert_eq!(sig("marker")["n"], 1, "{l}");
+    assert_eq!(sig("marker")["n"], 2, "{l}");
+    let tops = sig("marker")["top"].to_string();
+    assert!(tops.contains("src/lib.rs:1: // TODO: real parser"), "{l}");
     assert!(
-        sig("marker")["top"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("src/lib.rs:1:"),
-        "{l}"
+        tops.contains("src/env.rs:1: (line hidden"),
+        "secrets are not echoed: {l}"
     );
     assert_eq!(sig("skipped-test")["n"], 1, "{l}");
     assert_eq!(
         sig("unchecked")["n"],
-        1,
+        2,
         "template checklists are skipped: {l}"
+    );
+    assert!(
+        sig("unchecked")["top"]
+            .to_string()
+            .contains("docs/a:b.md:1:"),
+        "{l}"
     );
     assert_eq!(
         l["missing"],
@@ -164,6 +171,47 @@ fn brownfield_without_records() {
     std::fs::create_dir_all(r.root().join("_bmad")).unwrap();
     let st = r.ktb(&["status"], "");
     assert_eq!(next(&st).0, "ktb import --from bmad", "{st}");
+    // Once anything is recorded, import is no longer the next step.
+    r.ktb(
+        &["record", "decision", "--title", "Keep the parser"],
+        "Why.",
+    );
+    let st = r.ktb(&["status"], "");
+    assert!(next(&st).0.starts_with("/kb-shape"), "{st}");
+}
+
+/// A self-link is ignored; a real cycle names the intents to untangle.
+#[test]
+fn links_that_loop() {
+    let r = Repo::new("loop");
+    r.write("src/lib.rs", "pub fn f() {}\n");
+    r.commit("start");
+    r.ktb(&["init", "--host", "claude"], "");
+    let a = r.intent("A", &[], "ac1: x\n");
+    let p = r.root().join(format!(".ktesio/intents/{a}.md"));
+    let t = std::fs::read_to_string(&p).unwrap();
+    let linked = t.replacen("+++\n", &format!("+++\nlinks = [\"depends_on:{a}\"]\n"), 1);
+    std::fs::write(&p, linked).unwrap();
+    let st = r.ktb(&["status"], "");
+    assert_eq!(
+        next(&st).0,
+        format!("/kb-build {a}"),
+        "self-link ignored: {st}"
+    );
+    let b = r.intent("B", &[&format!("depends_on:{a}")], "ac1: x\n");
+    let t = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(
+        &p,
+        t.replace(&format!("depends_on:{a}"), &format!("depends_on:{b}")),
+    )
+    .unwrap();
+    let st = r.ktb(&["status"], "");
+    let (cmd, why) = next(&st);
+    assert!(
+        cmd.starts_with("ktb recall ") && cmd.contains(&a) && cmd.contains(&b),
+        "{st}"
+    );
+    assert!(why.contains("cycle"), "{why}");
 }
 
 /// int-mjp867#ac2, int-mjp867#ac3, int-f3jana#ac1: a goal's progress comes
@@ -227,7 +275,7 @@ fn goal_progress_is_derived() {
     let st = r.ktb(&["status", "--left"], "");
     assert_eq!(st["left"]["done"], 4, "{st}");
     assert_eq!(st["left"]["intents"], serde_json::json!([]), "{st}");
-    assert_eq!(next(&st).0, "$kb-shape <goal>", "{st}");
+    assert_eq!(next(&st).0, "$kb-shape", "{st}");
 
     // A fresh clone has no run state and says the same.
     let clone = r.dir.join("clone");

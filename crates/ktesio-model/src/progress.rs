@@ -104,7 +104,7 @@ pub fn acs_of(body: &str) -> Vec<String> {
         let Some((head, _)) = l.split_once(':') else {
             continue;
         };
-        let head = head.trim().to_ascii_lowercase();
+        let head = head.trim().to_string();
         if head.len() > 2
             && head.starts_with("ac")
             && head[2..].bytes().all(|b| b.is_ascii_digit())
@@ -125,7 +125,7 @@ fn citations(line: &str, out: &mut HashSet<String>) {
         let id_end = s + 10;
         if b.len() > id_end + 3
             && b[s + 4..id_end].iter().all(|c| crate::util::is_id_char(*c))
-            && &line[id_end..id_end + 3] == "#ac"
+            && b[id_end..id_end + 3] == *b"#ac"
         {
             let mut e = id_end + 3;
             while e < b.len() && b[e].is_ascii_digit() {
@@ -203,7 +203,12 @@ fn classify(path: &str, text: &str) -> Option<&'static str> {
 }
 
 fn clip(s: &str) -> String {
-    let s = s.trim();
+    let s: String = s
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let s = s.as_str();
     if s.len() <= LINE_MAX {
         return s.to_string();
     }
@@ -214,9 +219,61 @@ fn clip(s: &str) -> String {
     format!("{}...", &s[..e])
 }
 
-/// One `git grep` over tracked files: citations, and tree signals when asked.
-fn scan(root: &Path, signals: bool) -> (HashSet<String>, Vec<Signal>) {
-    let mut args = vec!["grep", "-n", "-I", "-F", "-e", CITE];
+/// Words that make a matched line look like it may hold a secret.
+const SECRET_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "private",
+    "credential",
+    "bearer",
+];
+
+/// Paths whose lines are never echoed.
+fn secret_path(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    name.starts_with(".env")
+        || [".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        || p.contains("secret")
+        || p.contains("credential")
+}
+
+/// A location to show: the line, unless it may hold a secret.
+fn location(path: &str, no: &str, text: &str) -> String {
+    let low = text.to_ascii_lowercase();
+    if secret_path(path) || SECRET_WORDS.iter().any(|w| low.contains(w)) {
+        return clip(&format!("{path}:{no}: (line hidden: it may hold a secret)"));
+    }
+    clip(&format!("{path}:{no}: {}", text.trim()))
+}
+
+/// `git grep` that tells "no matches" (exit 1) from a failure.
+fn grep(root: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=off"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    match out.status.code() {
+        Some(0) | Some(1) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+        _ => None,
+    }
+}
+
+/// One `git grep` over tracked files: citations, and tree signals when
+/// asked. `None` when git could not run (no git, not a repo).
+fn scan(root: &Path, signals: bool) -> Option<(HashSet<String>, Vec<Signal>)> {
+    let mut args = vec!["grep", "-z", "-n", "-I", "-F", "-e", CITE];
     if signals {
         for p in SIGNALS {
             args.push("-e");
@@ -226,20 +283,21 @@ fn scan(root: &Path, signals: bool) -> (HashSet<String>, Vec<Signal>) {
     args.push("--");
     args.push(".");
     args.extend(SKIP);
-    let out = git(root, &args).unwrap_or_default();
+    let out = grep(root, &args)?;
     let mut cited = HashSet::new();
     let mut sig: BTreeMap<&'static str, Signal> = BTreeMap::new();
     for line in out.lines() {
-        if line.contains("int-") {
-            citations(line, &mut cited);
+        // -z: path NUL line-number NUL text.
+        let mut parts = line.splitn(3, '\0');
+        let (Some(path), Some(no), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if text.contains("int-") {
+            citations(text, &mut cited);
         }
         if !signals {
             continue;
         }
-        let mut parts = line.splitn(3, ':');
-        let (Some(path), Some(no), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
         if let Some(k) = classify(path, text) {
             let s = sig.entry(k).or_insert_with(|| Signal {
                 kind: k.into(),
@@ -247,33 +305,48 @@ fn scan(root: &Path, signals: bool) -> (HashSet<String>, Vec<Signal>) {
             });
             s.n += 1;
             if s.top.len() < TOP {
-                s.top.push(clip(&format!("{path}:{no}: {}", text.trim())));
+                s.top.push(location(path, no, text));
             }
         }
     }
     let order = ["marker", "skipped-test", "unchecked"];
     let mut v: Vec<Signal> = sig.into_values().collect();
     v.sort_by_key(|s| order.iter().position(|o| *o == s.kind));
-    (cited, v)
+    Some((cited, v))
 }
 
-/// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a date).
-fn built(root: &Path, since: &str) -> HashSet<String> {
-    let since = format!("--since={since}");
-    let out = git(
-        root,
-        &[
-            "log",
-            &since,
-            "--format=%(trailers:key=Ktesio-Intent,valueonly)",
-        ],
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+/// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a
+/// date; empty walks all history). `None` when git could not run.
+fn built(root: &Path, since: &str) -> Option<HashSet<String>> {
+    // A bare date means that day at the current time to git: start at
+    // UTC midnight, the day `created` is written in.
+    let since = format!("--since={since}T00:00:00Z");
+    let mut args = vec![
+        "log",
+        "--grep=Ktesio-Intent:",
+        "--format=%(trailers:key=Ktesio-Intent,valueonly)",
+    ];
+    if since.len() > "--since=T00:00:00Z".len() {
+        args.push(&since);
+    }
+    let out = git(root, &args)?;
+    Some(
+        out.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
     )
-    .unwrap_or_default();
-    out.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// Release files a repo usually has before it ships.
@@ -355,6 +428,7 @@ fn order<'a>(intents: &[&'a Record]) -> Vec<&'a Record> {
             .links
             .iter()
             .filter_map(|l| l.strip_prefix("depends_on:"))
+            .filter(|id| *id != r.meta.id)
             .filter_map(|id| by_id.get(id).copied())
             .collect()
     };
@@ -417,22 +491,25 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         .collect();
     let empty = intents.is_empty();
     let want_signals = a.left || empty;
-    let (cited, signals) = if empty && !want_signals {
-        (HashSet::new(), Vec::new())
+    let scanned = scan(root, want_signals);
+    // Any undated intent walks all history, so none of its commits is missed.
+    let since = if intents.iter().all(|r| is_date(&r.meta.created)) {
+        intents
+            .iter()
+            .map(|r| r.meta.created.as_str())
+            .min()
+            .unwrap_or("")
     } else {
-        scan(root, want_signals)
+        ""
     };
-    let since = intents
-        .iter()
-        .map(|r| r.meta.created.as_str())
-        .filter(|c| !c.is_empty())
-        .min()
-        .unwrap_or("");
-    let built = if empty {
-        HashSet::new()
+    let logged = if empty {
+        Some(HashSet::new())
     } else {
         built(root, since)
     };
+    let git_ok = scanned.is_some() && logged.is_some();
+    let (cited, signals) = scanned.unwrap_or_default();
+    let built = logged.unwrap_or_default();
 
     // State per intent, dependencies first.
     let ordered = order(&intents);
@@ -452,7 +529,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             .links
             .iter()
             .filter_map(|l| l.strip_prefix("depends_on:"))
-            .filter(|d| ids.contains(d))
+            .filter(|d| *d != id && ids.contains(d))
             .collect();
         let deps_done = deps
             .iter()
@@ -508,11 +585,26 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             .filter(|g| g.deps.contains(&id) && !g.done)
             .max_by_key(|g| g.deps.len())
     };
-    let import = import_source(root);
+    // Suggest an import only while nothing has been recorded yet.
+    let import = import_source(root).filter(|_| records.is_empty());
+    // Local state is a hint: ids must be valid, the intent active, and an
+    // intent whose checks are all cited needs no resume.
     let slice = a.slice.filter(|s| {
         s.planned > 0
-            && (s.intent.is_empty() || !done_of.get(s.intent.as_str()).copied().unwrap_or(false))
+            && s.id.len() == 10
+            && s.id.starts_with("slc-")
+            && s.id.bytes().skip(4).all(crate::util::is_id_char)
+            && (s.intent.is_empty()
+                || (ids.contains(s.intent.as_str())
+                    && !st
+                        .iter()
+                        .any(|x| x.rec.meta.id == s.intent && x.done && !x.acs.is_empty())))
     });
+    let unknown = if git_ok {
+        ""
+    } else {
+        "; git did not run, so nothing counts as cited or built"
+    };
 
     let next = if a.findings > 0 {
         Next {
@@ -568,16 +660,22 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         }
         why.push(format!("{done_n}/{total} intents done"));
         Next {
-            action: format!("build: {}", s.rec.meta.title),
+            action: format!("build: {}", clip(&s.rec.meta.title)),
             cmd: format!("{} {id}", skill("kb-build")),
-            why: why.join("; "),
+            why: why.join("; ") + unknown,
         }
     } else if !empty && done_n < total {
+        let stuck: Vec<&str> = st
+            .iter()
+            .filter(|s| !s.done)
+            .take(5)
+            .map(|s| s.rec.meta.id.as_str())
+            .collect();
         Next {
             action: "untangle intents that wait on each other".into(),
-            cmd: "ktb status --left".into(),
+            cmd: format!("ktb recall {} --full", stuck.join(" ")),
             why: format!(
-                "{} unfinished intent(s), none ready: a depends_on cycle",
+                "{} unfinished intent(s), none ready: their depends_on links form a cycle; supersede one link",
                 total - done_n
             ),
         }
@@ -596,8 +694,8 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
     } else if !empty {
         Next {
             action: "shape the next goal".into(),
-            cmd: format!("{} <goal>", skill("kb-shape")),
-            why: format!("all {total} intents done"),
+            cmd: skill("kb-shape"),
+            why: format!("all {total} intents done; give kb-shape the next goal"),
         }
     } else if let Some(src) = import {
         Next {
@@ -631,14 +729,14 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             .take(LEFT_MAX)
             .map(|s| IntentLeft {
                 id: s.rec.meta.id.clone(),
-                title: s.rec.meta.title.clone(),
+                title: clip(&s.rec.meta.title),
                 state: if s.started { "doing" } else { "todo" }.into(),
                 acs: if s.acs.is_empty() {
                     String::new()
                 } else {
                     format!("{}/{}", s.acs.len() - s.missing.len(), s.acs.len())
                 },
-                missing: s.missing.clone(),
+                missing: s.missing.iter().take(10).cloned().collect(),
                 parts: if s.deps.is_empty() {
                     String::new()
                 } else {
@@ -677,19 +775,39 @@ mod tests {
     #[test]
     fn acs_parse() {
         let b = "Why.\nOut of scope: x\nac1: a\n- ac2: b\n  AC3: c\nacx: no\nac: no\n";
-        assert_eq!(acs_of(b), vec!["ac1", "ac2", "ac3"]);
+        // Lowercase only, as tests cite them (`#ac3`).
+        assert_eq!(acs_of(b), vec!["ac1", "ac2"]);
     }
 
     #[test]
     fn citations_parse() {
         let mut s = HashSet::new();
         citations(
-            "// int-abc123#ac1 and int-zzzzzz#ac12, int-abc#ac1, int-abc123#acx",
+            "// int-abc123#ac1 and int-zzzzzz#ac12, int-abc#ac1, int-abc123#acx, int-abcdeé#ac1 int-abcdef😀",
             &mut s,
         );
         let mut v: Vec<_> = s.into_iter().collect();
         v.sort();
         assert_eq!(v, vec!["int-abc123#ac1", "int-zzzzzz#ac12"]);
+    }
+
+    #[test]
+    fn secrets_are_not_echoed() {
+        assert!(
+            location("src/a.rs", "3", "// TODO: rotate the API_KEY here").contains("line hidden")
+        );
+        assert!(location(".env.local", "1", "TODO=1").contains("line hidden"));
+        assert!(location("config/secrets.yml", "1", "# TODO").contains("line hidden"));
+        assert_eq!(
+            location("src/a.rs", "3", "// TODO: \u{1b}[31mx"),
+            "src/a.rs:3: // TODO:  [31mx"
+        );
+    }
+
+    #[test]
+    fn dates() {
+        assert!(is_date("2026-11-28"));
+        assert!(!is_date("") && !is_date("2026-1-28") && !is_date("--all"));
     }
 
     #[test]
