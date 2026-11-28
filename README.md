@@ -20,6 +20,8 @@ cargo install ktesio-build      # from crates.io, builds from source
 
 Or download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build this checkout: `cargo install --path crates/ktesio-cli`.
 
+`ktb update` installs a newer version the same way, and on a terminal `ktb` tells you once a day when one is out. Agent runs never check; `KTESIO_NO_UPDATE_CHECK=1` turns it off. See [Updating](https://build.ktesio.dev/docs/getting-started/#updating).
+
 The command was called `ktesio` before 0.1. To upgrade a repo, run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
 
 ```sh
@@ -77,6 +79,7 @@ ktb reject ASM [--note T] [--revert]
 ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
 ktb report
 ktb share
+ktb update [--dry-run]
 ktb mcp
 ```
 

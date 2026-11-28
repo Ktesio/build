@@ -85,6 +85,8 @@ A pull request that changes the workflow runs every job without publishing: it b
 
 crates.io versions can't be replaced or deleted, only yanked. Check the version before you push the tag.
 
+`ktb update` takes the latest version from the crates.io index and the binary from the GitHub release, so keep crates publishing after the release, and keep the archive names (`ktb-vX.Y.Z-<target>.tar.gz`, `.zip` on Windows, holding a `ktb-vX.Y.Z-<target>/` folder) and the `SHA256SUMS` format as they are. Yanking a crate version also stops `ktb update` offering it.
+
 ### One-time setup
 
 - **crates.io.** Trusted publishing works only for crates that already exist, so publish the first version by hand from the tagged commit with a crates.io API token: `cargo publish --workspace --locked`. crates.io lets a new account publish only a few new crate names at once, then about one every ten minutes, so this first run may stop with a 429 partway: wait and publish the rest with `-p` (or ask help@crates.io to raise the limit first). Then, for each of the ten crates, add a trusted publisher in its crates.io settings: owner `Ktesio`, repository `build`, workflow `release.yml`. Revoke the token afterwards.
