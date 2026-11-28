@@ -89,7 +89,7 @@ def main():
             print("embeddings are off; pass --model off to run without them")
             return 1
         floors = FLOORS if not a.model else {}
-        rranks, rms, rmiss, pranks, pms, pmiss = [], [], [], [], [], []
+        rranks, rms, rmiss, pranks, pms, pmiss, rnear = [], [], [], [], [], [], []
         for q, ids in data["recall"]:
             out, ms = call([ktb, "recall", "--text", q, "--limit", "10", "--json"], clone)
             got = [r["id"] for r in out["records"]]
@@ -97,6 +97,8 @@ def main():
             rranks.append(rank); rms.append(ms)
             if rank is None or rank > 5:
                 rmiss.append((q, ids, got[:3]))
+            elif rank > 1:
+                rnear.append((q, rank, got[0]))
         for q, path in data["pack"]:
             out, ms = call([ktb, "pack", q, "--json"], clone)
             files = out["files"]
@@ -105,6 +107,9 @@ def main():
             if rank is None or rank > 5:
                 pmiss.append((q, path, files[:3]))
         ok = report("recall", rranks, rms, rmiss, floors.get("recall"))
+        # Hits below the top: what took first place shows which record to tighten.
+        for q, rank, top in rnear:
+            print(f"  near {q!r}: rank {rank}, first {top}")
         ok = report("pack", pranks, pms, pmiss, floors.get("pack")) and ok
         if a.model:
             print(f"floors skipped (--model {a.model})")
