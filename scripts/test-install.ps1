@@ -59,3 +59,5 @@ try {
 }
 if ($fails) { Write-Host "$fails failed"; exit 1 }
 Write-Host "all install tests passed (PowerShell $($PSVersionTable.PSVersion))"
+# The stand-in ktb.exe exits nonzero, and CI's shell would report that $LASTEXITCODE.
+exit 0
