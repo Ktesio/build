@@ -10,6 +10,7 @@ mod import;
 mod init;
 mod report;
 mod runner;
+mod update;
 
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -23,9 +24,15 @@ pub const HELP: &str = include_str!("help.txt");
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     let cmd = argv.next().unwrap_or_else(|| "help".into());
+    if cmd == update::BG {
+        return ExitCode::from(update::background());
+    }
     let res = Args::parse(argv.collect()).and_then(|a| run(&cmd, a));
     match res {
-        Ok(code) => ExitCode::from(code),
+        Ok(code) => {
+            update::notice(&cmd);
+            ExitCode::from(code)
+        }
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "ktb {cmd}: {e}");
             ExitCode::from(e.exit_code())
@@ -44,6 +51,17 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "--version" | "-V" | "version" => {
             println!("ktb {}", model::VERSION);
             0
+        }
+        "update" => {
+            let dry = a.flag("dry-run");
+            a.done()?;
+            if dry {
+                let out = update::check()?;
+                emit(json, &out, || update::human_check(&out))?;
+                0
+            } else {
+                return Err(Error::usage("ktb update: only --dry-run for now"));
+            }
         }
         "init" => init::run(&cwd, &mut a, json)?,
         "doctor" => doctor::run(&cwd, &mut a, json)?,
