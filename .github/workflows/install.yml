@@ -1,0 +1,42 @@
+name: install
+# Tests the install scripts that build.ktesio.dev serves, on the systems they
+# run on, against a fake release (no network). Runs only when they change.
+on:
+  pull_request:
+    paths: [docs/static/install.*, scripts/test-install.*, .github/workflows/install.yml]
+  push:
+    branches: [main]
+    paths: [docs/static/install.*, scripts/test-install.*, .github/workflows/install.yml]
+permissions:
+  contents: read
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sh:
+    name: sh ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: runner.os == 'Linux'
+        run: shellcheck -s sh docs/static/install.sh scripts/test-install.sh
+      # dash on Linux is the strictest POSIX sh most people have; macOS sh is bash 3.2.
+      - run: sh scripts/test-install.sh sh
+      - run: sh scripts/test-install.sh bash
+
+  ps1:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: PowerShell 7
+        shell: pwsh
+        run: ./scripts/test-install.ps1
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: ./scripts/test-install.ps1

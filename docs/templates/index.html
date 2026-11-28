@@ -18,11 +18,11 @@
       <div>
         <p class="lead">Ktesio Build adds <b>project memory, context packs, model routing and verification</b> to the agent you already use. It isn't an agent itself: your host still runs the conversation. It ships as one Rust binary, <code>ktb</code>.</p>
         <div class="install">
-          <div class="install-head"><span>macOS and Linux</span><a href="#start">Cargo, Windows, archives <span aria-hidden="true">↓</span></a></div>
-          <pre data-copy="brew install ktesio/tap/ktb
+          <div class="install-head"><span>macOS and Linux</span><a href="#start">Windows, Cargo, archives <span aria-hidden="true">↓</span></a></div>
+          <pre data-copy="curl -fsSL https://build.ktesio.dev/install.sh | sh
 cd your-repo
 ktb init
-ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
+ktb doctor"><span class="p">$ </span>curl -fsSL https://build.ktesio.dev/install.sh | sh
 <span class="p">$ </span>cd your-repo
 <span class="p">$ </span>ktb init     <span class="c"># sets up every host it finds</span>
 <span class="p">$ </span>ktb doctor   <span class="c"># what each host can do here</span></pre>
@@ -305,8 +305,10 @@ ktb doctor"><span class="p">$ </span>brew install ktesio/tap/ktb
     <ol class="start" role="list">
       <li>
         <h3>Install ktb</h3>
-        <p class="lbl">Homebrew · macOS and Linux</p>
-        <pre>brew install ktesio/tap/ktb</pre>
+        <p class="lbl">Script · macOS and Linux</p>
+        <pre>curl -fsSL https://build.ktesio.dev/install.sh | sh</pre>
+        <p class="lbl">Windows PowerShell</p>
+        <pre>irm https://build.ktesio.dev/install.ps1 | iex</pre>
         <p class="lbl">Cargo · builds from source</p>
         <pre>cargo install ktesio-build</pre>
         <p>Or <a class="more" href="{{ repo }}/releases">download an archive</a> from GitHub Releases and put <code>ktb</code> on your PATH.</p>
