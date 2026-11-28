@@ -99,6 +99,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The install scripts (docs/static/install.sh, install.ps1) and `ktb update`
+  # download ktb-<tag>-<target>.tar.gz (.zip on Windows) and SHA256SUMS from the
+  # release by these names: renaming them breaks installs.
   # Runs on pull requests too, up to the checksums, so the whole path is tested.
   # Light jobs run on ubuntu-slim: a 1-vCPU container that starts fastest.
   publish:

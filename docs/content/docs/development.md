@@ -81,6 +81,8 @@ The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, an
 - **crates** publishes every workspace crate to crates.io in dependency order, with [trusted publishing](https://crates.io/docs/trusted-publishing): the job trades its GitHub OIDC identity for a short-lived token, so no token is stored. Crates already at the version are skipped, so a re-run after a partial publish uploads only the rest. `cargo install ktesio-build` installs `ktb`. Pre-releases publish too; `cargo install` skips them unless asked for the exact version.
 - **homebrew** writes `Formula/ktb.rb` (macOS and Linux, arm64 and x86_64) from the checksums and pushes it to [Ktesio/homebrew-tap](https://github.com/Ktesio/homebrew-tap) with a GitHub App token, so `brew install ktesio/tap/ktb` works. It skips pre-releases, and it skips the push while this repository is private, because brew downloads the archives anonymously.
 
+The install scripts, `docs/static/install.sh` and `install.ps1`, download `ktb-<tag>-<target>.tar.gz` (`.zip` on Windows) and `SHA256SUMS` from the release, so renaming a release asset breaks them. `scripts/test-install.sh` and `scripts/test-install.ps1` test them against a fake release; `.github/workflows/install.yml` runs both when any of these files change.
+
 A pull request that changes the workflow runs every job without publishing: it builds every target, packages and builds each crate as crates.io would, and prints the formula.
 
 crates.io versions can't be replaced or deleted, only yanked. Check the version before you push the tag.

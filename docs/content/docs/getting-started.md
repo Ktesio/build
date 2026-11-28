@@ -6,10 +6,19 @@ weight: 5
 
 ## Install
 
-Install `ktb` with one of:
+```sh
+curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
+irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
+```
+
+The script upgrades a `ktb` already on your PATH the way it was installed. Otherwise it uses Homebrew if you have it and the tap has `ktb`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH). Where no binary fits (musl, glibc older than 2.35) it builds from crates.io with cargo. Until the first public release, the script always builds from crates.io with cargo, which needs [Rust](https://rustup.rs).
+
+Options: `--method brew|binary|cargo`, `--version vX.Y.Z` and `--dir DIR`, passed as `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`, or the variables `KTB_INSTALL_METHOD`, `KTB_VERSION` and `KTB_INSTALL_DIR`, which are the only form on Windows. `KTB_DOWNLOAD_URL` points at a mirror.
+
+Or install by hand:
 
 ```sh
-brew install ktesio/tap/ktb     # macOS and Linux
+brew install ktesio/tap/ktb     # macOS and Linux, from the first public release
 cargo install ktesio-build      # from crates.io, builds from source
 ```
 
