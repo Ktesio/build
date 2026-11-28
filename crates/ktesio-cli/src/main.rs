@@ -10,6 +10,7 @@ mod import;
 mod init;
 mod report;
 mod runner;
+mod update;
 
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -23,9 +24,15 @@ pub const HELP: &str = include_str!("help.txt");
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     let cmd = argv.next().unwrap_or_else(|| "help".into());
+    if cmd == update::BG {
+        return ExitCode::from(update::background());
+    }
     let res = Args::parse(argv.collect()).and_then(|a| run(&cmd, a));
     match res {
-        Ok(code) => ExitCode::from(code),
+        Ok(code) => {
+            update::notice(&cmd);
+            ExitCode::from(code)
+        }
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "ktb {cmd}: {e}");
             ExitCode::from(e.exit_code())
@@ -43,6 +50,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "help" | "--help" | "-h" => return print_help(),
         "--version" | "-V" | "version" => {
             println!("ktb {}", model::VERSION);
+            0
+        }
+        "update" => {
+            let dry = a.flag("dry-run");
+            a.done()?;
+            let out = update::run(dry)?;
+            emit(json, &out, || update::human(&out, dry))?;
             0
         }
         "init" => init::run(&cwd, &mut a, json)?,

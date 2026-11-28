@@ -49,6 +49,26 @@ Then, in your agent:
 
 Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 
+## Updating
+
+```sh
+ktb update            # install the latest ktb the way this one was installed
+ktb update --dry-run  # say what's newer and what update would run
+```
+
+`ktb update` finds how `ktb` was installed from where the running binary lives:
+
+| Binary in | Method | Update runs |
+| --- | --- | --- |
+| a Homebrew `Cellar` | brew | `brew upgrade ktb` |
+| `$CARGO_HOME/bin` (default `~/.cargo/bin`) | cargo | `cargo install --locked ktesio-build@X.Y.Z` |
+| a cargo `target/` folder | source | nothing; it exits 3 with the command to rebuild |
+| anywhere else, such as `~/.local/bin` | binary | replaces `ktb` in place |
+
+For a binary it downloads `ktb-vX.Y.Z-<target>` from the GitHub release, checks it against the release's `SHA256SUMS`, runs it once to confirm the version, and swaps it in with one rename, so a failed download never leaves a broken `ktb`. The folder must be writable by you. Downloads are https only. After brew or cargo it checks that the new version is installed, since the Homebrew formula can lag a release by a few minutes. It never prompts, so it is safe in scripts.
+
+On a terminal, `ktb` also tells you once a day when a newer version is out. It checks at most once a day, in the background, so no command waits on the network. Runs that agents make (output piped, inside Claude Code or Codex, or `ktb mcp`) never check. `KTESIO_NO_UPDATE_CHECK=1` (any value but empty or `0`) turns the check off, and it is off when `CI` is set. The latest version comes from the crates.io index, which every release reaches after its binaries; yanked versions and pre-releases are skipped (pre-releases count if you run one).
+
 ## Supported hosts
 
 | Host | Skills | Tier routing | MCP entry |
@@ -81,6 +101,7 @@ ktb reject ASM [--note T] [--revert]
 ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
 ktb report
 ktb share
+ktb update [--dry-run]
 ktb mcp
 ```
 

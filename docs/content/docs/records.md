@@ -24,25 +24,64 @@ Body in Markdown.
 
 ## Kinds
 
-| Kind | Id prefix | What it holds |
-| --- | --- | --- |
-| intent | `int` | what to build, with `acN:` acceptance checks |
-| decision | `dec` | a choice and why it was made |
-| contract | `con` | an interface others rely on |
-| assumption | `asm` | a call made without asking. It needs `confidence` (0–1) and `leash`, the number of tasks that may build on it |
-| question | `qst` | a call waiting for a person |
-| lesson | `les` | what to do differently next time |
-| control | `ctl` | a rule `verify` enforces, with `check` and `severity` |
+| Kind | Id prefix | Folder | What it holds |
+| --- | --- | --- | --- |
+| intent | `int` | `intents/` | what to build, with `acN:` acceptance checks |
+| decision | `dec` | `decisions/` | a choice and why it was made |
+| contract | `con` | `contracts/` | an interface others rely on |
+| assumption | `asm` | `assumptions/` | a call made without asking. It needs `confidence` and `leash` |
+| question | `qst` | `questions/` | a call waiting for a person |
+| lesson | `les` | `lessons/` | what to do differently next time |
+| control | `ctl` | `controls/` | a rule `verify` enforces, with `check` and `severity` |
 
 Ids are random, so records made on different branches never collide. A record is never edited once something depends on it. A new record `supersedes` it, and "superseded" is derived from that link. Recording a record with the same kind and title as an active one returns the existing id instead of a duplicate.
 
 ## Fields
 
-- **`paths`:** the files or globs a record covers. Packs and drift checks use it.
-- **`tags`:** for example `money`, `auth` or `public-api`. They raise risk in routing and in the guard.
-- **`subject`:** two active decisions must not share one. A decision whose subject is named in a call settles that call.
-- **`ref`:** a tracker reference, such as an issue id. Verify adds it to commits when `[trackers]` is set.
-- **`source`:** where an imported record came from.
+| Field | Required | Rule |
+| --- | --- | --- |
+| `id` | yes | `<prefix>-` and 6 characters from `0-9a-z` without `i`, `l`, `o`, `u`. It must match the kind and the file name. `record` assigns it. |
+| `kind` | yes | One of the kinds above. It must match the folder. |
+| `title` | yes | One line, 1 to 120 bytes. |
+| `created` | no | Date the record was written, `YYYY-MM-DD`. `record` sets it to today. |
+| `links` | no | Edges to other records as `rel:id`. See [Links](#links). Each target must exist. |
+| `supersedes` | no | Ids of the records this one replaces. Each must exist and must not be this record. |
+| `paths` | no | Files, folder prefixes or `*` globs, relative to the repo, `/` separators, no `..`. Packs for tasks that touch them include the record, and `check` flags it when they change. |
+| `tags` | no | Lowercase letters, digits and `-`. Risk tags change routing, the guard and review (see below). |
+| `subject` | no | A short key for what a decision or contract settles. Two active ones must not share a subject. A call whose subject matches an active decision is settled by it. |
+| `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`. Verify adds it to commits when `[trackers]` is set. |
+| `source` | no | Where an imported record came from, as `path#hash`. Import uses it to skip unchanged files and supersede changed ones. |
+| `check` | controls only | The command `verify` runs to enforce the control. |
+| `severity` | controls only | `error` fails verify; `warn` only reports. |
+| `confidence` | assumptions only | 0 to 1. Required on assumptions. |
+| `leash` | assumptions only | The number of tasks that may build on the assumption before it is accepted or rejected. At least 1. Required on assumptions. |
+
+Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record.
+
+`ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them.
+
+### Links
+
+| Rel | Use it when this record |
+| --- | --- |
+| `implements` | carries out the target, such as a decision or contract that delivers an intent |
+| `depends_on` | rests on the target, so the target changing may make this record wrong. `plan` links each assumption to its intent this way |
+| `touches` | changes what the target covers without resting on it, such as a decision that alters a contract |
+| `verified_by` | is proven by the target, such as a control or an intent whose acceptance checks test it |
+
+Ktesio Build treats all four as edges in one graph: packs pull in linked records, `recall --from ID --edge REL` walks them, and `check` reports a link to a missing record as `broken-link`. `supersedes` is walked as an edge too.
+
+### Risk tags
+
+- `security`, `auth`, `money`, `payment`, `migration`, `public-api`, `schema` and `data` keep a task on balanced or deep.
+- Those plus `dependency` and `contract` mark a call as hard to undo. The guard then asks sooner, and an assumption it does make gets a short leash.
+- All of those except `data` add the security lens to review.
+
+### Body
+
+The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make it state the point: the choice for a decision, the call for an assumption, the rule for a lesson. Then say why, and what would make you revisit it.
+
+Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites.
 
 ## Generated files
 

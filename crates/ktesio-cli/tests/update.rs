@@ -1,0 +1,230 @@
+//! Self-update end to end, against a file:// index and release folder.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new(name: &str) -> Sandbox {
+        let d = std::env::temp_dir().join(format!("ktesio-update-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("home")).unwrap();
+        std::fs::create_dir_all(d.join("index/kt/es")).unwrap();
+        Sandbox(d)
+    }
+    fn index(&self, versions: &[&str]) {
+        let body: String = versions
+            .iter()
+            .map(|v| format!("{{\"name\":\"ktesio-build\",\"vers\":\"{v}\",\"yanked\":false}}\n"))
+            .collect();
+        std::fs::write(self.0.join("index/kt/es/ktesio-build"), body).unwrap();
+    }
+    fn run(&self, exe: &Path, args: &[&str]) -> Output {
+        // A freshly copied binary can fail to exec with ETXTBSY while another
+        // test thread forks; retry briefly.
+        for _ in 0..50 {
+            match self.cmd(exe, args).output() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                r => return r.unwrap(),
+            }
+        }
+        self.cmd(exe, args).output().unwrap()
+    }
+    fn cmd(&self, exe: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(exe);
+        c.args(args)
+            .current_dir(&self.0)
+            .env_clear()
+            .env("HOME", self.0.join("home"))
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("KTESIO_HOME", self.0.join("kh"))
+            .env(
+                "KTESIO_INDEX_ENDPOINT",
+                format!("file://{}", self.0.join("index").display()),
+            )
+            .env(
+                "KTESIO_RELEASES_ENDPOINT",
+                format!("file://{}", self.0.join("rel").display()),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+    fn json(&self, exe: &Path, args: &[&str]) -> Value {
+        let o = self.run(exe, args);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ktb() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_ktb"))
+}
+
+/// Agents run ktb piped: they must not touch the cache or the network.
+#[test]
+fn piped_runs_never_check() {
+    let s = Sandbox::new("piped");
+    s.index(&["9.9.9"]);
+    let o = s.run(&ktb(), &["--version"]);
+    assert!(o.status.success());
+    assert!(
+        o.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!s.0.join("kh/update").exists());
+}
+
+#[test]
+fn dry_run_reports_latest_and_caches_it() {
+    let s = Sandbox::new("dry");
+    s.index(&["0.0.1", "9.9.9", "10.0.0-rc.1"]);
+    let v = s.json(&ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["latest"], "9.9.9", "{v}");
+    assert_eq!(v["update"], true, "{v}");
+    let cache = std::fs::read_to_string(s.0.join("kh/update")).unwrap();
+    assert!(cache.contains("latest 9.9.9"), "{cache}");
+
+    s.index(&[env!("CARGO_PKG_VERSION")]);
+    let v = s.json(&ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["update"], false, "{v}");
+}
+
+#[test]
+fn unreachable_index_is_an_environment_error() {
+    let s = Sandbox::new("down");
+    let o = s.run(&ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(o.status.code(), Some(3), "{o:?}");
+}
+
+#[test]
+fn a_source_build_is_told_how_to_update() {
+    let s = Sandbox::new("source");
+    s.index(&["9.9.9"]);
+    let v = s.json(&ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["method"], "source", "{v}");
+    let o = s.run(&ktb(), &["update", "--json"]);
+    assert_eq!(o.status.code(), Some(3), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cargo install --path"));
+}
+
+/// Copy the built ktb to `dir` and return its path.
+fn install_copy(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let to = dir.join(ktb().file_name().unwrap());
+    std::fs::copy(ktb(), &to).unwrap();
+    to
+}
+
+#[test]
+fn cargo_installs_update_with_cargo() {
+    let s = Sandbox::new("cargo");
+    s.index(&["9.9.9"]);
+    let exe = install_copy(&s.0.join("home/.cargo/bin"));
+    let v = s.json(&exe, &["update", "--dry-run", "--json"]);
+    assert_eq!(v["method"], "cargo", "{v}");
+    assert_eq!(
+        v["command"], "cargo install --locked ktesio-build@9.9.9",
+        "{v}"
+    );
+}
+
+#[cfg(unix)]
+mod binary {
+    use super::*;
+
+    fn target() -> &'static str {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+            ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+            ("macos", "aarch64") => "aarch64-apple-darwin",
+            _ => "x86_64-apple-darwin",
+        }
+    }
+
+    /// A v9.9.9 release whose `ktb` is a script that prints its version.
+    fn release(s: &Sandbox, good_sum: bool) {
+        let name = format!("ktb-v9.9.9-{}", target());
+        let rel = s.0.join("rel/v9.9.9");
+        std::fs::create_dir_all(rel.join(&name)).unwrap();
+        let bin = rel.join(&name).join("ktb");
+        std::fs::write(&bin, "#!/bin/sh\necho 'ktb 9.9.9'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let archive = format!("{name}.tar.gz");
+        let st = Command::new("tar")
+            .args(["-czf", &archive, &name])
+            .current_dir(&rel)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        std::fs::remove_dir_all(rel.join(&name)).unwrap();
+        let sum = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "sha256sum {archive} 2>/dev/null || shasum -a 256 {archive}"
+            ))
+            .current_dir(&rel)
+            .output()
+            .unwrap();
+        let mut sums = String::from_utf8(sum.stdout).unwrap();
+        if !good_sum {
+            sums = format!("{}{}", "0".repeat(64), &sums[64..]);
+        }
+        std::fs::write(
+            rel.join("SHA256SUMS"),
+            format!("{}  other.zip\n{sums}", "1".repeat(64)),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn replaces_itself_with_the_release_binary() {
+        let s = Sandbox::new("binary");
+        s.index(&["9.9.9"]);
+        release(&s, true);
+        let exe = install_copy(&s.0.join("bin"));
+        let v = s.json(&exe, &["update", "--json"]);
+        assert_eq!(
+            (&v["method"], &v["updated"]),
+            (&"binary".into(), &true.into()),
+            "{v}"
+        );
+        let o = s.run(&exe, &["--version"]);
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "ktb 9.9.9");
+        let left: Vec<_> = std::fs::read_dir(s.0.join("bin")).unwrap().collect();
+        assert_eq!(left.len(), 1, "temp files left: {left:?}");
+    }
+
+    #[test]
+    fn a_bad_checksum_leaves_ktb_alone() {
+        let s = Sandbox::new("badsum");
+        s.index(&["9.9.9"]);
+        release(&s, false);
+        let exe = install_copy(&s.0.join("bin"));
+        let o = s.run(&exe, &["update", "--json"]);
+        assert_eq!(o.status.code(), Some(3), "{o:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("checksum mismatch"));
+        let o = s.run(&exe, &["--version"]);
+        let want = format!("ktb {}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want);
+        assert_eq!(std::fs::read_dir(s.0.join("bin")).unwrap().count(), 1);
+    }
+}
