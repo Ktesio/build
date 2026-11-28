@@ -18,12 +18,7 @@ const TOP: usize = 5;
 const LINE_MAX: usize = 100;
 
 /// Paths that hold Ktesio Build's own records and installed copies.
-const SKIP: &[&str] = &[
-    ":(exclude).ktesio",
-    ":(exclude).agents",
-    ":(exclude).claude",
-    ":(exclude).codex",
-];
+const SKIP: &[&str] = &[".ktesio", ".agents", ".claude", ".codex"];
 
 /// One action, the command for it and why.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -303,37 +298,15 @@ fn location(path: &str, no: &str, text: &str) -> String {
     clip(&format!("{path}:{no}: {}", text.trim()))
 }
 
-/// `git grep` that tells "no matches" (exit 1) from a failure.
-fn grep(root: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotepath=off"])
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    match out.status.code() {
-        Some(0) | Some(1) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
-        _ => None,
-    }
-}
-
-/// One `git grep` over tracked files: citations, and tree signals when
-/// asked. `None` when git could not run (no git, not a repo).
+/// Matches over tracked files (cached per blob, see [`crate::scan`]):
+/// citations, and tree signals when asked. `None` when git could not run
+/// (no git, not a repo).
 fn scan(root: &Path, signals: bool) -> Option<(HashSet<String>, Vec<Signal>)> {
-    let mut args = vec!["grep", "-z", "-n", "-I", "-F", "-e", CITE];
-    if signals {
-        for p in SIGNALS {
-            args.push("-e");
-            args.push(p);
-        }
-    }
-    args.push("--");
-    args.push(".");
-    args.extend(SKIP);
-    let out = grep(root, &args)?;
+    // Always every pattern, so one cache serves both.
+    let patterns: Vec<&str> = std::iter::once(CITE)
+        .chain(SIGNALS.iter().copied())
+        .collect();
+    let out = crate::scan::tracked(root, &patterns, SKIP)?;
     let mut cited = HashSet::new();
     let mut sig: BTreeMap<&'static str, Signal> = BTreeMap::new();
     for line in out.lines() {

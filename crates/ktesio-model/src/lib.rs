@@ -10,6 +10,7 @@ mod error;
 mod ops;
 mod progress;
 mod record;
+mod scan;
 mod util;
 
 pub use config::{
