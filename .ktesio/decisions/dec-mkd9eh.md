@@ -9,4 +9,4 @@ tags = ["run"]
 subject = "goal-cap-choice"
 +++
 
-The driver polls each session every 2 s. At the cap it holds nested attempts and waits `[run] cap_wait_s` for keep, pause or kill, then pauses. Pause sends SIGSTOP to the session's process groups; stopped time doesn't count toward limits. Why: Islam wants a choice before in-flight work is lost.
+The driver polls each goal session every 2 s; at the cap it holds nested attempts and waits `cap_wait_s` for keep, pause or kill, then pauses (SIGSTOP of its process groups, not counted toward limits). Why: Islam's call.
