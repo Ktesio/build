@@ -105,14 +105,25 @@ When an attempt goes wrong:
 
 ## Import from BMAD or SpecKit
 
-`ktb import` turns BMAD documents (v4 `docs/`, v6 `_bmad-output/`) and SpecKit documents (`.specify/`, `specs/*/`) into records:
+`ktb import` turns BMAD documents and SpecKit documents (`.specify/`, `specs/*/`) into records. BMAD folders come from BMAD's own config (`output_folder`, `planning_artifacts` and `implementation_artifacts` in `_bmad/bmm/config.yaml`, `_bmad/config.toml` or `_bmad/core/config.yaml`; `devStoryLocation` in v4's `.bmad-core/core-config.yaml`), else `_bmad-output/`, plus `docs/`. `ktb doctor` shows the folders it resolved.
 
 | Source documents | Become |
 | --- | --- |
 | specs, PRDs, epics, stories | intents with `acN:` checks |
+| BMAD deferred-work entries | intents tagged `deferred` |
 | architecture, ADRs, plans, research, the constitution | decisions |
+| BMAD change proposals and course corrections | one decision each |
+| `_bmad/custom/*.toml` overrides | one decision per table |
 | answered clarifications | decisions |
 | `[NEEDS CLARIFICATION]` markers | questions |
 | API contracts | contracts |
 
-Each record keeps its `source`, so a re-import skips what it already has and supersedes what changed. `--cleanup` removes only the framework's scaffolding.
+- **Checks** come from list items, `AC1 …` sub-headings, `**AC1 — …**` paragraphs and `Given …` paragraphs under acceptance, criteria, requirement, success and outcome headings or bold labels such as `**Acceptance Scenarios**:`. Wrapped lines stay with their item. A check over 240 characters is cut and names its line.
+- **Build state** becomes a tag: `status-open`, `status-in-progress`, `status-done` or `status-dropped`. It comes from the file's YAML front matter or `Status:` line, else BMAD's `sprint-status.yaml` (keyed by file name) or SpecKit's `tasks.md` checkboxes. `recall --full` shows tags.
+- **ADRs** are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. `Status: Superseded by ADR 0004`, or a `Supersedes:` line that names only ADRs, links the records; a partial one ("ADR 0001 only for X") stays as text.
+- **Story folders**: a file the tracker does not list is imported only if it reads like a story (a `Story` heading or acceptance criteria). The reply lists `skipped` files, tracker keys without a file, story files without a key, and `stale` records an earlier import made from skipped files.
+- **Both frameworks** in one repo: `ktb import` without `--from` exits 2 and names each with its counts and newest file.
+
+Each record keeps its `source`, so a re-import skips what it already has and supersedes what changed. A file that moved (a renamed output folder, a removed symlink) supersedes its old record too. `--cleanup` removes only the framework's scaffolding: under `_bmad/`, the files BMAD's install manifest lists. `_bmad/custom/` and folders BMAD did not install are reported as `kept`.
+
+If `AGENTS.md` has a BMAD (`<!-- bmad:context -->`, or a rule about BMAD workflows) or SpecKit (`<!-- SPECKIT START -->`) block, `ktb init` writes a Ktesio Build block that defers to it, the MCP instructions say the same, and `ktb doctor` shows a `rules conflict` row. `kb-migrate` removes that block once the import is done, and the next `ktb init` writes the normal rules.
