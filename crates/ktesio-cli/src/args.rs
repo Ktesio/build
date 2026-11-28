@@ -35,6 +35,9 @@ const VALUED: &[&str] = &[
     "edge",
     "depth",
     "note",
+    "intent",
+    "max-usd",
+    "max-tokens",
 ];
 
 impl Args {

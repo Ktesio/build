@@ -96,6 +96,19 @@ When an attempt goes wrong:
 - **A run that finishes but never exits** is ended, and its result still counts.
 - **A task waiting on an assumption whose leash is spent** is paused before anything runs.
 
+## Run a goal
+
+`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. It works through every unfinished intent under the goal, in the order `next` would pick them. Each intent gets one fresh headless host session on `[run] goal_tier`, so context never piles up across intents. That session follows kb-build's unattended path: `ktb pack`, `ktb plan` taking the recommended answers (recorded as decisions tagged `unattended`), then `ktb run <slice>`. Progress is worked out again from records and git after each session.
+
+The run stops on its own:
+
+- when the goal is done;
+- when an intent is still unfinished after its session, with that session's last line as the reason;
+- when the cap is reached: nothing new starts once the metered spend reaches it, though a call already running can finish over it;
+- when a call reports no cost and the only cap is in USD (Codex reports tokens only, so use `--max-tokens` there).
+
+A goal run will not start without a cap from a flag or from `[run] max_usd` / `max_tokens`. Every call it causes is metered in the run state: its own sessions, each attempt of the `ktb run` they start (`KTESIO_GOAL_RUN` names the run), and calls that were killed or timed out. A capped task keeps its work in the tree. Running the same command again resumes at the first unfinished intent. `--dry-run` lists them, starting nothing.
+
 ## Settle and check
 
 - **`digest`** is the one screen to read after a build. It shows the commits built since the last digest, assumptions to settle, drift, open questions, and tokens by tier, with the planning and rolled-back shares.

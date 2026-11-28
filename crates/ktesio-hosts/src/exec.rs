@@ -695,7 +695,10 @@ pub fn exec(
             let (reply, u) = parse_loose(&stdout);
             (exited_ok, reply, u)
         }
-        Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
+        Runner::Cmd(_) => {
+            let (reply, u) = cmd_usage(&stdout);
+            (exited_ok, reply, u)
+        }
     };
     if matches!(runner, Runner::Claude) && (lingered || status.is_some()) && usage.total() == 0 {
         // No result event and no usage: keep enough to diagnose it.
@@ -756,8 +759,38 @@ pub fn exec(
     })
 }
 
+/// A custom runner reports usage on a line `ktesio-usage: TOKENS [USD]`;
+/// the last such line wins, even from a run that was killed.
+fn cmd_usage(stdout: &str) -> (String, Usage) {
+    let mut u = Usage::default();
+    let mut reply = Vec::new();
+    for l in stdout.lines() {
+        match l.trim().strip_prefix("ktesio-usage:") {
+            Some(v) => {
+                let mut w = v.split_whitespace();
+                u.input = w.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+                u.usd = w.next().and_then(|t| t.parse().ok());
+            }
+            None => reply.push(l),
+        }
+    }
+    (reply.join("\n").trim().to_string(), u)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_runner_usage_line() {
+        let (reply, u) =
+            super::cmd_usage("did it\nktesio-usage: 10 0.5\nktesio-usage: 1200 0.25\n");
+        assert_eq!(
+            (reply.as_str(), u.input, u.usd),
+            ("did it", 1200, Some(0.25))
+        );
+        let (_, u) = super::cmd_usage("ktesio-usage: 7\n");
+        assert_eq!((u.input, u.usd), (7, None));
+    }
+
     use super::*;
 
     #[test]

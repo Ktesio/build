@@ -6,6 +6,7 @@
 
 mod args;
 mod doctor;
+mod goal;
 mod import;
 mod init;
 mod report;
@@ -339,8 +340,47 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "run" => {
             let host = a.value("host")?;
             let dry_run = a.flag("dry-run");
+            let intent = a.value("intent")?;
+            let num = |v: Option<String>, flag: &str| -> Result<f64> {
+                v.map(|s| {
+                    s.parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .ok_or_else(|| Error::usage(format!("--{flag}: {s:?} is not a number")))
+                })
+                .transpose()
+                .map(|n| n.unwrap_or(0.0))
+            };
+            let max_usd = num(a.value("max-usd")?, "max-usd")?;
+            let max_tokens = num(a.value("max-tokens")?, "max-tokens")? as u64;
             let target = a.rest()?.join(" ");
             let (repo, cfg, mut store) = open(&cwd)?;
+            if let Some(intent) = intent {
+                if !target.is_empty() {
+                    return Err(Error::usage(
+                        "ktb run takes a slice, a task or --intent, not both",
+                    ));
+                }
+                let out = goal::run(
+                    &repo,
+                    &cfg,
+                    &mut store,
+                    goal::GoalArgs {
+                        intent,
+                        host,
+                        dry_run,
+                        cap: goal::Cap {
+                            usd: max_usd,
+                            tokens: max_tokens,
+                        },
+                    },
+                )?;
+                emit(json, &out, || goal::human(&out))?;
+                return Ok(u8::from(!out.pass && !dry_run));
+            }
+            if max_usd > 0.0 || max_tokens > 0 {
+                return Err(Error::usage("--max-usd and --max-tokens go with --intent"));
+            }
             let out = runner::run(
                 &repo,
                 &cfg,

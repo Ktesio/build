@@ -18,4 +18,4 @@ Goal: a few intents a builder can verify, not a long document. Spend tokens on c
    - Broad goal: write the part intents first, then one **goal** intent (title: the goal; `acN` lines optional) with a `depends_on:<id>` link per part, in build order. `status` then reports the goal's progress and its next part.
 5. Order intents so the first is a walking skeleton: the thinnest end-to-end path.
 
-Reply in at most 6 lines: intent ids with titles (goal first), decision ids, open questions, and the next step `/kb-build <first intent id>` (Codex: `$kb-build`).
+Reply in at most 6 lines: intent ids with titles (goal first), decision ids, open questions, and the next step `/kb-build <first intent id>` (Codex: `$kb-build`), or for a goal unattended `ktb run --intent <goal id> --max-usd N`.

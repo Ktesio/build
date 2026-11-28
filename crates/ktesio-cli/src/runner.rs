@@ -35,7 +35,8 @@ pub struct TaskRun {
     pub goal: String,
     pub group: i64,
     /// done, stopped, paused (an assumption needs settling), skipped (a
-    /// dependency stopped or paused), or planned (dry run).
+    /// dependency stopped or paused), capped (a goal run's cap is reached),
+    /// or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -141,7 +142,7 @@ pub fn runner(
     Ok((r, h))
 }
 
-fn tier_cfg(cfg: &Config, host: &str, tier: &str) -> Tier {
+pub(crate) fn tier_cfg(cfg: &Config, host: &str, tier: &str) -> Tier {
     cfg.tiers
         .get(host)
         .and_then(|t| t.get(tier))
@@ -221,6 +222,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         runner: runner.key().into(),
         ..Default::default()
     };
+    // Started by a goal run: meter every attempt, start none past its cap.
+    let goal = if a.dry_run {
+        None
+    } else {
+        crate::goal::from_env(store)?
+    };
+    let mut capped = false;
     let mut blocked: BTreeSet<i64> = all
         .iter()
         .filter(|r| r.status == "stopped")
@@ -238,6 +246,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         };
         if row.status == "done" {
             tr.status = "done".into();
+            out.tasks.push(tr);
+            continue;
+        }
+        if capped {
+            tr.status = "capped".into();
             out.tasks.push(tr);
             continue;
         }
@@ -270,6 +283,18 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 },
             )?;
             let text = prompt(repo, &t, &pk.pack, &failure)?;
+            if let Some((run, cap)) = &goal {
+                if let Some(why) = crate::goal::over(*cap, crate::goal::spent(store, run)?) {
+                    tr.status = "capped".into();
+                    tr.attempts.push(Attempt {
+                        tier: t.tier.clone(),
+                        failure: why,
+                        ..Default::default()
+                    });
+                    capped = true;
+                    break;
+                }
+            }
             if !a.dry_run {
                 let (records, _) = repo.load(&ktesio_model::Kind::ALL)?;
                 if let Some(why) = ktesio_verify::leash_block(store, &records, &t)? {
@@ -315,6 +340,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 &env,
             )?;
             let usage: Usage = ex.usage.clone();
+            if let Some((run, _)) = &goal {
+                crate::goal::meter(store, run, &t.id, &usage)?;
+            }
             let tokens = usage.total();
             let v = ktesio_verify::verify(
                 repo,

@@ -1,0 +1,297 @@
+//! `ktb run --intent`: a goal driven to done under a hard cap, with a
+//! stand-in host (`[run] cmd`) that plans and runs through the real `ktb`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+/// Stand-in host. A task attempt (KTESIO_TASK set) cites every check its
+/// prompt names. A goal session plans one task for its intent with
+/// `ktb plan` and runs it with `ktb run`. Each reports usage the way a
+/// custom runner does.
+const FAKE: &str = r#"#!/bin/sh
+prompt=$(cat)
+if [ -n "$KTESIO_TASK" ]; then
+  mkdir -p tests
+  printf '%s\n' "$prompt" | grep -o 'int-[0-9a-z]\{6\}#ac[0-9]*' | sort -u | sed 's|^|// |' >> tests/cited.rs
+  echo "ktesio-usage: 100 0.25"
+  exit 0
+fi
+if [ -n "$FAKE_SLEEP" ]; then echo "ktesio-usage: 1000 0.5"; sleep 20; fi
+if [ -z "$FAKE_NOOP" ]; then
+  acs=$(printf '%s\n' "$prompt" | grep -o "$KTESIO_INTENT#ac[0-9]*" | sed 's/.*#//' | sort -u | sed 's/.*/"&"/' | paste -sd, -)
+  printf '{"intent":"%s","tasks":[{"goal":"build %s","files":["tests/cited.rs"],"check":"%s","acs":[%s]}]}' \
+    "$KTESIO_INTENT" "$KTESIO_INTENT" "${FAKE_CHECK:-true}" "$acs" | ktb plan --json > "$FAKE_TMP/plan.out"
+  slice=$(sed -n 's/.*"slice":"\(slc-[0-9a-z]*\)".*/\1/p' "$FAKE_TMP/plan.out")
+  ktb run "$slice" --json > "$FAKE_TMP/run.out"
+fi
+echo "built $KTESIO_INTENT"
+echo "ktesio-usage: 1000 0.5"
+"#;
+
+struct Repo {
+    dir: PathBuf,
+    path: String,
+}
+
+impl Repo {
+    fn new(name: &str, session_s: u32) -> Repo {
+        let dir = std::env::temp_dir().join(format!("ktesio-goal-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["repo", "home", "tmp"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let bin = Path::new(env!("CARGO_BIN_EXE_ktb")).parent().unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let r = Repo { dir, path };
+        r.git(&["init", "-q"]);
+        r.git(&["config", "user.email", "t@example.com"]);
+        r.git(&["config", "user.name", "T"]);
+        std::fs::write(r.dir.join("fake.sh"), FAKE).unwrap();
+        std::fs::write(r.root().join("README.md"), "# app\n").unwrap();
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "start"]);
+        r.ktb(&["init", "--host", "claude"], &[]);
+        let cfg = r.root().join("ktesio.toml");
+        let mut t = std::fs::read_to_string(&cfg).unwrap();
+        t.push_str(&format!(
+            "\n[run]\ncmd = \"sh {}\"\nsession_s = {session_s}\n",
+            r.dir.join("fake.sh").display()
+        ));
+        std::fs::write(&cfg, t).unwrap();
+        r
+    }
+    fn root(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(self.root())
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"));
+        c.args(args)
+            .arg("--json")
+            .current_dir(self.root())
+            .env_clear()
+            .env("HOME", self.dir.join("home"))
+            .env("PATH", &self.path)
+            .env("FAKE_TMP", self.dir.join("tmp"))
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    }
+    fn ktb(&self, args: &[&str], env: &[(&str, &str)]) -> Value {
+        let o = self.run(args, env);
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+            panic!(
+                "{args:?}: {}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        })
+    }
+    fn intent(&self, title: &str, links: &[String], body: &str) -> String {
+        let mut a = vec!["record", "intent", "--title", title];
+        for l in links {
+            a.push("--link");
+            a.push(l);
+        }
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"));
+        let o = c
+            .args(&a)
+            .arg("--json")
+            .current_dir(self.root())
+            .env("HOME", self.dir.join("home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .and_then(|mut ch| {
+                use std::io::Write;
+                ch.stdin.take().unwrap().write_all(body.as_bytes())?;
+                ch.wait_with_output()
+            })
+            .unwrap();
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["id"].as_str().unwrap().to_string()
+    }
+    /// A goal over two parts, committed.
+    fn goal(&self) -> (String, String, String) {
+        let a = self.intent("Export CSV", &[], "Why.\nac1: a file\nac2: a header\n");
+        let b = self.intent("Import CSV", &[], "Why.\nac1: rows load\n");
+        let g = self.intent(
+            "CSV round trip",
+            &[format!("depends_on:{a}"), format!("depends_on:{b}")],
+            "The goal.",
+        );
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", "shape"]);
+        (g, a, b)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["intent"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// int-vj7tyd#ac1, int-vj7tyd#ac3: each part gets one session, in build
+/// order, until the goal is done; sessions and their nested attempts are
+/// all metered.
+#[test]
+fn goal_runs_to_done() {
+    let r = Repo::new("done", 60);
+    let (g, a, b) = r.goal();
+    let dry = r.ktb(&["run", "--intent", &g, "--max-usd", "5", "--dry-run"], &[]);
+    assert_eq!(dry["order"].as_array().unwrap().len(), 3, "{dry}");
+    assert!(dry["order"][0].as_str().unwrap().starts_with(&a), "{dry}");
+
+    let out = r.ktb(&["run", "--intent", &g, "--max-usd", "5"], &[]);
+    assert_eq!(out["pass"], true, "{out}");
+    assert_eq!(ids(&out), vec![a.clone(), b.clone()], "{out}");
+    assert!(
+        out["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["done"] == true)
+    );
+    // Two sessions (1,000 tokens, $0.50 each) and one task attempt in each.
+    assert_eq!(out["spent"]["tokens"], 2200, "{out}");
+    assert!(
+        (out["spent"]["usd"].as_f64().unwrap() - 1.5).abs() < 1e-9,
+        "{out}"
+    );
+    assert_eq!(out["spent"]["usd_partial"], false);
+    let log = r.git(&["log", "--format=%(trailers:key=Ktesio-Intent,valueonly)"]);
+    assert!(log.contains(&a) && log.contains(&b), "{log}");
+    let st = r.ktb(&["status", "--left"], &[]);
+    assert_eq!(st["left"]["done"], 3, "{st}");
+}
+
+/// int-vj7tyd#ac2: no cap, no run; a reached cap stops before the next call.
+#[test]
+fn goal_run_needs_and_keeps_a_cap() {
+    let r = Repo::new("cap", 60);
+    let (g, _a, b) = r.goal();
+    let o = r.run(&["run", "--intent", &g], &[]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("needs a cap"));
+
+    let out = r.ktb(&["run", "--intent", &g, "--max-usd", "0.6"], &[]);
+    assert_eq!(out["pass"], false);
+    assert_eq!(out["steps"].as_array().unwrap().len(), 1, "{out}");
+    assert!(
+        out["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("cost cap reached: $0.75 of $0.60"),
+        "{out}"
+    );
+    let st = r.ktb(&["status"], &[]);
+    assert_eq!(st["next"]["cmd"], format!("/kb-build {b}"), "{st}");
+}
+
+/// int-vj7tyd#ac2, int-vj7tyd#ac3: a nested `ktb run` meters its attempts
+/// and starts none past the goal's cap.
+#[test]
+fn nested_run_stops_at_the_cap() {
+    let r = Repo::new("nested", 60);
+    let (g, _a, _b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-usd", "0.2"],
+        &[("FAKE_CHECK", "false")],
+    );
+    assert_eq!(out["pass"], false, "{out}");
+    let run = std::fs::read_to_string(r.dir.join("tmp/run.out")).unwrap();
+    let run: Value = serde_json::from_str(&run).unwrap();
+    let task = &run["tasks"][0];
+    assert_eq!(task["status"], "capped", "{run}");
+    assert_eq!(task["attempts"].as_array().unwrap().len(), 2, "{run}");
+    assert!(
+        task["attempts"][1]["failure"]
+            .as_str()
+            .unwrap()
+            .contains("cost cap"),
+        "{run}"
+    );
+    // One failed attempt ($0.25) and the session ($0.50).
+    assert!(
+        (out["spent"]["usd"].as_f64().unwrap() - 0.75).abs() < 1e-9,
+        "{out}"
+    );
+}
+
+/// int-vj7tyd#ac4: an intent left unfinished stops the run with the reason;
+/// a rerun resumes at the first unfinished intent.
+#[test]
+fn unfinished_intent_stops_and_rerun_resumes() {
+    let r = Repo::new("resume", 60);
+    let (g, a, b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-usd", "5"],
+        &[("FAKE_NOOP", "1")],
+    );
+    assert_eq!(out["pass"], false);
+    assert!(
+        out["stopped"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{a} is not done after its session: built {a}")),
+        "{out}"
+    );
+    let out = r.ktb(&["run", "--intent", &g, "--max-usd", "5"], &[]);
+    assert_eq!(out["pass"], true, "{out}");
+    assert_eq!(ids(&out), vec![a, b]);
+}
+
+/// int-vj7tyd#ac3: a session killed at its time limit still counts.
+#[test]
+fn killed_session_is_metered() {
+    let r = Repo::new("killed", 2);
+    let (g, a, _b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-tokens", "100000"],
+        &[("FAKE_SLEEP", "1")],
+    );
+    assert_eq!(out["pass"], false, "{out}");
+    assert_eq!(out["steps"][0]["intent"], a.as_str());
+    assert_eq!(out["steps"][0]["tokens"], 1000, "{out}");
+    assert!(
+        out["steps"][0]["reply"]
+            .as_str()
+            .unwrap()
+            .contains("timed out"),
+        "{out}"
+    );
+    assert_eq!(out["spent"]["tokens"], 1000, "{out}");
+}

@@ -480,7 +480,38 @@ pub struct ProgressArgs<'a> {
 }
 
 /// `next`, and `left` when asked. At most two git processes.
-pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Option<Left>) {
+struct Graph<'a> {
+    /// Active intents in build order, with their state.
+    st: Vec<State<'a>>,
+    done_of: HashMap<&'a str, bool>,
+    ids: HashSet<&'a str>,
+    empty: bool,
+    git_ok: bool,
+    signals: Vec<Signal>,
+}
+
+impl Graph<'_> {
+    fn is_done(&self, id: &str) -> bool {
+        self.done_of.get(id).copied().unwrap_or(false)
+    }
+    fn ready(&self, s: &State) -> bool {
+        !s.done && s.deps.iter().all(|d| self.is_done(d))
+    }
+    /// The next intent among `st` entries `keep` allows: the first ready
+    /// one, preferring one already started (a goal whose parts are done
+    /// counts as started).
+    fn pick(&self, keep: impl Fn(&State) -> bool) -> Option<&State<'_>> {
+        let mut c = self.st.iter().filter(|s| keep(s) && self.ready(s));
+        let first = c.next()?;
+        if first.started {
+            return Some(first);
+        }
+        c.find(|s| s.started).or(Some(first))
+    }
+}
+
+/// Intent states from records and git: one `git grep`, one `git log`.
+fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a> {
     let gone: HashSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -490,8 +521,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
         .collect();
     let empty = intents.is_empty();
-    let want_signals = a.left || empty;
-    let scanned = scan(root, want_signals);
+    let scanned = scan(root, want_signals || empty);
     // Any undated intent walks all history, so none of its commits is missed.
     let since = if intents.iter().all(|r| is_date(&r.meta.created)) {
         intents
@@ -560,20 +590,31 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             started,
         });
     }
+    Graph {
+        st,
+        done_of,
+        ids,
+        empty,
+        git_ok,
+        signals,
+    }
+}
+
+pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Option<Left>) {
+    let g = graph(root, records, a.left);
+    let Graph {
+        st,
+        done_of,
+        ids,
+        empty,
+        git_ok,
+        signals,
+    } = &g;
+    let (st, done_of, ids, empty, git_ok) = (st, done_of, ids, *empty, *git_ok);
+    let signals = signals.clone();
     let total = st.len();
     let done_n = st.iter().filter(|s| s.done).count();
-    let ready = |s: &State| {
-        !s.done
-            && s.deps
-                .iter()
-                .all(|d| done_of.get(d).copied().unwrap_or(false))
-    };
-    // Prefer finishing a started intent; a goal (all parts done, own
-    // checks left) counts as started.
-    let pick = st
-        .iter()
-        .find(|s| ready(s) && s.started)
-        .or_else(|| st.iter().find(|s| ready(s)));
+    let pick = g.pick(|_| true);
 
     let skill = |name: &str| {
         let sigil = if a.host == Some("codex") { "$" } else { "/" };
@@ -766,6 +807,68 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         }
     });
     (next, left)
+}
+
+/// One part of a goal to build next.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Part {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    /// `<id>#acN` checks no tracked test cites yet.
+    pub missing: Vec<String>,
+}
+
+/// A goal's progress, for a goal run.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct GoalView {
+    pub done: bool,
+    /// The intent to build next: a part, or the goal itself once its parts
+    /// are done and its own checks are not. None when done or stuck.
+    pub next: Option<Part>,
+    /// Intents under the goal (itself included) and how many are done.
+    pub of: usize,
+    pub done_n: usize,
+    /// False when git could not run: progress is unknown.
+    pub git_ok: bool,
+}
+
+/// Progress of `goal` and everything it depends on, transitively. None
+/// when `goal` is not an active intent.
+pub fn goal_view(root: &Path, records: &[Record], goal: &str) -> Option<GoalView> {
+    let g = graph(root, records, false);
+    if !g.ids.contains(goal) {
+        return None;
+    }
+    let by_id: HashMap<&str, &State> = g.st.iter().map(|s| (s.rec.meta.id.as_str(), s)).collect();
+    let mut under: HashSet<&str> = HashSet::new();
+    let mut stack = vec![goal];
+    while let Some(id) = stack.pop() {
+        if under.insert(id) {
+            if let Some(s) = by_id.get(id) {
+                stack.extend(s.deps.iter().copied());
+            }
+        }
+    }
+    let next = g
+        .pick(|s| under.contains(s.rec.meta.id.as_str()))
+        .map(|s| Part {
+            id: s.rec.meta.id.clone(),
+            title: s.rec.meta.title.clone(),
+            body: s.rec.body.clone(),
+            missing: s
+                .missing
+                .iter()
+                .map(|ac| format!("{}#{ac}", s.rec.meta.id))
+                .collect(),
+        });
+    Some(GoalView {
+        done: g.is_done(goal),
+        next,
+        of: under.len(),
+        done_n: under.iter().filter(|id| g.is_done(id)).count(),
+        git_ok: g.git_ok,
+    })
 }
 
 #[cfg(test)]
