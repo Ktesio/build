@@ -57,13 +57,16 @@ pub const SKILLS: &[(&str, &str)] = &[
 pub const RULES: &str = include_str!("../packages/rules.md");
 /// The block while another framework's own block is still in the file:
 /// it defers to that block until kb-migrate finishes, so a session never
-/// gets two opposite rules. `{framework}` is BMAD or SpecKit.
+/// gets two opposite rules. `{framework}` is BMAD or SpecKit, `{file}` the
+/// file that holds its block.
 pub const RULES_PENDING: &str = include_str!("../packages/rules-pending.md");
 
 /// The block init writes for this repo.
 pub fn rules_for(root: &Path) -> String {
     match ktesio_model::framework_block(root) {
-        Some(fw) => RULES_PENDING.replace("{framework}", fw),
+        Some((fw, file)) => RULES_PENDING
+            .replace("{framework}", fw)
+            .replace("{file}", file),
         None => RULES.to_string(),
     }
 }

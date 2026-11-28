@@ -61,11 +61,12 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-/// A framework's own workflow block in the repo's agent rules (AGENTS.md or
-/// CLAUDE.md): `BMAD` for a `<!-- bmad:context -->` block or a rule that
-/// routes work through BMAD workflows, `SpecKit` for its
-/// `<!-- SPECKIT START -->` block. Ktesio Build's own block is ignored.
-pub fn framework_block(root: &std::path::Path) -> Option<&'static str> {
+/// A framework's own workflow block in the repo's agent rules, with the file
+/// it is in (AGENTS.md or CLAUDE.md): `BMAD` for a `<!-- bmad:context -->`
+/// block, `SpecKit` for a `<!-- SPECKIT START -->` block. Only the markers
+/// count, so prose that mentions a framework does not. Ktesio Build's own
+/// block is ignored.
+pub fn framework_block(root: &std::path::Path) -> Option<(&'static str, &'static str)> {
     for f in ["AGENTS.md", "CLAUDE.md"] {
         let Ok(text) = std::fs::read_to_string(root.join(f)) else {
             continue;
@@ -78,11 +79,11 @@ pub fn framework_block(root: &std::path::Path) -> Option<&'static str> {
             _ => text,
         };
         let lower = text.to_ascii_lowercase();
-        if lower.contains("<!-- bmad:context -->") || lower.contains("bmad workflow") {
-            return Some("BMAD");
+        if lower.contains("<!-- bmad:context -->") {
+            return Some(("BMAD", f));
         }
         if lower.contains("<!-- speckit start -->") {
-            return Some("SpecKit");
+            return Some(("SpecKit", f));
         }
     }
     None
@@ -115,18 +116,25 @@ mod tests {
             "<!-- SPECKIT START -->\nplan\n<!-- SPECKIT END -->\n",
         )
         .unwrap();
-        assert_eq!(framework_block(&d), Some("SpecKit"));
+        assert_eq!(framework_block(&d), Some(("SpecKit", "AGENTS.md")));
         std::fs::write(
-            d.join("CLAUDE.md"),
-            "Never implement outside a BMAD workflow.\n",
+            d.join("AGENTS.md"),
+            "We moved off the BMAD workflow last year.\n",
         )
         .unwrap();
+        assert_eq!(framework_block(&d), None, "prose is not a block");
+        std::fs::write(
+            d.join("CLAUDE.md"),
+            "<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
+        )
+        .unwrap();
+        assert_eq!(framework_block(&d), Some(("BMAD", "CLAUDE.md")));
         std::fs::write(
             d.join("AGENTS.md"),
             "<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
         )
         .unwrap();
-        assert_eq!(framework_block(&d), Some("BMAD"));
+        assert_eq!(framework_block(&d), Some(("BMAD", "AGENTS.md")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

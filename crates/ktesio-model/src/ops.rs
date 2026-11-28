@@ -332,8 +332,9 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         leash: a.leash,
     };
     // The same record twice (a host that records a choice in two steps)
-    // would split recall and leashes between two ids.
-    if meta.supersedes.is_empty() {
+    // would split recall and leashes between two ids. Imported records are
+    // matched by their source instead: two documents may share a title.
+    if meta.supersedes.is_empty() && meta.source.is_empty() {
         let (all, _) = repo.load(&[meta.kind])?;
         let gone: std::collections::BTreeSet<&str> = all
             .iter()

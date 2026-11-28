@@ -139,6 +139,15 @@ fn front_matter(text: &str) -> (BTreeMap<String, String>, &str, usize) {
     else {
         return (m, text, 0);
     };
+    // A leading `---` is also a Markdown rule: front matter must open
+    // with a `key:` line.
+    let first = rest.lines().next().unwrap_or("");
+    let key_line = first.split_once(':').is_some_and(|(k, _)| {
+        !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))
+    });
+    if !key_line {
+        return (m, text, 0);
+    }
     let mut off = text.len() - rest.len();
     for (n, l) in rest.split_inclusive('\n').enumerate() {
         off += l.len();
@@ -685,7 +694,7 @@ fn story_like(doc: &Doc) -> bool {
 
 /// The first sentence of `s`, for a title.
 fn sentence(s: &str) -> &str {
-    // Skip a short lead such as `M1 — ` before looking for the end.
+    // Skip a short lead such as `Phase 1 — ` before looking for the end.
     let end = [". ", " — ", "; "]
         .iter()
         .filter_map(|p| s.match_indices(p).map(|m| m.0).find(|&i| i >= 24))
@@ -1230,7 +1239,11 @@ impl<'a> Ctx<'a> {
                 } else {
                     format!("\nDeferred from: {}", s.head)
                 };
-                let status = if closed { "status-done" } else { "status-open" };
+                let (status, word) = if closed {
+                    ("status-done", "done")
+                } else {
+                    ("status-open", "open")
+                };
                 // Ledger entries written as `source_spec: … summary: …`
                 // are titled by their summary.
                 let lead = it
@@ -1239,7 +1252,7 @@ impl<'a> Ctx<'a> {
                 self.push_tags(
                     Kind::Intent,
                     clip(&format!("Deferred: {}", sentence(lead)), 110),
-                    format!("{}\n{from}\nSource: {src}", clip(&it, 600)),
+                    format!("{}\n{from}\nStatus: {word}\nSource: {src}", clip(&it, 600)),
                     &src,
                     &clip(&it, 40),
                     vec!["bmad".into(), "deferred".into(), status.into()],
@@ -1709,7 +1722,13 @@ fn bmad_scaffold(root: &Path) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    const MODULES: &[&str] = &["_config", "core", "bmm", "bmb", "cis", "tea", "gds"];
+    const MODULES: &[&str] = &["core", "bmm", "bmb", "cis", "tea", "gds"];
+    const CONFIG: &[&str] = &[
+        "config.yaml",
+        "config.user.yaml",
+        "config.toml",
+        "manifest.yaml",
+    ];
     let (mut scaffold, mut kept) = (vec![], vec![]);
     let mut es: Vec<_> = std::fs::read_dir(&b)
         .into_iter()
@@ -1721,18 +1740,24 @@ fn bmad_scaffold(root: &Path) -> (Vec<String>, Vec<String>) {
         let name = e.file_name().to_string_lossy().to_string();
         let rel = format!("_bmad/{name}");
         let p = e.path();
+        // Only what BMAD installed is scaffolding: `_config`, the files the
+        // manifest lists, BMAD's own config files, and the module folders
+        // when there is no manifest to check them against. Anything else
+        // the person added is kept.
         let ok = if name == "custom" {
             false
-        } else if !p.is_dir() || MODULES.contains(&name.as_str()) {
+        } else if name == "_config" {
             true
+        } else if !p.is_dir() {
+            manifest.contains(&name) || CONFIG.contains(&name.as_str())
+        } else if manifest.is_empty() {
+            MODULES.contains(&name.as_str())
         } else {
             let mut fs = vec![];
             files(&p, &b, &mut fs);
-            if manifest.is_empty() {
-                !fs.iter().any(|f| f.ends_with(".md"))
-            } else {
-                fs.iter().all(|f| manifest.contains(f))
-            }
+            fs.iter().all(|f| {
+                manifest.contains(f) || f.rsplit('/').next().is_some_and(|n| CONFIG.contains(&n))
+            })
         };
         if ok {
             scaffold.push(rel);
@@ -2038,6 +2063,13 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
         .collect();
     let by_loc: BTreeMap<&str, &Record> = live.iter().map(|r| (loc(&r.meta.source), *r)).collect();
+    // A document whose records were all superseded by another document (an
+    // ADR replaced by a later one) stays settled: it is never revived.
+    let settled: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !by_loc.contains_key(loc(&r.meta.source)))
+        .map(|r| (loc(&r.meta.source), r))
+        .collect();
     let mut seen = std::collections::BTreeSet::new();
     items.retain(|i| seen.insert(i.source.clone()));
     let mut taken = std::collections::BTreeSet::new();
@@ -2051,11 +2083,16 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 it.state = "changed";
                 it.old = r.meta.id.clone();
             }
+        } else if let Some(r) = settled.get(loc(&it.source)) {
+            it.state = "same";
+            it.id = r.meta.id.clone();
         }
     }
     // A file that moved (a renamed output folder, a removed symlink) keeps
     // its records: match an old source whose path is gone, or is the same
-    // file, by file name and section key, nearest path first.
+    // file, by file name and section key, nearest path first. A match on
+    // the file name alone (`spec.md` in another feature folder) also needs
+    // the same title.
     let split = |l: &str| -> (String, String) {
         let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
         (path.to_string(), key.to_string())
@@ -2084,6 +2121,9 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 .zip(Path::new(&ip).components().rev())
                 .take_while(|(a, b)| a == b)
                 .count();
+            if common < 2 && r.meta.title != it.title {
+                continue;
+            }
             match best {
                 Some((n, _)) if n == common => tie = true,
                 Some((n, _)) if n > common => {}
@@ -2305,7 +2345,7 @@ mod tests {
         assert_eq!(c.out[0].title, "Which format? CSV only");
     }
 
-    /// heronis.run 6-19: each AC is its own `### AC1 — …` heading with a
+    /// A BMAD story where each AC is its own `### AC1 — …` heading with a
     /// Given/When/Then paragraph, under a `## Acceptance Criteria` that holds
     /// only a quote.
     #[test]
@@ -2324,7 +2364,7 @@ mod tests {
         assert!(b.starts_with("As an operator"), "{b}");
     }
 
-    /// heronis.run 9-5: hard-wrapped list items keep their continuation
+    /// BMAD stories: hard-wrapped list items keep their continuation
     /// lines; a check still too long is clipped and cites its line.
     #[test]
     fn wrapped_list_items_are_joined() {
@@ -2348,16 +2388,16 @@ mod tests {
     /// with `**Execution:**` and `**Acceptance Criteria:**` labels.
     #[test]
     fn front_matter_and_labelled_blocks() {
-        let spec = "---\ntitle: 'HACR-14.7: The invite gate replaces Cloudflare Access'\ntype: 'feature'\nstatus: 'in-review'\ncontext:\n  - '{project-root}/x.md'\n---\n\n<frozen-after-approval reason=\"human-owned\">\n\n## Intent\n\n**Problem:** Only Access keeps strangers out.\n\n## Tasks & Acceptance\n\n**Execution:**\n- [x] migration and hook\n\n**Acceptance Criteria:**\n- Given an uninvited address, when sign-up is called, then it is refused.\n- Given an invited address, when it signs up, then the account exists.\n";
+        let spec = "---\ntitle: 'APP-14.7: The invite gate replaces the shared password'\ntype: 'feature'\nstatus: 'in-review'\ncontext:\n  - '{project-root}/x.md'\n---\n\n<frozen-after-approval reason=\"human-owned\">\n\n## Intent\n\n**Problem:** Only a shared password keeps strangers out.\n\n## Tasks & Acceptance\n\n**Execution:**\n- [x] migration and hook\n\n**Acceptance Criteria:**\n- Given an uninvited address, when sign-up is called, then it is refused.\n- Given an invited address, when it signs up, then the account exists.\n";
         let doc = Doc::parse(spec);
         assert_eq!(doc.fm["type"], "feature");
         assert_eq!(
             title_of(&doc, "14-7-the-invite-gate"),
-            "HACR-14.7: The invite gate replaces Cloudflare Access"
+            "APP-14.7: The invite gate replaces the shared password"
         );
         assert_eq!(doc.status().as_deref(), Some("in-review"));
         let b = intent_body(&doc, "s.md", doc.status().as_deref());
-        assert!(b.starts_with("Problem: Only Access"), "{b}");
+        assert!(b.starts_with("Problem: Only a shared password"), "{b}");
         assert_eq!(acs(&b).len(), 2, "{b}");
         assert!(!b.contains("migration and hook"), "{b}");
         assert!(b.contains("\nStatus: in-review\n"), "{b}");
@@ -2387,7 +2427,7 @@ mod tests {
         assert!(b.contains("ac1: Given a user When they sign in Then they see home"));
     }
 
-    /// heronis.run 4-3 and 6-13: `**AC1 — title.** Given …` paragraphs, or
+    /// BMAD stories: `**AC1 — title.** Given …` paragraphs, or
     /// a bold AC line with its Given/When/Then paragraph below; a numbered
     /// list of test notes in the same section is not taken.
     #[test]
@@ -2506,10 +2546,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// A BMAD 6.12 repo shaped like heronis.run: output in docs/_bmad from
+    /// A BMAD 6.12 repo: output in docs/_bmad from
     /// the config, a tracker, companions, ADRs elsewhere, change proposals,
     /// a deferral ledger and customisations.
-    fn heronis_like(root: &Path) {
+    fn bmad_v6_like(root: &Path) {
         write(
             root,
             "_bmad/bmm/config.yaml",
@@ -2562,7 +2602,7 @@ mod tests {
         write(
             root,
             &format!("{ia}/deferred-work.md"),
-            "# Deferred Work\n\n## Deferred from: code review of 1-1 (2026-07-02)\n\n- ~~Bodies are not size-bounded in the adapter.~~\n  **CLOSED 2026-08-13** by ADR 0004.\n- Destructive confirmation uses a local dialog\n  rather than a server-minted token. Islam to decide.\n",
+            "# Deferred Work\n\n## Deferred from: code review of 1-1 (2026-07-02)\n\n- ~~Bodies are not size-bounded in the adapter.~~\n  **CLOSED 2026-08-13** by ADR 0004.\n- Destructive confirmation uses a local dialog\n  rather than a server-minted token. The owner decides.\n",
         );
         let pa = "docs/_bmad/planning-artifacts";
         write(
@@ -2583,7 +2623,7 @@ mod tests {
         write(
             root,
             "docs/_bmad/pivot/course-correction-surface.md",
-            "# Course Correction: Surface\n\n## 3. Accepted Decisions\n\nThe surface is Heronis.\nThe engine is Hermes.\n",
+            "# Course Correction: Surface\n\n## 3. Accepted Decisions\n\nThe surface is the web app.\nThe engine is the worker.\n",
         );
         let adrs = "docs/decision-records/adrs";
         write(
@@ -2609,9 +2649,9 @@ mod tests {
     }
 
     #[test]
-    fn bmad_heronis_layout() {
-        let root = tmp("heronis");
-        heronis_like(&root);
+    fn bmad_v6_layout() {
+        let root = tmp("bmad-v6");
+        bmad_v6_like(&root);
         let mut c = Ctx::new(&root);
         let scaffold = bmad(&mut c);
         let by_title = |t: &str| {
@@ -2688,7 +2728,7 @@ mod tests {
         assert!(
             by_title("Course correction: Surface")
                 .body
-                .contains("The engine is Hermes.")
+                .contains("The engine is the worker.")
         );
         assert!(!c.out.iter().any(|i| i.title.contains("old")));
         let d1 = by_title("Deferred: Bodies are not size-bounded in the adapter");
@@ -2725,6 +2765,17 @@ mod tests {
         );
         assert!(!scaffold.contains(&"_bmad".to_string()), "{scaffold:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A leading `---` that is a Markdown rule is not front matter.
+    #[test]
+    fn a_leading_rule_is_not_front_matter() {
+        let doc =
+            Doc::parse("---\n\n# Billing PRD\n\nWe bill: monthly.\n\n---\n## Goals\n\n- Fast\n");
+        assert!(doc.fm.is_empty(), "{:?}", doc.fm);
+        assert_eq!(title_of(&doc, "prd"), "Billing PRD");
+        let doc = Doc::parse("---\ntitle: X\n---\n\nBody\n");
+        assert_eq!(doc.fm["title"], "X");
     }
 
     /// A SpecKit repo laid out as the current release writes it.

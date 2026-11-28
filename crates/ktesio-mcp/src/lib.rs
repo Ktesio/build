@@ -19,7 +19,7 @@ pub const INSTRUCTIONS: &str = "This repo runs on Ktesio Build. Use the kb-build
 
 /// Sent instead while the repo's AGENTS.md still has a BMAD or SpecKit
 /// workflow block, matching the deferring rules block init writes then.
-pub const INSTRUCTIONS_PENDING: &str = "Ktesio Build is installed, but this repo's {framework} workflow block in AGENTS.md stays in charge until kb-migrate finishes. The status, pack and recall tools work alongside it.";
+pub const INSTRUCTIONS_PENDING: &str = "Ktesio Build is installed, but this repo's {framework} workflow block in {file} stays in charge until kb-migrate finishes. The status, pack and recall tools work alongside it.";
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -99,7 +99,9 @@ impl Server {
     fn instructions(&self) -> String {
         let root = Repo::discover(&self.cwd).map_or_else(|_| self.cwd.clone(), |r| r.root);
         match model::framework_block(&root) {
-            Some(fw) => INSTRUCTIONS_PENDING.replace("{framework}", fw),
+            Some((fw, file)) => INSTRUCTIONS_PENDING
+                .replace("{framework}", fw)
+                .replace("{file}", file),
             None => INSTRUCTIONS.to_string(),
         }
     }

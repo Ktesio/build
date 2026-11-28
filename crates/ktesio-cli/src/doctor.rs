@@ -150,12 +150,12 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 ),
             },
         );
-        if let Some(fw) = ktesio_model::framework_block(&r.root) {
+        if let Some((fw, file)) = ktesio_model::framework_block(&r.root) {
             k.push(row(
                 "rules conflict",
                 State::Partial,
                 format!(
-                    "AGENTS.md also has a {fw} workflow block; the Ktesio Build block defers to it until the move"
+                    "{file} also has a {fw} workflow block; the Ktesio Build block defers to it until the move"
                 ),
                 "run /kb-migrate; it removes that block and reruns ktb init",
             ));

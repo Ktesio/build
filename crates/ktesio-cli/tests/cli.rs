@@ -344,7 +344,7 @@ fn old_ktesio_mcp_entries_are_flagged_then_rewritten() {
     assert!(codex.contains("command = \"ktb\"") && !codex.contains("\"ktesio\""));
 }
 
-/// heronis.run: AGENTS.md already says "never work outside a BMAD
+/// A BMAD repo: AGENTS.md already says "never work outside a BMAD
 /// workflow". Init must not add the opposite rule next to it.
 #[test]
 fn init_defers_to_an_existing_bmad_block() {
@@ -364,7 +364,7 @@ fn init_defers_to_an_existing_bmad_block() {
     let text = std::fs::read_to_string(&agents).unwrap();
     assert!(text.starts_with(bmad), "the BMAD block is left alone");
     assert!(
-        text.contains("BMAD block in this file stays in charge"),
+        text.contains("BMAD block in AGENTS.md stays in charge"),
         "{text}"
     );
     assert!(
@@ -861,6 +861,96 @@ fn import_bmad_from_configured_folders() {
     );
     let c = s.json(&["check", "--all", "--json"], "");
     assert_eq!(c["ok"], true, "{c}");
+    // Re-imports keep the superseded ADR settled instead of reviving it.
+    for _ in 0..2 {
+        let again = s.json(&["import", "--from", "bmad", "--json"], "");
+        let counts = again["counts"].as_object().unwrap();
+        assert!(counts.keys().all(|k| k.ends_with(":same")), "{again}");
+    }
+    let decs = s.json(&["recall", "--kind", "decision", "--json"], "");
+    assert!(
+        !decs.to_string().contains("ADR 0001: Old"),
+        "revived: {decs}"
+    );
+}
+
+/// Re-imports follow edits that only change a status, and a generic file
+/// name in another folder is a new document, not a move.
+#[test]
+fn reimport_follows_status_edits_and_not_name_clashes() {
+    let s = Sandbox::new("reimport");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    let dw = "_bmad-output/implementation-artifacts/deferred-work.md";
+    // Two entries with the same title stay two records.
+    let twin = "- Add retry to the uploader. The API too.\n";
+    put(
+        &r,
+        dw,
+        &format!("# Deferred Work\n\n- Add retry to the uploader\n{twin}"),
+    );
+    put(&r, "_bmad/core/x.md", "# x\n");
+    s.json(&["import", "--from", "bmad", "--json"], "");
+    let same = s.json(&["import", "--from", "bmad", "--dry-run", "--json"], "");
+    assert_eq!(same["counts"]["intent:same"], 2, "{same}");
+    put(
+        &r,
+        dw,
+        &format!("# Deferred Work\n\n- ~~Add retry to the uploader~~\n{twin}"),
+    );
+    let out = s.json(&["import", "--from", "bmad", "--json"], "");
+    assert_eq!(out["counts"]["intent:changed"], 1, "{out}");
+    let rec = s.json(&["recall", "--kind", "intent", "--full", "--json"], "");
+    assert!(rec.to_string().contains("status-done"), "{rec}");
+
+    let t = Sandbox::new("reimport-speckit");
+    t.json(&["init", "--host", "claude", "--json"], "");
+    let r = t.repo();
+    let spec = |name: &str| {
+        format!(
+            "# Feature Specification: {name}\n\n## Requirements\n\n- **FR-001**: System MUST {name}.\n"
+        )
+    };
+    put(
+        &r,
+        ".specify/memory/constitution.md",
+        "# C\n\n## Principles\n\nTests first.\n",
+    );
+    put(&r, "specs/001-a/spec.md", &spec("Export"));
+    put(&r, "specs/002-b/spec.md", &spec("Import"));
+    t.json(&["import", "--from", "speckit", "--json"], "");
+    std::fs::remove_dir_all(r.join("specs/001-a")).unwrap();
+    put(&r, "specs/003-c/spec.md", &spec("Billing"));
+    let dry = t.json(&["import", "--from", "speckit", "--dry-run", "--json"], "");
+    assert_eq!(dry["counts"]["intent:new"], 1, "{dry}");
+    assert!(dry["counts"].get("intent:changed").is_none(), "{dry}");
+}
+
+/// Without an install manifest, cleanup removes only BMAD's own folders and
+/// config, never files the person added.
+#[test]
+fn cleanup_keeps_files_bmad_did_not_install() {
+    let s = Sandbox::new("cleanup");
+    s.json(&["init", "--host", "claude", "--json"], "");
+    let r = s.repo();
+    put(
+        &r,
+        "_bmad-output/planning-artifacts/prd.md",
+        "# PRD\n\n## Goals\n\n- Fast\n",
+    );
+    put(&r, "_bmad/core/x.md", "# x\n");
+    put(&r, "_bmad/config.yaml", "x: 1\n");
+    put(&r, "_bmad/myscripts/deploy.sh", "echo\n");
+    put(&r, "_bmad/NOTES.txt", "mine\n");
+    let out = s.json(&["import", "--from", "bmad", "--cleanup", "--json"], "");
+    assert_eq!(
+        out["kept"],
+        serde_json::json!(["_bmad/NOTES.txt", "_bmad/myscripts"]),
+        "{out}"
+    );
+    assert!(!r.join("_bmad/core").exists() && !r.join("_bmad/config.yaml").exists());
+    assert!(r.join("_bmad/myscripts/deploy.sh").is_file());
+    assert!(r.join("_bmad/NOTES.txt").is_file());
 }
 
 #[test]
