@@ -38,6 +38,7 @@ const VALUED: &[&str] = &[
     "intent",
     "max-usd",
     "max-tokens",
+    "answer",
 ];
 
 impl Args {

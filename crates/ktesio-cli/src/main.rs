@@ -5,6 +5,7 @@
 //! Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem.
 
 mod args;
+mod cap;
 mod doctor;
 mod goal;
 mod import;
@@ -79,10 +80,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
-            let args = model::StatusArgs {
-                left,
-                slice: ktesio_guard::open_slice_at(&repo.root),
-            };
+            let (slice, ask) = ktesio_guard::local_at(&repo.root);
+            let args = model::StatusArgs { left, slice, ask };
             let s = model::status(&repo, &cfg, host, args)?;
             emit(json, &s, || human_status(&s))?;
             0
@@ -408,8 +407,23 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 })
                 .transpose()?
                 .unwrap_or(0);
+            let answer = a.value("answer")?;
             let target = a.rest()?.join(" ");
             let (repo, cfg, mut store) = open(&cwd)?;
+            if let Some(answer) = answer {
+                if intent.is_some() || dry_run || host.is_some() || max_usd > 0.0 || max_tokens > 0
+                {
+                    return Err(Error::usage(
+                        "ktb run --answer WORD [RUN] takes no other options",
+                    ));
+                }
+                let run = (!target.is_empty()).then_some(target.as_str());
+                let said = cap::write(&store, run, &answer.trim().to_ascii_lowercase())?;
+                emit(json, &serde_json::json!({ "answered": said }), || {
+                    format!("{said}\n")
+                })?;
+                return Ok(0);
+            }
             if let Some(intent) = intent {
                 if !target.is_empty() {
                     return Err(Error::usage(

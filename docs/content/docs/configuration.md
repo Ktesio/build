@@ -51,6 +51,7 @@ max_usd = 0.0            # goal runs: cost cap; 0 = none (a goal run needs this 
 max_tokens = 0           # goal runs: token cap; 0 = none
 goal_tier = "balanced"   # tier of the session that plans and drives each intent of a goal (fast, balanced or deep)
 session_s = 7200         # seconds one intent's session may take, its nested runs included
+cap_wait_s = 1800        # seconds to wait for keep, pause or kill when a session reaches the cap; then it pauses
 
 [trackers]
 trailers = false         # add the intent's ref as a commit trailer

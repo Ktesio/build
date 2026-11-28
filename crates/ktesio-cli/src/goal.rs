@@ -127,6 +127,18 @@ pub fn meter_start(store: &Store, run: &str, what: &str) -> Result<i64> {
     Ok(store.conn.last_insert_rowid())
 }
 
+/// Usage so far of a call still running, so the cap sees it grow.
+pub fn meter_partial(store: &Store, row: i64, u: &Usage) -> Result<()> {
+    store
+        .conn
+        .execute(
+            "UPDATE spend SET tokens=?2 WHERE id=?1 AND open=1",
+            params![row, tokens_of(u)],
+        )
+        .map_err(st)?;
+    Ok(())
+}
+
 pub fn settle(store: &Store, row: i64, u: &Usage) -> Result<()> {
     store
         .conn
@@ -367,6 +379,15 @@ fn drive(
     // Parts not done after their session, and why: passed over, so parts
     // that don't depend on them still get built.
     let mut blocked: Vec<(String, String)> = Vec::new();
+    let mut asker = crate::cap::Asker {
+        store,
+        run: id,
+        part: String::new(),
+        wait: std::time::Duration::from_secs(cfg.run.cap_wait_s),
+        pids,
+        why: String::new(),
+        typed: None,
+    };
     loop {
         let (records, _) = repo.load(&Kind::ALL)?;
         let skip: Vec<String> = blocked.iter().map(|(p, _)| p.clone()).collect();
@@ -397,7 +418,9 @@ fn drive(
             out.stopped = format!("{max} sessions ran and the goal is not done");
             break;
         }
-        if let Some(why) = over(cap, spent(store, id)?) {
+        // A part the person let run past the cap may be redone past it.
+        let kept = crate::cap::kept(store, id, &part.id)?;
+        if let Some(why) = over(cap, spent(store, id)?).filter(|_| !kept) {
             out.stopped = if out.steps.is_empty() {
                 format!(
                     "{why} (the cap counts every run of this goal; `--reset-spend` starts it over)"
@@ -408,8 +431,23 @@ fn drive(
             break;
         }
         let _ = std::fs::remove_file(pids);
+        crate::cap::reset(store, id, &part.id)?;
+        asker.part = part.id.clone();
+        let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
+            .map(|h| h.trim().to_string())
+            .unwrap_or_default();
         let row = meter_start(store, id, &format!("session {}", part.id))?;
-        let ex = ktesio_hosts::exec(
+        // At the cap the session keeps running while the person is asked.
+        let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
+            let tick = meter_partial(store, row, u)
+                .and_then(|_| spent(store, id))
+                .and_then(|s| asker.tick(over(cap, s), pgid));
+            tick.unwrap_or_else(|e| {
+                eprintln!("ktb: {e}");
+                ktesio_hosts::Watch::Go
+            })
+        };
+        let ex = ktesio_hosts::exec_watched(
             runner,
             &repo.root,
             tier_name,
@@ -429,6 +467,7 @@ fn drive(
                 ("KTESIO_MODEL", tier.model.clone()),
                 ("KTESIO_EFFORT", tier.effort.clone()),
             ],
+            Some(&mut watch),
         );
         // A session killed at its limit kills the nested `ktb run`, but not
         // the agents it started in their own process groups.
@@ -460,6 +499,44 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
+        let ended = crate::cap::outcome(store, id)?;
+        if ended == "killed" || ended == "redo" {
+            let stash = stash_part(&repo.root, &part.id);
+            if ended == "redo" {
+                // Started over past the cap, without asking again.
+                crate::cap::keep(store, id, &part.id)?;
+                continue;
+            }
+            let commits = if base.is_empty() {
+                0
+            } else {
+                ktesio_model::git(
+                    &repo.root,
+                    &["rev-list", "--count", &format!("{base}..HEAD")],
+                )
+                .and_then(|n| n.trim().parse::<u32>().ok())
+                .unwrap_or(0)
+            };
+            out.stopped = format!(
+                "{} was killed at the cap ({}). Decide what to keep: {}{}",
+                part.id,
+                asker.why,
+                if commits == 0 {
+                    "it made no commits".to_string()
+                } else {
+                    format!(
+                        "its {commits} commit(s) stay (`git revert --no-edit {}..HEAD` undoes them)",
+                        &base[..base.len().min(12)]
+                    )
+                },
+                if stash {
+                    "; its uncommitted work is stashed below"
+                } else {
+                    ""
+                }
+            );
+            break;
+        }
         if !done {
             let why = ex
                 .reply
@@ -474,6 +551,26 @@ fn drive(
     Ok(())
 }
 
+/// Stash a stopped session's uncommitted work; true when there was some.
+fn stash_part(root: &std::path::Path, part: &str) -> bool {
+    let msg = format!("ktb: stopped {part} at the cap");
+    ktesio_model::git(
+        root,
+        &[
+            "stash",
+            "push",
+            "-u",
+            "-m",
+            &msg,
+            "--",
+            ".",
+            ":(exclude).ktesio",
+        ],
+    )
+    .is_some()
+        && ktesio_model::git(root, &["stash", "list", "-1"]).is_some_and(|l| l.contains(&msg))
+}
+
 /// Unfinished intents under `goal`, in the order a run would build them,
 /// assuming each finishes.
 fn unfinished_order(repo: &Repo, records: &[ktesio_model::Record], goal: &str) -> Vec<String> {
@@ -483,7 +580,7 @@ fn unfinished_order(repo: &Repo, records: &[ktesio_model::Record], goal: &str) -
         None,
         ktesio_model::StatusArgs {
             left: true,
-            slice: None,
+            ..Default::default()
         },
     )
     .ok()

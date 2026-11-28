@@ -19,6 +19,7 @@ if [ -n "$KTESIO_TASK" ]; then
   echo "ktesio-usage: 100 0.25"
   exit 0
 fi
+echo $$ > "$FAKE_TMP/session.pid"
 if [ -n "$FAKE_SLEEP" ]; then echo "ktesio-usage: 1000 0.5"; sleep 20; fi
 if [ -z "$FAKE_NOOP" ] && [ "$KTESIO_INTENT" != "$FAKE_SKIP" ]; then
   acs=$(printf '%s\n' "$prompt" | grep -o "$KTESIO_INTENT#ac[0-9]*" | sed 's/.*#//' | sort -u | sed 's/.*/"&"/' | paste -sd, -)
@@ -27,6 +28,7 @@ if [ -z "$FAKE_NOOP" ] && [ "$KTESIO_INTENT" != "$FAKE_SKIP" ]; then
   slice=$(sed -n 's/.*"slice":"\(slc-[0-9a-z]*\)".*/\1/p' "$FAKE_TMP/plan.out")
   ktb run "$slice" --json > "$FAKE_TMP/run.out"
 fi
+if [ -n "$FAKE_HOLD" ]; then sleep "$FAKE_HOLD"; fi
 echo "built $KTESIO_INTENT"
 [ -n "$FAKE_NOUSAGE" ] || echo "ktesio-usage: 1000 0.5"
 "#;
@@ -84,6 +86,9 @@ impl Repo {
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.cmd(args, env).output().unwrap()
+    }
+    fn cmd(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"));
         c.args(args)
             .arg("--json")
@@ -99,7 +104,23 @@ impl Repo {
         for (k, v) in env {
             c.env(k, v);
         }
-        c.output().unwrap()
+        c
+    }
+    /// Poll `ktb status` until its next command contains `cmd`.
+    fn wait_next(&self, cmd: &str) -> Value {
+        for _ in 0..400 {
+            let st = self.ktb(&["status"], &[]);
+            if st["next"]["cmd"].as_str().unwrap_or("").contains(cmd) {
+                return st;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("status never asked for {cmd}");
+    }
+    fn set(&self, line: &str) {
+        let cfg = self.root().join("ktesio.toml");
+        let t = std::fs::read_to_string(&cfg).unwrap();
+        std::fs::write(&cfg, t.replace("[run]\n", &format!("[run]\n{line}\n"))).unwrap();
     }
     fn ktb(&self, args: &[&str], env: &[(&str, &str)]) -> Value {
         let o = self.run(args, env);
@@ -222,32 +243,167 @@ fn goal_run_needs_and_keeps_a_cap() {
     assert_eq!(st["next"]["cmd"], format!("/kb-build {b}"), "{st}");
 }
 
-/// int-vj7tyd#ac2, int-vj7tyd#ac3: a nested `ktb run` meters its attempts
-/// and starts none past the goal's cap.
+fn json(o: Output) -> Value {
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    })
+}
+
+/// int-vj7tyd#ac2, int-vj7tyd#ac3, int-he1e1r#ac1, int-he1e1r#ac4: at the
+/// cap the session keeps running and the person is asked; a nested run
+/// starts no attempt meanwhile. Kill ends it, stashes its work and says
+/// what to decide.
 #[test]
-fn nested_run_stops_at_the_cap() {
-    let r = Repo::new("nested", 60);
-    let (g, _a, _b) = r.goal();
-    let out = r.ktb(
-        &["run", "--intent", &g, "--max-usd", "0.2"],
-        &[("FAKE_CHECK", "false")],
+fn cap_question_kill_stashes_the_session() {
+    let r = Repo::new("capkill", 60);
+    let (g, a, _b) = r.goal();
+    let none = r.run(&["run", "--answer", "keep"], &[]);
+    assert_eq!(none.status.code(), Some(2));
+    let child = r
+        .cmd(
+            &["run", "--intent", &g, "--max-usd", "0.2"],
+            &[("FAKE_CHECK", "false")],
+        )
+        .spawn()
+        .unwrap();
+    let st = r.wait_next("ktb run --answer keep|pause|kill");
+    let why = st["next"]["why"].as_str().unwrap();
+    assert!(why.contains(&a) && why.contains("pauses in 30 min"), "{st}");
+    let bad = r.run(&["run", "--answer", "continue"], &[]);
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("answer keep, pause, kill"),
+        "{bad:?}"
     );
+    r.ktb(&["run", "--answer", "kill"], &[]);
+    let out = json(child.wait_with_output().unwrap());
     assert_eq!(out["pass"], false, "{out}");
+    let stopped = out["stopped"].as_str().unwrap();
+    assert!(
+        stopped.starts_with(&format!("{a} was killed at the cap (cost cap reached"))
+            && stopped.contains("it made no commits"),
+        "{stopped}"
+    );
+    assert!(
+        out["stashes"]
+            .to_string()
+            .contains(&format!("ktb: stopped {a} at the cap")),
+        "{out}"
+    );
+    // Only the first attempt ($0.25) ran; the killed session reported none.
+    assert!(
+        (out["spent"]["usd"].as_f64().unwrap() - 0.25).abs() < 1e-9,
+        "{out}"
+    );
+    let st = r.ktb(&["status"], &[]);
+    assert!(
+        !st["next"]["cmd"].as_str().unwrap().contains("--answer"),
+        "{st}"
+    );
+}
+
+/// int-he1e1r#ac2: keep lets the session's nested attempts go past the
+/// cap; no new session starts after it.
+#[test]
+fn cap_question_keep_finishes_the_session() {
+    let r = Repo::new("capkeep", 60);
+    let (g, a, _b) = r.goal();
+    let child = r
+        .cmd(
+            &["run", "--intent", &g, "--max-usd", "0.2"],
+            &[("FAKE_CHECK", "false")],
+        )
+        .spawn()
+        .unwrap();
+    r.wait_next("--answer keep");
+    r.ktb(&["run", "--answer", "keep"], &[]);
+    let out = json(child.wait_with_output().unwrap());
+    assert_eq!(ids(&out), vec![a], "{out}");
+    assert!(
+        out["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("cost cap reached"),
+        "{out}"
+    );
     let run = std::fs::read_to_string(r.dir.join("tmp/run.out")).unwrap();
     let run: Value = serde_json::from_str(&run).unwrap();
     let task = &run["tasks"][0];
-    assert_eq!(task["status"], "capped", "{run}");
-    assert_eq!(task["attempts"].as_array().unwrap().len(), 2, "{run}");
+    assert_ne!(task["status"], "capped", "{run}");
+    assert!(task["attempts"].as_array().unwrap().len() > 1, "{run}");
+}
+
+/// int-he1e1r#ac3: no answer within `cap_wait_s` pauses the session's
+/// processes; continue resumes it past the cap.
+#[cfg(unix)]
+#[test]
+fn unanswered_cap_question_pauses_the_session() {
+    let r = Repo::new("cappause", 60);
+    r.set("cap_wait_s = 1");
+    let (g, a, _b) = r.goal();
+    let child = r
+        .cmd(
+            &["run", "--intent", &g, "--max-usd", "0.2"],
+            &[("FAKE_HOLD", "4")],
+        )
+        .spawn()
+        .unwrap();
+    let st = r.wait_next("ktb run --answer continue|redo|kill");
+    assert!(st["next"]["action"].as_str().unwrap().contains(&a), "{st}");
+    let pid = std::fs::read_to_string(r.dir.join("tmp/session.pid")).unwrap();
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid.trim()])
+        .output()
+        .unwrap();
     assert!(
-        task["attempts"][1]["failure"]
+        String::from_utf8_lossy(&ps.stdout).trim().starts_with('T'),
+        "{ps:?}"
+    );
+    r.ktb(&["run", "--answer", "continue"], &[]);
+    let out = json(child.wait_with_output().unwrap());
+    assert_eq!(out["steps"][0]["done"], true, "{out}");
+    assert_eq!(out["steps"].as_array().unwrap().len(), 1, "{out}");
+}
+
+/// int-he1e1r#ac3, int-he1e1r#ac4: redo from a pause stashes the session's
+/// work and starts the part over past the cap.
+#[test]
+fn redo_starts_the_part_over() {
+    let r = Repo::new("capredo", 60);
+    let (g, a, _b) = r.goal();
+    let second = r.dir.join("tmp/second");
+    let check = format!("test -f {}", second.display());
+    let child = r
+        .cmd(
+            &["run", "--intent", &g, "--max-usd", "0.2"],
+            &[("FAKE_CHECK", &check)],
+        )
+        .spawn()
+        .unwrap();
+    r.wait_next("--answer keep");
+    r.ktb(&["run", "--answer", "pause"], &[]);
+    r.wait_next("--answer continue|redo|kill");
+    std::fs::write(&second, "").unwrap();
+    r.ktb(&["run", "--answer", "redo"], &[]);
+    let out = json(child.wait_with_output().unwrap());
+    assert_eq!(ids(&out), vec![a.clone(), a.clone()], "{out}");
+    assert_eq!(out["steps"][1]["done"], true, "{out}");
+    assert!(
+        out["stashes"]
+            .to_string()
+            .contains(&format!("ktb: stopped {a} at the cap")),
+        "{out}"
+    );
+    // The stopped session reported no usage, so nothing more starts.
+    assert_eq!(out["spent"]["unmetered"], true, "{out}");
+    assert!(
+        out["stopped"]
             .as_str()
             .unwrap()
-            .contains("cost cap"),
-        "{run}"
-    );
-    // One failed attempt ($0.25) and the session ($0.50).
-    assert!(
-        (out["spent"]["usd"].as_f64().unwrap() - 0.75).abs() < 1e-9,
+            .contains("reported no usage"),
         "{out}"
     );
 }

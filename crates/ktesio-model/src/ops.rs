@@ -42,6 +42,9 @@ pub struct StatusArgs {
     /// Newest open slice from local run state; filled by the caller.
     #[serde(skip)]
     pub slice: Option<crate::progress::OpenSlice>,
+    /// A goal run's open cap question; filled by the caller.
+    #[serde(skip)]
+    pub ask: Option<crate::progress::CapAsk>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -91,6 +94,10 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
             }),
             left: a.left,
             slice: a.slice,
+            ask: a.ask.map(|c| crate::progress::CapAsk {
+                wait_s: cfg.run.cap_wait_s,
+                ..c
+            }),
             findings: bad.len(),
             questions: open.questions,
             assumptions: open.assumptions,

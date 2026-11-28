@@ -42,6 +42,20 @@ pub struct OpenSlice {
     pub stopped: u32,
 }
 
+/// A goal run's open cap question (from local state).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CapAsk {
+    pub run: String,
+    /// The intent whose session reached the cap.
+    pub part: String,
+    /// `asking` (its session still runs) or `paused`.
+    pub state: String,
+    /// When it was asked, in Unix seconds.
+    pub at: i64,
+    /// Seconds an unanswered question waits before pausing the session.
+    pub wait_s: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct IntentLeft {
     pub id: String,
@@ -516,6 +530,7 @@ pub struct ProgressArgs<'a> {
     pub host: Option<&'a str>,
     pub left: bool,
     pub slice: Option<OpenSlice>,
+    pub ask: Option<CapAsk>,
     pub findings: usize,
     pub questions: usize,
     pub assumptions: usize,
@@ -694,7 +709,34 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         "; git did not run, so nothing counts as cited or built"
     };
 
-    let next = if a.findings > 0 {
+    let next = if let Some(c) = &a.ask {
+        if c.state == "paused" {
+            Next {
+                action: format!("decide on {}, paused at the goal run's cap", c.part),
+                cmd: "ktb run --answer continue|redo|kill".into(),
+                why: format!(
+                    "goal run {} is waiting: inspect the tree, then continue past the cap, redo the intent or kill its session",
+                    c.run
+                ),
+            }
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let left = (c.at + c.wait_s as i64 - now).max(0) as u64;
+            Next {
+                action: format!("answer the cap question for {}", c.part),
+                cmd: "ktb run --answer keep|pause|kill".into(),
+                why: format!(
+                    "goal run {} reached its cap while {} runs; with no answer it pauses in {} min",
+                    c.run,
+                    c.part,
+                    left.div_ceil(60)
+                ),
+            }
+        }
+    } else if a.findings > 0 {
         Next {
             action: format!("fix {} invalid record file(s)", a.findings),
             cmd: "ktb check".into(),
