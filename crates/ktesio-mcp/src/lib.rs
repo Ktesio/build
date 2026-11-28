@@ -149,9 +149,9 @@ impl Server {
         let v = match name {
             "status" => {
                 let mut a: model::StatusArgs = serde_json::from_value(args).map_err(bad)?;
-                a.slice = match &self.store {
-                    Some(s) => ktesio_guard::open_slice(s)?,
-                    None => ktesio_guard::open_slice_at(&repo.root),
+                (a.slice, a.ask) = match &self.store {
+                    Some(s) => (ktesio_guard::open_slice(s)?, ktesio_guard::cap_ask(s)),
+                    None => ktesio_guard::local_at(&repo.root),
                 };
                 serde_json::to_value(model::status(repo, cfg, host.as_deref(), a)?)
             }

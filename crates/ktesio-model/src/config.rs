@@ -62,6 +62,9 @@ pub struct Run {
     pub goal_tier: String,
     /// Seconds one intent's session may take, its nested runs included.
     pub session_s: u64,
+    /// Seconds to wait for an answer when a session reaches the cap
+    /// (keep, pause or kill); no answer pauses the session.
+    pub cap_wait_s: u64,
 }
 
 impl Default for Run {
@@ -75,6 +78,7 @@ impl Default for Run {
             max_tokens: 0,
             goal_tier: "balanced".into(),
             session_s: 7200,
+            cap_wait_s: 1800,
         }
     }
 }

@@ -1,0 +1,283 @@
+//! The cap question of a goal run. When the metered spend reaches the cap
+//! while a session runs, the session keeps going and the person is asked:
+//! keep it running, pause it, or kill it. No answer within `[run]
+//! cap_wait_s` pauses it. A paused session (its process groups stopped)
+//! waits for continue, redo or kill. The state lives in `goal_runs`, so
+//! `ktb run --answer` from any shell and `ktb status` see it.
+
+use std::time::{Duration, Instant};
+
+use ktesio_hosts::Watch;
+use ktesio_model::{Error, Result};
+use ktesio_store::Store;
+use ktesio_store::rusqlite::{OptionalExtension, params};
+
+/// Answers while the session still runs, and while it is paused.
+pub const ASKING: &[&str] = &["keep", "pause", "kill"];
+pub const PAUSED: &[&str] = &["continue", "redo", "kill"];
+
+fn st(e: ktesio_store::rusqlite::Error) -> Error {
+    Error::env(format!("state: {e}"))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// `(ask, answer, ask_at, ask_part)` of a goal run.
+fn state(store: &Store, run: &str) -> Result<(String, String, i64, String)> {
+    store
+        .conn
+        .query_row(
+            "SELECT ask, answer, ask_at, ask_part FROM goal_runs WHERE id=?1",
+            [run],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(st)
+}
+
+fn set(store: &Store, run: &str, ask: &str, part: Option<&str>) -> Result<()> {
+    store
+        .conn
+        .execute(
+            "UPDATE goal_runs SET ask=?2, answer='', ask_at=CASE WHEN ?2='asking' THEN ?3 ELSE ask_at END,
+               ask_part=coalesce(?4, ask_part) WHERE id=?1",
+            params![run, ask, now(), part],
+        )
+        .map_err(st)?;
+    Ok(())
+}
+
+/// The person chose to let `part`'s session run past the cap.
+pub fn kept(store: &Store, run: &str, part: &str) -> Result<bool> {
+    let (ask, _, _, p) = state(store, run)?;
+    Ok(ask == "kept" && p == part)
+}
+
+/// Let `part`'s next session run past the cap (a redo).
+pub fn keep(store: &Store, run: &str, part: &str) -> Result<()> {
+    set(store, run, "kept", Some(part))
+}
+
+/// How a session's cap question ended, once the session is over.
+pub fn outcome(store: &Store, run: &str) -> Result<String> {
+    Ok(state(store, run)?.0)
+}
+
+/// Start a part's session with no question open.
+pub fn reset(store: &Store, run: &str, part: &str) -> Result<()> {
+    if !kept(store, run, part)? {
+        set(store, run, "", Some(part))?;
+    }
+    Ok(())
+}
+
+/// Signal the session's process group and the nested groups it listed.
+fn signal(sig: &str, pgid: u32, pids: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        let mut groups = vec![pgid.to_string()];
+        if let Ok(t) = std::fs::read_to_string(pids) {
+            groups.extend(
+                t.lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty()),
+            );
+        }
+        for g in groups {
+            let _ = std::process::Command::new("kill")
+                .args(["-s", sig, "--", &format!("-{g}")])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (sig, pgid, pids);
+}
+
+/// One watch of a running session: ask at the cap, act on the answer.
+pub struct Asker<'a> {
+    pub store: &'a Store,
+    pub run: &'a str,
+    /// The part whose session runs.
+    pub part: String,
+    pub wait: Duration,
+    pub pids: &'a std::path::Path,
+    /// Why the cap is reached, once asked.
+    pub why: String,
+    /// Lines typed on a terminal, when the run has one.
+    pub typed: Option<std::sync::mpsc::Receiver<String>>,
+}
+
+impl Asker<'_> {
+    fn answer(&mut self) -> Result<String> {
+        if let Some(rx) = &self.typed {
+            if let Ok(l) = rx.try_recv() {
+                let l = l.trim().to_ascii_lowercase();
+                if !l.is_empty() {
+                    write(self.store, Some(self.run), &l)?;
+                }
+            }
+        }
+        Ok(state(self.store, self.run)?.1)
+    }
+
+    pub fn tick(&mut self, over: Option<String>, pgid: u32) -> Result<Watch> {
+        let (ask, _, at, _) = state(self.store, self.run)?;
+        match ask.as_str() {
+            "kept" | "killed" | "redo" => Ok(Watch::Go),
+            "asking" => {
+                match self.answer()?.as_str() {
+                    "keep" => set(self.store, self.run, "kept", None)?,
+                    "kill" => {
+                        set(self.store, self.run, "killed", None)?;
+                        return Ok(Watch::Stop);
+                    }
+                    "pause" => return self.pause(pgid),
+                    _ if now() - at >= self.wait.as_secs() as i64 => {
+                        eprintln!(
+                            "ktb: no answer in {} min: pausing {}",
+                            self.wait.as_secs() / 60,
+                            self.part
+                        );
+                        return self.pause(pgid);
+                    }
+                    _ => {}
+                }
+                Ok(Watch::Go)
+            }
+            _ => {
+                let Some(why) = over else {
+                    return Ok(Watch::Go);
+                };
+                set(self.store, self.run, "asking", Some(&self.part))?;
+                eprintln!(
+                    "ktb: {why} while {} runs. It keeps running for now. Answer within {} min, or it pauses:\n  ktb run --answer keep    let it run past the cap\n  ktb run --answer pause   stop it where it is, to inspect\n  ktb run --answer kill    end it; its commits stay, its other work is stashed",
+                    self.part,
+                    self.wait.as_secs() / 60
+                );
+                if std::io::IsTerminal::is_terminal(&std::io::stdin()) && self.typed.is_none() {
+                    eprintln!("  (or type keep, pause or kill here)");
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let mut l = String::new();
+                        while std::io::stdin().read_line(&mut l).unwrap_or(0) > 0 {
+                            if tx.send(std::mem::take(&mut l)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    self.typed = Some(rx);
+                }
+                self.why = why;
+                Ok(Watch::Go)
+            }
+        }
+    }
+
+    /// Stop the session's processes and wait for continue, redo or kill.
+    fn pause(&mut self, pgid: u32) -> Result<Watch> {
+        if !cfg!(unix) {
+            eprintln!(
+                "ktb: pausing needs a Unix system; killing {} instead",
+                self.part
+            );
+            set(self.store, self.run, "killed", None)?;
+            return Ok(Watch::Stop);
+        }
+        signal("STOP", pgid, self.pids);
+        set(self.store, self.run, "paused", None)?;
+        eprintln!(
+            "ktb: {} is paused. Inspect the tree, then:\n  ktb run --answer continue   resume it past the cap\n  ktb run --answer redo       end it, stash its uncommitted work and start the part over\n  ktb run --answer kill       end it; its commits stay, its other work is stashed",
+            self.part
+        );
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let next = match self.answer()?.as_str() {
+                "continue" => Some(("kept", Watch::Go)),
+                "redo" => Some(("redo", Watch::Stop)),
+                "kill" => Some(("killed", Watch::Stop)),
+                _ => None,
+            };
+            if let Some((ask, w)) = next {
+                // Resumed first: a stopped process can't take the end signal.
+                signal("CONT", pgid, self.pids);
+                set(self.store, self.run, ask, None)?;
+                return Ok(w);
+            }
+        }
+    }
+}
+
+/// A nested run found the cap reached before an attempt: wait while the
+/// question is open. True when the person kept `part`'s session running.
+/// No question within a few seconds (no goal session watching) is a no.
+pub fn wait_kept(store: &Store, run: &str, part: &str) -> Result<bool> {
+    let mut quiet = Instant::now();
+    loop {
+        let (ask, _, _, p) = state(store, run)?;
+        match ask.as_str() {
+            "kept" if p == part => return Ok(true),
+            "asking" | "paused" => quiet = Instant::now(),
+            "" if quiet.elapsed() < Duration::from_secs(10) => {}
+            _ => return Ok(false),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Write an answer for a goal run's open question: `run`, or the newest
+/// running goal run with one open.
+pub fn write(store: &Store, run: Option<&str>, answer: &str) -> Result<String> {
+    let found: Option<(String, String, String)> = match run {
+        Some(r) => store
+            .conn
+            .query_row(
+                "SELECT id, ask, ask_part FROM goal_runs WHERE id=?1",
+                [r],
+                |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+            )
+            .optional(),
+        None => store
+            .conn
+            .query_row(
+                "SELECT id, ask, ask_part FROM goal_runs WHERE status='running' AND ask IN ('asking','paused')
+                 ORDER BY at DESC LIMIT 1",
+                [],
+                |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+            )
+            .optional(),
+    }
+    .map_err(st)?;
+    let Some((id, ask, part)) = found else {
+        return Err(Error::usage(
+            "no goal run is waiting for an answer (`ktb status` shows one when it is)",
+        ));
+    };
+    let valid = match ask.as_str() {
+        "asking" => ASKING,
+        "paused" => PAUSED,
+        _ => {
+            return Err(Error::usage(format!(
+                "goal run {id} is not waiting for an answer"
+            )));
+        }
+    };
+    if !valid.contains(&answer) {
+        return Err(Error::usage(format!(
+            "goal run {id} is {ask} on {part}: answer {}",
+            valid.join(", ")
+        )));
+    }
+    store
+        .conn
+        .execute(
+            "UPDATE goal_runs SET answer=?2 WHERE id=?1",
+            params![id, answer],
+        )
+        .map_err(st)?;
+    Ok(format!("{id}: {answer} for {part}"))
+}

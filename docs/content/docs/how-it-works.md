@@ -110,11 +110,21 @@ The run stops on its own:
 
 - when the goal is done;
 - when every intent left is unfinished after its session or waits on one that is. An unfinished intent is passed over, so intents that don't depend on it still get their session; the reason lists each one with the last line of its session's reply;
-- when the cap is reached: nothing new starts once the metered spend reaches it, though calls already running (a session and one attempt) can finish over it;
+- when the cap is reached: nothing new starts once the metered spend reaches it. A session that reaches it while running is asked about first (see below);
 - when a call reports no usage at all, or no cost while the only cap is in USD (Codex reports tokens only, so use `--max-tokens` there), since the cap can't be enforced after that;
 - after twice as many sessions as there were unfinished intents at the start.
 
 A goal run will not start without a cap from a flag or from `[run] max_usd` / `max_tokens`. The cap counts the spend of every run of that goal, so a rerun can't start it over; `--reset-spend` stops counting the earlier runs. Every call it causes is metered in the run state: its own sessions, each attempt of the `ktb run` they start (`KTESIO_GOAL_RUN` names the run; a nested run refuses to start when it names no running goal run), and calls that were killed or timed out. A session killed at `[run] session_s` also ends the agents its nested run started. Tasks a nested run doesn't start because of the cap get the status `capped` and keep their work in the tree.
+
+### At the cap
+
+The run checks each session every 2 seconds, counting the usage it has reported so far. When the cap is reached mid-session, the session keeps running and the run asks what to do, on stderr and in `ktb status` (its `next`). Its nested run starts no attempt until there is an answer. Answer with `ktb run --answer WORD [RUN]` from any shell, or type the word in the terminal running the goal:
+
+- `keep`: let the session run past the cap. Its nested attempts continue; no new session starts after it.
+- `pause`: stop the session's processes (SIGSTOP, Unix only; elsewhere it kills) so you can inspect the tree. Paused time doesn't count toward `session_s` or `timeout_s`. Then answer `continue` (as keep), `redo` (end it, stash its uncommitted work and start the intent over, past the cap) or `kill`.
+- `kill`: end the session. Its commits stay, and its uncommitted work is stashed as `ktb: stopped <intent> at the cap`. `stopped` says how many commits it made and the `git revert` that undoes them, so you can decide what to keep.
+
+With no answer within `[run] cap_wait_s` (30 minutes by default) the session is paused. A session that was ended reported no usage of its own, so later runs of the goal stop as unmetered until `--reset-spend`.
 
 The reply has `pass`, `stopped` (why it ended early), `stashes` (work of stopped tasks kept in `git stash`, when any), `steps` (one per session: `intent`, `done`, `tokens`, `usd`, `ms`, `reply`), `cap` and `spent` (across the goal's counted runs: `tokens`, `usd`, plus `usd_partial` and `unmetered` when some call reported no cost or no usage). Running the same command again resumes at the first unfinished intent. `--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
 
@@ -139,10 +149,11 @@ An intent's state comes from its `acN` checks and the tracked tests that cite th
 
 Build order walks each goal's `depends_on` links in order, parts before the goal. `next` is, in order of preference:
 
-1. fix invalid record files, if any;
-2. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
-3. build the first unfinished intent whose dependencies are done, preferring one already started (`/kb-build <id>`);
-4. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
+1. answer a goal run's open cap question (`ktb run --answer ...`), from this clone's run state;
+2. fix invalid record files, if any;
+3. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
+4. build the first unfinished intent whose dependencies are done, preferring one already started (`/kb-build <id>`);
+5. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
 
 A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `kb-shape "what's left"`. `left` then reports what the tree itself shows, from one `git grep` over tracked files:
 

@@ -860,21 +860,51 @@ fn open_slice_conn(
     .map_err(st)
 }
 
-/// [`open_slice`] without creating run state: `None` when this clone has
-/// never planned anything, so `status` stays a few file reads.
-pub fn open_slice_at(root: &std::path::Path) -> Option<ktesio_model::OpenSlice> {
+/// The newest running goal run's open cap question, for `status`.
+pub fn cap_ask(store: &Store) -> Option<ktesio_model::CapAsk> {
+    cap_ask_conn(&store.conn)
+}
+
+fn cap_ask_conn(conn: &ktesio_store::rusqlite::Connection) -> Option<ktesio_model::CapAsk> {
+    // A cache from an older build has no ask columns: no question.
+    conn.query_row(
+        "SELECT id, ask_part, ask, ask_at FROM goal_runs
+         WHERE status='running' AND ask IN ('asking','paused') ORDER BY at DESC LIMIT 1",
+        [],
+        |r| {
+            Ok(ktesio_model::CapAsk {
+                run: r.get(0)?,
+                part: r.get(1)?,
+                state: r.get(2)?,
+                at: r.get(3)?,
+                wait_s: 0,
+            })
+        },
+    )
+    .ok()
+}
+
+/// [`open_slice`] and [`cap_ask`] without creating run state: `None` when
+/// this clone has never planned anything, so `status` stays a few file reads.
+pub fn local_at(
+    root: &std::path::Path,
+) -> (
+    Option<ktesio_model::OpenSlice>,
+    Option<ktesio_model::CapAsk>,
+) {
     use ktesio_store::rusqlite::{Connection, OpenFlags};
     let db = root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
     if !db.is_file() {
-        return None;
+        return (None, None);
     }
     // Read only: no migration, no WAL files, nothing written by a status.
-    let conn = Connection::open_with_flags(
+    let Ok(conn) = Connection::open_with_flags(
         &db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    open_slice_conn(&conn).ok().flatten()
+    ) else {
+        return (None, None);
+    };
+    (open_slice_conn(&conn).ok().flatten(), cap_ask_conn(&conn))
 }
 
 #[cfg(test)]

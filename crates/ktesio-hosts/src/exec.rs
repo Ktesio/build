@@ -113,6 +113,27 @@ pub fn kill_listed(file: &Path) {
     let _ = t;
 }
 
+/// What a [`Watcher`] tells a running call to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Watch {
+    Go,
+    /// End it now, as at its time limit; its usage so far still counts.
+    Stop,
+}
+
+/// Called every [`WATCH_EVERY`] while a call runs, with its usage so far
+/// (Claude streams and `ktesio-usage:` lines; zero for hosts that report
+/// at the end) and its process group. Time spent inside the call (a
+/// paused session waiting for an answer, say) doesn't count toward the
+/// call's time limit or stall.
+pub type Watcher<'a> = &'a mut dyn FnMut(&Usage, u32) -> Watch;
+
+pub const WATCH_EVERY: Duration = Duration::from_secs(2);
+
+/// A wait-loop pause longer than this means the process itself was
+/// stopped; it doesn't count toward limits.
+const GAP: Duration = Duration::from_secs(5);
+
 /// How long one attempt may run.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -605,6 +626,21 @@ pub fn exec(
     lim: Limits,
     env: &[(&str, String)],
 ) -> Result<ExecOut> {
+    exec_watched(runner, root, tier_name, tier, prompt, lim, env, None)
+}
+
+/// [`exec`] with a [`Watcher`].
+#[allow(clippy::too_many_arguments)]
+pub fn exec_watched(
+    runner: &Runner,
+    root: &Path,
+    tier_name: &str,
+    tier: &Tier,
+    prompt: &str,
+    lim: Limits,
+    env: &[(&str, String)],
+    mut watch: Option<Watcher>,
+) -> Result<ExecOut> {
     let timeout_s = lim.timeout_s;
     let t0 = Instant::now();
     let mut argv = runner.argv(tier_name, tier);
@@ -670,9 +706,11 @@ pub fn exec(
     let result_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = result_seen.clone();
     let watch_result = matches!(runner, Runner::Claude);
+    // Output so far, shared with a watcher's usage reads.
+    let out = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let out_w = out.clone();
     let ro = std::thread::spawn(move || {
         use std::io::BufRead;
-        let mut b = String::new();
         let mut r = std::io::BufReader::new(&mut so);
         let mut line = String::new();
         while r.read_line(&mut line).unwrap_or(0) > 0 {
@@ -683,10 +721,11 @@ pub fn exec(
             {
                 seen.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            b.push_str(&line);
+            if let Ok(mut b) = out_w.lock() {
+                b.push_str(&line);
+            }
             line.clear();
         }
-        b
     });
     let re = std::thread::spawn(move || {
         let mut b = String::new();
@@ -710,9 +749,45 @@ pub fn exec(
         .map(Duration::from_secs)
         .unwrap_or(LINGER);
     let mut result_at: Option<Instant> = None;
+    // Time spent inside the watcher, left out of the limits.
+    let mut held = Duration::ZERO;
+    let mut watched_at = Instant::now();
+    let mut stopped = false;
+    let mut ticked_at = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
+        }
+        // This process was stopped (a paused goal session, a sleeping
+        // laptop): the gap is not the call's time.
+        let gap = ticked_at.elapsed();
+        ticked_at = Instant::now();
+        if gap > GAP {
+            held += gap;
+            changed_at += gap;
+            result_at = result_at.map(|t| t + gap);
+        }
+        if let Some(w) = watch.as_mut() {
+            if watched_at.elapsed() >= WATCH_EVERY {
+                let so_far = match out.lock() {
+                    Ok(b) => match runner {
+                        Runner::Claude => claude_partial(&b),
+                        Runner::Cmd(_) => cmd_usage(&b).1,
+                        _ => Usage::default(),
+                    },
+                    Err(_) => Usage::default(),
+                };
+                let t = Instant::now();
+                let verdict = w(&so_far, child.id());
+                let spent = t.elapsed();
+                held += spent;
+                changed_at += spent;
+                watched_at = Instant::now();
+                ticked_at = watched_at;
+                if verdict == Watch::Stop {
+                    stopped = true;
+                }
+            }
         }
         if result_at.is_none() && result_seen.load(std::sync::atomic::Ordering::Relaxed) {
             result_at = Some(Instant::now());
@@ -730,7 +805,7 @@ pub fn exec(
                 stalled = true;
             }
         }
-        if lingered || stalled || t0.elapsed() >= limit {
+        if lingered || stalled || stopped || t0.elapsed().saturating_sub(held) >= limit {
             #[cfg(unix)]
             {
                 // Claude prints its result event on SIGTERM: ask first, so a
@@ -771,7 +846,8 @@ pub fn exec(
             let _ = std::fs::write(&f, keep);
         }
     }
-    let stdout = ro.join().unwrap_or_default();
+    let _ = ro.join();
+    let stdout = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
     let stderr = re.join().unwrap_or_default();
     // Ended by us after its result: the run itself finished.
     let exited_ok = lingered || status.is_some_and(|s| s.success());
@@ -831,7 +907,9 @@ pub fn exec(
         }
     }
     let mut reply = reply;
-    if stalled && !lingered {
+    if stopped && !lingered {
+        reply = "stopped by its run".into();
+    } else if stalled && !lingered {
         reply = format!("stuck: no file changed in {} s", lim.stall_s);
     } else if status.is_none() && !lingered {
         reply = format!("timed out after {timeout_s} s");
@@ -848,10 +926,10 @@ pub fn exec(
     }
     Ok(ExecOut {
         ok: ok && (exited_ok || lingered),
-        stuck: status.is_none() && !lingered,
+        stuck: status.is_none() && !lingered && !stopped,
         reply: clip(&reply, 2000),
         usage,
-        ms: t0.elapsed().as_millis() as u64,
+        ms: t0.elapsed().saturating_sub(held).as_millis() as u64,
     })
 }
 

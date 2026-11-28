@@ -33,6 +33,8 @@ Commands
   ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
                            build a goal: one headless session per
                            unfinished intent under it, stop at the cap
+  ktb run --answer keep|pause|kill|continue|redo [RUN]
+                           answer a goal run's cap question
   ktb check [--all]        drift between records and code
   ktb digest [--since D] [--peek]
   ktb accept ASM [--note T]

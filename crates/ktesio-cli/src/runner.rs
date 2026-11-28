@@ -288,7 +288,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             )?;
             let text = prompt(repo, &t, &pk.pack, &failure)?;
             if let Some((run, cap)) = &goal {
-                if let Some(why) = crate::goal::over(*cap, crate::goal::spent(store, run)?) {
+                // At the cap, wait for the person's answer: keep lets this
+                // part's session go on past it.
+                let part = std::env::var("KTESIO_INTENT").unwrap_or_default();
+                if let Some(why) = crate::goal::over(*cap, crate::goal::spent(store, run)?)
+                    .filter(|_| !crate::ask::wait_kept(store, run, &part).unwrap_or(false))
+                {
                     tr.status = "capped".into();
                     tr.attempts.push(Attempt {
                         tier: t.tier.clone(),
@@ -337,7 +342,15 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 Some((run, _)) => Some(crate::goal::meter_start(store, run, &t.id)?),
                 None => None,
             };
-            let ex = ktesio_hosts::exec(
+            // Usage so far goes to the spend row, so the goal run's cap
+            // sees an attempt while it runs.
+            let mut partial = |u: &Usage, _: u32| {
+                if let Some(row) = spend_row {
+                    let _ = crate::goal::meter_partial(store, row, u);
+                }
+                ktesio_hosts::Watch::Go
+            };
+            let ex = ktesio_hosts::exec_watched(
                 &runner,
                 &repo.root,
                 &t.tier,
@@ -348,6 +361,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     stall_s: cfg.run.stall_s,
                 },
                 &env,
+                spend_row
+                    .is_some()
+                    .then_some(&mut partial as ktesio_hosts::Watcher),
             );
             let usage: Usage = ex.as_ref().map(|e| e.usage.clone()).unwrap_or_default();
             if let Some(row) = spend_row {
