@@ -107,7 +107,7 @@ fn next(v: &Value) -> (String, String) {
     )
 }
 
-/// int-mjp867#ac1, int-f3jana#ac2, int-f3jana#ac3: a brownfield repo just
+/// int-mjp867#ac1, int-f3jana#ac2, int-f3jana#ac3, int-3naq4k#ac1: a brownfield repo just
 /// after init has no records, yet status still says what's next and why.
 #[test]
 fn brownfield_without_records() {
@@ -127,7 +127,7 @@ fn brownfield_without_records() {
     let (cmd, why) = next(&st);
     assert!(cmd.starts_with("/kb-shape"), "{st}");
     assert!(
-        why.contains("2 marker") && why.contains("1 skipped-test"),
+        why.contains("2 markers") && why.contains("1 skipped test,"),
         "{why}"
     );
     assert!(st.get("left").is_none(), "left only on request: {st}");

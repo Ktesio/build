@@ -12,6 +12,7 @@ Skills (Claude Code: /name, Codex: $name)
 
 Commands
   ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
+                           set up the repo and install skills for hosts
   ktb doctor               host capability matrix and fallbacks
   ktb status [--left]      host, tiers, open assumptions/questions, findings,
                            next step; --left lists what's left

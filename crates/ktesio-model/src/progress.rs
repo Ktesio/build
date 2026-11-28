@@ -168,6 +168,23 @@ const SIGNALS: &[&str] = &[
     "[ ]",
 ];
 
+/// Text for people, not code: docs folders, prose extensions, changelogs,
+/// READMEs and man pages (`x.1`).
+fn prose(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    let ext = name.rsplit_once('.').map(|x| x.1).unwrap_or("");
+    p.starts_with("docs/")
+        || p.starts_with("doc/")
+        || p.contains("/docs/")
+        || p.contains("/doc/")
+        || matches!(ext, "md" | "markdown" | "txt" | "rst" | "adoc" | "org")
+        || (ext.len() == 1 && ext.as_bytes()[0].is_ascii_digit())
+        || ["changelog", "changes", "news", "history", "readme"]
+            .iter()
+            .any(|n| name.starts_with(n))
+}
+
 fn classify(path: &str, text: &str) -> Option<&'static str> {
     let has_word = |w: &str| {
         text.match_indices(w).any(|(i, _)| {
@@ -183,19 +200,32 @@ fn classify(path: &str, text: &str) -> Option<&'static str> {
         let tpl = path.to_ascii_lowercase().contains("template");
         return (!tpl).then_some("unchecked");
     }
+    if prose(path) {
+        // Changelogs, READMEs, docs and man pages talk about markers and
+        // skipped tests; only code has them.
+        return None;
+    }
     if [
         "#[ignore",
         "mark.skip",
         "unittest.skip",
         "@Disabled",
         "@Ignore",
-        ".skip(",
-        "t.Skip(",
     ]
     .iter()
     .any(|p| text.contains(p))
-        || has_word("xit(")
-        || has_word("xdescribe(")
+        || [
+            "it.skip(",
+            "describe.skip(",
+            "test.skip(",
+            "context.skip(",
+            "suite.skip(",
+            "t.Skip(",
+            "xit(",
+            "xdescribe(",
+        ]
+        .iter()
+        .any(|w| has_word(w))
     {
         return Some("skipped-test");
     }
@@ -533,7 +563,6 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
         .collect();
     let empty = intents.is_empty();
-    let scanned = scan(root, want_signals || empty);
     // Any undated intent walks all history, so none of its commits is missed.
     let since = if intents.iter().all(|r| is_date(&r.meta.created)) {
         intents
@@ -544,11 +573,16 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
     } else {
         ""
     };
-    let logged = if empty {
-        Some(Default::default())
-    } else {
-        built(root, since)
-    };
+    // The grep and the log run at once: the grep is most of the time.
+    let (scanned, logged) = std::thread::scope(|s| {
+        let log = (!empty).then(|| s.spawn(|| built(root, since)));
+        let scanned = scan(root, want_signals || empty);
+        let logged = match log {
+            Some(h) => h.join().ok().flatten(),
+            None => Some(Default::default()),
+        };
+        (scanned, logged)
+    });
     let git_ok = scanned.is_some() && logged.is_some();
     let (mut cited, signals) = scanned.unwrap_or_default();
     let (built, claimed) = logged.unwrap_or_default();
@@ -760,7 +794,14 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
     } else {
         let found: Vec<String> = signals
             .iter()
-            .map(|s| format!("{} {}", s.n, s.kind))
+            .map(|s| {
+                let (one, many) = match s.kind.as_str() {
+                    "marker" => ("marker", "markers"),
+                    "skipped-test" => ("skipped test", "skipped tests"),
+                    _ => ("unchecked item", "unchecked items"),
+                };
+                format!("{} {}", s.n, if s.n == 1 { one } else { many })
+            })
             .collect();
         Next {
             action: "find what's left and shape it into intents".into(),
@@ -952,6 +993,13 @@ mod tests {
         );
         assert_eq!(classify("a.js", "  xit('x')"), Some("skipped-test"));
         assert_eq!(classify("a.js", "  exit(1)"), None);
+        // int-3naq4k#ac1: Iterator::skip, and prose about markers or skipped tests.
+        assert_eq!(classify("a.rs", "xs.iter().skip(1)"), None);
+        assert_eq!(classify("a.ts", "describe.skip('x')"), Some("skipped-test"));
+        assert_eq!(classify("CHANGELOG.md", "- Fix a TODO in the parser"), None);
+        assert_eq!(classify("README", "TODO: write this"), None);
+        assert_eq!(classify("doc/rg.1", "XXX"), None);
+        assert_eq!(classify("docs/ref/testing.txt", "@unittest.skip"), None);
         assert_eq!(classify("ROADMAP.md", "- [ ] ship it"), Some("unchecked"));
         assert_eq!(classify("a.rs", "- [ ] not markdown"), None);
         assert_eq!(

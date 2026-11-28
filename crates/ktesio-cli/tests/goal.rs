@@ -552,3 +552,20 @@ fn goal_cap_spans_reruns() {
     let shape = include_str!("../../ktesio-hosts/packages/skills/kb-shape/SKILL.md");
     assert!(shape.contains("on an uncommitted tree, with tools the repo already has"));
 }
+
+/// int-3naq4k#ac2: a goal run lists the stashes its stopped tasks left.
+#[test]
+fn goal_run_lists_stashes() {
+    let r = Repo::new("stash", 60);
+    let (g, _a, _b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-usd", "20"],
+        &[("FAKE_CHECK", "false")],
+    );
+    assert_eq!(out["pass"], false, "{out}");
+    let st = out["stashes"].to_string();
+    assert!(
+        st.contains("stash@{") && st.contains("ktb: stopped tsk-"),
+        "{out}"
+    );
+}

@@ -1150,3 +1150,57 @@ fn nested_clone_is_its_own_repo() {
     assert!(v["root"].as_str().unwrap().ends_with("vendor/clone"), "{v}");
     assert!(clone.join("ktesio.toml").is_file());
 }
+
+/// int-3naq4k#ac4: a command's --help is that command's help.
+#[test]
+fn command_help_is_its_own() {
+    let s = Sandbox::new("help");
+    let o = s.run(&["run", "--help"], "", &[]);
+    assert!(o.status.success());
+    let h = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        h.starts_with("  ktb run ") && h.contains("--reset-spend"),
+        "{h}"
+    );
+    assert!(!h.contains("kb-help") && !h.contains("ktb init"), "{h}");
+    let o = s.run(&["frobnicate", "--help"], "", &[]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("kb-help"));
+}
+
+/// int-3naq4k#ac5: decisions on one subject that extend each other through
+/// depends_on are fine; an independent one is a contradiction.
+#[test]
+fn subject_chains_are_not_contradictions() {
+    let s = Sandbox::new("chain");
+    s.json(&["init", "--host", "claude"], "");
+    let dec = |title: &str, link: Option<&str>| {
+        let mut a = vec![
+            "record",
+            "decision",
+            "--title",
+            title,
+            "--subject",
+            "release",
+        ];
+        let l;
+        if let Some(id) = link {
+            l = format!("depends_on:{id}");
+            a.extend(["--link", l.as_str()]);
+        }
+        s.json(&a, "Why.")["id"].as_str().unwrap().to_string()
+    };
+    let a = dec("Native runners", None);
+    let b = dec("Publish to crates.io", Some(&a));
+    let has = |v: &Value| v["findings"].to_string().contains("contradiction");
+    let c = s.json(&["check", "--all"], "");
+    assert!(!has(&c), "{c}");
+    let x = dec("Ship with GoReleaser", None);
+    let c = s.run(&["check", "--all", "--json"], "", &[]);
+    let v: Value = serde_json::from_slice(&c.stdout).unwrap();
+    let f = v["findings"].to_string();
+    assert!(
+        f.contains(&format!("{b}, {x}")) || f.contains(&format!("{x}, {b}")),
+        "{f}"
+    );
+    assert!(!f.contains(&format!("{a},")), "{f}");
+}
