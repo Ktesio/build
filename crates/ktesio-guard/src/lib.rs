@@ -787,6 +787,52 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
         .map_err(st)
 }
 
+/// The newest open slice that still has planned tasks, for `status`.
+pub fn open_slice(store: &Store) -> Result<Option<ktesio_model::OpenSlice>> {
+    open_slice_conn(&store.conn)
+}
+
+fn open_slice_conn(
+    conn: &ktesio_store::rusqlite::Connection,
+) -> Result<Option<ktesio_model::OpenSlice>> {
+    conn.query_row(
+        "SELECT s.id, s.intent,
+                    sum(t.status='planned'), sum(t.status='stopped')
+             FROM slices s JOIN tasks t ON t.slice=s.id
+             WHERE s.status='open'
+             GROUP BY s.id HAVING sum(t.status='planned') > 0
+             ORDER BY s.at DESC LIMIT 1",
+        [],
+        |r| {
+            Ok(ktesio_model::OpenSlice {
+                id: r.get(0)?,
+                intent: r.get(1)?,
+                planned: r.get::<_, i64>(2)? as u32,
+                stopped: r.get::<_, i64>(3)? as u32,
+            })
+        },
+    )
+    .optional()
+    .map_err(st)
+}
+
+/// [`open_slice`] without creating run state: `None` when this clone has
+/// never planned anything, so `status` stays a few file reads.
+pub fn open_slice_at(root: &std::path::Path) -> Option<ktesio_model::OpenSlice> {
+    use ktesio_store::rusqlite::{Connection, OpenFlags};
+    let db = root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
+    if !db.is_file() {
+        return None;
+    }
+    // Read only: no migration, no WAL files, nothing written by a status.
+    let conn = Connection::open_with_flags(
+        &db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    open_slice_conn(&conn).ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

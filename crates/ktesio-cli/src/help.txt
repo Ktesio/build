@@ -13,7 +13,8 @@ Skills (Claude Code: /name, Codex: $name)
 Commands
   ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
   ktb doctor               host capability matrix and fallbacks
-  ktb status               host, tiers, open assumptions/questions, findings
+  ktb status [--left]      host, tiers, open assumptions/questions, findings,
+                           next step; --left lists what's left
   ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
              [--full] [--limit N]
   ktb record KIND --title T [--link REL:ID].. [--supersedes ID]..

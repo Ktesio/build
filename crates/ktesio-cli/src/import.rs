@@ -665,21 +665,7 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
 }
 
 pub fn detect(root: &Path) -> Option<&'static str> {
-    if root.join(".specify").is_dir()
-        || root.join("specs").is_dir()
-            && dirs(&root.join("specs"))
-                .iter()
-                .any(|d| d.join("spec.md").is_file())
-    {
-        Some("speckit")
-    } else if [".bmad-core", "_bmad", "_bmad-output", "bmad"]
-        .iter()
-        .any(|d| root.join(d).is_dir())
-    {
-        Some("bmad")
-    } else {
-        None
-    }
+    ktesio_model::import_source(root)
 }
 
 pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<ImportOut> {

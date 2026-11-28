@@ -67,11 +67,16 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             0
         }
         "status" => {
+            let left = a.flag("left");
             a.done()?;
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
-            let s = model::status(&repo, &cfg, host)?;
+            let args = model::StatusArgs {
+                left,
+                slice: ktesio_guard::open_slice_at(&repo.root),
+            };
+            let s = model::status(&repo, &cfg, host, args)?;
             emit(json, &s, || human_status(&s))?;
             0
         }
@@ -618,6 +623,54 @@ fn human_status(s: &model::StatusOut) -> String {
     for i in &s.invalid {
         o.push_str(&format!("  invalid {i}\n"));
     }
+    if let Some(l) = &s.left {
+        o.push_str(&format!(
+            "left      {} intent(s), {} done\n",
+            l.intents.len() + l.more,
+            l.done
+        ));
+        for i in &l.intents {
+            let mut extra = Vec::new();
+            if !i.acs.is_empty() {
+                extra.push(format!("checks {}", i.acs));
+            }
+            if !i.parts.is_empty() {
+                extra.push(format!("parts {}", i.parts));
+            }
+            if !i.missing.is_empty() {
+                extra.push(format!("missing {}", i.missing.join(" ")));
+            }
+            o.push_str(&format!(
+                "  {} {:5} {}  ({})\n",
+                i.id,
+                i.state,
+                i.title,
+                extra.join(", ")
+            ));
+        }
+        if l.more > 0 {
+            o.push_str(&format!("  +{} more\n", l.more));
+        }
+        if let Some(sl) = &l.slice {
+            o.push_str(&format!("  open slice {}: {} planned\n", sl.id, sl.planned));
+        }
+        for g in &l.signals {
+            o.push_str(&format!("  {} {}\n", g.n, g.kind));
+            for t in &g.top {
+                o.push_str(&format!("    {t}\n"));
+            }
+        }
+        if !l.missing.is_empty() {
+            o.push_str(&format!("  no {}\n", l.missing.join(", ")));
+        }
+        if let Some(src) = &l.import {
+            o.push_str(&format!("  {src} specs to import\n"));
+        }
+    }
+    o.push_str(&format!(
+        "next      {}\n          {}\n          {}\n",
+        s.next.action, s.next.cmd, s.next.why
+    ));
     o
 }
 

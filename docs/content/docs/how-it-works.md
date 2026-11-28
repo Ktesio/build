@@ -103,6 +103,35 @@ When an attempt goes wrong:
 - **`reject ASM`** writes a "Rejected:" decision with the reason, and lists the commits built on the assumption (`git log --grep "Ktesio-Assumption: <id>"`). With `--revert`, it reverts their code in one commit and keeps every record.
 - **`check`** finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, and spent leashes.
 
+## What's left and what's next
+
+`status` always answers with `next`: one `action`, the `cmd` for it and `why`. `status {left: true}` (`ktb status --left`) also lists what's left. Both are worked out on every call from committed data, so every clone gives the same answer, and they cost no tokens and at most two `git` processes.
+
+An intent's state comes from its `acN` checks and the tracked tests that cite them as `<intent-id>#acN`:
+
+| State | When |
+| --- | --- |
+| `done` | every check is cited and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done |
+| `doing` | some checks are cited, a commit carries it, or a part is done |
+| `todo` | none of that yet |
+
+Build order walks each goal's `depends_on` links in order, parts before the goal. `next` is, in order of preference:
+
+1. fix invalid record files, if any;
+2. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
+3. build the first unfinished intent whose dependencies are done, preferring one already started (`/kb-build <id>`);
+4. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
+
+A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `kb-shape "what's left"`. `left` then reports what the tree itself shows, from one `git grep` over tracked files:
+
+| Signal | Matches |
+| --- | --- |
+| `marker` | `TODO`, `FIXME`, `XXX`, `HACK`, `todo!(`, `unimplemented!(` |
+| `skipped-test` | `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `.skip(`, `xit(`, `xdescribe(`, `t.Skip(` |
+| `unchecked` | `- [ ]` items in Markdown, except in templates |
+
+Each signal has a count and up to five locations. `left` also names the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a spec source to import. `.ktesio/` and the installed skill folders are not scanned. At most 20 unfinished intents are listed; `more` counts the rest.
+
 ## Import from BMAD or SpecKit
 
 `ktb import` turns BMAD documents (v4 `docs/`, v6 `_bmad-output/`) and SpecKit documents (`.specify/`, `specs/*/`) into records:
