@@ -60,23 +60,19 @@ Each fixture gets `ktb init`, a plan of tasks and calls with no tiers, `ktb run`
 
 ## Releases
 
-Tags drive `.github/workflows/release.yml`:
+The workspace `version` in `Cargo.toml` drives `.github/workflows/release.yml`:
 
-| Tag | Publishes |
+| Version | Publishes |
 | --- | --- |
-| `v0.2.0` | a release, marked latest |
-| `v0.2.0-rc.1`, `v0.2.0-beta.1` | a pre-release |
+| `0.2.0` | a release, marked latest |
+| `0.2.0-rc.1`, `0.2.0-beta.1` | a pre-release |
 
-The tag must equal the workspace `version` in `Cargo.toml`, with a `v` in front. The workflow checks that before it builds. To cut one:
+A release runs when `main` gets a version that has no `v` tag yet. To cut one:
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it); `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`. Add a `## [0.2.0] - YYYY-MM-DD` section to `CHANGELOG.md` with the user-facing changes since the last release, and a link line for it at the bottom. Merge that in a `chore: release v0.2.0` pull request.
-2. Tag the merge commit and push the tag:
+1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it); `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`. Add a `## [0.2.0] - YYYY-MM-DD` section to `CHANGELOG.md` with the user-facing changes since the last release, and a link line for it at the bottom.
+2. Merge that in a `chore: release v0.2.0` pull request. Merging is the release: the push to `main` finds no `v0.2.0` tag, builds, and creates the tag `v0.2.0` with the GitHub release on the merge commit. Nothing runs locally.
 
-   ```sh
-   git switch main && git pull
-   git tag -s v0.2.0 -m v0.2.0
-   git push origin v0.2.0
-   ```
+When `v0.2.0` already exists, the run on `main` stops after one short job. A run that fails partway is retried with **Re-run failed jobs**; crates already at the version are skipped. **Run workflow** on `main` releases the version on `main` if it has no tag yet. Pushing a tag by hand (`git tag -s v0.2.0 -m v0.2.0 && git push origin v0.2.0`) also works; the tag must equal the workspace version with a `v` in front, and the workflow checks that before it builds.
 
 The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and uses the version's `CHANGELOG.md` section as the release notes (`scripts/release-notes.sh` prints it; the workflow stops before building when it is missing). Then two jobs run:
 
@@ -87,7 +83,7 @@ The install scripts, `docs/static/install.sh` and `install.ps1`, download `ktb-<
 
 A pull request that changes the workflow runs every job without publishing: it builds every target, packages and builds each crate as crates.io would, and prints the formula.
 
-crates.io versions can't be replaced or deleted, only yanked. Check the version before you push the tag.
+crates.io versions can't be replaced or deleted, only yanked. Check the version before you merge the release pull request.
 
 `ktb update` takes the latest version from the crates.io index and the binary from the GitHub release, so keep crates publishing after the release, and keep the archive names (`ktb-vX.Y.Z-<target>.tar.gz`, `.zip` on Windows, holding a `ktb-vX.Y.Z-<target>/` folder) and the `SHA256SUMS` format as they are. Yanking a crate version also stops `ktb update` offering it.
 

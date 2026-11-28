@@ -1,11 +1,15 @@
 name: release
-# A tag vX.Y.Z publishes a release: GitHub release, crates.io and the Homebrew
-# formula. vX.Y.Z-<pre> (for example v0.2.0-rc.1) publishes a GitHub
-# pre-release and the crates, and leaves Homebrew alone. Pull requests that
-# change this file run every job without publishing, so a broken pipeline
-# shows up before a tag does.
+# Version X.Y.Z publishes a release: GitHub release, crates.io and the Homebrew
+# formula. X.Y.Z-<pre> (for example 0.2.0-rc.1) publishes a GitHub pre-release
+# and the crates, and leaves Homebrew alone. A release starts when main gets a
+# workspace version with no vX.Y.Z tag yet (merging the release pull request,
+# or "Run workflow" on main): the GitHub release creates the tag. Pushing the
+# tag by hand works too. Pull requests that change this file run every job
+# without publishing, so a broken pipeline shows up before a release does.
 on:
   push:
+    branches: [main]
+    paths: [Cargo.toml, .github/workflows/release.yml]
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
   pull_request:
     paths: [.github/workflows/release.yml]
@@ -25,6 +29,9 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      # true: publish for real. skip: main's version is already released.
+      release: ${{ steps.v.outputs.release }}
+      skip: ${{ steps.v.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,22 +45,36 @@ jobs:
       - id: v
         run: |
           crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          release=false skip=false
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             if [ "$GITHUB_REF_NAME" != "v$crate" ]; then
               echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $crate in Cargo.toml"
               exit 1
             fi
-            version=$GITHUB_REF_NAME
+            version=$GITHUB_REF_NAME release=true
+          elif [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            version=v$crate
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$version")" ]; then
+              echo "::notice::$version is already released"
+              skip=true
+            else
+              release=true
+            fi
           else
             version=v$crate-dev.${GITHUB_SHA::7}
           fi
-          sh scripts/release-notes.sh "$crate" > /dev/null
+          [ "$skip" = true ] || sh scripts/release-notes.sh "$crate" > /dev/null
           case $version in *-*) pre=true ;; *) pre=false ;; esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "prerelease=$pre"
+            echo "release=$release"
+            echo "skip=$skip"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     needs: meta
+    if: needs.meta.outputs.skip != 'true'
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -144,25 +165,28 @@ jobs:
           cat SHA256SUMS
       # Build provenance, checkable with `gh attestation verify`. GitHub
       # offers attestations on public repositories (and on Enterprise plans).
-      - if: github.ref_type == 'tag' && !github.event.repository.private
+      - if: needs.meta.outputs.release == 'true' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/ktb-*
       - name: Publish
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.version }}
         run: |
-          flags=(--verify-tag --notes-file "$RUNNER_TEMP/notes.md" --title "$TAG")
+          # A tag push names an existing tag; a release from main creates it
+          # on the commit that was built.
+          flags=(--notes-file "$RUNNER_TEMP/notes.md" --title "$TAG")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then flags+=(--verify-tag); else flags+=(--target "$GITHUB_SHA"); fi
           if [ "${{ needs.meta.outputs.prerelease }}" = true ]; then
             flags+=(--prerelease --latest=false)
           fi
           gh release create "$TAG" dist/* "${flags[@]}"
 
   # Every workspace crate, in dependency order, after the binaries are out.
-  # Tags publish through crates.io trusted publishing (a short-lived token from
+  # Releases publish through crates.io trusted publishing (a short-lived token from
   # this job's OIDC identity, no stored secret); pull requests package and
   # build each crate as crates.io would, without uploading.
   crates:
@@ -175,13 +199,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
-      - if: github.ref_type != 'tag'
+      - if: needs.meta.outputs.release != 'true'
         run: cargo publish --workspace --locked --dry-run
       - id: auth
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.release == 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.release == 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           TAG: ${{ needs.meta.outputs.version }}
@@ -205,10 +229,10 @@ jobs:
   # Ktesio/homebrew-tap with a short-lived token from a GitHub App installed
   # only on that repository. Pull requests write and print the formula without
   # pushing. Brew downloads the archives anonymously, so a private
-  # repository's tag skips the push.
+  # repository's release skips the push.
   homebrew:
     needs: [meta, publish]
-    if: github.event_name == 'pull_request' || (github.ref_type == 'tag' && needs.meta.outputs.prerelease == 'false')
+    if: github.event_name == 'pull_request' || (needs.meta.outputs.release == 'true' && needs.meta.outputs.prerelease == 'false')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -266,7 +290,7 @@ jobs:
           if grep -q 'sha256 ""' Formula/ktb.rb; then echo "::error::a checksum is missing"; exit 1; fi
           cat Formula/ktb.rb
       - id: push
-        if: github.ref_type == 'tag'
+        if: needs.meta.outputs.release == 'true'
         env:
           PRIVATE: ${{ github.event.repository.private }}
           APP_SET: ${{ vars.TAP_APP_CLIENT_ID != '' && secrets.TAP_APP_PRIVATE_KEY != '' }}
