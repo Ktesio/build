@@ -103,11 +103,14 @@ When an attempt goes wrong:
 The run stops on its own:
 
 - when the goal is done;
-- when an intent is still unfinished after its session, with that session's last line as the reason;
-- when the cap is reached: nothing new starts once the metered spend reaches it, though a call already running can finish over it;
-- when a call reports no cost and the only cap is in USD (Codex reports tokens only, so use `--max-tokens` there).
+- when an intent is still unfinished after its session, with the last line of that session's reply as the reason;
+- when the cap is reached: nothing new starts once the metered spend reaches it, though calls already running (a session and one attempt) can finish over it;
+- when a call reports no usage at all, or no cost while the only cap is in USD (Codex reports tokens only, so use `--max-tokens` there), since the cap can't be enforced after that;
+- after twice as many sessions as there were unfinished intents at the start.
 
-A goal run will not start without a cap from a flag or from `[run] max_usd` / `max_tokens`. Every call it causes is metered in the run state: its own sessions, each attempt of the `ktb run` they start (`KTESIO_GOAL_RUN` names the run), and calls that were killed or timed out. A capped task keeps its work in the tree. Running the same command again resumes at the first unfinished intent. `--dry-run` lists them, starting nothing.
+A goal run will not start without a cap from a flag or from `[run] max_usd` / `max_tokens`, and the cap applies to that one run. Every call it causes is metered in the run state: its own sessions, each attempt of the `ktb run` they start (`KTESIO_GOAL_RUN` names the run; a nested run refuses to start when it names no running goal run), and calls that were killed or timed out. A session killed at `[run] session_s` also ends the agents its nested run started. Tasks a nested run doesn't start because of the cap get the status `capped` and keep their work in the tree.
+
+The reply has `pass`, `stopped` (why it ended early), `steps` (one per session: `intent`, `done`, `tokens`, `usd`, `ms`, `reply`), `cap` and `spent` (`tokens`, `usd`, plus `usd_partial` and `unmetered` when some call reported no cost or no usage). Running the same command again resumes at the first unfinished intent. `--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
 
 ## Settle and check
 

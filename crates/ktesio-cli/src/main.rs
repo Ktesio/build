@@ -341,18 +341,29 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let host = a.value("host")?;
             let dry_run = a.flag("dry-run");
             let intent = a.value("intent")?;
-            let num = |v: Option<String>, flag: &str| -> Result<f64> {
-                v.map(|s| {
+            let max_usd = a
+                .value("max-usd")?
+                .map(|s| {
                     s.parse::<f64>()
                         .ok()
-                        .filter(|n| n.is_finite() && *n >= 0.0)
-                        .ok_or_else(|| Error::usage(format!("--{flag}: {s:?} is not a number")))
+                        .filter(|n| n.is_finite() && *n > 0.0)
+                        .ok_or_else(|| {
+                            Error::usage(format!("--max-usd: {s:?} is not a positive amount"))
+                        })
                 })
-                .transpose()
-                .map(|n| n.unwrap_or(0.0))
-            };
-            let max_usd = num(a.value("max-usd")?, "max-usd")?;
-            let max_tokens = num(a.value("max-tokens")?, "max-tokens")? as u64;
+                .transpose()?
+                .unwrap_or(0.0);
+            let max_tokens = a
+                .value("max-tokens")?
+                .map(|s| {
+                    s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                        Error::usage(format!(
+                            "--max-tokens: {s:?} is not a positive whole number"
+                        ))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0);
             let target = a.rest()?.join(" ");
             let (repo, cfg, mut store) = open(&cwd)?;
             if let Some(intent) = intent {

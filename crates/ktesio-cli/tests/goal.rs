@@ -13,6 +13,7 @@ use serde_json::Value;
 const FAKE: &str = r#"#!/bin/sh
 prompt=$(cat)
 if [ -n "$KTESIO_TASK" ]; then
+  if [ -n "$FAKE_HANG" ]; then echo $$ > "$FAKE_TMP/agent.pid"; sleep 60; fi
   mkdir -p tests
   printf '%s\n' "$prompt" | grep -o 'int-[0-9a-z]\{6\}#ac[0-9]*' | sort -u | sed 's|^|// |' >> tests/cited.rs
   echo "ktesio-usage: 100 0.25"
@@ -27,7 +28,7 @@ if [ -z "$FAKE_NOOP" ]; then
   ktb run "$slice" --json > "$FAKE_TMP/run.out"
 fi
 echo "built $KTESIO_INTENT"
-echo "ktesio-usage: 1000 0.5"
+[ -n "$FAKE_NOUSAGE" ] || echo "ktesio-usage: 1000 0.5"
 "#;
 
 struct Repo {
@@ -294,4 +295,69 @@ fn killed_session_is_metered() {
         "{out}"
     );
     assert_eq!(out["spent"]["tokens"], 1000, "{out}");
+}
+
+/// int-vj7tyd#ac3: a call that reports no usage stops the run, since the
+/// cap can no longer be enforced.
+#[test]
+fn call_without_usage_stops_the_run() {
+    let r = Repo::new("nousage", 60);
+    let (g, a, _b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-tokens", "100000"],
+        &[("FAKE_NOUSAGE", "1")],
+    );
+    assert_eq!(out["pass"], false, "{out}");
+    assert_eq!(ids(&out), vec![a], "{out}");
+    assert_eq!(out["spent"]["unmetered"], true, "{out}");
+    assert!(
+        out["stopped"].as_str().unwrap().contains("no usage"),
+        "{out}"
+    );
+}
+
+/// int-vj7tyd#ac2: a nested run fails closed when its goal run is not
+/// running, instead of running uncapped.
+#[test]
+fn nested_run_needs_a_running_goal_run() {
+    let r = Repo::new("closed", 60);
+    let (g, _a, _b) = r.goal();
+    let out = r.ktb(&["run", "--intent", &g, "--max-usd", "5"], &[]);
+    assert_eq!(out["pass"], true, "{out}");
+    let run = out["run"].as_str().unwrap();
+    let plan = std::fs::read_to_string(r.dir.join("tmp/plan.out")).unwrap();
+    let plan: Value = serde_json::from_str(&plan).unwrap();
+    let slice = plan["slice"].as_str().unwrap();
+    let o = r.run(&["run", slice], &[("KTESIO_GOAL_RUN", run)]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("names no running goal run"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// int-vj7tyd#ac3: a session killed at its limit takes the agents of its
+/// nested run with it, and their unreported spend stops the goal run.
+#[cfg(unix)]
+#[test]
+fn killed_session_ends_its_agents() {
+    let r = Repo::new("orphan", 4);
+    let (g, _a, _b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-tokens", "100000"],
+        &[("FAKE_HANG", "1")],
+    );
+    assert_eq!(out["pass"], false, "{out}");
+    assert_eq!(out["spent"]["unmetered"], true, "{out}");
+    let pid = std::fs::read_to_string(r.dir.join("tmp/agent.pid")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // Gone, or a zombie nobody reaps (as under a container's init).
+    let st = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid.trim()])
+        .output()
+        .unwrap();
+    let st = String::from_utf8_lossy(&st.stdout);
+    let alive = !st.trim().is_empty() && !st.trim().starts_with('Z');
+    assert!(!alive, "agent {pid} outlived its session");
 }

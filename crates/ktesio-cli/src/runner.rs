@@ -327,6 +327,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 ("KTESIO_TASK", t.id.clone()),
                 ("KTESIO_TASK_IDX", row.idx.to_string()),
             ];
+            // Metered before it starts: an attempt killed with this process
+            // stays open, and the goal run counts it as unmetered.
+            let spend_row = match &goal {
+                Some((run, _)) => Some(crate::goal::meter_start(store, run, &t.id)?),
+                None => None,
+            };
             let ex = ktesio_hosts::exec(
                 &runner,
                 &repo.root,
@@ -338,11 +344,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     stall_s: cfg.run.stall_s,
                 },
                 &env,
-            )?;
-            let usage: Usage = ex.usage.clone();
-            if let Some((run, _)) = &goal {
-                crate::goal::meter(store, run, &t.id, &usage)?;
+            );
+            let usage: Usage = ex.as_ref().map(|e| e.usage.clone()).unwrap_or_default();
+            if let Some(row) = spend_row {
+                crate::goal::settle(store, row, &usage)?;
             }
+            let ex = ex?;
             let tokens = usage.total();
             let v = ktesio_verify::verify(
                 repo,
