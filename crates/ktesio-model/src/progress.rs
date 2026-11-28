@@ -116,6 +116,12 @@ pub fn acs_of(body: &str) -> Vec<String> {
     v
 }
 
+/// The bare `acN` of an acceptance id given as `acN`, `int-x#acN` or a
+/// goal's `int-g#int-x#acN`.
+pub fn ac_bare(ac: &str) -> &str {
+    ac.rsplit('#').next().unwrap_or(ac).trim()
+}
+
 /// `<intent-id>#acN` citations in one line of text.
 fn citations(line: &str, out: &mut HashSet<String>) {
     let b = line.as_bytes();
@@ -326,27 +332,33 @@ fn is_date(s: &str) -> bool {
 }
 
 /// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a
-/// date; empty walks all history). `None` when git could not run.
-fn built(root: &Path, since: &str) -> Option<HashSet<String>> {
+/// date; empty walks all history), and the checks docs and chore commits
+/// claim in `Ktesio-Checks:`. `None` when git could not run.
+fn built(root: &Path, since: &str) -> Option<(HashSet<String>, HashSet<String>)> {
     // A bare date means that day at the current time to git: start at
     // UTC midnight, the day `created` is written in.
     let since = format!("--since={since}T00:00:00Z");
     let mut args = vec![
         "log",
         "--grep=Ktesio-Intent:",
-        "--format=%(trailers:key=Ktesio-Intent,valueonly)",
+        "--format=%(trailers:key=Ktesio-Intent,key=Ktesio-Checks)",
     ];
     if since.len() > "--since=T00:00:00Z".len() {
         args.push(&since);
     }
     let out = git(root, &args)?;
-    Some(
-        out.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect(),
-    )
+    let (mut ids, mut claimed) = (HashSet::new(), HashSet::new());
+    for l in out.lines() {
+        if let Some(v) = l.strip_prefix("Ktesio-Intent:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                ids.insert(v.to_string());
+            }
+        } else if l.starts_with("Ktesio-Checks:") {
+            citations(l, &mut claimed);
+        }
+    }
+    Some((ids, claimed))
 }
 
 /// Release files a repo usually has before it ships.
@@ -533,13 +545,14 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         ""
     };
     let logged = if empty {
-        Some(HashSet::new())
+        Some(Default::default())
     } else {
         built(root, since)
     };
     let git_ok = scanned.is_some() && logged.is_some();
-    let (cited, signals) = scanned.unwrap_or_default();
-    let built = logged.unwrap_or_default();
+    let (mut cited, signals) = scanned.unwrap_or_default();
+    let (built, claimed) = logged.unwrap_or_default();
+    cited.extend(claimed);
 
     // State per intent, dependencies first.
     let ordered = order(&intents);

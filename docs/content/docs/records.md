@@ -81,7 +81,7 @@ Ktesio Build treats all four as edges in one graph: packs pull in linked records
 
 The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make it state the point: the choice for a decision, the call for an assumption, the rule for a lesson. Then say why, and what would make you revisit it.
 
-Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites.
+Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites, unless it is a `docs` or `chore` task: its commit's `Ktesio-Checks:` trailer cites them. `plan` takes checks as `ac1` or `<intent-id>#ac1` and refuses ones the intent doesn't list.
 
 A **goal** is an intent with `depends_on` links to other intents, its parts. The links are in build order. `kb-shape` writes one for a broad ask such as "prepare the release", and `status` reports its progress (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)).
 
