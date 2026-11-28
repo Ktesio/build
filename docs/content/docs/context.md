@@ -24,6 +24,8 @@ Embeddings run locally inside the binary. Ktesio Build uses static [model2vec](h
 
 There is no ONNX runtime and no network at query time. Set `[index] model` to `off`, or to a local folder. Without a model, search falls back to full-text plus graph walks, and `ktb doctor` says so.
 
+[Storage and search](@/docs/search.md) covers the tables, the search pipeline and how the model was chosen.
+
 ## Context packs
 
 `ktb pack` (MCP `pack`) gives an agent the slice of the project its task needs:
