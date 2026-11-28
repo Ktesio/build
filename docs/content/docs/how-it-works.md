@@ -32,6 +32,8 @@ Outcomes override the heuristics, as described in [Learning](@/docs/learning.md)
 
 **Parallel groups:** the walking skeleton runs first and alone. After it, tasks that share no files and no dependencies run together.
 
+**Goals are planned part by part:** for a goal with unfinished parts, `plan` refuses tasks and names the next part to plan, so commits and checks name that part. `kb-shape` only shapes; building is `kb-build` or `ktb run --intent`.
+
 **Re-planning:** pass the returned `slice` to plan again, for example after answering questions or passing triage verdicts. Planning the same tasks again without `slice` re-plans the open slice instead of copying it.
 
 ## Guard: the cost of being wrong
@@ -95,6 +97,8 @@ When an attempt goes wrong:
 - **A stuck attempt**, one that changes no file for `[run] stall_s` seconds, is stopped and escalates straight away. Its tokens still count.
 - **A run that finishes but never exits** is ended, and its result still counts.
 - **A task waiting on an assumption whose leash is spent** is paused before anything runs.
+
+**Sessions stay inside the repo.** A headless session may not change the machine: Claude runs with a `--disallowedTools` rule and Copilot with a `--deny-tool` rule for each of `sudo`, system package managers (`brew`, `apt`, `dnf`, `pacman`, ...), global `npm`/`pnpm`/`yarn`/`pip`/`pipx`/`uv tool`/`cargo`/`go`/`gem` installs, and `rustup`, `mise` or `asdf` global changes. Codex runs in its `workspace-write` sandbox. The prompt tells every host to stop and name a missing tool instead of installing it. A custom `[run] cmd` and ZCode get only the prompt rule.
 
 ## Run a goal
 

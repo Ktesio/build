@@ -16,6 +16,48 @@ use serde_json::Value;
 /// Tools a headless Claude Code task may use without a prompt.
 const CLAUDE_TOOLS: &str = "Read Edit Write Glob Grep Bash";
 
+/// Commands a headless session may not run: they change the machine
+/// outside the repo (system packages, global installs, toolchains). Passed
+/// as deny rules to hosts that take them; Codex runs in its workspace-write
+/// sandbox instead.
+pub const DENY: &[&str] = &[
+    "sudo",
+    "brew install",
+    "brew reinstall",
+    "brew upgrade",
+    "brew uninstall",
+    "brew tap",
+    "brew link",
+    "port install",
+    "apt install",
+    "apt-get install",
+    "dnf install",
+    "yum install",
+    "pacman -S",
+    "snap install",
+    "npm install -g",
+    "npm install --global",
+    "npm i -g",
+    "pnpm add -g",
+    "yarn global",
+    "pip install --user",
+    "pip3 install --user",
+    "pipx install",
+    "uv tool install",
+    "cargo install",
+    "go install",
+    "gem install",
+    "rustup toolchain",
+    "rustup default",
+    "rustup update",
+    "rustup override",
+    "rustup component",
+    "rustup target",
+    "mise use -g",
+    "mise use --global",
+    "asdf global",
+];
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Usage {
     pub input: u64,
@@ -138,7 +180,9 @@ impl Runner {
                     s(CLAUDE_TOOLS),
                     s("--strict-mcp-config"),
                     s("--no-session-persistence"),
+                    s("--disallowedTools"),
                 ]);
+                v.extend(DENY.iter().map(|c| format!("Bash({c}:*)")));
                 v
             }
             Runner::Codex { profile } => {
@@ -185,6 +229,9 @@ impl Runner {
                     s("--disable-builtin-mcps"),
                     s("--no-auto-update"),
                 ]);
+                for c in DENY {
+                    v.extend([s("--deny-tool"), format!("shell({c})")]);
+                }
                 v
             }
             // No model or effort flag: ZCode runs its own model.
@@ -833,6 +880,28 @@ fn cmd_usage(stdout: &str) -> (String, Usage) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-0kt6cz#ac1: hosts that take deny rules get one per DENY entry.
+    #[test]
+    fn headless_sessions_deny_machine_wide_installs() {
+        let t = Tier::new("haiku", "low");
+        let claude = Runner::Claude.argv("fast", &t);
+        let i = claude
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .unwrap();
+        assert!(claude[i + 1..].contains(&"Bash(brew install:*)".to_string()));
+        assert!(claude[i + 1..].contains(&"Bash(sudo:*)".to_string()));
+        assert_eq!(claude.len() - i - 1, DENY.len(), "deny rules come last");
+        let copilot = Runner::Copilot.argv("fast", &t);
+        let denied: Vec<&String> = copilot
+            .windows(2)
+            .filter(|w| w[0] == "--deny-tool")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(denied.len(), DENY.len());
+        assert!(denied.contains(&&"shell(cargo install)".to_string()));
+    }
 
     #[test]
     fn custom_runner_usage_line() {

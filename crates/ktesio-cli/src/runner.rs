@@ -171,7 +171,7 @@ fn prompt(repo: &Repo, t: &ktesio_guard::Task, pack: &str, failure: &str) -> Res
         }
     }
     p.push_str(
-        "\nRules: change only what the task needs; keep the repo's style; add or update tests for new behaviour; run the tests before you finish. Do not commit, do not touch .ktesio/, do not install packages.\n",
+        "\nRules: change only what the task needs; keep the repo's style; add or update tests for new behaviour; run the tests before you finish. Do not commit, do not touch .ktesio/. Never install or upgrade software outside this repository (system package managers, global installs, toolchains): if a tool is missing, stop and name it.\n",
     );
     if !failure.is_empty() {
         p.push_str(&format!(

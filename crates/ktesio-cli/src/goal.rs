@@ -217,7 +217,7 @@ fn prompt(p: &ktesio_model::Part) -> String {
         ));
     }
     s.push_str(&format!(
-        "\nFollow the kb-build skill (.agents/skills/kb-build/SKILL.md) on its unattended path: `ktb pack`, describe the tasks with `acs` from this intent, `ktb plan` with intent {id} (take each recommended answer and record it as a decision tagged unattended), then `ktb run <slice> --json`, which runs, verifies and commits each task. Do not edit code yourself and never commit by hand. Done when `ktb status --left --json` no longer lists {id}.\n\nWhen you finish, reply with one line: what was built, or why it stopped.",
+        "\nFollow the kb-build skill (.agents/skills/kb-build/SKILL.md) on its unattended path: `ktb pack`, describe the tasks with `acs` from this intent, `ktb plan` with intent {id} (take each recommended answer and record it as a decision tagged unattended), then `ktb run <slice> --json`, which runs, verifies and commits each task. Do not edit code yourself and never commit by hand. Never install or upgrade software outside this repository (system package managers, global installs, toolchains): if a tool is missing, stop and name it. Done when `ktb status --left --json` no longer lists {id}.\n\nWhen you finish, reply with one line: what was built, or why it stopped.",
         id = p.id
     ));
     s

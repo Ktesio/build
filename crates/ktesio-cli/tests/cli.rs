@@ -1115,3 +1115,38 @@ fn cost_per_change_falls_release_over_release() {
     );
     assert_eq!(r["trend"], "falling", "{r}");
 }
+
+/// int-0kt6cz#ac2: a clone inside a Ktesio Build repo is its own repo.
+#[test]
+fn nested_clone_is_its_own_repo() {
+    let s = Sandbox::new("nested");
+    s.json(&["init", "--host", "claude"], "");
+    let clone = s.repo().join("vendor/clone");
+    std::fs::create_dir_all(clone.join(".git")).unwrap();
+    let bin = env!("CARGO_BIN_EXE_ktb");
+    let run = |args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .current_dir(&clone)
+            .env_clear()
+            .env("HOME", s.dir.join("home"))
+            .env("PATH", Path::new(bin).parent().unwrap())
+            .env("KTESIO_APPS_DIR", s.dir.join("apps"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let o = run(&["status", "--json"]);
+    assert_eq!(
+        o.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ktb init"));
+    let o = run(&["init", "--host", "claude", "--json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["root"].as_str().unwrap().ends_with("vendor/clone"), "{v}");
+    assert!(clone.join("ktesio.toml").is_file());
+}

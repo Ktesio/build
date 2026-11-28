@@ -361,3 +361,30 @@ fn killed_session_ends_its_agents() {
     let alive = !st.trim().is_empty() && !st.trim().starts_with('Z');
     assert!(!alive, "agent {pid} outlived its session");
 }
+
+/// int-0kt6cz#ac3: a goal is planned part by part, and kb-shape only
+/// shapes.
+#[test]
+fn planning_a_goal_names_its_next_part() {
+    let r = Repo::new("plangoal", 60);
+    let (g, a, _b) = r.goal();
+    let plan = format!(r#"{{"intent":"{g}","tasks":[{{"goal":"do it all","files":["x.rs"]}}]}}"#);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"));
+    let mut ch = c
+        .args(["plan", "--json"])
+        .current_dir(r.root())
+        .env("HOME", r.dir.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    ch.stdin.take().unwrap().write_all(plan.as_bytes()).unwrap();
+    let o = ch.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("is a goal") && err.contains(&a), "{err}");
+    let shape = include_str!("../../ktesio-hosts/packages/skills/kb-shape/SKILL.md");
+    assert!(shape.contains("Shape only: never build, plan or run tasks here"));
+}
