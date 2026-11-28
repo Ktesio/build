@@ -270,12 +270,17 @@ impl Repo {
         Repo { root: root.into() }
     }
 
-    /// Walk up from `start` to the nearest folder holding `ktesio.toml`.
+    /// Walk up from `start` to the nearest folder holding `ktesio.toml`,
+    /// stopping at the enclosing git repo's root: a clone inside another
+    /// Ktesio Build repo is its own repo, never part of the outer one.
     pub fn discover(start: &Path) -> Result<Repo> {
         let mut dir = Some(start);
         while let Some(d) = dir {
             if d.join(crate::CONFIG_FILE).is_file() {
                 return Ok(Repo::new(d));
+            }
+            if d.join(".git").exists() {
+                break;
             }
             dir = d.parent();
         }

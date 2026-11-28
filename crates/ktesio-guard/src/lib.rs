@@ -291,6 +291,19 @@ pub fn plan(
     // Teammates' shared outcomes inform routing (a few small files).
     team::load(&repo.root, store)?;
     let (records, _) = repo.load(&Kind::ALL)?;
+    if !a.intent.is_empty() && !a.tasks.is_empty() {
+        // A goal is built part by part, so commits and checks name the
+        // part. Its own checks are planned once its parts are done.
+        if let Some(part) = ktesio_model::goal_view(&repo.root, &records, &a.intent)
+            .and_then(|v| v.next)
+            .filter(|p| p.id != a.intent)
+        {
+            return Err(Error::usage(format!(
+                "{} is a goal; plan its next unfinished part instead: intent {} ({}), or run `ktb run --intent {}`",
+                a.intent, part.id, part.title, a.intent
+            )));
+        }
+    }
     let gone: BTreeSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
