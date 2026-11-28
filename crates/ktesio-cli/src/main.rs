@@ -377,6 +377,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "run" => {
             let host = a.value("host")?;
             let dry_run = a.flag("dry-run");
+            let reset_spend = a.flag("reset-spend");
             let intent = a.value("intent")?;
             let max_usd = a
                 .value("max-usd")?
@@ -421,13 +422,16 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                             usd: max_usd,
                             tokens: max_tokens,
                         },
+                        reset_spend,
                     },
                 )?;
                 emit(json, &out, || goal::human(&out))?;
                 return Ok(u8::from(!out.pass && !dry_run));
             }
-            if max_usd > 0.0 || max_tokens > 0 {
-                return Err(Error::usage("--max-usd and --max-tokens go with --intent"));
+            if max_usd > 0.0 || max_tokens > 0 || reset_spend {
+                return Err(Error::usage(
+                    "--max-usd, --max-tokens and --reset-spend go with --intent",
+                ));
             }
             let out = runner::run(
                 &repo,

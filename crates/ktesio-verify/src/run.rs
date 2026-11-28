@@ -166,6 +166,32 @@ pub fn missing_tool(cmd: &str, text: &str) -> Option<String> {
     None
 }
 
+/// Why no new attempt can make a failed check pass, if its output says:
+/// a tool that isn't installed, or a check that needs committed work
+/// (verify runs before the commit).
+pub fn cannot_pass(cmd: &str, text: &str) -> Option<String> {
+    if let Some(tool) = missing_tool(cmd, text) {
+        return Some(format!(
+            "`{tool}` is not installed, and `{cmd}` needs it. Install it for this repo (mise.toml, a venv, the project toolchain) or change the check"
+        ));
+    }
+    let t = text.to_ascii_lowercase();
+    if [
+        "not yet committed",
+        "working tree is dirty",
+        "working directory is dirty",
+        "--allow-dirty",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+    {
+        return Some(format!(
+            "`{cmd}` needs a clean tree, and checks run before the task is committed. Allow uncommitted changes (`cargo package --allow-dirty`, say) or check it after the commit"
+        ));
+    }
+    None
+}
+
 /// What a Cargo test run must cover for a set of changed files.
 #[derive(Debug, PartialEq)]
 pub enum CargoScope {
@@ -433,6 +459,23 @@ mod tests {
             Some("ktb-no-such-tool-xyz"),
             "{out}"
         );
+    }
+
+    /// int-280gd7#ac3: a check that needs committed work can't pass in verify.
+    #[test]
+    fn clean_tree_checks_cannot_pass() {
+        let out = "error: 2 files in the working directory contain changes that were not yet committed into git:\n\nsrc/a.rs\n\nto proceed despite this and include the uncommitted changes, pass the `--allow-dirty` flag";
+        assert!(
+            cannot_pass("cargo package", out)
+                .unwrap()
+                .contains("needs a clean tree")
+        );
+        assert!(
+            cannot_pass("make", "make: groff: Command not found")
+                .unwrap()
+                .contains("`groff` is not installed")
+        );
+        assert_eq!(cannot_pass("cargo test", "test a ... FAILED"), None);
     }
 
     #[test]

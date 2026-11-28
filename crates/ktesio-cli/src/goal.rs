@@ -50,12 +50,16 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// What counts against `run`'s cap: the spend of every counted run of
+/// its goal, so a rerun can't start the cap over (`--reset-spend` does).
 pub fn spent(store: &Store, run: &str) -> Result<Spent> {
     store
         .conn
         .query_row(
             "SELECT coalesce(sum(tokens), 0), coalesce(sum(usd), 0), coalesce(sum(open = 0 AND usd IS NULL), 0),
-               coalesce(sum(open = 0 AND tokens = 0 AND usd IS NULL), 0) FROM spend WHERE run=?1",
+               coalesce(sum(open = 0 AND tokens = 0 AND usd IS NULL), 0) FROM spend
+             WHERE run IN (SELECT id FROM goal_runs WHERE counted = 1
+               AND goal = (SELECT goal FROM goal_runs WHERE id = ?1))",
             [run],
             |r| {
                 Ok(Spent {
@@ -168,6 +172,8 @@ pub struct GoalArgs {
     pub host: Option<String>,
     pub dry_run: bool,
     pub cap: Cap,
+    /// Stop counting this goal's earlier runs against the cap.
+    pub reset_spend: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -291,6 +297,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         return Ok(out);
     }
     let id = ktesio_model::new_id("run");
+    if a.reset_spend {
+        store
+            .conn
+            .execute("UPDATE goal_runs SET counted=0 WHERE goal=?1", [&a.intent])
+            .map_err(st)?;
+    }
     store
         .conn
         .execute(
@@ -340,10 +352,14 @@ fn drive(
     // Parts may be added while it runs: at most twice the parts unfinished
     // at the start get a session.
     let mut budget: Option<usize> = None;
-    let mut last: Option<String> = None;
+    // Parts not done after their session, and why: passed over, so parts
+    // that don't depend on them still get built.
+    let mut blocked: Vec<(String, String)> = Vec::new();
     loop {
         let (records, _) = repo.load(&Kind::ALL)?;
-        let Some(view) = ktesio_model::goal_view(&repo.root, &records, &a.intent) else {
+        let skip: Vec<String> = blocked.iter().map(|(p, _)| p.clone()).collect();
+        let Some(view) = ktesio_model::goal_view_skipping(&repo.root, &records, &a.intent, &skip)
+        else {
             out.stopped = format!("{} was superseded", a.intent);
             break;
         };
@@ -353,25 +369,30 @@ fn drive(
         }
         let max = *budget.get_or_insert(2 * view.of.saturating_sub(view.done_n).max(1));
         let Some(part) = view.next else {
-            out.stopped = "no intent is ready: depends_on links form a cycle".into();
+            out.stopped = if blocked.is_empty() {
+                "no intent is ready: depends_on links form a cycle".into()
+            } else {
+                // Everything left waits on a blocked part.
+                blocked
+                    .iter()
+                    .map(|(p, why)| format!("{p} is not done after its session: {why}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
             break;
         };
-        if last.as_deref() == Some(part.id.as_str()) {
-            let reply = out
-                .steps
-                .last()
-                .and_then(|s| s.reply.lines().rev().find(|l| !l.trim().is_empty()))
-                .map(one_line)
-                .unwrap_or_default();
-            out.stopped = format!("{} is not done after its session: {reply}", part.id);
-            break;
-        }
         if out.steps.len() >= max {
             out.stopped = format!("{max} sessions ran and the goal is not done");
             break;
         }
         if let Some(why) = over(cap, spent(store, id)?) {
-            out.stopped = why;
+            out.stopped = if out.steps.is_empty() {
+                format!(
+                    "{why} (the cap counts every run of this goal; `--reset-spend` starts it over)"
+                )
+            } else {
+                why
+            };
             break;
         }
         let _ = std::fs::remove_file(pids);
@@ -427,7 +448,16 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
-        last = Some(part.id);
+        if !done {
+            let why = ex
+                .reply
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(one_line)
+                .unwrap_or_default();
+            blocked.push((part.id, why));
+        }
     }
     Ok(())
 }

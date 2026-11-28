@@ -849,6 +849,17 @@ pub struct GoalView {
 /// Progress of `goal` and everything it depends on, transitively. None
 /// when `goal` is not an active intent.
 pub fn goal_view(root: &Path, records: &[Record], goal: &str) -> Option<GoalView> {
+    goal_view_skipping(root, records, goal, &[])
+}
+
+/// [`goal_view`] whose `next` passes over the intents in `skip` (parts a
+/// goal run found blocked); intents that depend on them are not ready.
+pub fn goal_view_skipping(
+    root: &Path,
+    records: &[Record],
+    goal: &str,
+    skip: &[String],
+) -> Option<GoalView> {
     let g = graph(root, records, false);
     if !g.ids.contains(goal) {
         return None;
@@ -864,7 +875,10 @@ pub fn goal_view(root: &Path, records: &[Record], goal: &str) -> Option<GoalView
         }
     }
     let next = g
-        .pick(|s| under.contains(s.rec.meta.id.as_str()))
+        .pick(|s| {
+            let id = s.rec.meta.id.as_str();
+            under.contains(id) && !skip.iter().any(|k| k == id)
+        })
         .map(|s| Part {
             id: s.rec.meta.id.clone(),
             title: s.rec.meta.title.clone(),
