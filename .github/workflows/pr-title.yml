@@ -1,6 +1,6 @@
 name: pr-title
 # Pull requests are squash-merged, so the title becomes the commit on main.
-# Keep it in Conventional Commits form: it groups the generated release notes.
+# Keep it in Conventional Commits form: CHANGELOG.md sections are written from it.
 # The same job checks that the AI assistance section of the template is filled in.
 on:
   pull_request:

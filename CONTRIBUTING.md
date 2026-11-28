@@ -55,7 +55,7 @@ Don't edit a decision other code relies on. Record a new one with `--supersedes 
 ## Pull requests
 
 - Keep one change per pull request, with tests for new behavior.
-- Write the title in [Conventional Commits](https://www.conventionalcommits.org) form: `feat: ...`, `fix(verify): ...`, `docs: ...`. CI checks it. Pull requests are squash-merged, so the title becomes the commit on `main` and a line in the release notes. Add `!` for a breaking change: `feat(records)!: ...`.
+- Write the title in [Conventional Commits](https://www.conventionalcommits.org) form: `feat: ...`, `fix(verify): ...`, `docs: ...`. CI checks it. Pull requests are squash-merged, so the title becomes the commit on `main`, which the next `CHANGELOG.md` section is written from. Add `!` for a breaking change: `feat(records)!: ...`.
 - Update the README and `docs/` when a command, flag, tool reply or file format changes. They are written for developers and for agents, so keep them short and exact.
 - A maintainer reviews every pull request. Once CI is green and the review is done, it is squash-merged and the branch is deleted.
 

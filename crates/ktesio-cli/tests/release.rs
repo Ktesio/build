@@ -26,4 +26,12 @@ fn internal_dependencies_carry_the_workspace_version() {
         site.lines().any(|l| l == want),
         "docs/config.toml: [extra] needs {want}"
     );
+    // The release workflow takes this section as the GitHub release notes.
+    let log = concat!(env!("CARGO_MANIFEST_DIR"), "/../../CHANGELOG.md");
+    let log = std::fs::read_to_string(log).expect("CHANGELOG.md");
+    let head = format!("## [{version}] - ");
+    assert!(
+        log.lines().any(|l| l.starts_with(&head)),
+        "CHANGELOG.md needs a {head}YYYY-MM-DD section"
+    );
 }

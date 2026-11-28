@@ -69,7 +69,7 @@ Tags drive `.github/workflows/release.yml`:
 
 The tag must equal the workspace `version` in `Cargo.toml`, with a `v` in front. The workflow checks that before it builds. To cut one:
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it); `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`, and merge that in a `chore: release v0.2.0` pull request.
+1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it); `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`. Add a `## [0.2.0] - YYYY-MM-DD` section to `CHANGELOG.md` with the user-facing changes since the last release, and a link line for it at the bottom. Merge that in a `chore: release v0.2.0` pull request.
 2. Tag the merge commit and push the tag:
 
    ```sh
@@ -78,7 +78,7 @@ The tag must equal the workspace `version` in `Cargo.toml`, with a `v` in front.
    git push origin v0.2.0
    ```
 
-The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and writes release notes from the pull request titles. Then two jobs run:
+The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and uses the version's `CHANGELOG.md` section as the release notes (`scripts/release-notes.sh` prints it; the workflow stops before building when it is missing). Then two jobs run:
 
 - **crates** publishes every workspace crate to crates.io in dependency order, with [trusted publishing](https://crates.io/docs/trusted-publishing): the job trades its GitHub OIDC identity for a short-lived token, so no token is stored. Crates already at the version are skipped, so a re-run after a partial publish uploads only the rest. `cargo install ktesio-build` installs `ktb`. Pre-releases publish too; `cargo install` skips them unless asked for the exact version.
 - **homebrew** writes `Formula/ktb.rb` (macOS and Linux, arm64 and x86_64) from the checksums and pushes it to [Ktesio/homebrew-tap](https://github.com/Ktesio/homebrew-tap) with a GitHub App token, so `brew install ktesio/tap/ktb` works. It skips pre-releases, and it skips the push while this repository is private, because brew downloads the archives anonymously.
