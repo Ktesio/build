@@ -55,13 +55,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "update" => {
             let dry = a.flag("dry-run");
             a.done()?;
-            if dry {
-                let out = update::check()?;
-                emit(json, &out, || update::human_check(&out))?;
-                0
-            } else {
-                return Err(Error::usage("ktb update: only --dry-run for now"));
-            }
+            let out = update::run(dry)?;
+            emit(json, &out, || update::human(&out, dry))?;
+            0
         }
         "init" => init::run(&cwd, &mut a, json)?,
         "doctor" => doctor::run(&cwd, &mut a, json)?,
