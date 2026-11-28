@@ -292,7 +292,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 // part's session go on past it.
                 let part = std::env::var("KTESIO_INTENT").unwrap_or_default();
                 if let Some(why) = crate::goal::over(*cap, crate::goal::spent(store, run)?)
-                    .filter(|_| !crate::ask::wait_kept(store, run, &part).unwrap_or(false))
+                    .filter(|_| !crate::cap::wait_kept(store, run, &part).unwrap_or(false))
                 {
                     tr.status = "capped".into();
                     tr.attempts.push(Attempt {

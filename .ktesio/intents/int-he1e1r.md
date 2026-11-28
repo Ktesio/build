@@ -4,7 +4,7 @@ kind = "intent"
 title = "Keep, pause or kill a goal session at its cap"
 created = "2026-11-28"
 links = ["depends_on:int-280gd7"]
-paths = ["crates/ktesio-cli/src/ask.rs", "crates/ktesio-cli/src/goal.rs"]
+paths = ["crates/ktesio-cli/src/cap.rs", "crates/ktesio-cli/src/goal.rs"]
 tags = ["run"]
 +++
 

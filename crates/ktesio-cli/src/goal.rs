@@ -379,7 +379,7 @@ fn drive(
     // Parts not done after their session, and why: passed over, so parts
     // that don't depend on them still get built.
     let mut blocked: Vec<(String, String)> = Vec::new();
-    let mut asker = crate::ask::Asker {
+    let mut asker = crate::cap::Asker {
         store,
         run: id,
         part: String::new(),
@@ -419,7 +419,7 @@ fn drive(
             break;
         }
         // A part the person let run past the cap may be redone past it.
-        let kept = crate::ask::kept(store, id, &part.id)?;
+        let kept = crate::cap::kept(store, id, &part.id)?;
         if let Some(why) = over(cap, spent(store, id)?).filter(|_| !kept) {
             out.stopped = if out.steps.is_empty() {
                 format!(
@@ -431,7 +431,7 @@ fn drive(
             break;
         }
         let _ = std::fs::remove_file(pids);
-        crate::ask::reset(store, id, &part.id)?;
+        crate::cap::reset(store, id, &part.id)?;
         asker.part = part.id.clone();
         let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
             .map(|h| h.trim().to_string())
@@ -499,12 +499,12 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
-        let ended = crate::ask::outcome(store, id)?;
+        let ended = crate::cap::outcome(store, id)?;
         if ended == "killed" || ended == "redo" {
             let stash = stash_part(&repo.root, &part.id);
             if ended == "redo" {
                 // Started over past the cap, without asking again.
-                crate::ask::keep(store, id, &part.id)?;
+                crate::cap::keep(store, id, &part.id)?;
                 continue;
             }
             let commits = if base.is_empty() {

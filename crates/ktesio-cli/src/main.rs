@@ -5,7 +5,7 @@
 //! Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem.
 
 mod args;
-mod ask;
+mod cap;
 mod doctor;
 mod goal;
 mod import;
@@ -418,7 +418,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ));
                 }
                 let run = (!target.is_empty()).then_some(target.as_str());
-                let said = ask::write(&store, run, &answer.trim().to_ascii_lowercase())?;
+                let said = cap::write(&store, run, &answer.trim().to_ascii_lowercase())?;
                 emit(json, &serde_json::json!({ "answered": said }), || {
                     format!("{said}\n")
                 })?;
