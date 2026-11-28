@@ -1,0 +1,23 @@
+{% extends "docs-base.html" %}
+{% block title %}{{ page.title }} · {{ config.title }}{% endblock title %}
+{% block description %}{{ page.description | default(value=config.description) }}{% endblock description %}
+{% block doc_crumbs %}
+{% for a in page.ancestors %}{% if not loop.first %}{% set s = get_section(path=a) %}<a href="{{ s.path }}">{{ s.title }}</a><span aria-hidden="true">/</span>{% endif %}{% endfor %}<span>{{ page.title }}</span>
+{% endblock doc_crumbs %}
+{% block doc_title %}{{ page.title }}{% endblock doc_title %}
+{% block doc_desc %}{% if page.description %}<p class="doc-desc">{{ page.description }}</p>{% endif %}{% endblock doc_desc %}
+{% block doc_body %}
+<div class="prose">
+{{ page.content | safe }}
+</div>
+{# Weight order: `lower` is the page before, `higher` the page after. Date order (benchmark runs) is the reverse. #}
+{# The first page links back to its section; the last one on to the section's first subsection (Benchmarks). #}
+{% if page.date %}{% set prev = page.higher %}{% set next = page.lower %}{% else %}{% set prev = page.lower %}{% set next = page.higher %}{% endif %}
+{% set parent = get_section(path=page.ancestors | last) %}
+<nav class="pager" aria-label="Pages">
+  {% if prev %}<a class="prev" href="{{ prev.path }}"><small>Previous</small><b>{{ prev.title }}</b></a>
+  {% else %}<a class="prev" href="{{ parent.path }}"><small>Up</small><b>{{ parent.title }}</b></a>{% endif %}
+  {% if next %}<a class="next" href="{{ next.path }}"><small>Next</small><b>{{ next.title }}</b></a>
+  {% elif parent.subsections %}{% set sub = get_section(path=parent.subsections | first) %}<a class="next" href="{{ sub.path }}"><small>Next</small><b>{{ sub.title }}</b></a>{% endif %}
+</nav>
+{% endblock doc_body %}

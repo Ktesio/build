@@ -1,4 +1,8 @@
-# Development
+---
+title: "Development"
+description: "Crate layout, budgets checked in CI, tests and fixtures."
+weight: 70
+---
 
 ## Layout
 
@@ -50,7 +54,7 @@ Each fixture gets `ktb init`, a plan of tasks and calls with no tiers, `ktb run`
 
 `--host solution` replays reference solutions instead of a model. CI runs it at zero tokens, along with forced-retry and forced-escalation variants.
 
-`scripts/bench-compare.py` compares Ktesio Build with SpecKit, BMAD and plain Claude Code. See [Benchmarks](benchmarks/README.md).
+`scripts/bench-compare.py` compares Ktesio Build with SpecKit, BMAD and plain Claude Code. See [Benchmarks](@/docs/benchmarks/_index.md).
 
 ## Releases
 

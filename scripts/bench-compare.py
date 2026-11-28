@@ -377,7 +377,7 @@ def setup_plain(repo, ktesio, spec):
 
 
 def run_meta(ktesio):
-    """Date and versions that name a run (docs/benchmarks/<date>-<version>-<commit>.md)."""
+    """Date and versions that name a run (docs/content/docs/benchmarks/<date>-<version>-<commit>.md)."""
     def out(*c):
         try:
             return subprocess.run(c, capture_output=True, text=True).stdout.strip()

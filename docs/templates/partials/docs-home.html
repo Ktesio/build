@@ -1,0 +1,26 @@
+{# The /docs/ landing: a short intro, a reading path, then every page. Page titles and descriptions come from front matter. #}
+{% set how = get_page(path="docs/how-it-works.md") %}
+{% set records = get_page(path="docs/records.md") %}
+{% set conf = get_page(path="docs/configuration.md") %}
+<p class="doc-lead">Ktesio Build is one binary, <code>ktb</code>, that gives your coding agent project memory, context packs, model routing and verification. These pages say how a unit of work moves through it, what it writes to your repo, and what every setting does.</p>
+
+<h2 class="list-h" id="start-here">Start here</h2>
+<ol class="path" role="list" aria-labelledby="start-here">
+  <li><a href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}"><b>Install and set up</b><span>Install <code>ktb</code>, then run <code>ktb init</code> and <code>ktb doctor</code> in your repo.</span><i aria-hidden="true">→</i></a></li>
+  <li><a href="{{ how.path }}"><b>{{ how.title }}</b><span>{{ how.description }}</span><i aria-hidden="true">→</i></a></li>
+  <li><a href="{{ records.path }}"><b>{{ records.title }}</b><span>{{ records.description }}</span><i aria-hidden="true">→</i></a></li>
+  <li><a href="{{ conf.path }}"><b>{{ conf.title }}</b><span>{{ conf.description }}</span><i aria-hidden="true">→</i></a></li>
+</ol>
+
+<h2 class="list-h" id="all-pages">All pages</h2>
+<nav class="index-list two" aria-labelledby="all-pages">
+  {% for p in section.pages %}
+  <a href="{{ p.path }}"><b>{{ p.title }}</b><span>{{ p.description }}</span><small>{{ p.reading_time }} min read</small></a>
+  {% endfor %}
+  {% for s in section.subsections %}{% set sub = get_section(path=s) %}
+  <a href="{{ sub.path }}"><b>{{ sub.title }}</b><span>{{ sub.description }}</span><small>{{ sub.pages | length }} runs</small></a>
+  {% endfor %}
+</nav>
+
+<h2 class="list-h" id="for-agents">If you are an agent</h2>
+<p class="doc-note">Start from the <code>status</code> and <code>pack</code> tools, not broad repo reads. <a href="{{ get_url(path='@/docs/agents.md') | replace(from=config.base_url, to="") }}">For agents</a> has the nine tools, their JSON and the loop to follow.</p>

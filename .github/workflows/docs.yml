@@ -1,0 +1,38 @@
+name: docs
+# Builds the Zola site in docs/ (build.ktesio.dev). `zola build` fails on a
+# broken internal link, so this is the docs link check. Cloudflare Pages
+# deploys the site itself: main to production, pull requests to previews.
+on:
+  push:
+    branches: [main]
+    paths: [docs/**, .github/workflows/docs.yml]
+  pull_request:
+    paths: [docs/**, .github/workflows/docs.yml]
+permissions:
+  contents: read
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ZOLA_VERSION: 0.23.6
+  # SHA-256 of zola-v0.23.6-x86_64-unknown-linux-musl.tar.gz.
+  ZOLA_SHA256: 7d77a4220a4f699cba2fc0e0c7859f780e887e269159ad4fab90e11ea16c906f
+jobs:
+  docs:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: docs
+      - name: Install Zola
+        run: |
+          f=zola-v$ZOLA_VERSION-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSLO "https://github.com/getzola/zola/releases/download/v$ZOLA_VERSION/$f"
+          echo "$ZOLA_SHA256  $f" | sha256sum -c -
+          tar xzf "$f" -C /usr/local/bin zola
+      - run: zola build
+        working-directory: docs
+      - name: Page weight
+        working-directory: docs/public
+        run: du -b index.html docs/how-it-works/index.html *.css 2>/dev/null || true

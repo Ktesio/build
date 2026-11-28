@@ -84,16 +84,19 @@ Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it'
 
 ## Documentation
 
+The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is in [`docs/`](docs/content/docs/).
+
 | Read | For |
 | --- | --- |
-| [How it works](docs/how-it-works.md) | the workflow: plan, guard, verify, run, settle |
-| [Records](docs/records.md) | the `.ktesio/` format and record kinds |
-| [Index and context packs](docs/context.md) | what `sync` indexes and what a pack contains |
-| [Learning, teams and cost](docs/learning.md) | how routing learns, team sharing, `ktb report` |
-| [Configuration](docs/configuration.md) | every `ktesio.toml` section |
-| [For agents](docs/agents.md) | the MCP tools, their JSON, and the plan input |
-| [Benchmarks](docs/benchmarks/README.md) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
-| [Development](docs/development.md) | crate layout, budgets checked in CI, tests and fixtures |
+| [Getting started](https://build.ktesio.dev/docs/getting-started/) | install, set up a repo, skills, hosts and commands |
+| [How it works](https://build.ktesio.dev/docs/how-it-works/) | the workflow: plan, guard, verify, run, settle |
+| [Records](https://build.ktesio.dev/docs/records/) | the `.ktesio/` format and record kinds |
+| [Index and context packs](https://build.ktesio.dev/docs/context/) | what `sync` indexes and what a pack contains |
+| [Learning, teams and cost](https://build.ktesio.dev/docs/learning/) | how routing learns, team sharing, `ktb report` |
+| [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` section |
+| [For agents](https://build.ktesio.dev/docs/agents/) | the MCP tools, their JSON, and the plan input |
+| [Benchmarks](https://build.ktesio.dev/docs/benchmarks/) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
+| [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests and fixtures |
 
 ## Benchmarks
 
@@ -106,7 +109,7 @@ Two chained features in a 177k-line Rust workspace, scored by hidden tests:
 | SpecKit | 2/2 | $13.81 |
 | BMAD | 2/2 | $17.94 |
 
-On very small repos, plain Claude Code is cheaper. See [docs/benchmarks](docs/benchmarks/README.md) for every run, the method and the caveats.
+On very small repos, plain Claude Code is cheaper. See [docs/benchmarks](https://build.ktesio.dev/docs/benchmarks/) for every run, the method and the caveats.
 
 ## Contributing
 

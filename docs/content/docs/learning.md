@@ -1,4 +1,8 @@
-# Learning, teams and cost
+---
+title: "Learning, teams and cost"
+description: "How routing learns from outcomes, team sharing and ktb report."
+weight: 40
+---
 
 ## How routing learns
 

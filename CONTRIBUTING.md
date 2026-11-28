@@ -18,7 +18,7 @@ cargo build
 cargo install --path crates/ktesio-cli   # optional: puts your build on PATH
 ```
 
-[Development](docs/development.md) explains the crate layout, the fixtures and the performance budgets. Coding agents also read [AGENTS.md](AGENTS.md); Claude Code loads it through `CLAUDE.md`.
+[Development](docs/content/docs/development.md) explains the crate layout, the fixtures and the performance budgets. Coding agents also read [AGENTS.md](AGENTS.md); Claude Code loads it through `CLAUDE.md`.
 
 ## Checks
 
