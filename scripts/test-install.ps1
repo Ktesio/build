@@ -16,7 +16,13 @@ Set-Content -NoNewline -Path (Join-Path $rel 'SHA256SUMS') -Value "$hash  $name.
 
 $port = 8765
 $server = Start-Process python -ArgumentList '-m', 'http.server', $port, '--bind', '127.0.0.1' -WorkingDirectory (Join-Path $work 'rel') -PassThru -WindowStyle Hidden
-Start-Sleep -Seconds 2
+# Wait until the server answers; python can take a few seconds to start on a cold runner.
+$up = $false
+for ($i = 0; $i -lt 50 -and -not $up; $i++) {
+  try { Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/$v/SHA256SUMS" | Out-Null; $up = $true }
+  catch { Start-Sleep -Milliseconds 200 }
+}
+if (-not $up) { throw "the test server didn't start" }
 $fails = 0
 $savedPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 
