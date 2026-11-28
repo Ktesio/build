@@ -96,12 +96,57 @@ When an attempt goes wrong:
 - **A run that finishes but never exits** is ended, and its result still counts.
 - **A task waiting on an assumption whose leash is spent** is paused before anything runs.
 
+## Run a goal
+
+`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. It works through every unfinished intent under the goal, in the order `next` would pick them. Each intent gets one fresh headless host session on `[run] goal_tier`, so context never piles up across intents. That session follows kb-build's unattended path: `ktb pack`, `ktb plan` taking the recommended answers (recorded as decisions tagged `unattended`), then `ktb run <slice>`. Progress is worked out again from records and git after each session.
+
+The run stops on its own:
+
+- when the goal is done;
+- when an intent is still unfinished after its session, with the last line of that session's reply as the reason;
+- when the cap is reached: nothing new starts once the metered spend reaches it, though calls already running (a session and one attempt) can finish over it;
+- when a call reports no usage at all, or no cost while the only cap is in USD (Codex reports tokens only, so use `--max-tokens` there), since the cap can't be enforced after that;
+- after twice as many sessions as there were unfinished intents at the start.
+
+A goal run will not start without a cap from a flag or from `[run] max_usd` / `max_tokens`, and the cap applies to that one run. Every call it causes is metered in the run state: its own sessions, each attempt of the `ktb run` they start (`KTESIO_GOAL_RUN` names the run; a nested run refuses to start when it names no running goal run), and calls that were killed or timed out. A session killed at `[run] session_s` also ends the agents its nested run started. Tasks a nested run doesn't start because of the cap get the status `capped` and keep their work in the tree.
+
+The reply has `pass`, `stopped` (why it ended early), `steps` (one per session: `intent`, `done`, `tokens`, `usd`, `ms`, `reply`), `cap` and `spent` (`tokens`, `usd`, plus `usd_partial` and `unmetered` when some call reported no cost or no usage). Running the same command again resumes at the first unfinished intent. `--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
+
 ## Settle and check
 
 - **`digest`** is the one screen to read after a build. It shows the commits built since the last digest, assumptions to settle, drift, open questions, and tokens by tier, with the planning and rolled-back shares.
 - **`accept ASM`** turns an assumption into a decision.
 - **`reject ASM`** writes a "Rejected:" decision with the reason, and lists the commits built on the assumption (`git log --grep "Ktesio-Assumption: <id>"`). With `--revert`, it reverts their code in one commit and keeps every record.
 - **`check`** finds drift: invalid files, broken links, two active decisions on one `subject`, `paths` that match no file, records whose code changed after they were written, and spent leashes.
+
+## What's left and what's next
+
+`status` always answers with `next`: one `action`, the `cmd` for it and `why`. `status {left: true}` (`ktb status --left`) also lists what's left. Both are worked out on every call from committed data, so every clone gives the same answer, and they cost no tokens and at most two `git` processes.
+
+An intent's state comes from its `acN` checks and the tracked tests that cite them as `<intent-id>#acN`:
+
+| State | When |
+| --- | --- |
+| `done` | every check is cited and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done |
+| `doing` | some checks are cited, a commit carries it, or a part is done |
+| `todo` | none of that yet |
+
+Build order walks each goal's `depends_on` links in order, parts before the goal. `next` is, in order of preference:
+
+1. fix invalid record files, if any;
+2. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
+3. build the first unfinished intent whose dependencies are done, preferring one already started (`/kb-build <id>`);
+4. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
+
+A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `kb-shape "what's left"`. `left` then reports what the tree itself shows, from one `git grep` over tracked files:
+
+| Signal | Matches |
+| --- | --- |
+| `marker` | `TODO`, `FIXME`, `XXX`, `HACK`, `todo!(`, `unimplemented!(` |
+| `skipped-test` | `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `.skip(`, `xit(`, `xdescribe(`, `t.Skip(` |
+| `unchecked` | `- [ ]` items in Markdown, except in templates |
+
+Each signal has a count and up to five locations. `left` also names the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a spec source to import. `.ktesio/` and the installed skill folders are not scanned. At most 20 unfinished intents are listed; `more` counts the rest.
 
 ## Import from BMAD or SpecKit
 

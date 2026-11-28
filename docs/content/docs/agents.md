@@ -12,7 +12,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 
 | Tool | Does |
 | --- | --- |
-| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings |
+| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. With `left: true`, also what's left (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
 | `record` | writes a record and returns its id and path. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |
@@ -30,7 +30,7 @@ No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more
 2. If `card` is not empty: show it exactly as given, and wait for the answers. Record each answer as a decision whose `subject` is that call's `subject`, then `plan` again with the same `slice`.
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
-5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed.
+5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/how-it-works.md#run-a-goal)).
 6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task.
 7. Finish with `digest`, with `peek: true`.
 

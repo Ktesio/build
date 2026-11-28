@@ -10,8 +10,8 @@ mod install;
 pub use caps::{Cap, State, caps};
 pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version};
 pub use exec::{
-    ExecOut, Limits, Runner, Usage, codex_rollout_usage, copilot_usage, exec, parse_claude,
-    parse_codex, parse_copilot, zcode_cli,
+    ExecOut, Limits, PIDS_ENV, Runner, Usage, codex_rollout_usage, copilot_usage, exec,
+    kill_listed, parse_claude, parse_codex, parse_copilot, zcode_cli,
 };
 pub use install::{
     AGENTS, MCP_ARGS, MCP_CMD, OLD_CMD, Op, RULES, RULES_PENDING, SKILLS, Step, StepState, apply,

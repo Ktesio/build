@@ -83,6 +83,8 @@ The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make i
 
 Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites.
 
+A **goal** is an intent with `depends_on` links to other intents, its parts. The links are in build order. `kb-shape` writes one for a broad ask such as "prepare the release", and `status` reports its progress (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)).
+
 ## Generated files
 
 - `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`.

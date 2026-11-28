@@ -13,7 +13,8 @@ Skills (Claude Code: /name, Codex: $name)
 Commands
   ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
   ktb doctor               host capability matrix and fallbacks
-  ktb status               host, tiers, open assumptions/questions, findings
+  ktb status [--left]      host, tiers, open assumptions/questions, findings,
+                           next step; --left lists what's left
   ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
              [--full] [--limit N]
   ktb record KIND --title T [--link REL:ID].. [--supersedes ID]..
@@ -28,6 +29,9 @@ Commands
   ktb run [SLICE|TASK] [--host H] [--dry-run]
                            run planned tasks headless on their tiers:
                            verify, retry, escalate, stop a branch
+  ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run]
+                           build a goal: one headless session per
+                           unfinished intent under it, stop at the cap
   ktb check [--all]        drift between records and code
   ktb digest [--since D] [--peek]
   ktb accept ASM [--note T]

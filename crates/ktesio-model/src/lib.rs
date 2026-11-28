@@ -8,6 +8,7 @@
 mod config;
 mod error;
 mod ops;
+mod progress;
 mod record;
 mod util;
 
@@ -17,7 +18,12 @@ pub use config::{
 };
 pub use error::{Error, Result};
 pub use ops::{
-    RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusOut, recall, record, status,
+    RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
+    record, status,
+};
+pub use progress::{
+    GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, acs_of, goal_view, import_source,
+    missing_release_files,
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
 pub use util::{date, est_tokens, framework_block, git, new_id, path_matches, today};
