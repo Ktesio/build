@@ -42,9 +42,15 @@ risk = { money = ["src/pay/**"], auth = ["src/auth/**"] }
 
 [run]
 host = ""                # a [tiers] key; empty = the host in use
-cmd = ""                 # custom runner: sh -c, prompt on stdin, KTESIO_TIER/MODEL/EFFORT/TASK set
+cmd = ""                 # custom runner: sh -c, prompt on stdin, KTESIO_TIER/MODEL/EFFORT/TASK set;
+                         # it reports usage with a stdout line "ktesio-usage: TOKENS [USD]" (total
+                         # tokens); a goal run stops after a call without one
 timeout_s = 1800         # per attempt
 stall_s = 600            # stop an attempt that changes no file for this long; 0 = off
+max_usd = 0.0            # goal runs: cost cap; 0 = none (a goal run needs this or max_tokens)
+max_tokens = 0           # goal runs: token cap; 0 = none
+goal_tier = "balanced"   # tier of the session that plans and drives each intent of a goal (fast, balanced or deep)
+session_s = 7200         # seconds one intent's session may take, its nested runs included
 
 [trackers]
 trailers = false         # add the intent's ref as a commit trailer

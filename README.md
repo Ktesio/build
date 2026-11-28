@@ -89,6 +89,7 @@ ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktb plan [--file F] < plan.json
 ktb verify TASK [--commit] [--tokens N]
 ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
+ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run]
 ktb check [--all]
 ktb digest [--since D] [--peek]
 ktb accept ASM [--note T]

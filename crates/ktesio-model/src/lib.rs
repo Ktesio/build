@@ -22,7 +22,8 @@ pub use ops::{
     record, status,
 };
 pub use progress::{
-    IntentLeft, Left, Next, OpenSlice, Signal, acs_of, import_source, missing_release_files,
+    GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, acs_of, goal_view, import_source,
+    missing_release_files,
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
 pub use util::{est_tokens, git, new_id, path_matches, today};

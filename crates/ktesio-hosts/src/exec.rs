@@ -48,6 +48,29 @@ pub struct ExecOut {
     pub ms: u64,
 }
 
+/// Names a file where [`exec`] lists the process group of each child it
+/// starts; set by a goal run for the session it starts.
+pub const PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
+
+/// End the process groups listed in a [`PIDS_ENV`] file, then remove the
+/// file. [`exec`] takes each child off the list once it is reaped, so what
+/// is left, once the session that wrote it is gone, are orphaned agents.
+pub fn kill_listed(file: &Path) {
+    let Ok(t) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let _ = std::fs::remove_file(file);
+    #[cfg(unix)]
+    for pid in t.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+        let _ = Command::new("kill")
+            .args(["-s", "KILL", "--", &format!("-{pid}")])
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = t;
+}
+
 /// How long one attempt may run.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -570,6 +593,19 @@ pub fn exec(
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
+    #[cfg(unix)]
+    if let Some(f) = std::env::var_os(PIDS_ENV) {
+        // Under a goal run: list this process group so the session's
+        // limit can end it even if this process is killed first.
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(f)
+        {
+            let _ = writeln!(f, "{}", child.id());
+        }
+    }
     let mut stdin = child.stdin.take().expect("piped");
     let p = if by_arg {
         String::new()
@@ -675,6 +711,19 @@ pub fn exec(
         std::thread::sleep(Duration::from_millis(50));
     };
     let _ = writer.join();
+    #[cfg(unix)]
+    if let Some(f) = std::env::var_os(PIDS_ENV) {
+        // Reaped: take it off the list, so a reused pid is never killed.
+        let pid = child.id().to_string();
+        if let Ok(t) = std::fs::read_to_string(&f) {
+            let keep: String = t
+                .lines()
+                .filter(|l| l.trim() != pid)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let _ = std::fs::write(&f, keep);
+        }
+    }
     let stdout = ro.join().unwrap_or_default();
     let stderr = re.join().unwrap_or_default();
     // Ended by us after its result: the run itself finished.
@@ -695,7 +744,10 @@ pub fn exec(
             let (reply, u) = parse_loose(&stdout);
             (exited_ok, reply, u)
         }
-        Runner::Cmd(_) => (exited_ok, stdout.trim().to_string(), Usage::default()),
+        Runner::Cmd(_) => {
+            let (reply, u) = cmd_usage(&stdout);
+            (exited_ok, reply, u)
+        }
     };
     if matches!(runner, Runner::Claude) && (lingered || status.is_some()) && usage.total() == 0 {
         // No result event and no usage: keep enough to diagnose it.
@@ -756,9 +808,49 @@ pub fn exec(
     })
 }
 
+/// A custom runner reports usage on a line `ktesio-usage: TOKENS [USD]`,
+/// TOKENS being the call's total; the last such line wins, even from a run
+/// that was killed. A cost that is negative or not finite is unreported.
+fn cmd_usage(stdout: &str) -> (String, Usage) {
+    let mut u = Usage::default();
+    let mut reply = Vec::new();
+    for l in stdout.lines() {
+        match l.trim().strip_prefix("ktesio-usage:") {
+            Some(v) => {
+                let mut w = v.split_whitespace();
+                u.input = w.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+                u.usd = w
+                    .next()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0);
+            }
+            None => reply.push(l),
+        }
+    }
+    (reply.join("\n").trim().to_string(), u)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_runner_usage_line() {
+        let (reply, u) =
+            super::cmd_usage("did it\nktesio-usage: 10 0.5\nktesio-usage: 1200 0.25\n");
+        assert_eq!(
+            (reply.as_str(), u.input, u.usd),
+            ("did it", 1200, Some(0.25))
+        );
+        let (_, u) = super::cmd_usage("ktesio-usage: 7\n");
+        assert_eq!((u.input, u.usd), (7, None));
+        for bad in ["-5", "-inf", "inf", "NaN", "x"] {
+            let (_, u) = super::cmd_usage(&format!("ktesio-usage: 7 {bad}\n"));
+            assert_eq!(u.usd, None, "{bad}");
+        }
+        let (_, u) = super::cmd_usage("ktesio-usage: -7 0.1\n");
+        assert_eq!(u.input, 0);
+    }
 
     #[test]
     fn claude_json() {

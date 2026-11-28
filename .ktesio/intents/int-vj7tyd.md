@@ -4,7 +4,7 @@ kind = "intent"
 title = "ktb run --intent closes a goal's gaps under a spend cap"
 created = "2026-11-28"
 links = ["depends_on:int-mjp867"]
-paths = ["crates/ktesio-cli/src/runner.rs"]
+paths = ["crates/ktesio-cli/src/goal.rs", "crates/ktesio-cli/src/runner.rs"]
 tags = ["run"]
 +++
 

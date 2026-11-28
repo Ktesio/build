@@ -54,6 +54,14 @@ pub struct Run {
     /// Seconds an attempt may go without changing a file before it is
     /// stopped as stuck (a looping agent); 0 turns this off.
     pub stall_s: u64,
+    /// Goal runs (`ktb run --intent`): spend cap in USD; 0 = none.
+    pub max_usd: f64,
+    /// Goal runs: spend cap in tokens; 0 = none. One cap is required.
+    pub max_tokens: u64,
+    /// Tier of the host session that plans and drives each intent.
+    pub goal_tier: String,
+    /// Seconds one intent's session may take, its nested runs included.
+    pub session_s: u64,
 }
 
 impl Default for Run {
@@ -63,6 +71,10 @@ impl Default for Run {
             cmd: String::new(),
             timeout_s: 1800,
             stall_s: 600,
+            max_usd: 0.0,
+            max_tokens: 0,
+            goal_tier: "balanced".into(),
+            session_s: 7200,
         }
     }
 }
