@@ -62,23 +62,24 @@ At most 3 asks reach the person, as one card with lettered options. The rest wai
 `ktb verify TASK` runs these checks:
 
 1. the task's own check;
-2. the repo's tests, type checks and lint, from `[verify] commands` or detected (Cargo, npm/pnpm/yarn/bun scripts, pytest, ruff, Go, Gradle, Maven);
+2. the repo's tests, type checks and lint, from `[verify] commands` or detected (Cargo, npm/pnpm/yarn/bun scripts, pytest when the repo configures or imports it, else unittest for `tests/test*.py`, ruff, Go, Gradle, Maven);
 3. per-path rules from `[[verify.rules]]`: required test levels and coverage floors;
 4. `control` records in scope.
 
-Cargo tests are scoped to the touched crates and their dependents. With `require_ac_tests` (on by default), every acceptance check must be cited by a test as `<intent-id>#ac1`. Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
+Cargo tests are scoped to the touched crates and their dependents. With `require_ac_tests` (on by default), every acceptance check must be cited by a test as `<intent-id>#ac1`. A `docs` or `chore` task is exempt: its commit claims its checks instead. Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
 
 **On a pass** with `--commit`, verify makes one commit per task, with these trailers:
 
 - `Ktesio-Task`
 - `Ktesio-Slice`
 - `Ktesio-Intent`
+- `Ktesio-Checks`, on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...`
 - `Ktesio-Assumption`
 - the tracker reference from the intent's `ref`, when `[trackers]` is set
 
 It also stores the outcome.
 
-**On a fail**, it answers `retry`, then `escalate` one tier, then `stop`.
+**On a fail**, it answers `retry`, then `escalate` one tier, then `stop`. A check that fails because a tool isn't installed (`command not found`, `No module named pytest`) answers `stop` at once and names the tool: no session may install it.
 
 New changes on a task that's already done, such as review fixes, are verified and committed, but not counted as an attempt.
 
@@ -94,6 +95,7 @@ New changes on a task that's already done, such as review fixes, are verified an
 When an attempt goes wrong:
 
 - **A failure** retries once on the same tier, with the failure in the prompt. Then it escalates one tier. Then it stops that branch only: its work is stashed and its dependents are skipped.
+- **A check that needs a tool that isn't installed** stops that branch at once and names the tool.
 - **A stuck attempt**, one that changes no file for `[run] stall_s` seconds, is stopped and escalates straight away. Its tokens still count.
 - **A run that finishes but never exits** is ended, and its result still counts.
 - **A task waiting on an assumption whose leash is spent** is paused before anything runs.
@@ -131,7 +133,7 @@ An intent's state comes from its `acN` checks and the tracked tests that cite th
 
 | State | When |
 | --- | --- |
-| `done` | every check is cited and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done |
+| `done` | every check is cited (by a test, or by a commit's `Ktesio-Checks:` trailer) and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done |
 | `doing` | some checks are cited, a commit carries it, or a part is done |
 | `todo` | none of that yet |
 

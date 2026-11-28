@@ -301,6 +301,12 @@ fn conventional(repo: &Repo) -> bool {
     conv * 10 >= subjects.len() * 6
 }
 
+/// A docs or chore task with acceptance checks meets them by its commit
+/// (a changelog entry, a version bump): no test can sensibly cite them.
+fn claims_checks(t: &Task) -> bool {
+    matches!(t.kind.as_str(), "docs" | "chore") && !t.intent.is_empty() && !t.acs.is_empty()
+}
+
 fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> String {
     let mut subject = t.goal.lines().next().unwrap_or("").trim().to_string();
     if conventional(repo) {
@@ -332,6 +338,14 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
     );
     if !t.intent.is_empty() {
         m.push_str(&format!("Ktesio-Intent: {}\n", t.intent));
+    }
+    if claims_checks(t) {
+        let ids: Vec<String> = t
+            .acs
+            .iter()
+            .map(|a| format!("{}#{}", t.intent, ktesio_model::ac_bare(a)))
+            .collect();
+        m.push_str(&format!("Ktesio-Checks: {}\n", ids.join(", ")));
     }
     for a in &t.asms {
         m.push_str(&format!("Ktesio-Assumption: {a}\n"));
@@ -430,6 +444,8 @@ pub fn verify(
         return Ok(out);
     }
     let mut failure = String::new();
+    // A tool the checks need and the machine lacks: (tool, command).
+    let mut missing: Option<(String, String)> = None;
 
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
@@ -528,6 +544,9 @@ pub fn verify(
                     .map_err(st)?;
             } else {
                 failure = format!("$ {c}\n{}", cut(&text));
+                if let Some(tool) = run::missing_tool(c, &text) {
+                    missing = Some((tool, c.clone()));
+                }
                 break;
             }
         }
@@ -572,15 +591,17 @@ pub fn verify(
             }
         }
     }
-    // Acceptance checks must each be referenced by a test.
+    // Acceptance checks must each be referenced by a test, except a docs
+    // or chore task's: its commit claims them (`Ktesio-Checks:`) instead.
     if failure.is_empty()
         && cfg.verify.require_ac_tests
+        && !claims_checks(&t)
         && !t.intent.is_empty()
         && !t.acs.is_empty()
     {
         let mut missing = Vec::new();
         for ac in &t.acs {
-            let needle = format!("{}#{ac}", t.intent);
+            let needle = format!("{}#{}", t.intent, ktesio_model::ac_bare(ac));
             let found = git(&repo.root, &["grep", "-l", "-F", "--untracked", &needle])
                 .is_some_and(|o| !o.trim().is_empty());
             if !found {
@@ -645,6 +666,9 @@ pub fn verify(
                     c.meta.id, c.meta.title
                 ));
             } else {
+                if let Some(tool) = run::missing_tool(&c.meta.check, &text) {
+                    missing = Some((tool, c.meta.check.clone()));
+                }
                 failure = format!(
                     "control {} ({}) failed\n$ {}\n{}",
                     c.meta.id,
@@ -678,7 +702,24 @@ pub fn verify(
         failure = "no changes in the working tree: the task's work is missing".into();
     }
     out.pass = failure.is_empty();
-    out.failure = failure;
+    // What failed, in one line, for the learn step.
+    let note: String = failure
+        .lines()
+        .find(|l| !l.trim().is_empty() && !l.starts_with("$ "))
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
+    // A missing tool stops now: no attempt may install it.
+    out.failure = match &missing {
+        Some((tool, cmd)) => {
+            out.next = "stop".into();
+            format!(
+                "stopped: `{tool}` is not installed, and `{cmd}` needs it. Install it for this repo (mise.toml, a venv, the project toolchain) or change the check, then run the task again.\n{failure}"
+            )
+        }
+        None => failure,
+    };
 
     // Outcome, attempts and next step.
     let attempts = t.attempts + 1;
@@ -758,7 +799,7 @@ pub fn verify(
             if !out.sha.is_empty() {
                 ktesio_index::sync(repo, cfg, store, false)?;
             }
-        } else {
+        } else if out.next != "stop" {
             out.next = "retry".into();
             out.tier = None;
         }
@@ -796,8 +837,7 @@ pub fn verify(
                 host.unwrap_or(""),
                 model,
                 a.usd.unwrap_or(0.0),
-                // What failed, in one line, for the learn step.
-                out.failure.lines().find(|l| !l.trim().is_empty() && !l.starts_with("$ ")).unwrap_or("").chars().take(200).collect::<String>()
+                note,
             ],
         )
         .map_err(st)?;

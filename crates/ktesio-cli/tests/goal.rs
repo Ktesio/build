@@ -388,3 +388,115 @@ fn planning_a_goal_names_its_next_part() {
     let shape = include_str!("../../ktesio-hosts/packages/skills/kb-shape/SKILL.md");
     assert!(shape.contains("Shape only: never build, plan or run tasks here"));
 }
+
+impl Repo {
+    fn stdin(&self, args: &[&str], input: &str) -> Output {
+        let mut ch = Command::new(env!("CARGO_BIN_EXE_ktb"))
+            .args(args)
+            .arg("--json")
+            .current_dir(self.root())
+            .env("HOME", self.dir.join("home"))
+            .env("PATH", &self.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        ch.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        ch.wait_with_output().unwrap()
+    }
+    /// Plan one task and return its id.
+    fn task(&self, intent: &str, task: Value) -> String {
+        let p = serde_json::json!({"intent": intent, "tasks": [task]});
+        let o = self.stdin(&["plan"], &p.to_string());
+        let v: Value = serde_json::from_slice(&o.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
+        v["tasks"][0]["id"].as_str().unwrap().to_string()
+    }
+}
+
+/// int-35atjd#ac1: check ids are stored bare whatever form plan gets,
+/// unknown ones are refused, and verify asks for `<intent>#acN` once.
+#[test]
+fn check_ids_are_never_doubled() {
+    let r = Repo::new("acids", 60);
+    let (g, a, _b) = r.goal();
+    let id = r.task(
+        &a,
+        serde_json::json!({"goal": "export", "files": ["src/x.rs"],
+            "acs": [format!("{a}#ac1"), format!("{g}#{a}#ac2"), "ac1"]}),
+    );
+    std::fs::create_dir_all(r.root().join("src")).unwrap();
+    std::fs::write(r.root().join("src/x.rs"), "fn x() {}\n").unwrap();
+    let v = r.ktb(&["verify", &id], &[]);
+    let f = v["failure"].as_str().unwrap();
+    assert!(
+        f.ends_with(&format!(
+            "{a}#ac1, {a}#ac2 (put the id in the test name or a comment)"
+        )),
+        "{f}"
+    );
+    assert!(!f.contains(&format!("{a}#{a}")), "{f}");
+
+    let p = serde_json::json!({"intent": a, "tasks": [{"goal": "more", "acs": ["ac9"]}]});
+    let o = r.stdin(&["plan"], &p.to_string());
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("ac9 is not an acceptance check") && err.contains("ac1, ac2"),
+        "{err}"
+    );
+}
+
+/// int-35atjd#ac3: a check that needs a tool the machine lacks stops
+/// the task at once and names the tool.
+#[test]
+fn missing_tool_stops_without_retry() {
+    let r = Repo::new("notool", 60);
+    let id = r.task(
+        "",
+        serde_json::json!({"goal": "build the docs", "files": ["doc.md"],
+            "check": "ktb-no-such-tool-xyz -b html"}),
+    );
+    std::fs::write(r.root().join("doc.md"), "# docs\n").unwrap();
+    let v = r.ktb(&["verify", &id], &[]);
+    assert_eq!(v["next"], "stop", "{v}");
+    let f = v["failure"].as_str().unwrap();
+    assert!(
+        f.starts_with("stopped: `ktb-no-such-tool-xyz` is not installed"),
+        "{f}"
+    );
+}
+
+/// int-35atjd#ac4: a docs task needs no test citing its checks; its
+/// commit claims them and status counts the intent done.
+#[test]
+fn docs_task_claims_its_checks() {
+    let r = Repo::new("docsac", 60);
+    let a = r.intent("Changelog for 1.0", &[], "Why.\nac1: CHANGELOG lists 1.0\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "shape"]);
+    let id = r.task(
+        &a,
+        serde_json::json!({"goal": "Add the 1.0 changelog entry", "kind": "docs",
+            "files": ["CHANGELOG.md"], "acs": ["ac1"]}),
+    );
+    std::fs::write(r.root().join("CHANGELOG.md"), "# 1.0\n").unwrap();
+    let v = r.ktb(&["verify", &id, "--commit"], &[]);
+    assert_eq!(v["pass"], true, "{v}");
+    let msg = r.git(&["log", "-1", "--format=%B"]);
+    assert!(msg.contains(&format!("Ktesio-Checks: {a}#ac1\n")), "{msg}");
+    let left = r.ktb(&["status", "--left"], &[]);
+    let open: Vec<&str> = left["left"]["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(!open.contains(&a.as_str()), "{left}");
+}

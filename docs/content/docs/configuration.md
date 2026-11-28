@@ -25,7 +25,7 @@ max_file_kb = 1024
 
 [verify]
 commands = []            # run in order; empty = detected (Cargo, npm, Python, Go, ...)
-require_ac_tests = true  # each intent acceptance check must be cited by a test (int-xxxxxx#ac1)
+require_ac_tests = true  # each intent acceptance check must be cited by a test (int-xxxxxx#ac1); docs/chore tasks cite by commit
 timeout_s = 900
 
 [[verify.rules]]

@@ -53,23 +53,38 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
             }
         }
     }
+    // pytest only when the repo says so: a `tests/` folder next to a
+    // pyproject.toml is just as often a Rust crate's or a custom runner's.
     let py = read("pyproject.toml");
-    if has("pytest.ini")
-        || py.contains("[tool.pytest")
-        || has("conftest.py")
-        || (has("tests") && (has("pyproject.toml") || has("setup.py")))
-    {
-        v.push("python3 -m pytest -q".into());
-    } else if std::fs::read_dir(root.join("tests"))
+    let tests: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("tests"))
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| {
+        .filter(|e| {
             e.file_name()
                 .to_str()
                 .is_some_and(|n| n.starts_with("test") && n.ends_with(".py"))
         })
+        .map(|e| e.path())
+        .collect();
+    let imports_pytest = || {
+        tests.iter().take(20).any(|p| {
+            std::fs::read_to_string(p).is_ok_and(|t| {
+                t.lines()
+                    .any(|l| l.starts_with("import pytest") || l.starts_with("from pytest"))
+            })
+        })
+    };
+    if has("pytest.ini")
+        || py.contains("[tool.pytest")
+        || has("conftest.py")
+        || has("tests/conftest.py")
+        || read("setup.cfg").contains("[tool:pytest]")
+        || read("tox.ini").contains("[pytest]")
+        || (!tests.is_empty() && imports_pytest())
     {
+        v.push("python3 -m pytest -q".into());
+    } else if !tests.is_empty() {
         // Plain unittest suites need nothing installed.
         v.push("python3 -m unittest discover -s tests -t . -q".into());
     }
@@ -89,6 +104,66 @@ pub fn detect_commands(root: &Path) -> Vec<String> {
         v.push("make test".into());
     }
     v
+}
+
+/// The tool a failed command could not find (`sh: foo: command not found`,
+/// `No module named pytest` for `python -m pytest`), if that is why it
+/// failed. No attempt can fix it: headless sessions may not install.
+pub fn missing_tool(cmd: &str, text: &str) -> Option<String> {
+    let name = |s: &str| {
+        let s = s.trim().trim_matches(|c| c == '\'' || c == '"' || c == '`');
+        (!s.is_empty()
+            && s.len() < 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.+/".contains(&b)))
+        .then(|| s.rsplit('/').next().unwrap_or(s).to_string())
+    };
+    let shells = [
+        "sh:",
+        "bash:",
+        "zsh:",
+        "dash:",
+        "/bin/sh:",
+        "/bin/bash:",
+        "make:",
+        "env:",
+    ];
+    for l in text.lines().map(str::trim) {
+        if let Some(t) = l.strip_prefix("zsh: command not found:") {
+            return name(t);
+        }
+        if !shells.iter().any(|p| l.starts_with(p)) {
+            continue;
+        }
+        for end in [
+            ": command not found",
+            ": Command not found",
+            ": not found",
+            ": No such file or directory",
+        ] {
+            if let Some(head) = l.strip_suffix(end) {
+                if let Some(t) = head.rsplit(": ").next().and_then(name) {
+                    if !t.starts_with("line") {
+                        return Some(t);
+                    }
+                }
+            }
+        }
+    }
+    // `python3 -m pytest` with pytest not installed.
+    let mut w = cmd.split_whitespace();
+    while let Some(x) = w.next() {
+        if x == "-m" {
+            if let Some(m) = w.next() {
+                if text.contains(&format!("No module named {m}"))
+                    || text.contains(&format!("No module named '{m}'"))
+                {
+                    return Some(m.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// What a Cargo test run must cover for a set of changed files.
@@ -307,6 +382,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn names_the_missing_tool() {
+        let t = |cmd: &str, out: &str| missing_tool(cmd, out);
+        assert_eq!(
+            t(
+                "make docs",
+                "make: sphinx-build: No such file or directory\nmake: *** [html] Error 127"
+            )
+            .as_deref(),
+            Some("sphinx-build")
+        );
+        assert_eq!(
+            t("groff x", "sh: groff: command not found").as_deref(),
+            Some("groff")
+        );
+        assert_eq!(
+            t("groff x", "sh: 1: groff: not found").as_deref(),
+            Some("groff")
+        );
+        assert_eq!(
+            t("x", "bash: line 1: shellcheck: command not found").as_deref(),
+            Some("shellcheck")
+        );
+        assert_eq!(
+            t("x", "zsh: command not found: just").as_deref(),
+            Some("just")
+        );
+        assert_eq!(
+            t(
+                "python3 -m pytest -q",
+                "/usr/bin/python3: No module named pytest"
+            )
+            .as_deref(),
+            Some("pytest")
+        );
+        // A failing test that mentions a missing thing is the code's problem.
+        assert_eq!(t("cargo test", "assertion failed: key: not found"), None);
+        assert_eq!(
+            t(
+                "python3 -m unittest",
+                "ModuleNotFoundError: No module named 'app'"
+            ),
+            None
+        );
+        let d = std::env::temp_dir();
+        let (ok, _, out) = run_cmd(&d, "ktb-no-such-tool-xyz --version", 5).unwrap();
+        assert!(!ok);
+        assert_eq!(
+            missing_tool("ktb-no-such-tool-xyz --version", &out).as_deref(),
+            Some("ktb-no-such-tool-xyz"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn runs_and_times_out() {
         let d = std::env::temp_dir();
         let (ok, _, out) = run_cmd(&d, "echo hi; echo oops >&2", 5).unwrap();
@@ -371,6 +500,31 @@ mod tests {
             cargo_scope(&d, &f(&["crates/core/src/lib.rs"])),
             CargoScope::Packages(vec!["cli".into(), "core".into(), "engine".into()])
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// int-35atjd#ac2: pytest only when the repo configures or imports it.
+    #[test]
+    fn pytest_only_when_configured() {
+        let d = std::env::temp_dir().join(format!("ktesio-pytest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("tests")).unwrap();
+        // A Rust crate with a pyproject for its scripts, and a custom runner.
+        std::fs::write(d.join("Cargo.toml"), "").unwrap();
+        std::fs::write(d.join("pyproject.toml"), "[project]\nname = \"x\"\n").unwrap();
+        std::fs::write(d.join("tests/runtests.py"), "").unwrap();
+        assert_eq!(detect_commands(&d), ["cargo test --quiet"]);
+        std::fs::remove_file(d.join("Cargo.toml")).unwrap();
+        std::fs::write(d.join("tests/test_a.py"), "import unittest\n").unwrap();
+        assert_eq!(
+            detect_commands(&d),
+            ["python3 -m unittest discover -s tests -t . -q"]
+        );
+        std::fs::write(d.join("tests/test_a.py"), "import pytest\n").unwrap();
+        assert_eq!(detect_commands(&d), ["python3 -m pytest -q"]);
+        std::fs::write(d.join("tests/test_a.py"), "").unwrap();
+        std::fs::write(d.join("pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
+        assert_eq!(detect_commands(&d), ["python3 -m pytest -q"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -201,7 +201,7 @@ pub fn kind_of(goal: &str) -> String {
         "refactor"
     } else if has(&["fix", "bug", "broken", "crash", "regression"]) {
         "fix"
-    } else if has(&["doc", "docs", "readme", "comment", "comments"]) {
+    } else if has(&["doc", "docs", "readme", "comment", "comments", "changelog"]) {
         "docs"
     } else if has(&["migrate", "migration", "schema"]) {
         "migration"
@@ -302,6 +302,37 @@ pub fn plan(
                 "{} is a goal; plan its next unfinished part instead: intent {} ({}), or run `ktb run --intent {}`",
                 a.intent, part.id, part.title, a.intent
             )));
+        }
+    }
+    // Acceptance ids are stored bare (`ac1`): verify and the prompt add
+    // the intent. Each must be one of the intent's own checks.
+    let mut a = a;
+    if !a.intent.is_empty() {
+        let known = records
+            .iter()
+            .find(|r| r.meta.id == a.intent)
+            .map(|r| ktesio_model::acs_of(&r.body))
+            .unwrap_or_default();
+        for (i, t) in a.tasks.iter_mut().enumerate() {
+            let mut bare: Vec<String> = Vec::with_capacity(t.acs.len());
+            for ac in &t.acs {
+                let b = ktesio_model::ac_bare(ac);
+                if !known.iter().any(|k| k == b) {
+                    return Err(Error::usage(format!(
+                        "task {i}: {ac} is not an acceptance check of {} (it has: {})",
+                        a.intent,
+                        if known.is_empty() {
+                            "none".to_string()
+                        } else {
+                            known.join(", ")
+                        }
+                    )));
+                }
+                if !bare.iter().any(|x| x == b) {
+                    bare.push(b.to_string());
+                }
+            }
+            t.acs = bare;
         }
     }
     let gone: BTreeSet<&str> = records
