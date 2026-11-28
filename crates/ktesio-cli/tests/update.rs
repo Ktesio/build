@@ -23,8 +23,21 @@ impl Sandbox {
         std::fs::write(self.0.join("index/kt/es/ktesio-build"), body).unwrap();
     }
     fn run(&self, exe: &Path, args: &[&str]) -> Output {
-        Command::new(exe)
-            .args(args)
+        // A freshly copied binary can fail to exec with ETXTBSY while another
+        // test thread forks; retry briefly.
+        for _ in 0..50 {
+            match self.cmd(exe, args).output() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                r => return r.unwrap(),
+            }
+        }
+        self.cmd(exe, args).output().unwrap()
+    }
+    fn cmd(&self, exe: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(exe);
+        c.args(args)
             .current_dir(&self.0)
             .env_clear()
             .env("HOME", self.0.join("home"))
@@ -40,9 +53,8 @@ impl Sandbox {
             )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap()
+            .stderr(Stdio::piped());
+        c
     }
     fn json(&self, exe: &Path, args: &[&str]) -> Value {
         let o = self.run(exe, args);

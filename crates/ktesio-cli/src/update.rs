@@ -86,7 +86,7 @@ impl Cache {
             .map(|s| Cache::parse(&s))
             .unwrap_or_default()
     }
-    fn save(&self, p: &Path) {
+    fn save(&self, p: &Path) -> bool {
         let body = format!(
             "checked {}\nlatest {}\nnoted {}\n",
             self.checked, self.latest, self.noted
@@ -98,6 +98,7 @@ impl Cache {
         if !ok {
             let _ = fs::remove_file(&tmp);
         }
+        ok
     }
 }
 
@@ -109,12 +110,20 @@ struct Ver<'a> {
 }
 
 fn ver(s: &str) -> Option<Ver<'_>> {
-    let s = s.trim().trim_start_matches('v');
-    let s = s.split_once('+').map_or(s, |(v, _)| v);
+    // Strict: the version reaches URLs, paths, a cargo argument and the
+    // terminal, so only `X.Y.Z` or `X.Y.Z-pre` with [0-9A-Za-z.-] passes.
     let (core, pre) = match s.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (s, None),
     };
+    if pre.is_some_and(|p| {
+        p.is_empty()
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+    }) {
+        return None;
+    }
     let mut it = core.split('.').map(|n| n.parse::<u64>().ok());
     let num = [it.next()??, it.next()??, it.next()??];
     if it.next().is_some() {
@@ -181,7 +190,14 @@ fn latest_in(index: &str, current: &str) -> Option<String> {
 
 fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
     let mut c = Command::new("curl");
+    // https only (file:// for local mirrors and tests), on redirects too.
     c.args([
+        "--proto",
+        "=https,file",
+        "--proto-redir",
+        "=https",
+        "--max-filesize",
+        "200M",
         "-fsSL",
         "--retry",
         "2",
@@ -257,14 +273,14 @@ pub fn notice(cmd: &str) {
         dirty = true;
     }
     // A clock that went backwards counts as stale too.
-    if t.saturating_sub(c.checked) >= DAY || c.checked > t {
-        // Stamp first, so runs in the next minute don't each start a check.
+    let stale = t.saturating_sub(c.checked) >= DAY || c.checked > t;
+    if stale {
         c.checked = t;
-        dirty = true;
-        spawn_check();
     }
-    if dirty {
-        c.save(&p);
+    // Stamp before spawning, so runs in the next minute don't each start a
+    // check; and never spawn when the stamp can't be kept.
+    if (dirty || stale) && c.save(&p) && stale {
+        spawn_check();
     }
 }
 
@@ -364,10 +380,23 @@ pub struct UpdateOut {
     pub updated: bool,
 }
 
+/// The package manager command for brew and cargo installs, as argv.
+fn argv(m: Method, latest: &str) -> Vec<String> {
+    let v: &[&str] = match m {
+        Method::Brew => &["brew", "upgrade", "ktb"],
+        Method::Cargo => &["cargo", "install", "--locked"],
+        _ => &[],
+    };
+    let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+    if m == Method::Cargo {
+        v.push(format!("ktesio-build@{latest}"));
+    }
+    v
+}
+
 fn command_for(m: Method, latest: &str, exe: &Path) -> String {
     match m {
-        Method::Brew => "brew upgrade ktb".into(),
-        Method::Cargo => format!("cargo install --locked ktesio-build@{latest}"),
+        Method::Brew | Method::Cargo => argv(m, latest).join(" "),
         Method::Source => "git pull && cargo install --path crates/ktesio-cli".into(),
         Method::Binary => format!(
             "replace {} with the v{latest} release binary",
@@ -381,9 +410,10 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let m = method(&exe, cargo_bin().as_deref());
-    if !dry {
-        // Left behind by a Windows update, which can't delete a running exe.
-        let _ = fs::remove_file(exe.with_extension("old"));
+    #[cfg(windows)]
+    if !dry && m == Method::Binary {
+        // Left behind by the last update, which can't delete a running exe.
+        let _ = fs::remove_file(old_exe(&exe));
     }
     let latest = fetch_latest()?;
     let mut out = UpdateOut {
@@ -400,9 +430,9 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
     }
     match m {
         Method::Brew | Method::Cargo => {
-            let argv: Vec<&str> = out.command.split(' ').collect();
+            let argv = argv(m, &out.latest);
             // Their progress goes to stderr, so stdout stays our JSON.
-            let st = Command::new(argv[0])
+            let st = Command::new(&argv[0])
                 .args(&argv[1..])
                 .stdin(Stdio::null())
                 .stdout(std::io::stderr())
@@ -410,6 +440,30 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
                 .map_err(|e| Error::env(format!("{}: {e}", argv[0])))?;
             if !st.success() {
                 return Err(Error::env(format!("`{}` failed", out.command)));
+            }
+            // brew upgrade succeeds with nothing to do when the tap hasn't
+            // caught up with the release yet: check what is installed.
+            let (cmd, args): (&Path, &[&str]) = match m {
+                Method::Brew => (Path::new("brew"), &["list", "--versions", "ktb"]),
+                _ => (&exe, &["--version"]),
+            };
+            let said = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            if said != format!("ktb {}", out.latest) {
+                return Err(Error::env(format!(
+                    "`{}` left {said:?}, not ktb {}; the {} package may lag the release by a few minutes, so try again later",
+                    out.command,
+                    out.latest,
+                    if m == Method::Brew {
+                        "Homebrew"
+                    } else {
+                        "crates.io"
+                    }
+                )));
             }
         }
         Method::Source => {
@@ -437,11 +491,13 @@ fn replace(exe: &Path, v: &str) -> Result<()> {
     let dir = exe
         .parent()
         .ok_or_else(|| Error::env("ktb has no parent folder"))?;
-    // Next to exe, so the final rename stays on one filesystem.
+    // Next to exe, so the final rename stays on one filesystem. A leftover
+    // from a killed run with the same pid is ours to clear.
     let tmp = dir.join(format!(".ktb-update-{}", std::process::id()));
-    fs::create_dir_all(&tmp).map_err(|e| {
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir(&tmp).map_err(|e| {
         Error::env(format!(
-            "can't write to {}: {e}. Run `ktb update` as a user who can, or reinstall with the install script",
+            "can't write to {}: {e}. Run `ktb update` as a user who can, or install ktb in a folder you own",
             dir.display()
         ))
     })?;
@@ -470,12 +526,18 @@ fn fetch_and_swap(exe: &Path, v: &str, target: &str, tmp: &Path) -> Result<()> {
             "checksum mismatch for {archive}: SHA256SUMS says {want}, download is {got}"
         )));
     }
-    // bsdtar, shipped with macOS and Windows 10+, also reads zip.
-    let st = Command::new("tar")
+    // Windows 10+ ships bsdtar, which reads zip; name it, since Git's GNU tar
+    // may come first on PATH. Relative names keep `C:` out of tar's args.
+    let tar = if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        PathBuf::from(root).join("System32").join("tar.exe")
+    } else {
+        PathBuf::from("tar")
+    };
+    let st = Command::new(tar)
         .arg(if cfg!(windows) { "-xf" } else { "-xzf" })
-        .arg(&a)
-        .arg("-C")
-        .arg(tmp)
+        .arg(&archive)
+        .current_dir(tmp)
         .stdin(Stdio::null())
         .status()
         .map_err(|e| Error::env(format!("tar: {e}")))?;
@@ -485,6 +547,9 @@ fn fetch_and_swap(exe: &Path, v: &str, target: &str, tmp: &Path) -> Result<()> {
     let new = tmp
         .join(&name)
         .join(if cfg!(windows) { "ktb.exe" } else { "ktb" });
+    if !fs::symlink_metadata(&new).is_ok_and(|m| m.is_file()) {
+        return Err(Error::env(format!("{archive} has no ktb file")));
+    }
     let o = Command::new(&new)
         .arg("--version")
         .stdin(Stdio::null())
@@ -511,9 +576,14 @@ fn swap(new: &Path, exe: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
+fn old_exe(exe: &Path) -> PathBuf {
+    exe.with_file_name(".ktb-old.exe")
+}
+
+#[cfg(windows)]
 fn swap(new: &Path, exe: &Path) -> Result<()> {
     // Windows can't overwrite a running exe, but it can rename it.
-    let old = exe.with_extension("old");
+    let old = old_exe(exe);
     let _ = fs::remove_file(&old);
     fs::rename(exe, &old)?;
     if let Err(e) = fs::rename(new, exe) {
@@ -638,7 +708,18 @@ mod tests {
         assert!(!newer("", "0.0.1"));
         assert!(!newer("junk", "0.0.1"));
         assert!(!newer("1.2", "0.0.1"));
-        assert_eq!(ver("v1.2.3+build").unwrap().num, [1, 2, 3]);
+        assert_eq!(ver("1.2.3-rc.1").unwrap().num, [1, 2, 3]);
+        for bad in [
+            "1.2.3+b",
+            "1.2.3+ --git x",
+            "1.2.3-",
+            "1.2.3-a/b",
+            "1.2.3-\x1b[31m",
+            " 1.2.3",
+            "v1.2.3",
+        ] {
+            assert_eq!(ver(bad), None, "{bad}");
+        }
     }
 
     #[test]
