@@ -14,6 +14,7 @@ mod report;
 mod restate;
 mod runner;
 mod update;
+mod upstream;
 
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -321,6 +322,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let from = a.value("from")?;
             let dry = a.flag("dry-run");
             let cleanup = a.flag("cleanup");
+            let force = a.flag("force");
             a.done()?;
             let repo = Repo::discover(&cwd)?;
             let from = match from {
@@ -335,7 +337,17 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ref many => return Err(Error::usage(import::ambiguous(&repo.root, many))),
                 },
             };
-            let out = import::import(&repo, &from, dry, cleanup)?;
+            // Old documents make old records: a writing import waits for a
+            // pull, unless the branch has work of its own on top.
+            let behind = upstream::behind(&repo.root);
+            if let Some(b) = behind.as_ref().filter(|b| !dry && !force && b.ahead == 0) {
+                return Err(Error::env(format!(
+                    "{}: pull first, or pass --force to import this checkout as it is",
+                    b.say()
+                )));
+            }
+            let mut out = import::import(&repo, &from, dry, cleanup)?;
+            out.behind = behind;
             if !dry {
                 let cfg = Config::load(&repo.root)?;
                 let mut store = ktesio_store::Store::open(&repo.root)?;
@@ -360,6 +372,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         it.kind.as_str(),
                         it.title
                     ));
+                }
+                if let Some(b) = &out.behind {
+                    s.push_str(&format!("warning: {}\n", b.say()));
                 }
                 let c: Vec<String> = out.counts.iter().map(|(k, v)| format!("{v} {k}")).collect();
                 s.push_str(&format!("{}: {}\n", out.from, c.join(", ")));
