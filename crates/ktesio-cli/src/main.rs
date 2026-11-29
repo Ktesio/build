@@ -360,6 +360,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 if !out.folders.is_empty() {
                     s.push_str(&format!("folders: {}\n", out.folders.join(" ")));
                 }
+                if !out.links.is_empty() {
+                    s.push_str(&format!(
+                        "read through symlinks (records name the real path): {}\n",
+                        out.links.join(", ")
+                    ));
+                }
                 if let Some(t) = &out.tracker {
                     s.push_str(&format!(
                         "tracker {}: {} keys matched, {} without a file, {} story files not tracked\n",
