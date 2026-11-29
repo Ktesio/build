@@ -163,6 +163,24 @@ fn update_says_why_a_repo_was_left_alone() {
 }
 
 /// Copy the built ktb to `dir` and return its path.
+/// int-e7wcqn#ac3: a repo whose files a newer ktb wrote, with that ktb (or
+/// a later one) out: the real run installs it and refreshes, so the dry run
+/// reports no error and plans nothing with this ktb.
+#[test]
+fn dry_run_leaves_a_newer_stamp_to_the_newer_ktb() {
+    let s = Sandbox::new("drynewer");
+    s.index(&["9.9.9"]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &ktb(), &["init", "--host", "claude", "--json"]);
+    std::fs::write(repo.join(".ktesio/installed"), "9.9.0 00000000\n").unwrap();
+    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["update"], true, "{v}");
+    assert_eq!(v["repo"]["stale"], true, "{v}");
+    assert!(v["repo"].get("error").is_none(), "{v}");
+    assert_eq!(v["repo"]["changed"], 0, "{v}");
+}
+
 fn install_copy(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let to = dir.join(ktb().file_name().unwrap());
@@ -184,7 +202,8 @@ fn cargo_installs_update_with_cargo() {
 }
 
 /// A repo set up for claude, with its skills and stamp made out of date.
-/// `update` reports and refreshes it. int-q33ghc#ac2
+/// `update` reports and refreshes it (int-q33ghc#ac2), and the dry run names
+/// the files the real run then changes (int-e7wcqn#ac1, int-e7wcqn#ac2).
 #[test]
 fn update_refreshes_the_repo_it_runs_in() {
     let s = Sandbox::new("repo");
@@ -197,15 +216,21 @@ fn update_refreshes_the_repo_it_runs_in() {
     std::fs::write(&skill, "old\n").unwrap();
     std::fs::write(&stamp, "0.0.1 00000000\n").unwrap();
 
-    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
-    assert_eq!(v["repo"]["stale"], true, "{v}");
-    assert_eq!(v["repo"]["changed"], 0, "{v}");
+    let dry = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(dry["repo"]["stale"], true, "{dry}");
+    assert_eq!(
+        dry["repo"]["files"],
+        serde_json::json!([".agents/skills/ktb-help/SKILL.md", ".ktesio/installed"]),
+        "{dry}"
+    );
+    assert_eq!(dry["repo"]["changed"], 2, "{dry}");
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), "old\n");
     assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "0.0.1 00000000\n");
 
     let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
     assert_eq!(v["repo"]["stale"], true, "{v}");
-    assert!(v["repo"]["changed"].as_u64().unwrap() >= 2, "{v}");
+    assert_eq!(v["repo"]["changed"], dry["repo"]["changed"], "{v}");
+    assert_eq!(v["repo"]["files"], dry["repo"]["files"], "{v}");
     assert!(v["repo"].get("error").is_none(), "{v}");
     assert!(!std::fs::read_to_string(&skill).unwrap().contains("old"));
     assert!(
@@ -214,6 +239,10 @@ fn update_refreshes_the_repo_it_runs_in() {
             .starts_with(env!("CARGO_PKG_VERSION"))
     );
 
+    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["repo"]["stale"], false, "{v}");
+    assert_eq!(v["repo"]["changed"], 0, "{v}");
+    assert!(v["repo"].get("files").is_none(), "{v}");
     let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
     assert_eq!(v["repo"]["stale"], false, "{v}");
     assert_eq!(v["repo"]["changed"], 0, "{v}");

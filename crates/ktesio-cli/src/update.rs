@@ -312,7 +312,7 @@ pub struct UpdateOut {
     pub repo: Option<RepoOut>,
 }
 
-/// What `ktb update` did to the repo it ran in.
+/// What `ktb update` did to the repo it ran in, or with `--dry-run` would do.
 #[derive(Serialize)]
 pub struct RepoOut {
     pub root: String,
@@ -321,6 +321,9 @@ pub struct RepoOut {
     pub stale: bool,
     /// Files `init` created, updated or removed.
     pub changed: usize,
+    /// Those files, as `init` names them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// User-level files left alone; `ktb init --yes` writes them.
     pub skipped: usize,
     /// Why the repo was not refreshed; the update itself still counts.
@@ -343,10 +346,11 @@ fn installed_exe(exe: &Path, m: Method) -> PathBuf {
     exe.to_path_buf()
 }
 
-/// Run `<exe> init --host <hosts> --json` in `root` and count its steps.
-fn refresh(exe: &Path, latest: &str, r: &mut RepoOut) {
+/// Run `<exe> init --host <hosts> --json` in `root` and count its steps;
+/// with `dry`, as `init --dry-run`, which writes nothing.
+fn refresh(exe: &Path, latest: &str, r: &mut RepoOut, dry: bool) {
     let root = PathBuf::from(&r.root);
-    if let Err(e) = try_refresh(&root, exe, latest, r) {
+    if let Err(e) = try_refresh(&root, exe, latest, r, dry) {
         r.error = one_line(&e);
     }
 }
@@ -366,6 +370,7 @@ fn try_refresh(
     exe: &Path,
     latest: &str,
     r: &mut RepoOut,
+    dry: bool,
 ) -> std::result::Result<(), String> {
     // Under sudo the files would be root's, and a repo's links could aim
     // root's writes anywhere.
@@ -392,6 +397,7 @@ fn try_refresh(
     }
     let o = Command::new(exe)
         .args(["init", "--host", &hosts.join(","), "--json"])
+        .args(dry.then_some("--dry-run"))
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -413,7 +419,10 @@ fn try_refresh(
         .ok_or_else(|| "`ktb init` printed no steps".to_string())?;
     for st in steps {
         match st["state"].as_str() {
-            Some("created" | "updated" | "removed") => r.changed += 1,
+            Some("created" | "updated" | "removed") => {
+                r.changed += 1;
+                r.files.extend(st["path"].as_str().map(one_line));
+            }
             Some("skipped") => r.skipped += 1,
             _ => {}
         }
@@ -473,13 +482,25 @@ pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
             stale: ktesio_hosts::stale(&root).is_some(),
             root: root.display().to_string(),
             changed: 0,
+            files: Vec::new(),
             skipped: 0,
             error: String::new(),
         }
     });
     if dry || !out.update {
-        if let Some(r) = repo.as_mut().filter(|r| !dry && r.stale) {
-            refresh(&exe, &out.latest, r);
+        // A dry run asks this ktb's `init` what it would change. When a
+        // newer ktb would be installed first, that one's `init` runs
+        // instead and may change more; this ktb's `init` has nothing to
+        // say about files a newer ktb than itself wrote.
+        let theirs = |r: &RepoOut| {
+            dry && out.update
+                && matches!(
+                    ktesio_hosts::stale(Path::new(&r.root)),
+                    Some(ktesio_hosts::Stale::Newer(_))
+                )
+        };
+        if let Some(r) = repo.as_mut().filter(|r| r.stale && !theirs(r)) {
+            refresh(&exe, &out.latest, r, dry);
         }
         out.repo = repo;
         return Ok(out);
@@ -533,7 +554,7 @@ pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     out.updated = true;
     if let Some(r) = repo.as_mut() {
         let new = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
-        refresh(new.as_deref().unwrap_or(&exe), &out.latest, r);
+        refresh(new.as_deref().unwrap_or(&exe), &out.latest, r, false);
     }
     out.repo = repo;
     Ok(out)
@@ -676,15 +697,33 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         }
         if !r.error.is_empty() {
             s.push_str(&format!(
-                "skills and agents in {} were not refreshed: {}\n",
-                r.root, r.error
+                "skills and agents in {} {} refreshed: {}\n",
+                r.root,
+                if dry { "would not be" } else { "were not" },
+                r.error
             ));
+        } else if dry {
+            if r.changed > 0 {
+                s.push_str(&format!(
+                    "this ktb would change {} installed file(s):\n",
+                    r.changed
+                ));
+                for f in &r.files {
+                    s.push_str(&format!("  {f}\n"));
+                }
+            }
+            if o.update {
+                s.push_str(&format!(
+                    "ktb {}'s `init` does the refresh and may change more\n",
+                    o.latest
+                ));
+            }
         } else if r.changed > 0 {
             s.push_str(&format!(
                 "refreshed {} installed file(s) in {}\n",
                 r.changed, r.root
             ));
-        } else if !dry {
+        } else {
             s.push_str(&format!("skills and agents in {} are current\n", r.root));
         }
         if r.skipped > 0 {
@@ -785,6 +824,52 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
 
+    /// int-e7wcqn#ac1, int-e7wcqn#ac3: a dry run's text lists the files, and says when a newer
+    /// ktb's init would do the refresh instead.
+    #[test]
+    fn dry_run_text_lists_the_files() {
+        let mut o = UpdateOut {
+            current: VERSION,
+            latest: "9.9.9".into(),
+            update: false,
+            method: Method::Binary,
+            exe: "/x/ktb".into(),
+            command: String::new(),
+            updated: false,
+            repo: Some(RepoOut {
+                root: "/r".into(),
+                stale: true,
+                changed: 2,
+                files: vec!["a/SKILL.md".into(), ".ktesio/installed".into()],
+                skipped: 0,
+                error: String::new(),
+            }),
+        };
+        let text = human(&o, true);
+        assert!(
+            text.ends_with(
+                "`ktb update` would also refresh the skills and agents in /r\nthis ktb would change 2 installed file(s):\n  a/SKILL.md\n  .ktesio/installed\n"
+            ),
+            "{text}"
+        );
+        // A newer ktb would be installed first: said with files and without.
+        o.update = true;
+        let more = "ktb 9.9.9's `init` does the refresh and may change more\n";
+        let text = human(&o, true);
+        assert!(
+            text.ends_with(&format!("  .ktesio/installed\n{more}")),
+            "{text}"
+        );
+        let r = o.repo.as_mut().unwrap();
+        (r.stale, r.changed) = (false, 0);
+        r.files.clear();
+        let text = human(&o, true);
+        assert!(
+            text.ends_with(&format!("skills and agents in /r\n{more}")),
+            "{text}"
+        );
+        assert!(!human(&o, false).contains("would change"));
+    }
     #[test]
     fn latest_skips_yanked_and_prereleases() {
         let idx = r#"{"name":"ktesio-build","vers":"0.0.1","yanked":false}
