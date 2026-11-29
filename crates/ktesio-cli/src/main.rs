@@ -540,10 +540,26 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         .map_err(|_| Error::usage("--tokens takes a number"))
                 })
                 .transpose()?;
+            let message = match a.value("message")? {
+                // `-`: the message is on stdin, with no shell quoting.
+                Some(m) if m == "-" => {
+                    let mut t = String::new();
+                    std::io::stdin().read_to_string(&mut t)?;
+                    if t.trim().is_empty() {
+                        return Err(Error::usage("--message -: no message on stdin"));
+                    }
+                    t
+                }
+                Some(m) if m.trim().is_empty() => {
+                    return Err(Error::usage("--message needs the message text"));
+                }
+                Some(m) => m,
+                None => String::new(),
+            };
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
                 return Err(Error::usage(
-                    "usage: ktb verify <task-id or text> [--commit [--tracked]]",
+                    "usage: ktb verify <task-id or text> [--commit [--tracked] [--message TEXT]]",
                 ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
@@ -557,6 +573,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     commit,
                     tracked,
                     tokens,
+                    message,
                     ..Default::default()
                 },
             )?;

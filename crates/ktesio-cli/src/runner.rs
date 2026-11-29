@@ -385,6 +385,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     ms: Some(ex.ms),
                     model: Some(usage.model.clone()),
                     stuck: ex.stuck,
+                    message: String::new(),
                 },
             )?;
             out.tokens += tokens;

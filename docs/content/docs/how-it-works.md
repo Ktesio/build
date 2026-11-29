@@ -94,6 +94,8 @@ Each command runs through `sh` in the repo root, with `[verify] env` added to it
 
 It also stores the outcome.
 
+**Your own message:** `ktb verify TASK --commit --message TEXT` (`-m TEXT`, or `--message -` to read it from stdin; MCP `message`) commits under your message instead: its first line is the subject and the rest the body, taken as given. The trailers above are still added, in one block with any trailers your message ends with, such as `Assisted-by:`. A message needs `--commit`, and a merge keeps the message git wrote.
+
 **What the commit holds:** every tracked change, plus the untracked files that are the task's. `plan` notes the untracked files that exist when a slice starts. Those stay out of the slice's commits unless a task lists them in `files`, and verify names them in `flags`. Files created since then go in. Free-text verify (`ktb verify "fix the typo" --commit`) has no plan to tell old files from new ones. If the tree has untracked files, it stops before running anything and lists them: `git add` the ones the change needs, then run it again with `--tracked`, which commits tracked and staged changes and leaves other untracked files alone.
 
 **Records alone:** when every changed file is under `.ktesio/` (a decision, a lesson, a settled assumption), verify runs none of the repo's commands. With `--commit` on a done task it commits them as `Update records for <goal>` and counts no attempt; free-text verify commits them too. A planned task whose only changes are records still fails with "no changes", unless its `files` are all under `.ktesio/`.
