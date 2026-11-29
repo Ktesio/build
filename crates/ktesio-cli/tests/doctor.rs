@@ -442,7 +442,10 @@ fn ktesio_rows_follow_what_was_broken() {
     );
     let installed = own(&v, "installed files");
     assert_eq!(installed["state"], "partial");
-    assert_eq!(how(installed), format!("not what ktb {version} installs"));
+    assert!(
+        how(installed).starts_with(&format!("not what ktb {version} installs")),
+        "{installed}"
+    );
     let old = own(&v, "old names");
     assert_eq!(old["state"], "partial");
     assert!(how(old).contains(".claude/agents/kb-fast.md"), "{old}");

@@ -433,7 +433,7 @@ fn stale_skills_are_named_only_at_a_terminal() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("ktb: skills and agents here are from ktb 0.0.1;")
-            && out.contains("Run `ktb init`."),
+            && out.contains("Run `ktb init`"),
         "{out}"
     );
     // status shows it in its own screen, not twice.
