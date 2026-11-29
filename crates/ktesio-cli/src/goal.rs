@@ -402,7 +402,12 @@ fn drive(
         }
         let max = *budget.get_or_insert(2 * view.of.saturating_sub(view.done_n).max(1));
         let Some(part) = view.next else {
-            out.stopped = if blocked.is_empty() {
+            out.stopped = if blocked.is_empty() && view.held > 0 {
+                format!(
+                    "{} intent(s) under {} are on hold, and nothing else is ready; `ktb record intent --supersedes ID --state open` takes one off hold",
+                    view.held, a.intent
+                )
+            } else if blocked.is_empty() {
                 "no intent is ready: depends_on links form a cycle".into()
             } else {
                 // Everything left waits on a blocked part.
@@ -595,7 +600,8 @@ fn unfinished_order(repo: &Repo, records: &[ktesio_model::Record], goal: &str) -
                         .links
                         .iter()
                         .filter_map(|l| l.strip_prefix("depends_on:"))
-                        .map(str::to_string),
+                        // A part restated with another status keeps its place.
+                        .map(|d| ktesio_model::live_intent(records, d).to_string()),
                 );
             }
         }
@@ -603,7 +609,7 @@ fn unfinished_order(repo: &Repo, records: &[ktesio_model::Record], goal: &str) -
     left.map(|l| {
         l.intents
             .into_iter()
-            .filter(|i| under.contains(&i.id))
+            .filter(|i| under.contains(&i.id) && i.state != "held")
             .map(|i| format!("{}  {}", i.id, i.title))
             .collect()
     })

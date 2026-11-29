@@ -11,6 +11,7 @@ mod goal;
 mod import;
 mod init;
 mod report;
+mod restate;
 mod runner;
 mod update;
 
@@ -153,6 +154,11 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 )?
             };
             emit(json, &out, || human_recall(&out))?;
+            0
+        }
+        "record" if a.has("state") => {
+            let out = restate::run(&cwd, &mut a)?;
+            emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;
             0
         }
         "record" => {
@@ -879,9 +885,14 @@ fn human_status(s: &model::StatusOut) -> String {
     }
     if let Some(l) = &s.left {
         o.push_str(&format!(
-            "left      {} intent(s), {} done\n",
+            "left      {} intent(s), {} done{}\n",
             l.intents.len() + l.more,
-            l.done
+            l.done,
+            if l.held > 0 {
+                format!(", {} on hold", l.held)
+            } else {
+                String::new()
+            }
         ));
         for i in &l.intents {
             let mut extra = Vec::new();
