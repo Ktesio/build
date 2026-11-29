@@ -2,6 +2,40 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.5] - 2026-11-29
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there: either one refreshes the repo's skills and agents and writes its `.ktesio/installed` stamp. Commit the stamp with them.
+
+### Added
+
+- `ktb update` also refreshes the repo it runs in. After it installs a new version, it runs the new binary's `init` for the hosts in `ktesio.toml` and reports what changed as `repo` in its reply. It does the same when `ktb` is already the latest and the repo is behind. User-level files still need `ktb init --yes`, and under `sudo` it leaves the repo alone. (#42)
+- A repo whose skills and agents are behind says so. `ktb init` records what it installed in `.ktesio/installed` (the version and a hash of the packaged skills, agents and rules). When that doesn't match the running `ktb`, `status` carries a `skills` note with the command to run, `ktb doctor` shows an `installed files` row, and at a terminal other commands print one line on stderr. Piped output and `ktb mcp` are unchanged. (#42)
+- `[verify] env` sets variables for every verify command, `detach = false` runs them in `ktb`'s process group with the terminal as stdin, and `detect = false` runs no detected commands. (#38)
+- Plan tasks take an `id`, and `depends` and `triage[].task` take a position or an id. `amend: true` with `slice` changes only the tasks given. (#38)
+- A plan task takes `match`, literal text the files to change contain, so a sweep over folders is sized by the files that hold it. (#40)
+- `plan` reads each check when the plan is written. It refuses one that doesn't parse or that runs a script from outside the repo, and warns in a new `warn` field about an empty option value, an unset variable or a command that isn't on `PATH`. (#41)
+- `ktb import` keeps every check of a long PRD, splitting it into part intents past 6 KB, and reads `### FR-n` headings and `AC<n>` numbers. A dry run lists, as `references`, the tracked files that still mention each path cleanup removes. (#39)
+- `ktb check` warns about an active record whose status says it was dropped. (#39)
+
+### Changed
+
+- `ktb init` with no `--host` covers the hosts already in `ktesio.toml` as well as the ones it detects. It stops when the repo's skills were written by a newer `ktb`, so teammates on different versions don't overwrite each other's files, and it never writes through a symlink that leads out of the repo. (#42)
+- `verify --commit` stages tracked changes plus the untracked files that are the task's: created since the slice was planned, or named in its `files`. The rest stay out and are named in `flags`. Free-text verify with untracked files in the tree stops and lists them; `git add` what belongs, then pass `--tracked`. (#38)
+- A re-plan keeps each task's id, and a done task stays done. (#38)
+- A failed check's output keeps its failure lines wherever they are, and what is cut is saved to `.ktesio/cache/logs/<task>.log`. (#38)
+- A task is sized by the files it touches: a folder or glob without `match` goes to triage instead of counting every file in it, dependents are distinct modules outside the touched files, and a `docs` task scores no blast radius. (#40)
+- An imported document whose status says superseded, cancelled or rejected arrives as history, so recall, packs and `status` leave it out. (#39)
+- `ktb import --cleanup` removes the BMAD or SpecKit rules block from `AGENTS.md` and `CLAUDE.md` and rewrites the Ktesio Build block, and a session that started under the old block is told in its next tool reply. (#39)
+
+### Fixed
+
+- A required question (the copy rule, or a `[guard] always_ask` tag) is always on the plan's question card, and the card names the questions it left out. A reason is no longer printed twice. (#40)
+- The "user-facing files changed" flag reads the change: an edit that only touches comments, trailing spaces or blank lines no longer raises the `ux` and `copy` lenses. (#41)
+- Changes only under `.ktesio/` run none of the repo's commands, and `verify --commit` on a done task commits them without counting an attempt. (#38)
+- A verify command that leaves a child holding its output open no longer holds verify up. (#38)
+- `ktb verify` fails a task that removed the Ktesio Build block from `AGENTS.md`. (#39)
+- Text recall no longer answers with a superseded record. (#39)
+
 ## [0.0.4] - 2026-11-29
 
 ### Changed
@@ -61,6 +95,7 @@ All notable changes to Ktesio Build. The format follows [Keep a Changelog](https
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.5]: https://github.com/Ktesio/build/releases/tag/v0.0.5
 [0.0.4]: https://github.com/Ktesio/build/releases/tag/v0.0.4
 [0.0.3]: https://github.com/Ktesio/build/releases/tag/v0.0.3
 [0.0.2]: https://github.com/Ktesio/build/releases/tag/v0.0.2
