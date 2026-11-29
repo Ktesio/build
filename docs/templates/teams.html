@@ -59,7 +59,7 @@
         <li><h3>A pull tells you what moved</h3><p>After a pull or a branch switch, <code>ktb sync</code> updates the index and lists the records that the change affected.</p></li>
       </ul>
       <ul class="points" role="list">
-        <li><h3>The router learns from the whole team</h3><p>With <code>[team] share = true</code>, each task commit also writes this clone's outcomes to <code>.ktesio/learned/</code>. The file holds counts per task kind and tier: no task text, no names, and a random member id. Every other clone's router reads it.</p></li>
+        <li><h3>The router learns from the whole team</h3><p><code>ktb share</code> writes this clone's outcomes to a file in <code>.ktesio/learned/</code>, and <code>[team] share = true</code> keeps it fresh after each task. Commit it like code. It holds counts per task kind and tier: no task text, no names, and a random member id. Every other clone's router reads it.</p></li>
         <li><h3>Two sessions, one checkout</h3><p>A task's commit holds only that task's files. Two agents working in the same checkout don't commit each other's work.</p></li>
         <li><h3>Review with a clean context</h3><p>After a task verifies, a reviewer agent that hasn't seen the work reads the diff, through lenses picked from what changed.</p></li>
       </ul>
@@ -83,7 +83,7 @@
         </tbody>
       </table>
     </div>
-    <p class="note tbl-note">Cost is in USD where the host reports it, which today is Claude Code. Codex reports tokens, so cap a goal there with <code>--max-tokens</code>. <a href="{{ get_url(path='@/docs/budgets.md') | replace(from=config.base_url, to="") }}">Budgets and cost</a>.</p>
+    <p class="note tbl-note">Cost is in USD where the host reports it, which today is Claude Code. The other hosts report tokens, so cap a goal there with <code>--max-tokens</code>. <a href="{{ get_url(path='@/docs/budgets.md') | replace(from=config.base_url, to="") }}">Budgets and cost</a>.</p>
   </div>
 </section>
 
