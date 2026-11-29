@@ -207,7 +207,17 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ..Default::default()
                 },
             )?;
-            emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;
+            emit(json, &out, || {
+                let cut = if out.moved > 0 {
+                    format!(
+                        "title cut to fit: {} bytes moved into the body\n",
+                        out.moved
+                    )
+                } else {
+                    String::new()
+                };
+                format!("{}  {}\n{cut}", out.id, out.path)
+            })?;
             0
         }
         "sync" => {

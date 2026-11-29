@@ -349,6 +349,9 @@ pub struct RecordOut {
     /// returned and nothing is written.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub existing: bool,
+    /// Bytes of a title too long to fit that now open the body.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub moved: usize,
 }
 
 fn norm_title(t: &str) -> String {
@@ -363,10 +366,24 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
         return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
+    // A title too long to fit is cut, never refused: the rest opens the body.
+    let (title, rest) = crate::record::fit_title(&a.title);
+    let moved = rest.len();
+    let body = if rest.is_empty() {
+        a.body
+    } else {
+        format!("{rest}\n\n{}", a.body.trim())
+    };
+    if moved > 0 && body.len() > crate::record::MAX_BODY {
+        return Err(Error::usage(format!(
+            "the title's last {moved} bytes moved into the body and put it over {} bytes; shorten the title or split the record",
+            crate::record::MAX_BODY
+        )));
+    }
     let meta = Meta {
         id: String::new(),
         kind: a.kind,
-        title: a.title.trim().to_string(),
+        title,
         created: String::new(),
         links: a.links,
         supersedes: a.supersedes,
@@ -392,20 +409,27 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         let want = norm_title(&meta.title);
         if let Some(r) = all
             .iter()
-            .find(|r| !gone.contains(r.meta.id.as_str()) && norm_title(&r.meta.title) == want)
+            // Two long titles may share their cut: what moved must match too.
+            .find(|r| {
+                !gone.contains(r.meta.id.as_str())
+                    && norm_title(&r.meta.title) == want
+                    && r.body.starts_with(rest.as_str())
+            })
         {
             return Ok(RecordOut {
                 id: r.meta.id.clone(),
                 path: r.path.clone(),
                 existing: true,
+                moved: 0,
             });
         }
     }
-    let r = repo.create(meta, &a.body)?;
+    let r = repo.create(meta, &body)?;
     Ok(RecordOut {
         id: r.meta.id,
         path: r.path,
         existing: false,
+        moved,
     })
 }
 

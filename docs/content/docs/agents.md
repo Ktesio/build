@@ -32,7 +32,8 @@ No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
 5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/how-it-works.md#run-a-goal)).
 6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task. Records written after the last task (decisions, lessons) are committed the same way.
-7. Finish with `digest`, with `peek: true`.
+7. To merge another branch in, run `git merge --no-commit BRANCH` between tasks, resolve any conflicts, then `verify` with task `merge` and `commit` (see [Verify](@/docs/how-it-works.md#verify)).
+8. Finish with `digest`, with `peek: true`.
 
 The `ktb-build` skill encodes this loop for each host.
 

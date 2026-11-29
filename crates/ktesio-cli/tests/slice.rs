@@ -635,3 +635,167 @@ fn vet_warns_without_blocking() {
     ]}));
     assert!(q.get("warn").is_none(), "{q}");
 }
+
+/// int-s55zrc#ac1: a title too long to fit is cut at a word instead of
+/// refused, and what was cut opens the body.
+#[test]
+fn long_title_moves_into_the_body() {
+    let r = Repo::new("title");
+    let title = "Checks read each file once and keep what they found by content hash so a second look at the same tree costs nothing at all, even after a branch switch";
+    let v = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
+    let text = std::fs::read_to_string(r.root().join(v["path"].as_str().unwrap())).unwrap();
+    let (front, body) = text.split_once("+++\n\n").unwrap();
+    let head = front.split("title = \"").nth(1).unwrap();
+    let head = &head[..head.find('"').unwrap()];
+    let (rest, why) = body.split_once("\n\n").unwrap();
+    assert!(head.len() <= 120 && head.len() > 100, "{text}");
+    assert_eq!(
+        format!(
+            "{} {}",
+            head.strip_suffix("...").unwrap(),
+            rest.strip_prefix("...").unwrap()
+        ),
+        title,
+        "{text}"
+    );
+    assert_eq!(
+        (v["moved"].as_u64().unwrap() as usize, why),
+        (rest.len(), "Why.\n")
+    );
+    // The same long title again is still the same record.
+    let again = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
+    assert_eq!((&again["id"], &again["existing"]), (&v["id"], &json!(true)));
+    // Another long title with the same start is another record.
+    let other = format!("{} or a rebase", title);
+    let v2 = r.ok(&["record", "decision", "--title", &other, "--json"], "Why.");
+    assert!(v2["id"] != v["id"] && v2.get("existing").is_none(), "{v2}");
+    // A title that fits says nothing about moving.
+    let v = r.ok(
+        &["record", "decision", "--title", "Short", "--json"],
+        "Why.",
+    );
+    assert!(v.get("moved").is_none(), "{v}");
+}
+
+/// A branch `side` that changes `src/a.txt`, adds `src/s.txt` and deletes
+/// `src/d.txt`, and a main line that changes both its own way: merging
+/// `side` conflicts on the two, and is left in progress.
+fn diverged(name: &str) -> Repo {
+    let r = Repo::new(name);
+    r.put("src/d.txt", "old\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "d"]);
+    r.git(&["checkout", "-qb", "side"]);
+    r.put("src/a.txt", "side\n");
+    r.put("src/s.txt", "new\n");
+    r.git(&["rm", "-q", "src/d.txt"]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "side work"]);
+    r.git(&["checkout", "-q", "-"]);
+    r.put("src/a.txt", "main\n");
+    r.put("src/d.txt", "changed\n");
+    r.git(&["commit", "-qam", "main work"]);
+    let _ = Command::new("git")
+        .args(["merge", "-q", "--no-commit", "side"])
+        .current_dir(r.root())
+        .output()
+        .unwrap();
+    r
+}
+
+/// int-s55zrc#ac2: verify concludes a merge in progress as a merge, once
+/// its conflicts are resolved and the merged tree passes.
+#[test]
+fn merge_in_progress_is_concluded_by_verify() {
+    let r = diverged("merge");
+    r.put("draft.txt", "mine\n");
+    // Markers still in a conflicted file: nothing is committed.
+    let v = r.out(&["verify", "merge side", "--commit", "--json"], "");
+    assert_eq!((&v["pass"], &v["next"]), (&json!(false), &json!("retry")));
+    assert!(v["failure"].as_str().unwrap().contains("src/a.txt"), "{v}");
+    assert!(r.root().join(".git/MERGE_HEAD").exists());
+
+    r.put("src/a.txt", "main and side\n");
+    // A file one side deleted has no markers to remove: it needs a choice.
+    let v = r.out(&["verify", "merge side", "--commit", "--json"], "");
+    let why = v["failure"].as_str().unwrap();
+    assert!(
+        why.contains("src/d.txt") && !why.contains("src/a.txt"),
+        "{v}"
+    );
+    r.git(&["rm", "-q", "src/d.txt"]);
+    // Without commit it only checks.
+    let v = r.ok(&["verify", "merge side", "--json"], "");
+    assert!(v["flags"].to_string().contains("merge in progress"), "{v}");
+    let v = r.ok(&["verify", "merge side", "--commit", "--json"], "");
+    assert_eq!(
+        (&v["pass"], &v["outcome"]),
+        (&json!(true), &json!(0)),
+        "{v}"
+    );
+    assert!(v["flags"].to_string().contains("merge concluded"), "{v}");
+    let show = r.git(&["log", "-1", "--format=%P%n%B"]);
+    let (parents, msg) = show.split_once('\n').unwrap();
+    assert_eq!(parents.split(' ').count(), 2, "{show}");
+    assert!(msg.starts_with("Merge branch 'side'"), "{show}");
+    assert!(!msg.contains("Ktesio-") && !msg.contains('#'), "{show}");
+    // The resolution and the other branch's file are in; the draft is not.
+    assert_eq!(r.git(&["show", "HEAD:src/a.txt"]), "main and side\n");
+    assert_eq!(r.git(&["status", "--porcelain"]), "?? draft.txt\n");
+    assert!(!r.root().join(".git/MERGE_HEAD").exists());
+
+    // A merge with nothing to resolve brings nothing to review.
+    r.git(&["checkout", "-qb", "more"]);
+    r.put("src/m.txt", "more\n");
+    r.git(&["add", "src/m.txt"]);
+    r.git(&["commit", "-qm", "more work"]);
+    r.git(&["checkout", "-q", "-"]);
+    r.git(&["merge", "-q", "--no-ff", "--no-commit", "more"]);
+    let v = r.ok(&["verify", "merge more", "--commit", "--json"], "");
+    assert!(v["review"]["lenses"].as_array().unwrap().is_empty(), "{v}");
+    assert!(
+        r.git(&["log", "-1", "--format=%s"])
+            .starts_with("Merge branch 'more'")
+    );
+}
+
+/// int-s55zrc#ac2: a merge is nobody's task. On a done task it is not
+/// counted; an unfinished task waits until the merge is concluded.
+#[test]
+fn merge_is_never_a_tasks_work() {
+    let r = diverged("mergetask");
+    r.git(&["merge", "--abort"]);
+    let p = r.plan(json!({"tasks": [
+        {"id": "b", "goal": "Add b", "files": ["src/b.txt"]},
+        {"id": "c", "goal": "Add c", "files": ["src/c.txt"]},
+    ]}));
+    let t = ids(&p);
+    r.put("src/b.txt", "two\n");
+    r.ok(&["verify", &t[0], "--commit", "--json"], "");
+    let _ = Command::new("git")
+        .args(["merge", "-q", "--no-commit", "side"])
+        .current_dir(r.root())
+        .output()
+        .unwrap();
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/d.txt"]);
+
+    let o = r.run(&["verify", &t[1], "--commit", "--json"], "");
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("merge is in progress"), "{err}");
+
+    let v = r.ok(&["verify", &t[0], "--commit", "--json"], "");
+    assert_eq!(v["outcome"], 0, "{v}");
+    // The file resolved here is up for review.
+    assert!(!v["review"]["lenses"].as_array().unwrap().is_empty(), "{v}");
+    let show = r.git(&["log", "-1", "--format=%P%n%B"]);
+    assert!(show.contains("Merge branch 'side'") && !show.contains("Ktesio-Task"));
+    assert_eq!(
+        statuses(&r, p["slice"].as_str().unwrap())
+            .iter()
+            .map(|(_, s)| s.as_str())
+            .collect::<Vec<_>>(),
+        ["done", "planned"]
+    );
+}
