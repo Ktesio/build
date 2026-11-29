@@ -17,8 +17,12 @@ import argparse, glob, json, os, shutil, statistics, subprocess, sys, tempfile, 
 
 # Floors for the repo's own model, as {k: min hit@k}. Measured 2026-11-28:
 # potion-base-8M recall hit@1 79% hit@5 95%, pack hit@5 86%; no model 62%, 81%, 77%.
-# Each floor sits above the no-model result, so broken embeddings fail.
-FLOORS = {"recall": {1: 0.70, 5: 0.88}, "pack": {5: 0.80}}
+# Measured 2026-11-29 with 21 more pull requests' records (about 45) in the tree:
+# recall hit@1 66% hit@5 91%, pack hit@5 86%; no model 55%, 76%, 70%.
+# Each floor sits above the no-model result, so broken embeddings fail. The
+# questions are about this repo's own records, so every new record competes
+# with the one a question expects: re-measure both ways before moving a floor.
+FLOORS = {"recall": {1: 0.62, 5: 0.88}, "pack": {5: 0.80}}
 
 def set_model(path, spec):
     lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []

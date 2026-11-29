@@ -42,7 +42,7 @@ cargo test
 | All 9 tool schemas | < 1,500 tokens (estimated) | same |
 | One tool reply | < 2,000 tokens unless asked for more | `ktesio.toml` `budgets.reply` |
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
-| Retrieval quality | recall hit@1 >= 70% and hit@5 >= 88%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
+| Retrieval quality | recall hit@1 >= 62% and hit@5 >= 88%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 
 ## End-to-end fixtures
 
