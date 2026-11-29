@@ -665,6 +665,10 @@ fn long_title_moves_into_the_body() {
     // The same long title again is still the same record.
     let again = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
     assert_eq!((&again["id"], &again["existing"]), (&v["id"], &json!(true)));
+    // Another long title with the same start is another record.
+    let other = format!("{} or a rebase", title);
+    let v2 = r.ok(&["record", "decision", "--title", &other, "--json"], "Why.");
+    assert!(v2["id"] != v["id"] && v2.get("existing").is_none(), "{v2}");
     // A title that fits says nothing about moving.
     let v = r.ok(
         &["record", "decision", "--title", "Short", "--json"],
@@ -673,17 +677,23 @@ fn long_title_moves_into_the_body() {
     assert!(v.get("moved").is_none(), "{v}");
 }
 
-/// A branch `side` that changes `src/a.txt` and adds `src/s.txt`, and a
-/// main line that changes `src/a.txt` its own way: merging `side` conflicts.
+/// A branch `side` that changes `src/a.txt`, adds `src/s.txt` and deletes
+/// `src/d.txt`, and a main line that changes both its own way: merging
+/// `side` conflicts on the two, and is left in progress.
 fn diverged(name: &str) -> Repo {
     let r = Repo::new(name);
+    r.put("src/d.txt", "old\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "d"]);
     r.git(&["checkout", "-qb", "side"]);
     r.put("src/a.txt", "side\n");
     r.put("src/s.txt", "new\n");
+    r.git(&["rm", "-q", "src/d.txt"]);
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "side work"]);
     r.git(&["checkout", "-q", "-"]);
     r.put("src/a.txt", "main\n");
+    r.put("src/d.txt", "changed\n");
     r.git(&["commit", "-qam", "main work"]);
     let _ = Command::new("git")
         .args(["merge", "-q", "--no-commit", "side"])
@@ -706,6 +716,14 @@ fn merge_in_progress_is_concluded_by_verify() {
     assert!(r.root().join(".git/MERGE_HEAD").exists());
 
     r.put("src/a.txt", "main and side\n");
+    // A file one side deleted has no markers to remove: it needs a choice.
+    let v = r.out(&["verify", "merge side", "--commit", "--json"], "");
+    let why = v["failure"].as_str().unwrap();
+    assert!(
+        why.contains("src/d.txt") && !why.contains("src/a.txt"),
+        "{v}"
+    );
+    r.git(&["rm", "-q", "src/d.txt"]);
     // Without commit it only checks.
     let v = r.ok(&["verify", "merge side", "--json"], "");
     assert!(v["flags"].to_string().contains("merge in progress"), "{v}");
@@ -760,6 +778,7 @@ fn merge_is_never_a_tasks_work() {
         .output()
         .unwrap();
     r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/d.txt"]);
 
     let o = r.run(&["verify", &t[1], "--commit", "--json"], "");
     assert_eq!(o.status.code(), Some(2));

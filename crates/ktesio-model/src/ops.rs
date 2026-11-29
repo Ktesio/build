@@ -374,6 +374,12 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
     } else {
         format!("{rest}\n\n{}", a.body.trim())
     };
+    if moved > 0 && body.len() > crate::record::MAX_BODY {
+        return Err(Error::usage(format!(
+            "the title's last {moved} bytes moved into the body and put it over {} bytes; shorten the title or split the record",
+            crate::record::MAX_BODY
+        )));
+    }
     let meta = Meta {
         id: String::new(),
         kind: a.kind,
@@ -403,7 +409,12 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
         let want = norm_title(&meta.title);
         if let Some(r) = all
             .iter()
-            .find(|r| !gone.contains(r.meta.id.as_str()) && norm_title(&r.meta.title) == want)
+            // Two long titles may share their cut: what moved must match too.
+            .find(|r| {
+                !gone.contains(r.meta.id.as_str())
+                    && norm_title(&r.meta.title) == want
+                    && r.body.starts_with(rest.as_str())
+            })
         {
             return Ok(RecordOut {
                 id: r.meta.id.clone(),

@@ -500,18 +500,34 @@ fn names(repo: &Repo, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Files of a merge in progress that still hold conflict markers. Only
-/// paths git lists as unmerged are read: `git add` settles a file.
-fn conflicted(repo: &Repo) -> Vec<String> {
-    names(repo, &["diff", "--name-only", "--diff-filter=U", "-z"])
+/// Paths of a merge in progress that are not resolved yet. `git add` or
+/// `git rm` settles any path. Short of that, only a text file both sides
+/// have counts as resolved, once its conflict markers are gone: for a
+/// binary file, or one a side deleted, the tree cannot say which was chosen.
+fn unresolved(repo: &Repo) -> Vec<String> {
+    // `<mode> <object> <stage>\t<path>`; stage 2 is ours, 3 is theirs.
+    let mut sides: std::collections::BTreeMap<String, u8> = Default::default();
+    for e in names(repo, &["ls-files", "-u", "-z"]) {
+        if let Some((meta, path)) = e.split_once('\t') {
+            let stage = meta.rsplit(' ').next().and_then(|n| n.parse::<u8>().ok());
+            *sides.entry(path.to_string()).or_default() |= 1 << stage.unwrap_or(0).min(7);
+        }
+    }
+    sides
         .into_iter()
-        .filter(|p| {
-            std::fs::read(repo.root.join(p)).is_ok_and(|b| {
-                let text = String::from_utf8_lossy(&b);
-                text.lines().any(|l| l.starts_with("<<<<<<< "))
-                    && text.lines().any(|l| l.starts_with(">>>>>>> "))
-            })
+        .filter(|(p, s)| {
+            let text = std::fs::read(repo.root.join(p))
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok());
+            match text {
+                Some(t) if s & 0b1100 == 0b1100 => {
+                    t.lines().any(|l| l.starts_with("<<<<<<< "))
+                        && t.lines().any(|l| l.starts_with(">>>>>>> "))
+                }
+                _ => true,
+            }
         })
+        .map(|(p, _)| p)
         .collect()
 }
 
@@ -641,10 +657,10 @@ pub fn verify(
         failure = why;
     }
     if merging {
-        let left = conflicted(repo);
+        let left = unresolved(repo);
         if !left.is_empty() {
             failure = format!(
-                "conflict markers left in {}: resolve them, then verify again",
+                "unresolved merge conflicts in {}: remove the conflict markers, or `git add` / `git rm` a path to settle it as it is, then verify again",
                 left.join(", ")
             );
         }
@@ -999,7 +1015,9 @@ pub fn verify(
             out.flags.push(format!(
                 "left out of the commit: {} untracked file(s) {}: {}{}; `git add` one to include it",
                 stray.len(),
-                if a.tracked {
+                if merging {
+                    "that are not part of the merge"
+                } else if a.tracked {
                     "(--tracked)"
                 } else {
                     "from before this slice that no task names"
