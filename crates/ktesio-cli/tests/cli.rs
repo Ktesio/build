@@ -472,7 +472,7 @@ fn init_defers_to_an_existing_bmad_block() {
         serde_json::from_slice(o.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
     let ins = first["result"]["instructions"].as_str().unwrap();
     assert!(
-        ins.contains("BMAD workflow block in AGENTS.md stays in charge"),
+        ins.contains("While AGENTS.md holds this repo's BMAD workflow block"),
         "{ins}"
     );
     // After the move the block goes, and init writes the normal rules.
