@@ -27,11 +27,19 @@ const ACTIVE: &[(Host, &str)] = &[
     (Host::Codex, "CODEX_CI"),
 ];
 
+/// Each host's config folder: the variable that moves it, else its folder
+/// under `$HOME`.
+const HOMES: &[(Host, &str, &str)] = &[
+    (Host::Claude, "CLAUDE_CONFIG_DIR", ".claude"),
+    (Host::Codex, "CODEX_HOME", ".codex"),
+    (Host::Copilot, "COPILOT_HOME", ".copilot"),
+    (Host::Zcode, "ZCODE_HOME", ".zcode"),
+];
+
 impl Env {
     pub fn from_process() -> Env {
-        let keep = |k: &str| {
-            ACTIVE.iter().any(|(_, v)| *v == k) || matches!(k, "CODEX_HOME" | "CLAUDE_CONFIG_DIR")
-        };
+        let keep =
+            |k: &str| ACTIVE.iter().any(|(_, v)| *v == k) || HOMES.iter().any(|(_, v, _)| *v == k);
         Env {
             home: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
@@ -67,14 +75,10 @@ impl Env {
         })
     }
 
-    /// The host's own config folder (`~/.claude`, `$CODEX_HOME` or `~/.codex`).
+    /// The host's own config folder: its variable (`$CODEX_HOME`) when set,
+    /// else its folder under `$HOME` (`~/.codex`).
     pub fn host_home(&self, h: Host) -> Option<PathBuf> {
-        let (var, dir) = match h {
-            Host::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
-            Host::Codex => ("CODEX_HOME", ".codex"),
-            Host::Copilot => ("COPILOT_HOME", ".copilot"),
-            Host::Zcode => ("ZCODE_HOME", ".zcode"),
-        };
+        let (_, var, dir) = HOMES.iter().find(|(x, ..)| *x == h)?;
         self.var(var)
             .map(PathBuf::from)
             .or_else(|| self.home.as_ref().map(|h| h.join(dir)))
