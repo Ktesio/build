@@ -72,15 +72,19 @@ impl Repo {
         // Type the answer only once the question is on the screen (a pty can
         // drop early input); keep stdin open until ktb ends.
         let t0 = Instant::now();
+        let mut sent = false;
         let status = loop {
             if let Some(s) = child.try_wait().unwrap() {
                 break s;
             }
-            assert!(t0.elapsed() < Duration::from_secs(30), "ktb {args:?} hung");
-            if String::from_utf8_lossy(&seen.lock().unwrap()).ends_with(ASK) {
+            if t0.elapsed() > Duration::from_secs(30) {
+                let _ = child.kill();
+                panic!("ktb {args:?} hung");
+            }
+            if !sent && String::from_utf8_lossy(&seen.lock().unwrap()).ends_with(ASK) {
                 stdin.write_all(answer.as_bytes()).unwrap();
                 stdin.flush().unwrap();
-                seen.lock().unwrap().push(b'\n');
+                sent = true;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
