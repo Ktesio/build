@@ -128,7 +128,7 @@ fn planned(r: &Repo, kind: &str) -> String {
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "add the ADR"]);
     let p = r.plan(json!({"tasks": [
-        {"goal": GOAL, "files": ["AGENTS.md", "docs/adr-0009.md"], "check": "true", "kind": kind},
+        {"goal": GOAL, "files": ["AGENTS.md", "docs/adr-0009.md", "src/a.txt"], "check": "true", "kind": kind},
         {"goal": "Add b", "files": ["src/b.txt"], "check": "test -f src/b.txt"}
     ]}));
     p["tasks"][0]["id"].as_str().unwrap().to_string()
