@@ -511,18 +511,31 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "plan" => {
             let file = a.value("file")?;
+            let close = a.value("close")?;
             a.done()?;
-            let text = match file {
-                Some(f) => std::fs::read_to_string(&f)?,
-                None => {
-                    let mut t = String::new();
-                    std::io::stdin().read_to_string(&mut t)?;
-                    t
+            let args: ktesio_guard::PlanArgs = if let Some(slice) = close {
+                if file.is_some() {
+                    return Err(Error::usage("--close takes a slice id and no plan"));
                 }
+                // Nothing to plan: stdin is not read.
+                ktesio_guard::PlanArgs {
+                    slice,
+                    close: true,
+                    ..Default::default()
+                }
+            } else {
+                let text = match file {
+                    Some(f) => std::fs::read_to_string(&f)?,
+                    None => {
+                        let mut t = String::new();
+                        std::io::stdin().read_to_string(&mut t)?;
+                        t
+                    }
+                };
+                serde_json::from_str(&text).map_err(|e| {
+                    Error::usage(format!("plan JSON: {e} ({})", ktesio_guard::PLAN_SHAPE))
+                })?
             };
-            let args: ktesio_guard::PlanArgs = serde_json::from_str(&text).map_err(|e| {
-                Error::usage(format!("plan JSON: {e} ({})", ktesio_guard::PLAN_SHAPE))
-            })?;
             let (repo, cfg, mut store) = open(&cwd)?;
             ktesio_index::sync(&repo, &cfg, &mut store, false)?;
             let host = host_key();
@@ -658,7 +671,14 @@ fn host_key() -> Option<&'static str> {
 }
 
 fn human_plan(p: &ktesio_guard::PlanOut) -> String {
-    let mut s = format!("slice {}\n", p.slice);
+    let mut s = if p.status.is_empty() {
+        format!("slice {}\n", p.slice)
+    } else {
+        format!("slice {} {}\n", p.slice, p.status)
+    };
+    if !p.dropped.is_empty() {
+        s.push_str(&format!("  dropped {}\n", p.dropped.join(" ")));
+    }
     for t in &p.tasks {
         let tri = if t.needs_triage {
             "  (triage)".to_string()

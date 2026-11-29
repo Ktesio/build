@@ -323,6 +323,181 @@ fn init_removes_old_kb_names() {
     );
 }
 
+/// int-3zrxat#ac1, int-3zrxat#ac2: `init --host claude` in a repo that also
+/// runs Copilot moves only Claude's own files off the `kb-` names. Copilot
+/// keeps its old agents and the old skills they belong to until a run covers
+/// every host.
+#[cfg(unix)]
+#[test]
+fn init_for_one_host_keeps_the_other_hosts_old_names() {
+    let s = Sandbox::new("oldnames-host");
+    let r = s.repo();
+    s.json(&["init", "--host", "claude,copilot"], "");
+    let named = |name: &str| format!("---\nname: {name}\ndescription: x\n---\n");
+    std::fs::create_dir_all(r.join(".agents/skills/kb-help")).unwrap();
+    std::fs::write(r.join(".agents/skills/kb-help/SKILL.md"), named("kb-help")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../.agents/skills/kb-help",
+        r.join(".claude/skills/kb-help"),
+    )
+    .unwrap();
+    for f in [
+        ".claude/agents/kb-fast.md",
+        ".github/agents/kb-fast.agent.md",
+    ] {
+        std::fs::write(r.join(f), named("kb-fast")).unwrap();
+    }
+    for f in [
+        ".claude/agents/ktb-fast.md",
+        ".github/agents/ktb-fast.agent.md",
+    ] {
+        std::fs::remove_file(r.join(f)).unwrap();
+    }
+
+    let one = s.json(&["init", "--host", "claude"], "");
+    let step = |path: &str| {
+        one["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|st| st["path"] == path)
+            .unwrap_or_else(|| panic!("no step for {path}: {one}"))
+            .clone()
+    };
+    assert_eq!(step(".claude/agents/kb-fast.md")["state"], "removed");
+    assert_eq!(step(".claude/skills/kb-help")["state"], "removed");
+    assert!(r.join(".claude/agents/ktb-fast.md").is_file());
+    for kept in [".github/agents/kb-fast.agent.md", ".agents/skills/kb-help"] {
+        let st = step(kept);
+        assert_eq!(st["state"], "skipped", "{st}");
+        assert_eq!(st["note"], WAITS, "{st}");
+    }
+    assert!(r.join(".github/agents/kb-fast.agent.md").is_file());
+    assert!(r.join(".agents/skills/kb-help/SKILL.md").is_file());
+    assert!(
+        !r.join(".github/agents/ktb-fast.agent.md").exists(),
+        "--host claude installs nothing for Copilot"
+    );
+
+    // No --host: every host in ktesio.toml, so the rest moves.
+    s.json(&["init"], "");
+    assert!(!r.join(".github/agents/kb-fast.agent.md").exists());
+    assert!(r.join(".github/agents/ktb-fast.agent.md").is_file());
+    assert!(!r.join(".agents/skills/kb-help").exists());
+}
+
+const WAITS: &str = "waits for a run that covers every host in ktesio.toml";
+
+/// int-3zrxat#ac1, int-3zrxat#ac3: a run without Claude and Codex keeps
+/// Claude's old link and its folder, the run's own old agent (the old skills
+/// still name it) and the Codex profiles in the home folder, with `--yes`
+/// and in a repo that has no Codex.
+#[cfg(unix)]
+#[test]
+fn init_keeps_old_names_of_hosts_left_out() {
+    let s = Sandbox::new("oldnames-out");
+    let r = s.repo();
+    s.json(&["init", "--host", "claude,codex,copilot"], "");
+    let named = |name: &str| format!("---\nname: {name}\ndescription: x\n---\n");
+    std::fs::create_dir_all(r.join(".agents/skills/kb-help")).unwrap();
+    std::fs::write(r.join(".agents/skills/kb-help/SKILL.md"), named("kb-help")).unwrap();
+    let link = r.join(".claude/skills/kb-help");
+    std::os::unix::fs::symlink("../../.agents/skills/kb-help", &link).unwrap();
+    let agent = r.join(".github/agents/kb-fast.agent.md");
+    std::fs::write(&agent, named("kb-fast")).unwrap();
+    let header = "# Ktesio Build fast tier. Written by `ktb init`.\n";
+    let profile = s.dir.join("home/.codex/kb-fast.config.toml");
+    std::fs::write(&profile, header).unwrap();
+
+    let skipped = |v: &Value| -> Vec<(String, String)> {
+        v["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|st| st["state"] == "skipped")
+            .map(|st| {
+                (
+                    st["path"].as_str().unwrap().to_string(),
+                    st["note"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let want = [
+        (".claude/skills/kb-help", WAITS),
+        (".agents/skills/kb-help", WAITS),
+        (".github/agents/kb-fast.agent.md", WAITS),
+        ("~/.codex/kb-fast.config.toml", "codex is not in this run"),
+    ];
+    for args in [
+        &["init", "--host", "copilot", "--yes", "--dry-run"][..],
+        &["init", "--host", "copilot", "--yes"],
+    ] {
+        let got = skipped(&s.json(args, ""));
+        for (path, note) in want {
+            assert!(
+                got.iter().any(|(p, n)| p == path && n == note),
+                "{args:?}: no {path} ({note}) in {got:?}"
+            );
+        }
+        assert!(link.join("SKILL.md").is_file(), "the link still resolves");
+        assert!(agent.is_file() && profile.is_file());
+    }
+
+    // Codex in a run for some hosts: the old skills still name its profile.
+    let got = skipped(&s.json(&["init", "--host", "codex", "--yes"], ""));
+    assert!(
+        got.contains(&("~/.codex/kb-fast.config.toml".into(), WAITS.into())),
+        "{got:?}"
+    );
+    assert!(profile.is_file());
+
+    // The profile serves every repo on this machine: a repo without Codex
+    // leaves it alone, even in a run for all of its hosts.
+    let other = Sandbox::new("oldnames-nocodex");
+    let profile = other.dir.join("home/.codex/kb-fast.config.toml");
+    std::fs::write(&profile, header).unwrap();
+    let got = skipped(&other.json(&["init", "--host", "claude", "--yes"], ""));
+    assert!(
+        got.contains(&(
+            "~/.codex/kb-fast.config.toml".into(),
+            "codex is not in this run".into()
+        )),
+        "{got:?}"
+    );
+    assert!(profile.is_file());
+}
+
+/// int-3zrxat#ac1, int-3zrxat#ac2: with `.claude/skills` a link to
+/// `.agents/skills`, an old skill is one folder, not also a file of Claude's.
+#[cfg(unix)]
+#[test]
+fn init_sees_one_old_skill_through_a_linked_skills_folder() {
+    let s = Sandbox::new("oldnames-linked");
+    let r = s.repo();
+    std::fs::create_dir_all(r.join(".claude")).unwrap();
+    std::fs::create_dir_all(r.join(".agents/skills/kb-help")).unwrap();
+    std::os::unix::fs::symlink("../.agents/skills", r.join(".claude/skills")).unwrap();
+    let old = r.join(".agents/skills/kb-help/SKILL.md");
+    std::fs::write(&old, "---\nname: kb-help\ndescription: x\n---\n").unwrap();
+    s.json(&["init", "--host", "claude,copilot"], "");
+    assert!(!old.exists(), "a run for every host removes it");
+
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "---\nname: kb-help\ndescription: x\n---\n").unwrap();
+    let one = s.json(&["init", "--host", "claude"], "");
+    let about: Vec<&Value> = one["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|st| st["path"].as_str().unwrap().ends_with("/kb-help"))
+        .collect();
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert_eq!(about[0]["path"], ".agents/skills/kb-help");
+    assert_eq!(about[0]["note"], WAITS);
+    assert!(old.is_file(), "Copilot still reads it");
+}
+
 #[test]
 fn doctor_reports_inside_host() {
     let s = Sandbox::new("doctor");

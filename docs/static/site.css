@@ -160,7 +160,7 @@ pre code { font-size: inherit; }
 /* ---------- footer ---------- */
 .foot { border-top: 1px solid var(--line); margin-top: 96px; padding: 56px 0 40px; color: var(--text-2); font-size: .92rem; }
 .docs-page .foot { margin-top: 0; }
-.foot-grid { display: grid; grid-template-columns: 1.6fr repeat(3, 1fr); gap: 40px; }
+.foot-grid { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 40px; }
 .foot h2 { margin-bottom: 14px; }
 .foot li + li { margin-top: 8px; }
 .foot a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }

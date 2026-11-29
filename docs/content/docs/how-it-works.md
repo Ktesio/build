@@ -45,9 +45,13 @@ Softer doubts come back in `warn`, once, and don't block: an option left with an
 
 **Re-planning:** pass the returned `slice` to plan again, for example after answering questions or passing triage verdicts. Planning the same tasks again without `slice` re-plans the open slice instead of copying it.
 
-A re-plan continues the slice's tasks. A task that carries the `id` of an earlier one, or has its goal, keeps that id. A done task stays done and is not changed. A failed one keeps its attempts and tier; a changed, stopped or skipped one starts over. Tasks the new plan leaves out are dropped unless they are done.
+A re-plan continues the slice's tasks. A task that carries the `id` of an earlier one, or has its goal, keeps that id. A done task stays done and is not changed. A failed one keeps its attempts and tier; a changed, stopped or skipped one starts over. Tasks the new plan leaves out are dropped unless they are done, and the reply names them in `dropped`.
 
 **Amending:** to change one task, send `slice`, `amend: true` and only that task, with its `id` and the fields to change. Every other task stays as it is. A task without an `id` is added at the end. A done task can't be amended; add a task for the change.
+
+**When a slice ends:** a slice is open while it has work left. It is done when its last task is verified, and a re-plan that adds a task opens it again. To give up on what is left, close it: `ktb plan --close SLICE` (plan input `{"slice": "slc-…", "close": true}`) drops the unfinished tasks, keeps the done ones and their commits, and closes the slice. `status` stops offering a slice that is done or closed.
+
+Run state written by ktb 0.0.4 or earlier can hold a planned or failed copy of a task next to the task itself, left by a re-plan. `status` doesn't count such copies, and the first command that writes run state removes them: beside a done task the copies go, otherwise the one tried most stays.
 
 ## Guard: the cost of being wrong
 
@@ -83,7 +87,11 @@ Cargo tests are scoped to the touched crates and their dependents. With `require
 
 Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout ends everything it started. If a check passes in your shell and fails here, set `detach = false`: the command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
 
-**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them, cut at a word to 72 bytes; when a recent commit has the same subject, it adds the task's first file. These trailers follow:
+**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them. A line longer than 72 bytes is cut where it still reads as a phrase: at its last clause break (a colon, a semicolon, a dash or an opening bracket) when it has one, else at a word, and never on a word that only leads into what was cut, such as `for` or `the`. The whole goal then opens the commit body. When a recent commit has the same subject, it adds the task's first file.
+
+A commit on a task that is already done, such as a review fix, says so and names the files it changed: `Follow-up fix in ledger.rs: Add transfer fees`, or `fix: follow-up in ledger.rs: add transfer fees` with a type. A second fix to the same files is numbered.
+
+These trailers follow:
 
 - `Ktesio-Task`
 - `Ktesio-Slice`
@@ -176,7 +184,7 @@ Build order walks each goal's `depends_on` links in order, parts before the goal
 
 1. answer a goal run's open cap question (`ktb run --answer ...`), from this clone's run state;
 2. fix invalid record files, if any;
-3. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
+3. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state; its `why` names `ktb plan --close <slice>` for when that work is done or dropped;
 4. build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`);
 5. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
 

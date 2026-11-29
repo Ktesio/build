@@ -57,7 +57,7 @@ Then, in your agent:
 
 Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root, so a clone inside another Ktesio Build repo is its own repo. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. With no `--host`, it covers the hosts already in `ktesio.toml` and any it detects. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 
-Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skills, links, agents and Codex profiles it wrote earlier; a skill folder loses only its `SKILL.md`, so files you added stay. `ktb doctor` lists any still there as `old names`.
+Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skills, links, agents and Codex profiles it wrote earlier; a skill folder loses only its `SKILL.md`, so files you added stay. It does so in a run that covers every host in `ktesio.toml`, as `ktb init` with no `--host` is. A run for only some of them removes Claude Code's own `kb-*` links and agents when Claude Code is one of them and leaves the rest, because the old skills and agents call each other by name. The Codex profiles in `~/.codex/` go only when Codex is in the run. What stays shows as `skipped` with the reason. `ktb doctor` lists any still there as `old names`.
 
 ## Updating
 
@@ -108,6 +108,7 @@ ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--
 ktb sync [--full]
 ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktb plan [--file F] < plan.json
+ktb plan --close SLICE
 ktb verify TASK [--commit [--tracked]] [--tokens N]
 ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
 ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
