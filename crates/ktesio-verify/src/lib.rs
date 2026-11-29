@@ -8,6 +8,7 @@
 mod check;
 mod digest;
 mod log;
+mod quiet;
 mod rules;
 mod run;
 
@@ -257,8 +258,22 @@ pub fn leash_block(
     Ok(None)
 }
 
-/// Review lenses picked from the diff and the task's tags.
-pub fn lenses(files: &[String], tags: &BTreeSet<String>) -> Review {
+/// A file users see: UI code, styles, markup or copy catalogs.
+pub(crate) fn is_ui(f: &str) -> bool {
+    [
+        ".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html", ".swift", ".kt", ".dart",
+    ]
+    .iter()
+    .any(|e| f.ends_with(e))
+        || f.contains("locales/")
+        || f.contains("i18n/")
+        || f.ends_with(".strings")
+        || f.ends_with(".po")
+}
+
+/// Review lenses picked from the diff and the task's tags. UI files in
+/// `quiet` (comment-only changes) do not raise the `ux` and `copy` lenses.
+pub fn lenses(files: &[String], tags: &BTreeSet<String>, quiet: &BTreeSet<String>) -> Review {
     let mut l = vec!["correctness", "adversarial"];
     let risky = tags.iter().any(|t| {
         matches!(
@@ -297,17 +312,7 @@ pub fn lenses(files: &[String], tags: &BTreeSet<String>) -> Review {
     if risky || deps || sensitive {
         l.push("security");
     }
-    let ui = files.iter().any(|f| {
-        [
-            ".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html", ".swift", ".kt", ".dart",
-        ]
-        .iter()
-        .any(|e| f.ends_with(e))
-            || f.contains("locales/")
-            || f.contains("i18n/")
-            || f.ends_with(".strings")
-            || f.ends_with(".po")
-    });
+    let ui = files.iter().any(|f| is_ui(f) && !quiet.contains(f));
     if ui {
         l.push("ux");
         l.push("copy");
@@ -558,7 +563,8 @@ pub fn verify(
         .collect();
     let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, &files);
     tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
-    out.review = lenses(&files, &tags);
+    let quiet = quiet::comment_only(repo, &files);
+    out.review = lenses(&files, &tags, &quiet);
 
     // Leash: a spent assumption pauses this branch until it is settled.
     // A pause is not an attempt: nothing runs and no outcome is stored.
@@ -1036,14 +1042,14 @@ mod tests {
 
     #[test]
     fn lens_choice() {
-        let r = lenses(&["src/App.tsx".into()], &BTreeSet::new());
+        let r = lenses(&["src/App.tsx".into()], &BTreeSet::new(), &BTreeSet::new());
         assert!(r.lenses.contains(&"ux") && r.lenses.contains(&"copy"));
         assert_eq!(r.when, "slice");
         let tags: BTreeSet<String> = ["money".to_string()].into();
-        let r = lenses(&["src/pay.rs".into()], &tags);
+        let r = lenses(&["src/pay.rs".into()], &tags, &BTreeSet::new());
         assert!(r.lenses.contains(&"security"));
         assert_eq!(r.when, "task");
-        let r = lenses(&["Cargo.toml".into()], &BTreeSet::new());
+        let r = lenses(&["Cargo.toml".into()], &BTreeSet::new(), &BTreeSet::new());
         assert!(r.lenses.contains(&"security"));
     }
 
