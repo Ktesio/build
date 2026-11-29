@@ -2,6 +2,29 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.7] - 2026-11-29
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills. A repo migrated from BMAD with an earlier ktb can run `ktb import --from bmad --dry-run` to see what this version would add: requirement bullets, epics' stories, bold-led ledger entries.
+
+### Added
+
+- `ktb import` turns each top-level bullet under a PRD requirement, and each dated `Amended` note, into a check of its own, with its line number. NFR sections give checks too. (#73)
+- `ktb import` makes each `### Story N.M:` section of an epics file an intent the epic depends on, unless it already has a story file. A story's checks come from its form: one per `**Given**` block, else its bullets, else its paragraphs. Each story takes its status from the tracker. (#75)
+- `ktb import` keeps deferred-work entries written as bold-led paragraphs, as well as list entries. (#79)
+- `ktb import` names open tracker stories that a merge commit already landed, in `tracker.merged`, and leaves their status to the tracker. (#78)
+- `ktb init` and `ktb import --dry-run` warn when the checkout is behind its upstream, as of the last fetch. A writing `ktb import` stops there unless given `--force`. A branch that is also ahead only gets the warning. (#77)
+- A paged `recall` or `status --left` reply says so in `total`, `more` and `page` (for example `1-20 of 30, next skip 20`), and `--skip N` gets the next page. (#71)
+
+### Changed
+
+- `ktb plan` refuses an acceptance id that names another intent, and points to `ktb record intent --supersedes ID --state done` for marking older work done. Before, it silently filed the id under the plan's own intent, so the commit claimed the wrong check. (#70)
+- `ktb digest` counts 0 tokens for a passing chore task that changed only records, since no model ran for it. Each cost row names how much of it is estimated. (#72)
+
+### Fixed
+
+- A story file matches its tracker key when BMAD cut the key at 64 characters or spelled the slug differently. (#74)
+- `ktb import --cleanup` removes OpenCode's `.opencode/commands/bmad-*` files and a `_bmad/custom/` folder that holds only BMAD's template. Its `references` say when a mention is only a comment. (#76)
+
 ## [0.0.6] - 2026-11-29
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills and agents; the `ktb-build` skill and the tier agents changed. A session that started before the update keeps its old `ktb mcp` until it restarts, and `status` now says so.
@@ -129,6 +152,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.7]: https://github.com/Ktesio/build/releases/tag/v0.0.7
 [0.0.6]: https://github.com/Ktesio/build/releases/tag/v0.0.6
 [0.0.5]: https://github.com/Ktesio/build/releases/tag/v0.0.5
 [0.0.4]: https://github.com/Ktesio/build/releases/tag/v0.0.4
