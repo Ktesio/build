@@ -1,0 +1,165 @@
+/* Ktesio Build site, "Ledger": paper and ink, one green, rules instead of boxes.
+   This file: tokens, base, header, footer and the parts every page shares.
+   docs.css and home.css add their own pages.
+   Colours are light-dark() pairs. They follow the OS; data-theme on <html> overrides it. */
+
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#f6f2e9, #14120e);
+  --paper-2: light-dark(#fcfaf5, #1b1915); /* raised: receipts, cards, code */
+  --paper-3: light-dark(#eee9dc, #0e0d0a); /* sunk: bands, the footer */
+  --ink: light-dark(#17140f, #ede8db);
+  --ink-2: light-dark(#4a443a, #bdb6a6);
+  --ink-3: light-dark(#6b6457, #938c7c);
+  --rule: light-dark(#dad3c3, #2f2c25);
+  --rule-2: light-dark(#bdb5a2, #4a463d);
+  --green: light-dark(#1f6b4a, #6fcf9d); /* the accent, and "passed" */
+  --green-soft: light-dark(rgb(31 107 74 / .1), rgb(111 207 157 / .13));
+  --on-green: light-dark(#fcfaf5, #0e1f16);
+  --red: light-dark(#b4412b, #ec7a62); /* only ever "failed" */
+  --amber: light-dark(#8a5a00, #e0b050);
+  --blue: light-dark(#2b5c8a, #86b6e8);
+  --code: light-dark(rgb(23 20 15 / .065), rgb(237 232 219 / .1));
+  --lift: light-dark(0 1px 0 rgb(23 20 15 / .04), 0 1px 0 rgb(0 0 0 / .5));
+  --serif: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --wrap: 1160px;
+  --pad: 28px;
+  --top-h: 64px;
+  --r: 4px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* ---------- base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--top-h) + 20px); }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 1.0625rem/1.6 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+h1, h2, h3, h4, p, ul, ol, dl, dd, figure, blockquote, pre, table { margin: 0; }
+h1, h2 { font-family: var(--serif); font-weight: 400; text-wrap: balance; }
+h3, h4 { font-weight: 600; }
+p, li { text-wrap: pretty; }
+a { color: inherit; text-decoration: none; }
+img, svg { display: block; max-width: 100%; }
+b, strong { font-weight: 600; }
+button { font: inherit; color: inherit; }
+::selection { background: var(--green); color: var(--on-green); }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; border-radius: 2px; }
+[hidden] { display: none !important; }
+
+.wrap { width: 100%; max-width: calc(var(--wrap) + 2 * var(--pad)); margin-inline: auto; padding-inline: var(--pad); }
+.skip { position: absolute; left: 12px; top: -60px; z-index: 50; padding: 10px 14px; background: var(--ink); color: var(--paper); border-radius: var(--r); font-weight: 600; }
+.skip:focus { top: 10px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Small mono caps: column heads, eyebrows, captions on figures. */
+.label, .foot h2 { font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); }
+
+/* Text links inside copy: ink with a green rule under it. */
+.link, .prose a, .note a, .foot-end a { text-decoration: underline; text-decoration-color: var(--green); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.link:hover, .prose a:hover, .note a:hover, .foot-end a:hover { color: var(--green); }
+
+/* ---------- header ---------- */
+.top { position: sticky; top: 0; z-index: 40; height: var(--top-h); background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--rule); }
+.top-in { height: 100%; display: flex; align-items: center; gap: 36px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font: 500 1.24rem/1 var(--serif); letter-spacing: -.01em; white-space: nowrap; }
+.brand .mark { width: 24px; height: 24px; flex: none; }
+.top-nav { display: flex; gap: 4px; font-size: .95rem; }
+.top-nav a { padding: 8px 12px; color: var(--ink-2); border-radius: var(--r); }
+.top-nav a:hover { color: var(--ink); background: var(--green-soft); }
+.top-nav a[aria-current] { color: var(--ink); text-decoration: underline double var(--green); text-decoration-thickness: 1px; text-underline-offset: 6px; }
+.top-end { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.top-end svg { width: 16px; height: 16px; flex: none; }
+.theme, .gh, .top-menu > summary, .search-open { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; color: var(--ink-2); font-size: .9rem; cursor: pointer; }
+.theme:hover, .gh:hover, .top-menu > summary:hover, .search-open:hover { color: var(--ink); background: var(--green-soft); }
+.theme svg { display: none; }
+:root:not([data-theme]) .theme .i-system, :root[data-theme="light"] .theme .i-light, :root[data-theme="dark"] .theme .i-dark { display: block; }
+.ver { font: 400 .78rem/1 var(--mono); color: var(--ink-3); padding: 6px 9px; border: 1px solid var(--rule-2); border-radius: 99px; margin-inline: 6px; }
+.ver:hover { color: var(--ink); border-color: var(--ink); }
+.top-menu { display: none; position: relative; }
+.top-menu > summary { list-style: none; }
+.top-menu > summary::-webkit-details-marker { display: none; }
+.top-menu nav { position: absolute; right: 0; top: calc(100% + 10px); min-width: 220px; padding: 8px; background: var(--paper-2); border: 1px solid var(--rule-2); border-radius: var(--r); box-shadow: 0 18px 40px -18px rgb(0 0 0 / .35); display: grid; }
+.top-menu nav a { padding: 10px 12px; border-radius: var(--r); }
+.top-menu nav a:hover { background: var(--green-soft); }
+
+/* ---------- buttons, chips ---------- */
+.btn { display: inline-flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 20px; border: 1px solid var(--ink); border-radius: var(--r); font-weight: 600; font-size: .98rem; background: none; cursor: pointer; transition: background .15s, color .15s; }
+.btn:hover { background: var(--ink); color: var(--paper); }
+.btn-primary { background: var(--ink); color: var(--paper); }
+.btn-primary:hover { background: var(--green); border-color: var(--green); color: var(--on-green); }
+.btn .arr { transition: transform .15s; }
+.btn:hover .arr { transform: translateX(3px); }
+.chip { display: inline-block; font: 400 .8rem/1 var(--mono); padding: 6px 9px; border: 1px solid var(--rule-2); border-radius: 3px; color: var(--ink-2); background: var(--paper-2); white-space: nowrap; }
+kbd { font: 400 .74rem/1 var(--mono); padding: 3px 6px; border: 1px solid var(--rule-2); border-bottom-width: 2px; border-radius: 3px; color: var(--ink-3); background: var(--paper-2); }
+
+/* Tier marks: one, two or three filled bars. The count carries the meaning, not the colour. */
+.tier { display: inline-flex; gap: 2px; vertical-align: -1px; margin-left: 6px; }
+.tier i { width: 4px; height: 11px; border: 1px solid var(--ink-3); }
+.tier i:first-child, .tier.t2 i:nth-child(2), .tier.t3 i { background: var(--ink-2); border-color: var(--ink-2); }
+
+/* ---------- code ---------- */
+code, pre, kbd, samp { font-family: var(--mono); }
+code { font-size: .875em; padding: .12em .36em; border-radius: 3px; background: var(--code); overflow-wrap: break-word; }
+pre { font-size: .85rem; line-height: 1.65; padding: 16px 18px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper-2) !important; overflow-x: auto; tab-size: 2; }
+pre code { font-size: inherit; padding: 0; background: none; overflow-wrap: normal; }
+.pre-wrap { position: relative; }
+.copy { position: absolute; top: 8px; right: 8px; font: 500 .7rem/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; padding: 7px 9px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--paper); color: var(--ink-2); cursor: pointer; opacity: 0; transition: opacity .15s; }
+.pre-wrap:hover .copy, .copy:focus-visible { opacity: 1; }
+.copy:hover { color: var(--ink); border-color: var(--ink); }
+@media (hover: none) { .copy { opacity: 1; } }
+
+/* ---------- the receipt and the ledger table: the site's own figures ---------- */
+.receipt { background: var(--paper-2); border: 1px solid var(--rule-2); box-shadow: var(--lift); font: 400 .86rem/1.5 var(--mono); }
+.receipt-h { display: flex; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px dashed var(--rule-2); color: var(--ink-3); font-size: .74rem; letter-spacing: .08em; text-transform: uppercase; }
+.receipt-b { padding: 8px 18px 16px; }
+.r-row { display: flex; align-items: baseline; gap: 10px; padding: 7px 0; }
+.r-row + .r-row { border-top: 1px solid var(--rule); }
+.r-row > :last-child { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.r-row .dim, .dim { color: var(--ink-3); }
+.r-note { color: var(--green); }
+.r-total { display: flex; align-items: baseline; gap: 10px; margin-top: 4px; padding: 8px 0 6px; border-top: 1px solid var(--ink); border-bottom: 3px double var(--ink); font-weight: 500; }
+.r-total > :last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
+.ok { color: var(--green); }
+.bad { color: var(--red); }
+
+table.ledger { width: 100%; border-collapse: collapse; font-size: .95rem; }
+.ledger th, .ledger td { text-align: left; padding: 11px 14px 11px 0; vertical-align: baseline; }
+.ledger thead th { font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); border-bottom: 1px solid var(--ink); white-space: nowrap; }
+.ledger tbody tr + tr > * { border-top: 1px solid var(--rule); }
+.ledger tbody tr:last-child > * { border-bottom: 3px double var(--ink); }
+.ledger .num { text-align: right; padding-right: 0; font: 400 .9rem/1.5 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ledger thead .num { font: 500 .72rem/1.4 var(--mono); }
+.ledger tr.us > * { font-weight: 600; }
+.ledger tr.us > :first-child::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 8px; background: var(--green); border-radius: 50%; vertical-align: 1px; }
+
+/* A source or a caveat, set beside the claim it belongs to. */
+.note { font: italic 400 .98rem/1.5 var(--serif); color: var(--ink-2); }
+.note code { font-style: normal; }
+
+/* ---------- footer ---------- */
+.foot { margin-top: 120px; padding: 56px 0 36px; background: var(--paper-3); border-top: 3px double var(--ink); font-size: .93rem; }
+.foot-grid { display: grid; grid-template-columns: 1.6fr repeat(4, 1fr); gap: 40px 32px; }
+.foot-about p { margin-top: 14px; color: var(--ink-2); max-width: 32ch; }
+.foot h2 { margin-bottom: 14px; }
+.foot ul { list-style: none; padding: 0; display: grid; gap: 9px; }
+.foot nav a { color: var(--ink-2); }
+.foot nav a:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--green); text-underline-offset: 3px; }
+.foot-end { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--rule-2); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 32px; color: var(--ink-3); font-size: .86rem; }
+
+/* ---------- small screens ---------- */
+@media (max-width: 900px) {
+  .foot-grid { grid-template-columns: repeat(2, 1fr); }
+  .foot-about { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  :root { --pad: 20px; }
+  .top-in { gap: 12px; }
+  .top-nav, .ver, .gh, .theme-l { display: none; }
+  .top-menu { display: block; }
+  .foot { margin-top: 80px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

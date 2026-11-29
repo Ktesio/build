@@ -1,7 +1,9 @@
 name: docs
 # Builds the Zola site in docs/ (build.ktesio.dev). `zola build` fails on a
-# broken internal link, so this is the docs link check. Cloudflare Pages
-# deploys the site itself: main to production, pull requests to previews.
+# broken internal link, so this is the docs link check. `check.sh` then holds
+# the site's own rules: nothing loaded from another origin, no inline scripts,
+# and the page-weight ceilings. Cloudflare Pages deploys the site itself: main
+# to production, pull requests to previews.
 on:
   push:
     branches: [main]
@@ -33,6 +35,9 @@ jobs:
           tar xzf "$f" -C /usr/local/bin zola
       - run: zola build
         working-directory: docs
-      - name: Page weight
+      - name: Site rules and page weight
+        run: sh check.sh
+        working-directory: docs
+      - name: Sizes
         working-directory: docs/public
-        run: du -b index.html docs/how-it-works/index.html *.css 2>/dev/null || true
+        run: du -b index.html docs/how-it-works/index.html css/*.css js/*.js fonts/*.woff2 2>/dev/null || true
