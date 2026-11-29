@@ -72,6 +72,6 @@ In a few lines:
 - Restart the host session to load the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a trusted project.
 - Start any change with the `ktb-build` skill (`/ktb-build <change>` in Claude Code, `$ktb-build <change>` in Codex); `ktb-help` when unsure.
 - Anything you skipped, and any PATH line they still need.
-- `ktb update` installs newer versions. Docs: https://build.ktesio.dev/docs/getting-started/
+- `ktb update` updates `ktb` and this repo's skills. Docs: https://build.ktesio.dev/docs/getting-started/
 
 EXECUTE NOW: do steps 1 to 5. Done when `ktb doctor` exits 0 in the repo root.

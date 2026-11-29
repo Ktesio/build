@@ -45,7 +45,8 @@ Commands
   ktb report               cost per merged change, release over release
   ktb share                write this clone's routing outcomes for teammates
   ktb update [--dry-run]   install the latest ktb the way it was installed
-                           (brew, cargo or release binary)
+                           (brew, cargo or release binary); in a repo,
+                           also refresh its skills and agents
   ktb mcp                  MCP server on stdio (status recall record sync
                            pack plan verify check digest)
 

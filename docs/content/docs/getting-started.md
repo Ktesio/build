@@ -55,7 +55,7 @@ Then, in your agent:
 
 `init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, the Ktesio Build block defers to it until `ktb-migrate` finishes. Only the text between the markers is managed; the rest of the file is yours, and `ktb verify` fails a task that removed the block.
 
-Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root, so a clone inside another Ktesio Build repo is its own repo. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
+Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root, so a clone inside another Ktesio Build repo is its own repo. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. With no `--host`, it covers the hosts already in `ktesio.toml` and any it detects. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 
 Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skills, links, agents and Codex profiles it wrote earlier; a skill folder loses only its `SKILL.md`, so files you added stay. `ktb doctor` lists any still there as `old names`.
 
@@ -66,7 +66,11 @@ ktb update            # install the latest ktb the way this one was installed
 ktb update --dry-run  # say what's newer and what update would run
 ```
 
-After an update, run `ktb init` in each repo so its skills and agents match the new version.
+Skills, agents and the `AGENTS.md` rules are files in each repo, so a new `ktb` doesn't change them by itself. Run inside a repo, `ktb update` refreshes that repo too: it runs the new binary's `ktb init` for the hosts in `ktesio.toml` and reports what changed (`repo` in the JSON reply). It does this even when `ktb` is already the latest. User-level files, such as Codex tier profiles, still need `ktb init --yes`.
+
+In your other repos, `ktb` says when the installed files are behind. `status` carries a `skills` line, so your agent sees it; `ktb doctor` shows an `installed files` row; and on a terminal, other commands print one line on stderr. Run `ktb init` there. Piped output and `ktb mcp` are unchanged.
+
+`init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them.
 
 `ktb update` finds how `ktb` was installed from where the running binary lives:
 
