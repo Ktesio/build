@@ -105,24 +105,32 @@ fn hints(root: &Path) -> Vec<String> {
     h
 }
 
-fn ask_user_level(ops: &[Op]) -> bool {
-    let n = ops
-        .iter()
-        .filter(|o| {
-            matches!(
-                o,
-                Op::File {
-                    user: true,
-                    content: Some(_),
-                    ..
-                } | Op::Remove { user: true, .. }
-            )
+/// User-level files this run would change: a file whose content differs
+/// from what is on disk, or a removal of a path that is there.
+fn user_level_changes(ops: &[Op]) -> usize {
+    ops.iter()
+        .filter(|o| match o {
+            Op::File {
+                user: true,
+                abs,
+                content: Some(c),
+                ..
+            } => std::fs::read(abs).map_or(true, |cur| cur != c.as_bytes()),
+            Op::Remove {
+                user: true, abs, ..
+            } => abs.symlink_metadata().is_ok(),
+            _ => false,
         })
-        .count();
+        .count()
+}
+
+fn ask_user_level(ops: &[Op]) -> bool {
+    let n = user_level_changes(ops);
     if n == 0 || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return false;
     }
-    print!("Write or remove {n} tier profiles in your Codex home folder (user-level)? [y/N] ");
+    let what = if n == 1 { "profile" } else { "profiles" };
+    print!("Write or remove {n} tier {what} in your Codex home folder (user-level)? [y/N] ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
