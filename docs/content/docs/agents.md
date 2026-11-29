@@ -63,7 +63,8 @@ The `ktb-build` skill encodes this loop for each host.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
 - **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.
-- **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty.
+- **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone.
+- **`match`:** optional. Literal text that the files to change contain. With it, `files` can list folders, and the task is sized by the files under them that hold the text: `{"goal": "Rewrite the HACR citations in comments", "files": ["src", "tests"], "match": "HACR-", "kind": "docs"}`. Without it, a folder counts as one file of unknown size.
 - **`tokens`:** the tokens spent planning so far, when the host reports them.
 
 Unknown fields are rejected, and the error names the rule that was broken.
@@ -74,7 +75,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`tasks[]`:** each with `id`, `goal`, `kind`, `tier`, `model`, `effort`, `run` (`subagent`, `exec` or `inline`), `with` (the agent name or command), `group`, `status` (on a re-plan, when the task isn't waiting to run: `done` or `failed`), `needs_triage`, `assumptions`, `decisions`, `tags` and `why`.
 - **`calls[]`:** each with `text`, `policy` (`assume`, `probe`, `ask` or `settled`), `cost`, `leash`, `id` (the record written for it, or the decision that settles it), `subject` (on asks) and `why`.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
-- **`ledger`:** questions that didn't fit on the card.
+- **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
 
 ## Verify output
 

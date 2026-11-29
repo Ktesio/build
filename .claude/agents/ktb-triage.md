@@ -11,4 +11,4 @@ Reply with only this JSON, no other text:
 
 {"tier":"fast|balanced|deep","effort":"low|medium|high","kind":"<short task kind>","calls":[{"text":"<direction or risk call>","direction":true,"risk":false}]}
 
-Use "calls": [] when there are none. Raise the tier for money movement, auth, migrations or public API.
+When `why` says folders were not sized, judge the size from the goal. Use "calls": [] when there are none. Raise the tier for money movement, auth, migrations or public API.

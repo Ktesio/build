@@ -19,14 +19,16 @@ The `ktb-build` skill walks a host through these steps. Every step is also a com
 
 **A tier for each task**, from cheap signals:
 
-- the files and lines touched
-- the modules that depend on them
+- the files and lines touched: the files named exactly, or with `match` the files under the listed folders that hold that text
+- the modules outside the change that depend on them, each counted once
 - contracts in scope
 - a test-coverage heuristic
-- the task kind
+- the task kind: a `docs` task, which changes only docs or comments, is scored by its file count alone
 - risk tags: `money`, `auth`, `migration`, `public-api` and others raise the floor to balanced
 
-Outcomes override the heuristics, as described in [Learning](@/docs/learning.md). Only scores near a tier boundary, or vague tasks, go to the `ktb-triage` agent, and its verdict is cached per task kind.
+Outcomes override the heuristics, as described in [Learning](@/docs/learning.md). Only scores near a tier boundary, vague tasks and tasks of unknown size go to the `ktb-triage` agent, and its verdict is cached per task kind.
+
+**A folder is a scope, not a size.** A sweep that lists `src/` doesn't touch every file in it. Give `match` the literal text the files to change contain, and the task is sized by those files; `why` says how many of the files in scope hold it. Without `match`, or when no file in scope holds it, a folder or glob counts as one file of unknown size.
 
 **How each task runs on this host:** a Claude Code subagent with the tier's model and effort, `codex exec --profile ktb-<tier>` when those profiles exist, or inline.
 
@@ -57,7 +59,7 @@ The score sets the policy:
 | `ask` | costly and uncertain, user-facing copy, or a tag in `[guard] always_ask` |
 | `settled` | an active decision already answers it, and plan cites that decision |
 
-At most 3 asks reach the person, as one card with lettered options. The rest wait as question records. Each ask returns a `subject`: record the answer as a decision with that subject, and the next plan counts the call as `settled`. This is how a second feature reuses the first one's choices without being told.
+Asks reach the person as one card with lettered options: every copy or `always_ask` one, then the costliest of the others, up to 3 in all. The card passes 3 only when the copy and `always_ask` ones alone do. The rest wait as question records, and the card names them. Each ask returns a `subject`: record the answer as a decision with that subject, and the next plan counts the call as `settled`. This is how a second feature reuses the first one's choices without being told.
 
 **Assumptions have a leash.** Each assumed call is recorded with how many tasks may build on it: 2 for costly calls (`[guard] leash`), 50 for cheap ones. When the leash is spent, `verify` pauses only that branch until the assumption is settled.
 

@@ -2,7 +2,8 @@
 //! asked only near a boundary or for vague tasks, and outcomes teach the
 //! router which tier each task kind really needs in this repo.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
 
 use ktesio_model::{Config, Result, path_matches};
 use ktesio_store::Store;
@@ -34,9 +35,11 @@ pub fn tier_up(t: &str) -> Option<&'static str> {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Signals {
+    /// Files the task changes: the ones named, or with `match` the ones in
+    /// scope that hold its text. A folder without `match` counts as one.
     pub files: usize,
     pub lines: i64,
-    /// Modules that use the touched files.
+    /// Distinct modules outside the touched files that use them.
     pub dependents: i64,
     /// Active contracts covering the touched files.
     pub contracts: usize,
@@ -46,6 +49,13 @@ pub struct Signals {
     pub history: i64,
     pub tags: Vec<String>,
     pub words: usize,
+    /// Indexed files under the listed paths.
+    pub scope: usize,
+    /// With `match`: how many files in scope hold its text.
+    pub matched: Option<usize>,
+    /// Files under listed folders or globs that nothing narrows: how many
+    /// of them the task changes is unknown.
+    pub loose: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,7 +83,18 @@ fn stem(p: &str) -> &str {
     n.split('.').next().unwrap_or(n)
 }
 
-pub fn signals(store: &Store, t: &TaskIn, kind: &str, tags: &BTreeSet<String>) -> Result<Signals> {
+/// Whether the file at `path` holds `text`. Unreadable files do not.
+fn holds(path: &Path, text: &str) -> bool {
+    std::fs::read(path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(text))
+}
+
+pub fn signals(
+    root: &Path,
+    store: &Store,
+    t: &TaskIn,
+    kind: &str,
+    tags: &BTreeSet<String>,
+) -> Result<Signals> {
     let mut s = Signals {
         tags: tags.iter().cloned().collect(),
         words: t.goal.split_whitespace().count(),
@@ -90,24 +111,71 @@ pub fn signals(store: &Store, t: &TaskIn, kind: &str, tags: &BTreeSet<String>) -
             .map_err(st)?;
         rows.collect::<std::result::Result<_, _>>().map_err(st)?
     };
-    let touched: Vec<&(i64, String, i64)> = all
+    let pats: BTreeSet<&str> = t
+        .files
         .iter()
+        .map(|f| f.trim_start_matches("./").trim_end_matches('/'))
+        .collect();
+    let scope: Vec<&(i64, String, i64)> = all
+        .iter()
+        .filter(|(_, p, _)| pats.iter().any(|f| path_matches(f, p)))
+        .collect();
+    s.scope = scope.len();
+    // The listed paths are where the task may edit, not what it edits: a
+    // folder holds far more than a sweep touches. Count the files that hold
+    // the task's `match` text, or without one only the files named exactly.
+    let narrowed = !t.matching.is_empty();
+    let touched: Vec<&(i64, String, i64)> = scope
+        .iter()
+        .copied()
         .filter(|(_, p, _)| {
-            t.files
-                .iter()
-                .any(|f| path_matches(f.trim_start_matches("./"), p))
+            if narrowed {
+                holds(&root.join(p), &t.matching)
+            } else {
+                pats.contains(p.as_str())
+            }
         })
         .collect();
-    s.files = touched.len().max(t.files.len());
+    if narrowed {
+        s.matched = Some(touched.len());
+    }
+    // A match that hits nothing sizes nothing: the scope is as unknown as
+    // without one.
+    if touched.is_empty() || !narrowed {
+        s.loose = scope.len() - touched.len();
+    }
+    // A path that adds no touched file still counts as one: a new file, a
+    // file the index does not hold, or a folder nothing narrows.
+    let other = pats
+        .iter()
+        .filter(|f| {
+            if narrowed {
+                !all.iter().any(|(_, p, _)| path_matches(f, p))
+            } else {
+                !all.iter().any(|(_, p, _)| p == *f)
+            }
+        })
+        .count();
+    s.files = touched.len() + other;
     s.lines = touched.iter().map(|x| x.2).sum();
     {
+        // Modules outside the change that use it, each counted once.
+        let ids: HashSet<i64> = touched.iter().map(|x| x.0).collect();
+        let mut users: HashSet<i64> = HashSet::new();
         let mut q = store
             .conn
-            .prepare_cached("SELECT count(*) FROM edges WHERE dst=?1")
+            .prepare_cached("SELECT src FROM edges WHERE dst=?1")
             .map_err(st)?;
         for (id, _, _) in &touched {
-            s.dependents += q.query_row([id], |r| r.get::<_, i64>(0)).map_err(st)?;
+            let rows = q.query_map([id], |r| r.get::<_, i64>(0)).map_err(st)?;
+            for src in rows {
+                let src = src.map_err(st)?;
+                if !ids.contains(&src) {
+                    users.insert(src);
+                }
+            }
         }
+        s.dependents = users.len() as i64;
     }
     {
         let mut q = store
@@ -195,6 +263,9 @@ fn history(store: &Store, kind: &str) -> Result<Vec<(String, i64, i64)>> {
     rows.collect::<std::result::Result<_, _>>().map_err(st)
 }
 
+/// A docs task (docs or comments only) is large from this many files.
+pub const INERT_LARGE: usize = 30;
+
 /// Learned floor: below this many samples a tier's record does not count.
 pub const MIN_SAMPLES: i64 = 3;
 /// First-try pass rate that counts as reliable.
@@ -204,14 +275,43 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     let _ = cfg;
     let mut why = Vec::new();
     let mut score: i32 = 0;
-    if s.files >= 6 || s.lines >= 3000 {
+    // Comments and docs change nothing a dependent, a contract or a test
+    // can see: only their size counts, and that by files, not code lines.
+    let inert = kind == "docs";
+    let (large, medium) = if inert {
+        (s.files >= INERT_LARGE, s.files >= 6)
+    } else {
+        (
+            s.files >= 6 || s.lines >= 3000,
+            s.files >= 3 || s.lines >= 1200,
+        )
+    };
+    if large {
         score += 2;
         why.push(format!("large: {} files, {} lines", s.files, s.lines));
-    } else if s.files >= 3 || s.lines >= 1200 {
+    } else if medium {
         score += 1;
         why.push(format!("medium: {} files", s.files));
     }
-    if s.dependents >= 12 {
+    if let Some(n) = s.matched.filter(|n| *n > 0 || s.scope == 0) {
+        why.push(format!(
+            "sized by match: {n} of {} files in scope hold it",
+            s.scope
+        ));
+    } else if s.matched.is_some() {
+        why.push(format!(
+            "match is in none of the {} files in scope: not sized",
+            s.scope
+        ));
+    } else if s.loose > 0 {
+        why.push(format!(
+            "{} files in the listed folders are not sized: name the files or give `match`",
+            s.loose
+        ));
+    }
+    if inert {
+        // No blast radius, contract or coverage score.
+    } else if s.dependents >= 12 {
         score += 2;
         why.push(format!(
             "wide blast radius: {} dependent modules",
@@ -221,11 +321,11 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
         score += 1;
         why.push(format!("{} dependent modules", s.dependents));
     }
-    if s.contracts > 0 {
+    if s.contracts > 0 && !inert {
         score += 1;
         why.push(format!("touches {} contract(s)", s.contracts));
     }
-    if s.coverage < 0.5 && !matches!(kind, "test" | "docs") {
+    if s.coverage < 0.5 && !inert && kind != "test" {
         score += 1;
         why.push("thin test safety net".into());
     }
@@ -320,9 +420,10 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     if rank(&tier) < rank(floor) {
         tier = floor.to_string();
     }
-    // Just past a tier boundary, or vague, with nothing learned or cached: ask triage.
+    // Just past a tier boundary, vague or of unknown size, with nothing learned
+    // or cached: ask triage.
     let boundary = matches!(score, 1 | 4);
-    let vague = s.words < 5 && s.files == 0;
+    let vague = (s.words < 5 && s.files == 0) || s.loose > 0;
     let needs_triage = !learned && cached.is_none() && (boundary || vague);
     Ok(Route {
         tier,
@@ -331,4 +432,170 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
         needs_triage,
         why,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(s: &Store, id: i64, path: &str, lines: i64) {
+        s.conn
+            .execute(
+                "INSERT INTO files(id, path, hash, size, mtime, lang, lines, doc, tokens)
+                 VALUES(?1, ?2, 0, 0, 0, 'rust', ?3, '', x'')",
+                ktesio_store::rusqlite::params![id, path, lines],
+            )
+            .unwrap();
+    }
+
+    fn uses(s: &Store, src: i64, dst: i64) {
+        s.conn
+            .execute(
+                "INSERT INTO edges(src, dst, w) VALUES(?1, ?2, 1)",
+                [src, dst],
+            )
+            .unwrap();
+    }
+
+    fn task(files: &[&str], matching: &str) -> TaskIn {
+        TaskIn {
+            goal: "Rewrite the citations in comments to the new form".into(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            matching: matching.into(),
+            ..Default::default()
+        }
+    }
+
+    /// int-rjk94g#ac3, int-rjk94g#ac4: a folder is sized by the files that
+    /// hold the match text, and their users are counted once, from outside.
+    #[test]
+    fn size_is_what_the_task_touches() {
+        let root = std::env::temp_dir().join(format!("kt-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/pay")).unwrap();
+        let s = Store::memory().unwrap();
+        for (id, path, text) in [
+            (1, "src/pay/a.rs", "// see int-aaaaaa (HACR-6.7)\n"),
+            (2, "src/pay/b.rs", "// see HACR-2.1\n"),
+            (3, "src/pay/c.rs", "fn c() {}\n"),
+            (4, "src/pay/d.rs", "fn d() {}\n"),
+            (5, "src/main.rs", "fn main() {}\n"),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+            file(&s, id, path, 400);
+        }
+        // main uses a and b; b uses a; c uses a.
+        for (src, dst) in [(5, 1), (5, 2), (2, 1), (3, 1)] {
+            uses(&s, src, dst);
+        }
+        let none = BTreeSet::new();
+
+        let m = signals(&root, &s, &task(&["src/pay/"], "HACR-"), "docs", &none).unwrap();
+        assert_eq!((m.files, m.lines, m.scope), (2, 800, 4), "{m:?}");
+        assert_eq!(m.matched, Some(2));
+        assert_eq!(m.loose, 0);
+        // main and c, not the four edges and not b, which is in the change.
+        assert_eq!(m.dependents, 2, "{m:?}");
+
+        // Without match the folder is a scope of unknown size: one file.
+        let f = signals(&root, &s, &task(&["src/pay"], ""), "fix", &none).unwrap();
+        assert_eq!(
+            (f.files, f.lines, f.dependents, f.loose),
+            (1, 0, 0, 4),
+            "{f:?}"
+        );
+        let cfg = Config::default();
+        let r = route(&cfg, &f, &s, "fix").unwrap();
+        assert!(r.needs_triage, "{:?}", r.why);
+        assert!(r.why.iter().any(|w| w.contains("not sized")), "{:?}", r.why);
+
+        // Files named exactly are counted as before, new ones as one each.
+        let e = signals(
+            &root,
+            &s,
+            &task(&["./src/pay/a.rs", "src/pay/new.rs"], ""),
+            "fix",
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.files, e.lines, e.dependents, e.loose),
+            (2, 400, 3, 0),
+            "{e:?}"
+        );
+
+        // A match that hits nothing sizes nothing, and a path given twice
+        // counts once.
+        let z = signals(
+            &root,
+            &s,
+            &task(&["src/pay", "src/pay/"], "hacr-"),
+            "docs",
+            &none,
+        )
+        .unwrap();
+        assert_eq!((z.files, z.matched, z.loose), (0, Some(0), 4), "{z:?}");
+        let r = route(&cfg, &z, &s, "docs").unwrap();
+        assert!(r.needs_triage, "{:?}", r.why);
+        assert!(
+            r.why.iter().any(|w| w.contains("none of the 4 files")),
+            "{:?}",
+            r.why
+        );
+        let d = signals(
+            &root,
+            &s,
+            &task(&["src/pay", "./src/pay/", "x.rs", "x.rs"], ""),
+            "fix",
+            &none,
+        )
+        .unwrap();
+        assert_eq!(d.files, 2, "{d:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// int-rjk94g#ac4: comments and docs can't break a dependent, a
+    /// contract or a test, so only their size counts.
+    #[test]
+    fn docs_changes_score_no_blast_radius() {
+        let cfg = Config::default();
+        let s = Store::memory().unwrap();
+        let sig = Signals {
+            files: 113,
+            lines: 60_000,
+            dependents: 800,
+            contracts: 2,
+            coverage: 0.0,
+            matched: Some(113),
+            scope: 574,
+            words: 9,
+            ..Default::default()
+        };
+        let code = route(&cfg, &sig, &s, "refactor").unwrap();
+        assert_eq!(code.tier, "deep", "{:?}", code.why);
+        let docs = route(&cfg, &sig, &s, "docs").unwrap();
+        assert_eq!(docs.tier, "balanced", "{:?}", docs.why);
+        assert!(
+            !docs
+                .why
+                .iter()
+                .any(|w| w.contains("dependent") || w.contains("contract") || w.contains("thin")),
+            "{:?}",
+            docs.why
+        );
+        assert!(
+            docs.why
+                .contains(&"sized by match: 113 of 574 files in scope hold it".to_string()),
+            "{:?}",
+            docs.why
+        );
+        // A handful of docs files is small work.
+        let few = Signals {
+            files: 8,
+            coverage: 1.0,
+            words: 9,
+            ..Default::default()
+        };
+        assert_eq!(route(&cfg, &few, &s, "docs").unwrap().tier, "fast");
+    }
 }
