@@ -360,7 +360,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 }
                 if !out.stale.is_empty() {
                     s.push_str(&format!(
-                        "stale (from files now skipped): {}\n",
+                        "stale (their file is skipped or their section is gone): {}\n",
                         out.stale.join(" ")
                     ));
                 }
