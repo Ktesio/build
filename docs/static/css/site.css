@@ -138,6 +138,14 @@ table.ledger { width: 100%; border-collapse: collapse; font-size: .95rem; }
 .note { font: italic 400 .98rem/1.5 var(--serif); color: var(--ink-2); }
 .note code { font-style: normal; }
 
+/* ---------- 404 ---------- */
+.nf { padding: 104px 0 40px; }
+.nf-in { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 64px; align-items: center; }
+.nf h1 { font-size: clamp(2.4rem, 5.4vw, 4rem); line-height: 1.04; letter-spacing: -.02em; margin-top: 18px; }
+.nf-lead { margin-top: 22px; font: 400 1.3rem/1.5 var(--serif); color: var(--ink-2); max-width: 34ch; }
+.nf-cta { margin-top: 32px; display: flex; flex-wrap: wrap; gap: 12px; }
+@media (max-width: 860px) { .nf { padding-top: 64px; } .nf-in { grid-template-columns: 1fr; gap: 40px; } }
+
 /* ---------- footer ---------- */
 .foot { margin-top: 120px; padding: 56px 0 36px; background: var(--paper-3); border-top: 3px double var(--ink); font-size: .93rem; }
 .foot-grid { display: grid; grid-template-columns: 1.6fr repeat(4, 1fr); gap: 40px 32px; }
