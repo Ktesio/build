@@ -133,6 +133,22 @@ fn fts(store: &Store, table: &str, q: &str, k: usize) -> Result<Vec<i64>> {
     rows.collect::<std::result::Result<_, _>>().map_err(st_err)
 }
 
+/// Text search over active records only: a superseded record is history,
+/// not an answer, and would crowd out the one that replaced it.
+fn fts_records(store: &Store, q: &str, k: usize) -> Result<Vec<i64>> {
+    let mut st = store
+        .conn
+        .prepare_cached(
+            "SELECT rec_fts.rowid FROM rec_fts JOIN recs ON recs.rid = rec_fts.rowid
+             WHERE rec_fts MATCH ?1 AND recs.active = 1 ORDER BY bm25(rec_fts) LIMIT ?2",
+        )
+        .map_err(st_err)?;
+    let rows = st
+        .query_map(params![q, k as i64], |r| r.get(0))
+        .map_err(st_err)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(st_err)
+}
+
 /// Brute-force cosine over quantized vectors. `sql` selects (id, vector).
 /// Hits more than `band` below the best one are dropped, so a query that
 /// matches one record well does not drag in every other one.
@@ -167,7 +183,7 @@ pub fn search_records(
 ) -> Result<Vec<i64>> {
     let mut lists = Vec::new();
     if let Some(q) = fts_query(text, 16) {
-        lists.push(fts(store, "rec_fts", &q, k * 2)?);
+        lists.push(fts_records(store, &q, k * 2)?);
     }
     if let Some(v) = model.and_then(|m| m.embed(text)) {
         let qv = Vector::quantize(&v);

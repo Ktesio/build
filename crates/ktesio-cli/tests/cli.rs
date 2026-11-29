@@ -1475,6 +1475,47 @@ fn verify_fails_when_the_rules_block_is_removed() {
     assert_ne!(git(&["rev-parse", "HEAD"]), head);
 }
 
+/// int-0sv1ab#ac3: text recall answers with the record that holds now,
+/// never the one it superseded (a dropped spec's decisions, say).
+#[test]
+fn recall_by_text_skips_superseded_records() {
+    let s = Sandbox::new("recall-active");
+    s.json(&["init", "--host", "claude"], "");
+    std::fs::write(s.repo().join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+    let old = s.json(
+        &["record", "decision", "--title", "Sync storage is Mongo"],
+        "Poll the sync storage every minute.",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let new = s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "Dropped: old sync",
+            "--supersedes",
+            &old,
+        ],
+        "The sync storage plan is history.",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = s.json(&["recall", "--text", "sync storage", "--json"], "");
+    let ids: Vec<&str> = out["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [new.as_str()], "{out}");
+    // By id it is still there, marked superseded.
+    let out = s.json(&["recall", &old, "--json"], "");
+    assert_eq!(out["records"][0]["superseded"], true, "{out}");
+}
+
 /// int-0sv1ab#ac3: a record its source marks rejected or superseded, still
 /// active here, is a `dropped` finding; a history record is not.
 #[test]
