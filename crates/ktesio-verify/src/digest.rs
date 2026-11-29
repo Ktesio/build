@@ -108,19 +108,24 @@ fn trailer<'a>(body: &'a str, key: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// git's `--since` for unix seconds, or `None` for all history. A bare
+/// `@N` is read as a timestamp only when N has more than eight digits, so
+/// the zone goes with it: `@N +0000` is git's raw date format at any length.
+fn since_arg(since: i64) -> Option<String> {
+    (since > 0).then(|| format!("--since=@{since} +0000"))
+}
+
 /// Commits since `since` that carry Ktesio Build trailers.
 fn built(repo: &Repo, since: i64) -> Vec<Built> {
-    let s = format!("--since=@{since}");
-    let Some(log) = git(
-        &repo.root,
-        &[
-            "log",
-            &s,
-            "-F",
-            "--grep=Ktesio-Task:",
-            "--format=%h%x1f%s%x1f%b%x1e",
-        ],
-    ) else {
+    let mut args = vec!["log".to_string()];
+    args.extend(since_arg(since));
+    args.extend([
+        "-F".into(),
+        "--grep=Ktesio-Task:".into(),
+        "--format=%h%x1f%s%x1f%b%x1e".into(),
+    ]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(log) = git(&repo.root, &args) else {
         return Vec::new();
     };
     log.split('\x1e')
@@ -505,6 +510,9 @@ mod tests {
         assert_eq!(parse_since("1970-01-01").unwrap(), 0);
         assert_eq!(parse_since("123").unwrap(), 123);
         assert!(parse_since("soon").is_err());
+        assert_eq!(since_arg(0), None);
+        assert_eq!(since_arg(-86_400), None);
+        assert_eq!(since_arg(100).unwrap(), "--since=@100 +0000");
     }
 
     #[test]
