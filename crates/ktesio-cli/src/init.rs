@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use ktesio_hosts::{self as hosts, Detected, Env, Host, Op, Stale, Step, StepState};
-use ktesio_model::{Config, Error, Repo, Result, VERSION};
+use ktesio_model::{Error, Repo, Result, VERSION};
 use serde::Serialize;
 
 use crate::args::Args;
@@ -38,15 +38,7 @@ fn root_for(cwd: &Path) -> PathBuf {
 
 fn pick_hosts(root: &Path, arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     if arg == "auto" {
-        // Hosts already configured in ktesio.toml, then the detected ones.
-        let mut v: Vec<Host> = Config::load(root)
-            .map(|c| c.tiers.keys().filter_map(|k| Host::parse(k)).collect())
-            .unwrap_or_default();
-        for d in found.iter().filter(|d| d.found()) {
-            if !v.contains(&d.host) {
-                v.push(d.host);
-            }
-        }
+        let v = hosts::auto_hosts(root, found);
         if v.is_empty() {
             return Err(Error::env(
                 "no supported host found (Claude Code, Codex, Copilot CLI, ZCode); pass --host claude, codex, copilot or zcode",

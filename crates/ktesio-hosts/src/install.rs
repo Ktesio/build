@@ -182,19 +182,58 @@ pub fn stale(root: &Path) -> Option<Stale> {
     })
 }
 
+/// The hosts `ktb init` covers with no `--host`: the ones in ktesio.toml,
+/// then the ones detected on this machine or in the repo.
+pub fn auto_hosts(root: &Path, found: &[crate::Detected]) -> Vec<Host> {
+    let mut v: Vec<Host> = Config::load(root)
+        .map(|c| c.tiers.keys().filter_map(|k| Host::parse(k)).collect())
+        .unwrap_or_default();
+    for d in found.iter().filter(|d| d.found()) {
+        if !v.contains(&d.host) {
+            v.push(d.host);
+        }
+    }
+    v
+}
+
+/// The repo files `ktb init` (no `--host`, no `--yes`) would create,
+/// update or remove here, the stamp aside. `None` when that can't be
+/// planned (no host, or a file init would not parse). Writes nothing, but
+/// reads every installed file: for doctor, not for commands that must stay
+/// cheap in any repo.
+pub fn pending(root: &Path, env: &Env) -> Option<Vec<String>> {
+    let hosts = auto_hosts(root, &crate::detect(root, env));
+    if hosts.is_empty() {
+        return None;
+    }
+    let (_, ops) = plan(root, &hosts, env).ok()?;
+    let steps = apply(&ops, true, false).ok()?;
+    let mut paths = Vec::new();
+    for (op, st) in ops.iter().zip(steps) {
+        let changed = matches!(
+            st.state,
+            StepState::Created | StepState::Updated | StepState::Removed
+        );
+        if changed && !matches!(op, Op::Dir { .. }) && st.path != STAMP_FILE {
+            paths.push(st.path);
+        }
+    }
+    Some(paths)
+}
+
 /// What to tell a person whose installed files don't match this ktb, and
 /// what to run; `None` when they match.
 pub fn stale_note(root: &Path) -> Option<String> {
     Some(match stale(root)? {
         Stale::Older(v) if v.is_empty() => format!(
-            "skills and agents here are from an older ktb; this is ktb {VERSION}. Run `ktb init`."
+            "skills and agents here are from an older ktb; this is ktb {VERSION}. Run `ktb init` (`ktb init --dry-run` lists what it changes)."
         ),
         // A build between releases: same version, other files.
         Stale::Older(v) if v == VERSION => format!(
-            "skills and agents here differ from the ones this ktb ({VERSION}) installs. Run `ktb init`."
+            "skills and agents here differ from the ones this ktb ({VERSION}) installs. Run `ktb init` (`ktb init --dry-run` lists what it changes)."
         ),
         Stale::Older(v) => format!(
-            "skills and agents here are from ktb {v}; this is ktb {VERSION}. Run `ktb init`."
+            "skills and agents here are from ktb {v}; this is ktb {VERSION}. Run `ktb init` (`ktb init --dry-run` lists what it changes)."
         ),
         Stale::Newer(v) => format!(
             "skills and agents here are from ktb {v}, newer than this ktb ({VERSION}). Run `ktb update`."
@@ -745,7 +784,15 @@ fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
     Ok(state)
 }
 
-fn link(abs: &Path, target: &str, copy_from: &Path, dry: bool) -> Result<StepState> {
+/// `planned` is what this run writes to a path: a dry run has not written
+/// it yet, so a copied folder is compared with that, not with the disk.
+fn link(
+    abs: &Path,
+    target: &str,
+    copy_from: &Path,
+    dry: bool,
+    planned: &dyn Fn(&Path) -> Option<String>,
+) -> Result<StepState> {
     if let Ok(cur) = fs::read_link(abs) {
         if cur == Path::new(target) {
             return Ok(StepState::Unchanged);
@@ -760,7 +807,8 @@ fn link(abs: &Path, target: &str, copy_from: &Path, dry: bool) -> Result<StepSta
         // A copied skill folder (no symlink support): keep it in step.
         let mut state = StepState::Unchanged;
         for ent in fs::read_dir(copy_from).into_iter().flatten().flatten() {
-            let src = fs::read_to_string(ent.path()).unwrap_or_default();
+            let src = planned(&ent.path())
+                .unwrap_or_else(|| fs::read_to_string(ent.path()).unwrap_or_default());
             if write_if_changed(&abs.join(ent.file_name()), &src, dry)? != StepState::Unchanged {
                 state = StepState::Updated;
             }
@@ -822,6 +870,16 @@ fn make_link(abs: &Path, target: &str, copy_from: &Path) -> Result<()> {
 /// Apply ops in order. User-level files are written only when `allow_user`.
 pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
     let mut steps = Vec::with_capacity(ops.len());
+    let planned = |p: &Path| {
+        ops.iter().find_map(|o| match o {
+            Op::File {
+                abs,
+                content: Some(c),
+                ..
+            } if abs == p => Some(c.clone()),
+            _ => None,
+        })
+    };
     for op in ops {
         let (path, state, note) = match op {
             Op::Dir { rel, abs } => {
@@ -867,7 +925,7 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                 abs,
                 target,
                 copy_from,
-            } => (rel, link(abs, target, copy_from, dry)?, ""),
+            } => (rel, link(abs, target, copy_from, dry, &planned)?, ""),
             Op::Remove { rel, abs, user } => {
                 if *user && !allow_user {
                     (rel, StepState::Skipped, "user-level; rerun with --yes")
