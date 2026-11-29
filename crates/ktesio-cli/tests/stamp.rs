@@ -32,7 +32,8 @@ impl Repo {
     }
     fn ktb(&self, args: &[&str]) -> Output {
         let bin = env!("CARGO_BIN_EXE_ktb");
-        // Only the test binary's folder and the system dirs: no host CLI.
+        // Only the test binary's folder and the system dirs: no host CLI, and
+        // an empty apps folder, so no GUI app of this machine is seen.
         let path = format!(
             "{}:/usr/bin:/bin",
             Path::new(bin).parent().unwrap().display()
@@ -43,6 +44,7 @@ impl Repo {
             .env_clear()
             .env("HOME", self.dir.join("home"))
             .env("PATH", path)
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
             .output()
             .unwrap()
     }
