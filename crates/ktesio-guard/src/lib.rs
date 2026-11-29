@@ -21,7 +21,7 @@ pub use guard::{CallScore, Cost, Policy, score_call};
 pub use route::{Route, Signals, TIERS, rank, route, signals, tier_up};
 
 /// The plan input rules that JSON errors most often break.
-pub const PLAN_SHAPE: &str = "depends lists earlier tasks by 0-based index or by id; direction is true or false; intent is a record id or empty; pass slice to re-plan an open slice (tasks keep their ids), and amend to change only the tasks given; match is literal text the files to change hold";
+pub const PLAN_SHAPE: &str = "depends lists earlier tasks by 0-based index or by id; direction is true or false; intent is a record id or empty; pass slice to re-plan a slice (tasks keep their ids), amend to change only the tasks given, and close to drop its unfinished tasks; match is literal text the files to change hold";
 
 /// A task of the plan, by 0-based position or by id: the `id` the input
 /// gave it, or the `tsk-` id an earlier plan of the slice returned.
@@ -138,6 +138,10 @@ pub struct PlanArgs {
     /// is added at the end. Every other task stays as it is.
     #[serde(default)]
     pub amend: bool,
+    /// With `slice` and nothing else: drop the slice's unfinished tasks,
+    /// keep the done ones and close it.
+    #[serde(default)]
+    pub close: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -201,6 +205,13 @@ pub struct PlanOut {
     /// Checks that look broken; fix them with `amend` before running.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warn: Vec<String>,
+    /// Unfinished tasks this call removed: left out of a re-plan, or
+    /// dropped by `close`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
+    /// `closed` after `close`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub status: String,
 }
 
 /// Tags a set of files carries: from `[guard.risk]` and from active records
@@ -314,6 +325,9 @@ pub fn plan(
     host: Option<&str>,
     a: PlanArgs,
 ) -> Result<PlanOut> {
+    if a.close {
+        return close(store, &a);
+    }
     if a.tasks.is_empty() && a.calls.is_empty() {
         return Err(Error::usage("plan needs tasks or calls"));
     }
@@ -641,6 +655,7 @@ pub fn plan(
     // Tasks the new plan no longer has: a done one is history and stays,
     // moved past the plan's positions; any other is replaced by the plan.
     let mut past = a.tasks.len() as i64;
+    let mut dropped = Vec::new();
     for (k, o) in old.iter().enumerate() {
         if keep.contains(&Some(k)) {
             continue;
@@ -655,6 +670,7 @@ pub fn plan(
         } else {
             tx.execute("DELETE FROM tasks WHERE id=?1", [&o.id])
                 .map_err(st)?;
+            dropped.push(o.id.clone());
         }
     }
     for (i, t) in a.tasks.iter().enumerate() {
@@ -822,6 +838,9 @@ pub fn plan(
             why: r.why,
         });
     }
+    // A re-plan that adds work opens the slice again; one that leaves
+    // nothing to do leaves it finished.
+    settle_slice(&tx, &slice, true)?;
     tx.commit().map_err(st)?;
     Ok(PlanOut {
         slice,
@@ -830,6 +849,86 @@ pub fn plan(
         card,
         ledger,
         warn,
+        dropped,
+        status: String::new(),
+    })
+}
+
+/// Set a slice's status from its tasks: `done` once it has tasks and every
+/// one is done. With `reopen`, a slice with work left becomes `open` again,
+/// whatever ended it; without, only an open slice changes.
+fn settle_slice(
+    conn: &ktesio_store::rusqlite::Connection,
+    slice: &str,
+    reopen: bool,
+) -> Result<()> {
+    let (all, left): (i64, i64) = conn
+        .query_row(
+            "SELECT count(*), coalesce(sum(status!='done'), 0) FROM tasks WHERE slice=?1",
+            [slice],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(st)?;
+    let status = if all > 0 && left == 0 { "done" } else { "open" };
+    let sql = if reopen {
+        "UPDATE slices SET status=?2 WHERE id=?1"
+    } else {
+        "UPDATE slices SET status=?2 WHERE id=?1 AND status='open'"
+    };
+    conn.execute(sql, params![slice, status]).map_err(st)?;
+    Ok(())
+}
+
+/// After a task of `slice` was verified: the slice stops being open once
+/// none of its tasks is left to do.
+pub fn task_done(store: &Store, slice: &str) -> Result<()> {
+    settle_slice(&store.conn, slice, false)
+}
+
+/// `close`: drop a slice's unfinished tasks and close it. Done tasks are
+/// history and stay.
+fn close(store: &Store, a: &PlanArgs) -> Result<PlanOut> {
+    if a.slice.is_empty() {
+        return Err(Error::usage("close needs the slice to close"));
+    }
+    if !a.tasks.is_empty() || !a.calls.is_empty() || !a.triage.is_empty() || a.amend {
+        return Err(Error::usage(
+            "close takes only the slice: it drops the unfinished tasks and plans nothing",
+        ));
+    }
+    let tx = store.conn.unchecked_transaction().map_err(st)?;
+    let known: bool = tx
+        .prepare("SELECT 1 FROM slices WHERE id=?1")
+        .map_err(st)?
+        .exists([&a.slice])
+        .map_err(st)?;
+    if !known {
+        return Err(Error::usage(format!("unknown slice {}", a.slice)));
+    }
+    let dropped: Vec<String> = tx
+        .prepare("SELECT id FROM tasks WHERE slice=?1 AND status!='done' ORDER BY idx, id")
+        .map_err(st)?
+        .query_map([&a.slice], |r| r.get(0))
+        .map_err(st)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(st)?;
+    tx.execute(
+        "DELETE FROM tasks WHERE slice=?1 AND status!='done'",
+        [&a.slice],
+    )
+    .map_err(st)?;
+    tx.execute("UPDATE slices SET status='closed' WHERE id=?1", [&a.slice])
+        .map_err(st)?;
+    tx.commit().map_err(st)?;
+    Ok(PlanOut {
+        slice: a.slice.clone(),
+        tasks: Vec::new(),
+        calls: Vec::new(),
+        card: String::new(),
+        ledger: Vec::new(),
+        warn: Vec::new(),
+        dropped,
+        status: "closed".into(),
     })
 }
 
@@ -1251,6 +1350,8 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
 }
 
 /// The newest open slice that still has planned tasks, for `status`.
+/// A copy of a task that an older build's re-plan left at the task's own
+/// position is not work: beside a done one, or beside one tried more often.
 pub fn open_slice(store: &Store) -> Result<Option<ktesio_model::OpenSlice>> {
     open_slice_conn(&store.conn)
 }
@@ -1262,7 +1363,11 @@ fn open_slice_conn(
         "SELECT s.id, s.intent,
                     sum(t.status='planned'), sum(t.status='stopped')
              FROM slices s JOIN tasks t ON t.slice=s.id
-             WHERE s.status='open'
+             WHERE s.status='open' AND NOT EXISTS (
+                 SELECT 1 FROM tasks d
+                 WHERE d.slice=t.slice AND d.idx=t.idx AND d.id!=t.id
+                   AND trim(d.goal)=trim(t.goal) AND t.status!='done'
+                   AND (d.status='done' OR d.attempts>t.attempts))
              GROUP BY s.id HAVING sum(t.status='planned') > 0
              ORDER BY s.at DESC LIMIT 1",
         [],
