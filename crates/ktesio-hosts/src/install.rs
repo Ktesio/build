@@ -230,6 +230,11 @@ pub enum Op {
         abs: PathBuf,
         user: bool,
     },
+    /// An old-name file this run leaves alone, and why.
+    Keep {
+        rel: String,
+        note: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -463,32 +468,70 @@ fn ours(text: &str, old: &str) -> bool {
 /// Claude Code links, tier agents and Codex profiles. Only files whose
 /// content shows Ktesio Build wrote them are listed.
 pub fn legacy(root: &Path, env: &Env) -> Vec<Op> {
+    old_names(root, env)
+        .into_iter()
+        .map(|o| Op::Remove {
+            rel: o.rel,
+            abs: o.abs,
+            user: o.user,
+        })
+        .collect()
+}
+
+/// One old-name file and the host that reads it; `None` for the skills in
+/// `.agents/skills/`, which every host reads.
+struct Old {
+    host: Option<Host>,
+    rel: String,
+    abs: PathBuf,
+    user: bool,
+}
+
+fn old_names(root: &Path, env: &Env) -> Vec<Old> {
     let old = |name: &str| name.replacen("ktb-", OLD_PREFIX, 1);
     let mut ops = Vec::new();
-    let mut add = |rel: String, abs: PathBuf, user: bool| {
-        ops.push(Op::Remove { rel, abs, user });
+    let mut add = |host: Option<Host>, rel: String, abs: PathBuf, user: bool| {
+        ops.push(Old {
+            host,
+            rel,
+            abs,
+            user,
+        });
     };
     for (name, _) in SKILLS {
         let o = old(name);
-        for dir in [".claude/skills", ".agents/skills"] {
+        for (host, dir) in [
+            (Some(Host::Claude), ".claude/skills"),
+            (None, ".agents/skills"),
+        ] {
             let rel = format!("{dir}/{o}");
             let abs = root.join(&rel);
             let linked = fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink());
-            if linked || fs::read_to_string(abs.join("SKILL.md")).is_ok_and(|t| ours(&t, &o)) {
-                add(rel, abs, false);
+            // With `.claude/skills` itself a link to `.agents/skills`, this
+            // is the shared folder, listed under its own path.
+            let shared = host.is_some()
+                && !linked
+                && fs::canonicalize(&abs)
+                    .ok()
+                    .zip(fs::canonicalize(root.join(".agents/skills").join(&o)).ok())
+                    .is_some_and(|(a, b)| a == b);
+            if !shared
+                && (linked || fs::read_to_string(abs.join("SKILL.md")).is_ok_and(|t| ours(&t, &o)))
+            {
+                add(host, rel, abs, false);
             }
         }
     }
     for (name, ..) in AGENTS {
         let o = old(name);
-        for rel in [
-            format!(".claude/agents/{o}.md"),
-            format!(".github/agents/{o}.agent.md"),
-            format!(".zcode/agents/{o}.md"),
+        for (host, rel) in [
+            (Host::Claude, format!(".claude/agents/{o}.md")),
+            (Host::Copilot, format!(".github/agents/{o}.agent.md")),
+            (Host::Zcode, format!(".zcode/agents/{o}.md")),
         ] {
             let abs = root.join(&rel);
             if fs::read_to_string(&abs).is_ok_and(|t| ours(&t, &o)) {
-                add(rel, abs, false);
+                add(Some(host), rel, abs, false);
             }
         }
     }
@@ -501,7 +544,7 @@ pub fn legacy(root: &Path, env: &Env) -> Vec<Op> {
                     .file_name()
                     .map(|n| n.to_string_lossy())
                     .unwrap_or_default();
-                add(format!("~/{dir}/{name}"), abs, true);
+                add(Some(Host::Codex), format!("~/{dir}/{name}"), abs, true);
             }
         }
     }
@@ -622,14 +665,36 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
             }
         }
     }
-    ops.extend(legacy(root, env));
-    // A run for only some configured hosts must not mark the repo current.
-    if cfg
+    let whole = cfg
         .tiers
         .keys()
         .filter_map(|k| Host::parse(k))
-        .all(|h| hosts.contains(&h))
-    {
+        .all(|h| hosts.contains(&h));
+    // Old names go when a run covers every configured host. A run for some
+    // of them leaves the rest their old skills and agents, which call each
+    // other by name and share `.agents/skills/`; only Claude Code's own
+    // links and agents can go early, since nothing else reads them. A
+    // user-level file serves other repos too: it needs its host in the run.
+    for o in old_names(root, env) {
+        let in_run = o.host.is_some_and(|h| hosts.contains(&h));
+        let note = match o.host {
+            Some(h) if o.user && !in_run => format!("{} is not in this run", h.key()),
+            Some(Host::Claude) if in_run => String::new(),
+            _ if whole => String::new(),
+            _ => "waits for a run that covers every host in ktesio.toml".into(),
+        };
+        ops.push(if note.is_empty() {
+            Op::Remove {
+                rel: o.rel,
+                abs: o.abs,
+                user: o.user,
+            }
+        } else {
+            Op::Keep { rel: o.rel, note }
+        });
+    }
+    // A run for only some configured hosts must not mark the repo current.
+    if whole {
         ops.push(Op::File {
             rel: STAMP_FILE.into(),
             abs: root.join(STAMP_FILE),
@@ -811,6 +876,7 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                     (rel, s, note)
                 }
             }
+            Op::Keep { rel, note } => (rel, StepState::Skipped, note.as_str()),
         };
         steps.push(Step {
             path: path.clone(),
