@@ -405,7 +405,7 @@ mod tests {
             "{ins}"
         );
         assert!(ins.contains("Once ktb-migrate removes the block"), "{ins}");
-        let mut call = |s: &mut Server, tool: &str| {
+        let call = |s: &mut Server, tool: &str| {
             let r = s
                 .handle(
                     &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool}}),

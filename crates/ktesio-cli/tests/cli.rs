@@ -1405,6 +1405,76 @@ fn import_dry_run_lists_references_to_scaffolding() {
     assert_eq!(out["references"].as_array().map(Vec::len), Some(2), "{out}");
 }
 
+/// int-0sv1ab#ac7: a task that cut the managed block out of AGENTS.md
+/// fails verify and nothing is committed; with the block back it passes.
+#[test]
+fn verify_fails_when_the_rules_block_is_removed() {
+    let s = Sandbox::new("lost-rules");
+    let r = s.repo();
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_ktb"))
+            .parent()
+            .unwrap()
+            .display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = [("PATH", path.as_str())];
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t.t"])
+            .args(args)
+            .current_dir(&r)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    std::fs::remove_dir_all(r.join(".git")).unwrap();
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t.t"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(r.join("AGENTS.md"), "# Repo\n\nMine.\n").unwrap();
+    s.json(&["init", "--host", "claude"], "");
+    std::fs::write(r.join("ktesio.toml"), "[verify]\ncommands = [\"true\"]\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "start"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let with_block = std::fs::read_to_string(r.join("AGENTS.md")).unwrap();
+    std::fs::write(r.join("AGENTS.md"), "# Repo\n\nMine, tidied.\n").unwrap();
+    let verify = || -> Value {
+        let o = s.run(
+            &["verify", "tidy the agent notes", "--commit", "--json"],
+            "",
+            &env,
+        );
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let v = verify();
+    assert_eq!(v["pass"], false, "{v}");
+    assert!(
+        v["failure"]
+            .as_str()
+            .unwrap()
+            .contains("AGENTS.md lost its Ktesio Build block"),
+        "{v}"
+    );
+    assert_eq!(
+        v["ran"].as_array().map(Vec::len),
+        Some(0),
+        "no command runs first: {v}"
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), head, "nothing committed");
+    std::fs::write(
+        r.join("AGENTS.md"),
+        with_block.replace("Mine.", "Mine, tidied."),
+    )
+    .unwrap();
+    let v = verify();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_ne!(git(&["rev-parse", "HEAD"]), head);
+}
+
 /// int-0sv1ab#ac3: a record its source marks rejected or superseded, still
 /// active here, is a `dropped` finding; a history record is not.
 #[test]
