@@ -31,6 +31,9 @@ pub struct StatusOut {
     /// What's left, when asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<crate::progress::Left>,
+    /// Set when the installed skills and agents don't match this ktb: what to run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -45,6 +48,9 @@ pub struct StatusArgs {
     /// A goal run's open cap question; filled by the caller.
     #[serde(skip)]
     pub ask: Option<crate::progress::CapAsk>,
+    /// Stale-install note; filled by the caller.
+    #[serde(skip)]
+    pub skills: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -110,6 +116,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         open,
         next,
         left,
+        skills: a.skills,
         findings: bad.len(),
         invalid: bad
             .into_iter()

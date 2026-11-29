@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
-use ktesio_model::{Config, Kind, Repo, Result, est_tokens};
+use ktesio_model::{Config, Kind, Repo, Result, VERSION, est_tokens};
 use serde::Serialize;
 use serde_json::json;
 
@@ -150,6 +150,32 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 ),
             },
         );
+        k.push(match hosts::stale(&r.root) {
+            None => row(
+                "installed files",
+                State::Yes,
+                format!("match ktb {VERSION}"),
+                "",
+            ),
+            Some(hosts::Stale::Older(v)) if v.is_empty() => row(
+                "installed files",
+                State::Partial,
+                "no .ktesio/installed stamp",
+                REINIT,
+            ),
+            Some(hosts::Stale::Older(v)) => row(
+                "installed files",
+                State::Partial,
+                format!("from ktb {v}; this is ktb {VERSION}"),
+                REINIT,
+            ),
+            Some(hosts::Stale::Newer(v)) => row(
+                "installed files",
+                State::Partial,
+                format!("from ktb {v}, newer than this ktb ({VERSION})"),
+                "run `ktb update`",
+            ),
+        });
         if let Some((fw, file)) = ktesio_model::framework_block(&r.root) {
             k.push(row(
                 "rules conflict",

@@ -215,3 +215,34 @@ fn human(o: &Out) -> String {
     s.push_str("next: ktb doctor\n");
     s
 }
+
+/// Called after commands that don't show it themselves. For a person at a
+/// terminal: say on stderr when the repo's installed skills and agents don't
+/// match this `ktb`. A piped run pays one isatty call and reads nothing.
+pub fn stale_notice(cmd: &str) {
+    const SKIP: [&str; 11] = [
+        "mcp",
+        "update",
+        "init",
+        "doctor",
+        "status",
+        "help",
+        "--help",
+        "-h",
+        "version",
+        "--version",
+        "-V",
+    ];
+    if SKIP.contains(&cmd) || !std::io::stderr().is_terminal() {
+        return;
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let Ok(repo) = Repo::discover(&cwd) else {
+        return;
+    };
+    if let Some(n) = hosts::stale_note(&repo.root) {
+        let _ = writeln!(std::io::stderr(), "ktb: {n}");
+    }
+}

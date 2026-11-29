@@ -173,6 +173,22 @@ pub fn stale(root: &Path) -> Option<Stale> {
     })
 }
 
+/// What to tell a person whose installed files don't match this ktb, and
+/// what to run; `None` when they match.
+pub fn stale_note(root: &Path) -> Option<String> {
+    Some(match stale(root)? {
+        Stale::Older(v) if v.is_empty() => format!(
+            "skills and agents here are from an older ktb; this is ktb {VERSION}. Run `ktb init`."
+        ),
+        Stale::Older(v) => format!(
+            "skills and agents here are from ktb {v}; this is ktb {VERSION}. Run `ktb init`."
+        ),
+        Stale::Newer(v) => format!(
+            "skills and agents here are from ktb {v}, newer than this ktb ({VERSION}). Run `ktb update`."
+        ),
+    })
+}
+
 #[derive(Clone, Debug)]
 pub enum Op {
     Dir {

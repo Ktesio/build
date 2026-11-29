@@ -165,3 +165,63 @@ fn stamp_waits_for_every_configured_host() {
     assert_eq!(hosts, ["claude", "codex"]);
     assert_eq!(r.read(STAMP), want);
 }
+
+fn doctor_row(r: &Repo) -> Value {
+    let d = r.run(&["doctor", "--json"]);
+    let v: Value = serde_json::from_slice(&d.stdout).unwrap();
+    v["ktesio"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "installed files")
+        .cloned()
+        .expect("installed files row")
+}
+
+fn skills_of(r: &Repo) -> Option<String> {
+    r.ok(&["status", "--json"])["skills"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// int-q33ghc#ac3: status and doctor name a stale stamp and the command to run.
+#[test]
+fn stale_stamp_shows_in_status_and_doctor() {
+    let r = Repo::new("stale-show");
+    r.ok(&["init", "--host", "claude", "--json"]);
+    assert_eq!(r.ok(&["status", "--json"]).get("skills"), None);
+    assert_eq!(doctor_row(&r)["state"], "yes");
+
+    r.put(STAMP, "0.0.1 00000000\n");
+    let n = skills_of(&r).expect("skills");
+    assert!(n.contains("0.0.1") && n.contains("ktb init"), "{n}");
+    let row = doctor_row(&r);
+    assert_eq!(row["state"], "partial");
+    assert!(row["fallback"].as_str().unwrap().contains("ktb init"));
+
+    r.put(STAMP, "99.0.0 00000000\n");
+    let n = skills_of(&r).expect("skills");
+    assert!(n.contains("99.0.0") && n.contains("ktb update"), "{n}");
+    let row = doctor_row(&r);
+    assert_eq!(row["state"], "partial");
+    assert!(row["fallback"].as_str().unwrap().contains("ktb update"));
+
+    std::fs::remove_file(r.root().join(STAMP)).unwrap();
+    let n = skills_of(&r).expect("skills");
+    assert!(n.contains("ktb init"), "{n}");
+    assert_eq!(doctor_row(&r)["state"], "partial");
+}
+
+/// int-q33ghc#ac3: a piped run leaves stderr empty and stdout one JSON value.
+#[test]
+fn stale_stamp_stays_out_of_piped_output() {
+    let r = Repo::new("stale-piped");
+    r.ok(&["init", "--host", "claude", "--json"]);
+    r.put(STAMP, "0.0.1 00000000\n");
+    for args in [&["recall", "--json"][..], &["status", "--json"][..]] {
+        let o = r.run(args);
+        assert!(o.status.success(), "{args:?}");
+        assert!(o.stderr.is_empty(), "{args:?}: {:?}", o.stderr);
+        serde_json::from_slice::<Value>(&o.stdout).unwrap();
+    }
+}

@@ -33,6 +33,7 @@ fn main() -> ExitCode {
     match res {
         Ok(code) => {
             update::notice(&cmd);
+            init::stale_notice(&cmd);
             ExitCode::from(code)
         }
         Err(e) => {
@@ -81,7 +82,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let cfg = Config::load(&repo.root)?;
             let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
             let (slice, ask) = ktesio_guard::local_at(&repo.root);
-            let args = model::StatusArgs { left, slice, ask };
+            let skills = ktesio_hosts::stale_note(&repo.root);
+            let args = model::StatusArgs {
+                left,
+                slice,
+                ask,
+                skills,
+            };
             let s = model::status(&repo, &cfg, host, args)?;
             emit(json, &s, || human_status(&s))?;
             0
@@ -804,6 +811,9 @@ fn human_status(s: &model::StatusOut) -> String {
     ));
     for i in &s.invalid {
         o.push_str(&format!("  invalid {i}\n"));
+    }
+    if let Some(n) = &s.skills {
+        o.push_str(&format!("skills    {n}\n"));
     }
     if let Some(l) = &s.left {
         o.push_str(&format!(

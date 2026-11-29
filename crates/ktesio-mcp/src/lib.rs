@@ -195,6 +195,7 @@ impl Server {
                     Some(s) => (ktesio_guard::open_slice(s)?, ktesio_guard::cap_ask(s)),
                     None => ktesio_guard::local_at(&repo.root),
                 };
+                a.skills = ktesio_hosts::stale_note(&repo.root);
                 serde_json::to_value(model::status(repo, cfg, host.as_deref(), a)?)
             }
             "recall" => {
@@ -465,6 +466,8 @@ mod tests {
         let st: Value =
             serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(st["host"], "claude");
+        // No install stamp here: status says what to run.
+        assert!(st["skills"].as_str().unwrap().contains("ktb init"), "{st}");
         let bad = s
             .handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"record","arguments":{"kind":"nope"}}}))
             .unwrap();
