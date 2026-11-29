@@ -62,6 +62,7 @@ The `ktb-build` skill encodes this loop for each host.
 - **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
 - **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
+- **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/how-it-works.md#plan). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.
 - **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone.
 - **`match`:** optional. Literal text that the files to change contain. With it, `files` can list folders, and the task is sized by the files under them that hold the text: `{"goal": "Rewrite the HACR citations in comments", "files": ["src", "tests"], "match": "HACR-", "kind": "docs"}`. Without it, a folder counts as one file of unknown size.
@@ -76,6 +77,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`calls[]`:** each with `text`, `policy` (`assume`, `probe`, `ask` or `settled`), `cost`, `leash`, `id` (the record written for it, or the decision that settles it), `subject` (on asks) and `why`.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
 - **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
+- **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when no check raises a doubt.
 
 ## Verify output
 
@@ -85,7 +87,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit
 - `sha`: the commit
 - `outcome`: the row id, 0 when nothing was counted
-- `review`: `lenses` and `when` (`task` or `slice`)
+- `review`: `lenses` and `when` (`task` or `slice`). `ux` and `copy` are among them only when a UI file changed outside its comments.
 - `next`
 - `tier`: set on escalate
 - `ms`

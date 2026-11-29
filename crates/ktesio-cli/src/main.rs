@@ -667,6 +667,9 @@ fn human_plan(p: &ktesio_guard::PlanOut) -> String {
             }
         ));
     }
+    for w in &p.warn {
+        s.push_str(&format!("  warn {w}\n"));
+    }
     if !p.card.is_empty() {
         s.push_str(&format!("\n{}", p.card));
     }
