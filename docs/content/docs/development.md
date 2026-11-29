@@ -43,6 +43,9 @@ cargo test
 | One tool reply | < 2,000 tokens unless asked for more | `ktesio.toml` `budgets.reply` |
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 | Retrieval quality | recall hit@1 >= 70% and hit@5 >= 88%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
+| Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
+
+Coverage counts the `ktb` binaries the CLI tests spawn as well as the tests themselves. To measure it locally, install [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) (`rustup component add llvm-tools-preview`, then `cargo install cargo-llvm-cov`) and run `cargo llvm-cov --workspace --summary-only`; add `--show-missing-lines` to list the lines no test reaches. A test helper that clears the environment for `ktb` passes `LLVM_PROFILE_FILE` through, or that `ktb`'s lines go uncounted.
 
 ## End-to-end fixtures
 

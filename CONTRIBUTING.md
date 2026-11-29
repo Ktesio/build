@@ -40,6 +40,8 @@ python3 scripts/bench-recall.py target/release/ktb
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 
+A separate CI job holds line coverage of the workspace at 90% or more. [Development](docs/content/docs/development.md) says how to measure it locally.
+
 A change that makes Ktesio Build slower or its replies bigger needs a reason in the pull request.
 
 ## Design records
