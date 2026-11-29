@@ -212,6 +212,101 @@ fn stale_stamp_shows_in_status_and_doctor() {
     assert_eq!(installed_row(&r)["state"], "partial");
 }
 
+/// int-btbjgc#ac1, int-btbjgc#ac2, int-btbjgc#ac3: with a stale stamp,
+/// status points at the dry run, doctor names the files `ktb init` would
+/// change, and init then changes exactly those.
+#[test]
+fn stale_stamp_says_what_init_would_change() {
+    let r = Repo::new("stale-what");
+    // AGENTS.md makes Codex a detected host, so it is installed up front.
+    r.ok(&["init", "--host", "claude,codex", "--json"]);
+    r.put(STAMP, "0.0.1 00000000\n");
+    let n = skills_of(&r).expect("skills");
+    assert!(
+        n.ends_with("Run `ktb init` (`ktb init --dry-run` lists what it changes)."),
+        "{n}"
+    );
+    let how = |r: &Repo| installed_row(r)["how"].as_str().unwrap().to_string();
+    assert_eq!(
+        how(&r),
+        format!("from ktb 0.0.1; this is ktb {}", env!("CARGO_PKG_VERSION")),
+        "only the stamp is behind"
+    );
+
+    r.put(".agents/skills/ktb-help/SKILL.md", "old\n");
+    assert!(
+        how(&r).ends_with("; `ktb init` would change 1 file: .agents/skills/ktb-help/SKILL.md"),
+        "{}",
+        how(&r)
+    );
+
+    for f in ["ktb-fast", "ktb-balanced", "ktb-deep", "ktb-triage"] {
+        std::fs::remove_file(r.root().join(format!(".claude/agents/{f}.md"))).unwrap();
+    }
+    assert!(
+        how(&r).ends_with(
+            "; `ktb init` would change 5 files: .agents/skills/ktb-help/SKILL.md, .claude/agents/ktb-fast.md, .claude/agents/ktb-balanced.md, .claude/agents/ktb-deep.md and 1 more"
+        ),
+        "{}",
+        how(&r)
+    );
+    // Asking changed nothing, and init then does what was said.
+    assert_eq!(r.read(".agents/skills/ktb-help/SKILL.md"), "old\n");
+    let out = r.ok(&["init", "--json"]);
+    let changed = out["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            s["path"] != STAMP
+                && matches!(s["state"].as_str(), Some("created" | "updated" | "removed"))
+        })
+        .count();
+    assert_eq!(changed, 5, "{out}");
+
+    // Where links can't be made the skill folder is a copy: it changes
+    // when its source does, and the dry run says so too.
+    let copy = r.root().join(".claude/skills/ktb-help");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    for f in [
+        ".agents/skills/ktb-help/SKILL.md",
+        ".claude/skills/ktb-help/SKILL.md",
+    ] {
+        r.put(f, "old\n");
+    }
+    r.put(STAMP, "0.0.1 00000000\n");
+    assert!(
+        how(&r).ends_with(
+            "; `ktb init` would change 2 files: .agents/skills/ktb-help/SKILL.md, .claude/skills/ktb-help"
+        ),
+        "{}",
+        how(&r)
+    );
+    let state = |out: &Value, path: &str| {
+        out["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"] == path)
+            .map(|s| s["state"].clone())
+    };
+    for args in [&["init", "--dry-run", "--json"][..], &["init", "--json"]] {
+        let out = r.ok(args);
+        assert_eq!(
+            state(&out, ".claude/skills/ktb-help"),
+            Some("updated".into()),
+            "{args:?}: {out}"
+        );
+    }
+
+    // A stamp from a newer ktb: this ktb can't know what that one writes.
+    r.put(STAMP, "99.0.0 00000000\n");
+    assert!(!how(&r).contains("would change"), "{}", how(&r));
+    let n = skills_of(&r).expect("skills");
+    assert!(n.ends_with("Run `ktb update`."), "{n}");
+}
+
 /// int-q33ghc#ac3: piped, stderr stays empty and stdout is one JSON value.
 #[test]
 fn stale_stamp_stays_out_of_pipes() {

@@ -150,6 +150,24 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 ),
             },
         );
+        // What a rerun would touch, so the fix can be judged before it runs.
+        // Planned only when the stamp is behind.
+        let would = || match hosts::pending(&r.root, &env) {
+            Some(p) if !p.is_empty() => {
+                const SHOWN: usize = 4;
+                format!(
+                    "; `ktb init` would change {} file{}: {}{}",
+                    p.len(),
+                    if p.len() == 1 { "" } else { "s" },
+                    p[..p.len().min(SHOWN)].join(", "),
+                    match p.len().saturating_sub(SHOWN) {
+                        0 => String::new(),
+                        more => format!(" and {more} more"),
+                    }
+                )
+            }
+            _ => String::new(),
+        };
         k.push(match hosts::stale(&r.root) {
             None => row(
                 "installed files",
@@ -160,19 +178,19 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
             Some(hosts::Stale::Older(v)) if v.is_empty() => row(
                 "installed files",
                 State::Partial,
-                "no .ktesio/installed stamp",
+                format!("no .ktesio/installed stamp{}", would()),
                 REINIT,
             ),
             Some(hosts::Stale::Older(v)) if v == VERSION => row(
                 "installed files",
                 State::Partial,
-                format!("not what ktb {VERSION} installs"),
+                format!("not what ktb {VERSION} installs{}", would()),
                 REINIT,
             ),
             Some(hosts::Stale::Older(v)) => row(
                 "installed files",
                 State::Partial,
-                format!("from ktb {v}; this is ktb {VERSION}"),
+                format!("from ktb {v}; this is ktb {VERSION}{}", would()),
                 REINIT,
             ),
             Some(hosts::Stale::Newer(v)) => row(
