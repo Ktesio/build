@@ -43,6 +43,9 @@ pub struct TaskRun {
     pub sha: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stash: String,
+    /// Changes verify left out of the task's commit (see `VerifyOut`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -156,7 +159,11 @@ fn prompt(repo: &Repo, t: &ktesio_guard::Task, pack: &str, failure: &str) -> Res
         t.id, t.goal
     );
     if !t.files.is_empty() {
-        p.push_str(&format!("Files: {}\n", t.files.join(", ")));
+        // Verify commits only these: say how another file goes in.
+        p.push_str(&format!(
+            "Files: {} (only these are committed: `git add` any other file the task needs)\n",
+            t.files.join(", ")
+        ));
     }
     if !t.check.is_empty() {
         p.push_str(&format!("Done when this passes: `{}`\n", t.check));
@@ -418,6 +425,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 "done" => {
                     tr.status = "done".into();
                     tr.sha = v.sha.clone();
+                    tr.left_out = v.left_out.clone();
                     break;
                 }
                 "retry" | "escalate" => failure = fail,

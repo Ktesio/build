@@ -86,6 +86,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - `ran[]`: each with `cmd`, `ok` and `ms`
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit
+- `left_out`: changes in the tree that aren't the task's, so its commit leaves them out: files its `files` don't cover, records its slice didn't write, untracked files from before the slice. `git add` one that is the task's work and verify again. A record is the slice's when it links the slice's intent, a task or an assumption, or has a path under the task's files; a slice review's fix to a file no done task names needs `git add` too.
 - `sha`: the commit
 - `outcome`: the row id, 0 when nothing was counted
 - `review`: `lenses` and `when` (`task` or `slice`). `ux` and `copy` are among them only when a UI file changed outside its comments.
