@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · {{ config.title }}{% endblock title %}
+{% block description %}{{ page.description }}{% endblock description %}
+{% block styles %}<link rel="stylesheet" href="{{ get_url(path='css/home.css', cachebust=true) | replace(from=config.base_url, to="") }}">{% endblock styles %}
+{% block main %}
+{% set facts = load_data(path="data/facts.toml") %}
+<section class="page-hero">
+  <div class="wrap">
+    <p class="label">For teams</p>
+    <h1>A shared way of working that lives in the repo.</h1>
+    <p class="lead">Ktesio Build has no server and no seats. What a team shares is committed: its records, one config file and what each clone's router has learned. Every engineer's agent, on any supported host, starts from the same place.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="{{ get_url(path='@/docs/teams.md') | replace(from=config.base_url, to="") }}">Read the team guide <span class="arr" aria-hidden="true">→</span></a>
+      <a class="btn" href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Set up a repo</a>
+    </div>
+  </div>
+</section>
+
+<section class="sec" aria-labelledby="t-setup">
+  <div class="wrap">
+    <div class="sec-head">
+      <div><p class="label"><b>01</b> Setup</p><h2 id="t-setup">One file sets the tiers and budgets for everyone.</h2></div>
+      <p><code>ktesio.toml</code> is committed. <code>ktb init</code> writes each host's skills, tier agents and MCP entry from it, so a new clone is set up with one command.</p>
+    </div>
+    <div class="entries">
+      <article class="entry">
+        <h3>The same models on the same tiers</h3>
+        <p>Each host has its own table of three tiers, and each tier names a model and an effort. Change one line and everyone's next <code>ktb init</code> rewrites their agent files to match.</p>
+        <p class="note">Hosts differ in how far they can follow it. <a href="{{ get_url(path='@/docs/hosts.md') | replace(from=config.base_url, to="") }}">What each host can do</a>.</p>
+      </article>
+      <article class="entry">
+        <h3>The same version of <code>ktb</code></h3>
+        <p>Pin the version for a repo with mise. <code>.ktesio/installed</code> records which <code>ktb</code> wrote the skills beside it, and an older <code>ktb</code> won't overwrite what a newer one installed.</p>
+        <p class="note"><a href="{{ get_url(path='@/docs/getting-started.md', trailing_slash=true) | replace(from=config.base_url, to="") }}#pinning-a-version-for-a-repo">Pinning a version for a repo</a>.</p>
+      </article>
+      <article class="entry">
+        <h3>The same rules in every session</h3>
+        <p>A short block in <code>AGENTS.md</code> tells every agent in the repo to start from <code>status</code> and <code>pack</code> and to build through <code>ktb-build</code>. A test holds that block under 200 tokens.</p>
+      </article>
+      <article class="entry">
+        <h3>The same progress in every clone</h3>
+        <p><code>ktb status</code> works out what is left from committed data, not from one machine's memory of it. Two clones at the same commit see the same progress, and asking spends no tokens.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="sec" aria-labelledby="t-memory">
+  <div class="wrap">
+    <div class="sec-head">
+      <div><p class="label"><b>02</b> Memory</p><h2 id="t-memory">Decisions go through review, like the code they describe.</h2></div>
+      <p>A decision, an intent or an assumption is one small Markdown file in <code>.ktesio/</code>. It arrives in the same pull request as the change it explains.</p>
+    </div>
+    <div class="split">
+      <ul class="points" role="list">
+        <li><h3>Nothing collides</h3><p>Record ids are random, so two branches that each record a decision merge cleanly.</p></li>
+        <li><h3>History stays readable</h3><p>A record is replaced, never rewritten. The one it superseded stays in the repo with the reason it changed.</p></li>
+        <li><h3>Drift gets found</h3><p><code>ktb check</code> lists records whose code changed, links that no longer resolve and decisions that contradict each other.</p></li>
+        <li><h3>A pull tells you what moved</h3><p>After a pull or a branch switch, <code>ktb sync</code> updates the index and lists the records that the change affected.</p></li>
+      </ul>
+      <ul class="points" role="list">
+        <li><h3>The router learns from the whole team</h3><p>With <code>[team] share = true</code>, each task commit also writes this clone's outcomes to <code>.ktesio/learned/</code>. The file holds counts per task kind and tier: no task text, no names, and a random member id. Every other clone's router reads it.</p></li>
+        <li><h3>Two sessions, one checkout</h3><p>A task's commit holds only that task's files. Two agents working in the same checkout don't commit each other's work.</p></li>
+        <li><h3>Review with a clean context</h3><p>After a task verifies, a reviewer agent that hasn't seen the work reads the diff, through lenses picked from what changed.</p></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="sec" aria-labelledby="t-cost">
+  <div class="wrap">
+    <div class="sec-head">
+      <div><p class="label"><b>03</b> Cost</p><h2 id="t-cost">Spend you can cap before it starts and read after.</h2></div>
+      <p>Every verified attempt is recorded with its tier, its tokens and whether it passed first try. Three commands read that record.</p>
+    </div>
+    <div class="tbl">
+      <table class="ledger">
+        <thead><tr><th scope="col">Command</th><th scope="col">What it tells you</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>ktb run --intent … --max-usd N</code></th><td>Builds a goal unattended and stops starting work at the cap. It won't start without one. At the cap it asks to keep, pause or kill, and pauses if nobody answers in {{ facts.run.cap_wait }}.</td></tr>
+          <tr><th scope="row"><code>ktb digest</code></th><td>What was built since the last digest, tokens by tier, the share spent planning and the share spent on work that was rolled back.</td></tr>
+          <tr><th scope="row"><code>ktb report</code></th><td>Cost per merged change, release over release, with the trend. Failed attempts count; work that never reached <code>HEAD</code> is listed apart.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note tbl-note">Cost is in USD where the host reports it, which today is Claude Code. Codex reports tokens, so cap a goal there with <code>--max-tokens</code>. <a href="{{ get_url(path='@/docs/budgets.md') | replace(from=config.base_url, to="") }}">Budgets and cost</a>.</p>
+  </div>
+</section>
+
+<section class="sec" aria-labelledby="t-adopt">
+  <div class="wrap">
+    <div class="sec-head">
+      <div><p class="label"><b>04</b> Adopting it</p><h2 id="t-adopt">What it asks of a team, and what it leaves alone.</h2></div>
+      <p>It is one binary and some files in your repo. Taking it out again means deleting them.</p>
+    </div>
+    <div class="picks">
+      <div><h3>Keep your agent</h3><p>Ktesio Build runs inside Claude Code, Codex, GitHub Copilot CLI and ZCode. Engineers on different hosts share the same records and the same config.</p></div>
+      <div><h3>Keep your specs</h3><p>On BMAD or SpecKit, <code>ktb import</code> turns the documents you have into records and never deletes one. <a class="link" href="{{ get_url(path='@/docs/migrate.md') | replace(from=config.base_url, to="") }}">Migrate</a></p></div>
+      <div><h3>Keep your code private</h3><p><code>ktb</code> goes online for two things: to fetch its embedding model once per machine, and to check for or install a newer version of itself. Search and context packs run on your machine.</p></div>
+    </div>
+    <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/teams.md') | replace(from=config.base_url, to="") }}">Work as a team</a> · <a class="link" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}#benchmarks">Where it wins, and where it doesn't</a></p>
+  </div>
+</section>
+{% endblock main %}
