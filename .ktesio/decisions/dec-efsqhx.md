@@ -9,4 +9,4 @@ tags = ["verify"]
 subject = "verify-merge"
 +++
 
-With MERGE_HEAD present, verify tests the merged tree, refuses conflict markers and concludes the merge under the message git wrote: no trailers, no attempt. An unfinished plan entry is refused meanwhile. Why: a merge belongs to no plan entry.
+With MERGE_HEAD present, verify checks the merged tree, refuses conflict markers and concludes the merge under its prepared message: no trailers, no attempt. An unfinished plan entry is refused meanwhile. Why: a merge belongs to no plan entry.
