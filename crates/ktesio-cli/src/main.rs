@@ -55,6 +55,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
     }
     let json = a.flag("json") || !std::io::stdout().is_terminal();
     let cwd = std::env::current_dir()?;
+    // `check`, as a command or a tool call, asks the importer which source
+    // documents changed.
+    model::set_source_drift(import::drift);
     let code = match cmd {
         "help" | "--help" | "-h" => return print_help(),
         "--version" | "-V" | "version" => {

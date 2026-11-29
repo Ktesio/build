@@ -2968,6 +2968,81 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
     })
 }
 
+/// Documents whose live imported records no longer match them: the
+/// documents are read again and each item's `source` is compared with the
+/// live record at the same location (`path@key`). Only the frameworks
+/// whose records are here are read (with only ADR records, the ones
+/// `detect` finds). A document or section that is gone or moved is not
+/// reported, nor is a dropped document made live again: `import` handles
+/// those.
+pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> {
+    let gone: std::collections::BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let by_loc: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
+        .map(|r| (loc(&r.meta.source), r))
+        .collect();
+    if by_loc.is_empty() {
+        return Vec::new();
+    }
+    let has = |tags: &[&str]| {
+        by_loc
+            .values()
+            .any(|r| r.meta.tags.iter().any(|t| tags.contains(&t.as_str())))
+    };
+    let mut froms: Vec<&'static str> = Vec::new();
+    if has(&["speckit", "constitution"]) {
+        froms.push("speckit");
+    }
+    if has(&["bmad"]) {
+        froms.push("bmad");
+    }
+    if froms.is_empty() {
+        // No record an importer wrote: nothing to read the tree for.
+        if !has(&["adr"]) {
+            return Vec::new();
+        }
+        // Only ADRs were imported: either importer reads those.
+        froms = detect(&repo.root);
+        if froms.is_empty() {
+            froms.push("bmad");
+        }
+    }
+    let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
+    for from in froms {
+        let mut c = Ctx::new(&repo.root);
+        match from {
+            "speckit" => speckit(&mut c),
+            _ => bmad(&mut c),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for it in c.out.iter().filter(|i| seen.insert(i.source.as_str())) {
+            let l = loc(&it.source);
+            let Some(r) = by_loc.get(l).filter(|r| r.meta.source != it.source) else {
+                continue;
+            };
+            let path = l.split('@').next().unwrap_or(l).to_string();
+            let d = out
+                .entry(path.clone())
+                .or_insert_with(|| ktesio_model::SourceDrift {
+                    path,
+                    ids: Vec::new(),
+                    from: Vec::new(),
+                });
+            if !d.ids.contains(&r.meta.id) {
+                d.ids.push(r.meta.id.clone());
+            }
+            if !d.from.contains(&from) {
+                d.from.push(from);
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
