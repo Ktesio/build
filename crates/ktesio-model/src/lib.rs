@@ -28,7 +28,7 @@ pub use progress::{
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
 pub use util::{
-    date, est_tokens, framework_block, git, new_id, path_matches, status_dropped, today,
+    date, est_tokens, framework_block, git, new_id, path_matches, status_dropped, today, untracked,
 };
 
 /// Version of this build, shared by every crate.

@@ -36,6 +36,10 @@ Outcomes override the heuristics, as described in [Learning](@/docs/learning.md)
 
 **Re-planning:** pass the returned `slice` to plan again, for example after answering questions or passing triage verdicts. Planning the same tasks again without `slice` re-plans the open slice instead of copying it.
 
+A re-plan continues the slice's tasks. A task that carries the `id` of an earlier one, or has its goal, keeps that id. A done task stays done and is not changed. A failed one keeps its attempts and tier; a changed, stopped or skipped one starts over. Tasks the new plan leaves out are dropped unless they are done.
+
+**Amending:** to change one task, send `slice`, `amend: true` and only that task, with its `id` and the fields to change. Every other task stays as it is. A task without an `id` is added at the end. A done task can't be amended; add a task for the change.
+
 ## Guard: the cost of being wrong
 
 Each call is scored on three things:
@@ -62,11 +66,13 @@ At most 3 asks reach the person, as one card with lettered options. The rest wai
 `ktb verify TASK` runs these checks:
 
 1. the task's own check;
-2. the repo's tests, type checks and lint, from `[verify] commands` or detected (Cargo, npm/pnpm/yarn/bun scripts, pytest when the repo configures or imports it, else unittest for `tests/test*.py`, ruff, Go, Gradle, Maven);
+2. the repo's tests, type checks and lint: `[verify] commands` when set, otherwise the detected ones (Cargo, npm/pnpm/yarn/bun scripts, pytest when the repo configures or imports it, else unittest for `tests/test*.py`, ruff, Go, Gradle, Maven). `[verify] detect = false` runs none, for a repo whose task checks already cover them;
 3. per-path rules from `[[verify.rules]]`: required test levels and coverage floors;
 4. `control` records in scope.
 
 Cargo tests are scoped to the touched crates and their dependents. With `require_ac_tests` (on by default), every acceptance check must be cited by a test as `<intent-id>#ac1`. A `docs` or `chore` task is exempt: its commit claims its checks instead. Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
+
+Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout ends everything it started. If a check passes in your shell and fails here, set `detach = false`: the command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
 
 **On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them, cut at a word to 72 bytes; when a recent commit has the same subject, it adds the task's first file. These trailers follow:
 
@@ -79,7 +85,13 @@ Cargo tests are scoped to the touched crates and their dependents. With `require
 
 It also stores the outcome.
 
-**On a fail**, it answers `retry`, then `escalate` one tier, then `stop`. A check that fails because a tool isn't installed (`command not found`, `No module named pytest`), or because it needs a clean tree (checks run before the commit, so `cargo package` needs `--allow-dirty`), answers `stop` at once with the reason: no attempt can fix either.
+**What the commit holds:** every tracked change, plus the untracked files that are the task's. `plan` notes the untracked files that exist when a slice starts. Those stay out of the slice's commits unless a task lists them in `files`, and verify names them in `flags`. Files created since then go in. Free-text verify (`ktb verify "fix the typo" --commit`) has no plan to tell old files from new ones. If the tree has untracked files, it stops before running anything and lists them: `git add` the ones the change needs, then run it again with `--tracked`, which commits tracked and staged changes and leaves other untracked files alone.
+
+**Records alone:** when every changed file is under `.ktesio/` (a decision, a lesson, a settled assumption), verify runs none of the repo's commands. With `--commit` on a done task it commits them as `Update records for <goal>` and counts no attempt; free-text verify commits them too. A planned task whose only changes are records still fails with "no changes", unless its `files` are all under `.ktesio/`.
+
+**On a fail**, `failure` holds the failed command and its output. Output over 40 lines is cut to the lines that say what failed: test-runner, compiler and linter failure lines with the two lines after each, then other lines that mention an error, then the last three. Lines that report a pass are never kept. The whole output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
+
+It answers `retry`, then `escalate` one tier, then `stop`. A check that fails because a tool isn't installed (`command not found`, `No module named pytest`), or because it needs a clean tree (checks run before the commit, so `cargo package` needs `--allow-dirty`), answers `stop` at once with the reason: no attempt can fix either.
 
 New changes on a task that's already done, such as review fixes, are verified and committed, but not counted as an attempt.
 

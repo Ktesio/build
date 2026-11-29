@@ -379,6 +379,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 ktesio_verify::VerifyArgs {
                     task: t.id.clone(),
                     commit: true,
+                    tracked: false,
                     tokens: (tokens > 0).then_some(tokens),
                     usd: usage.usd,
                     ms: Some(ex.ms),

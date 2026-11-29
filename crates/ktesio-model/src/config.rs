@@ -87,9 +87,19 @@ impl Default for Run {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Verify {
-    /// Commands run in order; empty means detected from the repo
-    /// (Cargo, npm, Python, Go). Each must exit 0.
+    /// Commands run in order, in place of the detected ones. Each must
+    /// exit 0.
     pub commands: Vec<String>,
+    /// With no `commands`, run the ones detected from the repo (Cargo, npm,
+    /// Python, Go). Off: only task checks, rules and controls run.
+    pub detect: bool,
+    /// Environment variables set for every command verify runs.
+    pub env: BTreeMap<String, String>,
+    /// Run each command in its own process group with no stdin, so a
+    /// timeout ends everything it started. Off: it runs as it would from
+    /// the shell, in ktb's process group and with the terminal as stdin
+    /// when ktb has one; a timeout then ends only the command itself.
+    pub detach: bool,
     /// Acceptance checks on an intent must each be referenced by a test
     /// (`int-xxxxxx#ac1` in a test file).
     pub require_ac_tests: bool,
@@ -120,6 +130,9 @@ impl Default for Verify {
     fn default() -> Self {
         Verify {
             commands: Vec::new(),
+            detect: true,
+            env: BTreeMap::new(),
+            detach: true,
             require_ac_tests: true,
             timeout_s: 900,
             rules: Vec::new(),

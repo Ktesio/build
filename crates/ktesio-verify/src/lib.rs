@@ -7,6 +7,7 @@
 
 mod check;
 mod digest;
+mod log;
 mod rules;
 mod run;
 
@@ -23,8 +24,6 @@ use xxhash_rust::xxh3::xxh3_64;
 pub use check::{CheckArgs, CheckOut, Finding, check};
 pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollback_list};
 pub use run::{Ran, detect_commands, run_cmd};
-
-const FAIL_LINES: usize = 40;
 
 /// Never committed by verify, even in a repo without a .gitignore for them.
 const JUNK: &[&str] = &[
@@ -43,6 +42,10 @@ pub struct VerifyArgs {
     /// Commit the task on a pass (one commit per task, ids as trailers).
     #[serde(default)]
     pub commit: bool,
+    /// With `commit`: commit tracked and staged changes only, and leave
+    /// every untracked file alone.
+    #[serde(default)]
+    pub tracked: bool,
     /// Tokens the task used, when the host reports them.
     #[serde(default)]
     pub tokens: Option<u64>,
@@ -74,7 +77,8 @@ pub struct VerifyOut {
     pub pass: bool,
     /// Commands run, with their result: (command, ok, ms, cached).
     pub ran: Vec<Ran>,
-    /// The failure, cut to 40 lines.
+    /// The failure: a failed command's failure lines (at most 40) and,
+    /// when lines were left out, the path of its full log.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub failure: String,
     /// Things a person or reviewer should look at; not failures.
@@ -107,27 +111,90 @@ pub(crate) fn st(e: ktesio_store::rusqlite::Error) -> Error {
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
 pub fn changed_files(repo: &Repo) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
+    // NUL-separated: git quotes names with spaces or non-ASCII otherwise.
+    let names = |out: String| -> Vec<String> {
+        out.split('\0')
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
     for args in [
-        &["diff", "--name-only", "HEAD"][..],
-        &["ls-files", "--others", "--exclude-standard"][..],
+        &["diff", "--name-only", "-z", "HEAD"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"][..],
     ] {
         if let Some(out) = git(&repo.root, args) {
-            v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
+            v.extend(names(out));
         }
     }
     if v.is_empty() && git(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
         // No commit yet: everything staged or not counts.
         if let Some(out) = git(
             &repo.root,
-            &["ls-files", "--cached", "--others", "--exclude-standard"],
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
         ) {
-            v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
+            v.extend(names(out));
         }
     }
     v.retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
     v.sort();
     v.dedup();
     v
+}
+
+/// Untracked files that are not this task's work, so they stay out of its
+/// commit and never count as its change: with `tracked`, all of them; for
+/// a planned task, the ones that were here when its slice was planned and
+/// that the task doesn't name. Free-text verify has neither, and nothing
+/// to tell them from the change's new files, so its commit stops and asks.
+fn strays(repo: &Repo, store: &Store, t: &Task, a: &VerifyArgs) -> Result<Vec<String>> {
+    let untracked: Vec<String> = ktesio_model::untracked(&repo.root)
+        .into_iter()
+        .filter(|p| !p.starts_with(".ktesio/") && !is_junk(p))
+        .collect();
+    if untracked.is_empty() || a.tracked {
+        return Ok(untracked);
+    }
+    let base: String = if t.slice.is_empty() {
+        String::new()
+    } else {
+        store
+            .conn
+            .query_row(
+                "SELECT untracked FROM slices WHERE id=?1",
+                [&t.slice],
+                |r| r.get(0),
+            )
+            .unwrap_or_default()
+    };
+    if base.is_empty() {
+        // A slice planned by an older build commits as it always did.
+        if !a.commit || !t.slice.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names: Vec<&str> = untracked.iter().take(8).map(String::as_str).collect();
+        let more = untracked.len() - names.len();
+        return Err(Error::usage(format!(
+            "verify --commit: {} untracked file(s) and no plan to say whose they are: {}{}. `git add` the ones this change needs, then verify again with `--tracked` (`tracked: true`): it commits tracked and staged changes and leaves other untracked files alone",
+            untracked.len(),
+            names.join(", "),
+            if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            }
+        )));
+    }
+    let base: BTreeSet<String> = serde_json::from_str(&base).unwrap_or_default();
+    Ok(untracked
+        .into_iter()
+        .filter(|p| base.contains(p) && !t.files.iter().any(|f| path_matches(f, p)))
+        .collect())
 }
 
 /// Build and tool droppings that never count as a change (see [`JUNK`]).
@@ -151,32 +218,6 @@ fn tree_key(repo: &Repo, files: &[String]) -> u64 {
         }
     }
     xxh3_64(s.as_bytes())
-}
-
-fn cut(out: &str) -> String {
-    if out.trim().is_empty() {
-        // Still a reason to show and to learn from.
-        return "it failed and printed nothing".into();
-    }
-    let lines: Vec<&str> = out.lines().collect();
-    let key: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|l| {
-            let x = l.to_ascii_lowercase();
-            x.contains("error")
-                || x.contains("fail")
-                || x.contains("panic")
-                || x.contains("assert")
-                || x.contains("expected")
-        })
-        .collect();
-    let pick: Vec<&str> = if key.len() >= 3 {
-        key.into_iter().take(FAIL_LINES).collect()
-    } else {
-        lines.iter().rev().take(FAIL_LINES).rev().copied().collect()
-    };
-    pick.join("\n")
 }
 
 /// Why this task must wait: an assumption it builds on has used its leash
@@ -392,6 +433,49 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
     m
 }
 
+/// Stage the task's change: everything but tool droppings and `stray`.
+fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
+    if stray.is_empty() {
+        let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
+        add.extend(JUNK);
+        return git(&repo.root, &add)
+            .map(|_| ())
+            .ok_or_else(|| Error::env("git add failed"));
+    }
+    // One exclude per stray file, on stdin: no argument-length limit.
+    let mut spec = String::from(".\0");
+    for j in JUNK {
+        spec.push_str(j);
+        spec.push('\0');
+    }
+    for p in stray {
+        spec.push_str(":(exclude,literal)");
+        spec.push_str(p);
+        spec.push('\0');
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo.root)
+        .args(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut ch| {
+            use std::io::Write;
+            ch.stdin.take().expect("piped").write_all(spec.as_bytes())?;
+            ch.wait_with_output()
+        })
+        .map_err(|e| Error::env(format!("git add: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::env(format!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Estimated tokens for a task when the host reports none.
 pub fn estimate_tokens(tier: &str) -> u64 {
     match tier {
@@ -430,10 +514,22 @@ pub fn verify(
         next: "done".into(),
         ..Default::default()
     };
-    let files = changed_files(repo);
+    // Everything in the tree feeds the cache key; the task's change is
+    // that minus the untracked files that are not its own.
+    let all = changed_files(repo);
+    let stray = strays(repo, store, &t, &a)?;
+    let files: Vec<String> = if stray.is_empty() {
+        all.clone()
+    } else {
+        all.iter().filter(|f| !stray.contains(f)).cloned().collect()
+    };
+    // Records alone (a decision, a lesson, a settled assumption) change no
+    // code: nothing of the repo's needs to run before they are committed.
+    let records_only = !files.is_empty() && files.iter().all(|f| f.starts_with(".ktesio/"));
     // A done task verified again with nothing new to check (a host that
     // calls verify after `ktb run` did): no second outcome, no attempt.
-    if t.status == "done" && files.iter().all(|f| f.starts_with(".ktesio/")) {
+    // Records written since are committed when asked.
+    if t.status == "done" && (files.is_empty() || (records_only && !a.commit)) {
         out.pass = true;
         out.flags.push("already verified and committed".into());
         out.sha = git(&repo.root, &["rev-parse", "HEAD"])
@@ -484,10 +580,16 @@ pub fn verify(
 
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
-    if !t.check.trim().is_empty() {
+    if !t.check.trim().is_empty() && !(records_only && follow_up) {
         cmds.push(t.check.trim().to_string());
     }
-    let repo_cmds = if cfg.verify.commands.is_empty() {
+    let repo_cmds = if records_only {
+        Vec::new()
+    } else if !cfg.verify.commands.is_empty() {
+        cfg.verify.commands.clone()
+    } else if !cfg.verify.detect {
+        Vec::new()
+    } else {
         // A detected workspace-wide cargo test runs only for the crates the
         // change touches and their dependents.
         let mut v = detect_commands(&repo.root);
@@ -506,8 +608,6 @@ pub fn verify(
             }
         }
         v
-    } else {
-        cfg.verify.commands.clone()
     };
     for c in repo_cmds {
         if !cmds.contains(&c) {
@@ -538,9 +638,10 @@ pub fn verify(
             }
         }
     }
-    let key_base = tree_key(repo, &files);
+    let key_base = tree_key(repo, &all);
+    let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
-        if cmds.is_empty() {
+        if cmds.is_empty() && cfg.verify.detect && !records_only {
             out.flags.push(
                 "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
             );
@@ -562,7 +663,7 @@ pub fn verify(
                 });
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, c, cfg.verify.timeout_s)?;
+            let (ok, ms, text) = run_cmd(&repo.root, c, &cfg.verify)?;
             out.ran.push(Ran {
                 cmd: c.clone(),
                 ok,
@@ -578,7 +679,7 @@ pub fn verify(
                     )
                     .map_err(st)?;
             } else {
-                failure = format!("$ {c}\n{}", cut(&text));
+                failure = log::report(&repo.root, log_name, c, &text);
                 hopeless = run::cannot_pass(c, &text);
                 break;
             }
@@ -597,7 +698,7 @@ pub fn verify(
             {
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, &rule.coverage_cmd, cfg.verify.timeout_s)?;
+            let (ok, ms, text) = run_cmd(&repo.root, &rule.coverage_cmd, &cfg.verify)?;
             out.ran.push(Ran {
                 cmd: rule.coverage_cmd.clone(),
                 ok,
@@ -678,7 +779,7 @@ pub fn verify(
                 });
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, &c.meta.check, cfg.verify.timeout_s)?;
+            let (ok, ms, text) = run_cmd(&repo.root, &c.meta.check, &cfg.verify)?;
             out.ran.push(Ran {
                 cmd: c.meta.check.clone(),
                 ok,
@@ -701,11 +802,10 @@ pub fn verify(
             } else {
                 hopeless = run::cannot_pass(&c.meta.check, &text);
                 failure = format!(
-                    "control {} ({}) failed\n$ {}\n{}",
+                    "control {} ({}) failed\n{}",
                     c.meta.id,
                     c.meta.title,
-                    c.meta.check,
-                    cut(&text)
+                    log::report(&repo.root, log_name, &c.meta.check, &text)
                 );
                 break;
             }
@@ -728,8 +828,14 @@ pub fn verify(
             .push("user-facing files changed: confirm the copy matches the intent".into());
     }
 
-    // A planned task that changed nothing did not do its work.
-    if failure.is_empty() && planned.is_some() && files.iter().all(|f| f.starts_with(".ktesio/")) {
+    // A planned task that changed nothing did not do its work. Records are
+    // its work only when they are the files it names.
+    let records_task = !t.files.is_empty() && t.files.iter().all(|f| f.starts_with(".ktesio/"));
+    if failure.is_empty()
+        && planned.is_some()
+        && !follow_up
+        && (files.is_empty() || (records_only && !records_task))
+    {
         failure = "no changes in the working tree: the task's work is missing".into();
     }
     out.pass = failure.is_empty();
@@ -767,10 +873,20 @@ pub fn verify(
                     .map(|r| r.meta.tracker)
                     .unwrap_or_default()
             };
-            let msg = commit_message(repo, cfg, &t, &intent_ref);
-            let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
-            add.extend(JUNK);
-            git(&repo.root, &add).ok_or_else(|| Error::env("git add failed"))?;
+            let msg = if records_only && follow_up {
+                // Not the task's work again: say what this commit holds.
+                let about = Task {
+                    goal: format!("Update records for {}", t.goal.trim()),
+                    kind: "docs".into(),
+                    acs: Vec::new(),
+                    files: Vec::new(),
+                    ..t.clone()
+                };
+                commit_message(repo, cfg, &about, &intent_ref)
+            } else {
+                commit_message(repo, cfg, &t, &intent_ref)
+            };
+            stage(repo, &stray)?;
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
@@ -796,6 +912,25 @@ pub fn verify(
                 .unwrap_or_default()
                 .trim()
                 .to_string();
+        }
+        if !out.sha.is_empty() && !stray.is_empty() {
+            let names: Vec<&str> = stray.iter().take(5).map(String::as_str).collect();
+            let more = stray.len() - names.len();
+            out.flags.push(format!(
+                "left out of the commit: {} untracked file(s) {}: {}{}; `git add` one to include it",
+                stray.len(),
+                if a.tracked {
+                    "(--tracked)"
+                } else {
+                    "from before this slice that no task names"
+                },
+                names.join(", "),
+                if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                }
+            ));
         }
         for asm in &t.asms {
             store
@@ -910,20 +1045,6 @@ mod tests {
         assert_eq!(r.when, "task");
         let r = lenses(&["Cargo.toml".into()], &BTreeSet::new());
         assert!(r.lenses.contains(&"security"));
-    }
-
-    #[test]
-    fn cuts_failures() {
-        let mut s = String::new();
-        for i in 0..100 {
-            s.push_str(&format!("line {i}\n"));
-        }
-        assert_eq!(cut(&s).lines().count(), FAIL_LINES);
-        assert!(cut(&s).ends_with("line 99"));
-        let e = "ok\nerror[E1]: bad\nmore\nerror: x\nthread panicked at y\n";
-        assert_eq!(cut(e), "error[E1]: bad\nerror: x\nthread panicked at y");
-        // int-3naq4k#ac2: a silent failure still has a reason.
-        assert_eq!(cut(" \n"), "it failed and printed nothing");
     }
 
     /// int-3naq4k#ac3

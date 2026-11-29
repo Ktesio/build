@@ -1078,7 +1078,9 @@ fn answering_a_card_and_planning_again_reuses_the_slice() {
         &[],
     );
     assert!(!bad.status.success());
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("0-based indexes"));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("\"t1\", which is not an earlier task"));
+    let bad = s.run(&["plan"], r#"{"tasks":[{"goal":"x","depends":0}]}"#, &[]);
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("0-based index or by id"));
 }
 
 /// Learning on a fixture: a kind that keeps failing on fast is

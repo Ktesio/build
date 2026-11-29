@@ -24,7 +24,10 @@ skip = []                            # extra paths or globs, on top of .gitignor
 max_file_kb = 1024
 
 [verify]
-commands = []            # run in order; empty = detected (Cargo, npm, Python, Go, ...)
+commands = []            # run in order, in place of the detected ones (Cargo, npm, Python, Go, ...)
+detect = true            # false: with no commands, run none; only task checks, rules and controls
+env = {}                 # variables set for every command, e.g. { CI = "1" }
+detach = true            # own process group, no stdin; false: run as from the shell (ktb's group, terminal stdin)
 require_ac_tests = true  # each intent acceptance check must be cited by a test (int-xxxxxx#ac1); docs/chore tasks cite by commit
 timeout_s = 900
 

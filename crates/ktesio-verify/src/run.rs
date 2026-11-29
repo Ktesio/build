@@ -1,11 +1,12 @@
 //! Finding and running the repo's own test, type and lint commands.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ktesio_model::{Error, Result};
+use ktesio_model::{Error, Result, Verify};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -347,30 +348,45 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
     CargoScope::Packages(names)
 }
 
-/// Run `cmd` through `sh` in `root`: (ok, ms, stdout and stderr together).
-/// A command past its timeout is killed, with its process group, and fails.
-pub fn run_cmd(root: &Path, cmd: &str, timeout_s: u64) -> Result<(bool, u64, String)> {
+/// Run `cmd` through `sh` in `root` with `[verify]`'s environment:
+/// (ok, ms, stdout and stderr together). A command past its timeout is
+/// killed, with its process group when it has its own, and fails.
+pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(bool, u64, String)> {
     let t0 = Instant::now();
     let mut c = Command::new("sh");
     c.arg("-c")
         .arg(format!("exec 2>&1; {cmd}"))
         .current_dir(root)
+        .envs(&v.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
+    if v.detach {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+    } else if std::io::stdin().is_terminal() {
+        // ktb's own stdin is never handed down: under MCP it is the protocol.
+        if let Ok(tty) = std::fs::File::open("/dev/tty") {
+            c.stdin(tty);
+        }
     }
     let mut child = c.spawn().map_err(|e| Error::env(format!("{cmd}: {e}")))?;
     let mut pipe = child.stdout.take().expect("piped");
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let sink = buf.clone();
     let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = pipe.read_to_end(&mut b);
-        b
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            sink.lock().expect("reader").extend_from_slice(&chunk[..n]);
+        }
     });
-    let limit = Duration::from_secs(timeout_s.max(1));
+    let limit = Duration::from_secs(v.timeout_s.max(1));
     let mut wait = Duration::from_millis(2);
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -378,7 +394,7 @@ pub fn run_cmd(root: &Path, cmd: &str, timeout_s: u64) -> Result<(bool, u64, Str
         }
         if t0.elapsed() >= limit {
             #[cfg(unix)]
-            {
+            if v.detach {
                 let _ = Command::new("kill")
                     .args(["-s", "KILL", "--", &format!("-{}", child.id())])
                     .stderr(Stdio::null())
@@ -391,12 +407,22 @@ pub fn run_cmd(root: &Path, cmd: &str, timeout_s: u64) -> Result<(bool, u64, Str
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_millis(50));
     };
-    let mut text = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    // Something the command started may live on and hold the pipe open (a
+    // server left in the background): give the reader a moment to drain,
+    // then take what was printed instead of waiting for it to exit.
+    let drained = Instant::now();
+    while !reader.is_finished() && drained.elapsed() < Duration::from_millis(500) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut text = String::from_utf8_lossy(&buf.lock().expect("reader")).into_owned();
     let ms = t0.elapsed().as_millis() as u64;
     let ok = match status {
         Some(s) => s.success(),
         None => {
-            text.push_str(&format!("\nerror: timed out after {timeout_s} s"));
+            text.push_str(&format!("\nerror: timed out after {} s", v.timeout_s));
+            if !v.detach {
+                text.push_str(" (detach is off: what it started may still be running)");
+            }
             false
         }
     };
@@ -452,7 +478,7 @@ mod tests {
             None
         );
         let d = std::env::temp_dir();
-        let (ok, _, out) = run_cmd(&d, "ktb-no-such-tool-xyz --version", 5).unwrap();
+        let (ok, _, out) = run_cmd(&d, "ktb-no-such-tool-xyz --version", &secs(5)).unwrap();
         assert!(!ok);
         assert_eq!(
             missing_tool("ktb-no-such-tool-xyz --version", &out).as_deref(),
@@ -478,15 +504,49 @@ mod tests {
         assert_eq!(cannot_pass("cargo test", "test a ... FAILED"), None);
     }
 
+    fn secs(timeout_s: u64) -> Verify {
+        Verify {
+            timeout_s,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn runs_and_times_out() {
         let d = std::env::temp_dir();
-        let (ok, _, out) = run_cmd(&d, "echo hi; echo oops >&2", 5).unwrap();
+        let (ok, _, out) = run_cmd(&d, "echo hi; echo oops >&2", &secs(5)).unwrap();
         assert!(ok);
         assert!(out.contains("hi") && out.contains("oops"));
-        assert!(!run_cmd(&d, "exit 3", 5).unwrap().0);
-        let (ok, ms, out) = run_cmd(&d, "sleep 5", 1).unwrap();
+        assert!(!run_cmd(&d, "exit 3", &secs(5)).unwrap().0);
+        let (ok, ms, out) = run_cmd(&d, "sleep 5", &secs(1)).unwrap();
         assert!(!ok && ms < 3000 && out.contains("timed out"));
+    }
+
+    /// int-e4tm0h#ac3: `[verify] env` reaches the command, and `detach`
+    /// decides whether it leads its own process group.
+    #[test]
+    fn settings_shape_the_command_environment() {
+        let d = std::env::temp_dir();
+        let mut v = secs(5);
+        v.env.insert("KTB_SETTING".into(), "on".into());
+        let (ok, _, out) = run_cmd(&d, "echo $KTB_SETTING", &v).unwrap();
+        assert!(ok && out.trim() == "on", "{out}");
+        let own_group = r#"test "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$""#;
+        assert!(run_cmd(&d, own_group, &v).unwrap().0);
+        v.detach = false;
+        assert!(!run_cmd(&d, own_group, &v).unwrap().0);
+        // A child left running with the pipe open doesn't hold verify up.
+        let t0 = Instant::now();
+        let (ok, _, out) = run_cmd(&d, "echo up; sleep 5 & exit 0", &secs(30)).unwrap();
+        assert!(ok && out.contains("up") && t0.elapsed() < Duration::from_secs(3));
+        // Not detached, a timeout still returns, with what was printed.
+        v.timeout_s = 1;
+        let (ok, ms, out) = run_cmd(&d, "echo started; sleep 5 & wait", &v).unwrap();
+        assert!(!ok && ms < 3000, "{ms}");
+        assert!(
+            out.contains("started") && out.contains("timed out"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -225,6 +225,18 @@ pub fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Untracked, unignored files, repo-relative (`git ls-files --others`).
+pub fn untracked(root: &std::path::Path) -> Vec<String> {
+    git(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .map(|o| {
+            o.split('\0')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod path_tests {
     use super::path_matches;
