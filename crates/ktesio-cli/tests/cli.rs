@@ -1250,6 +1250,71 @@ fn command_help_is_its_own() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("ktb-help"));
 }
 
+/// int-0sv1ab#ac4: cleanup removes SpecKit's own block from AGENTS.md, the
+/// Ktesio Build block stops deferring, and init no longer hints a layout
+/// because of the specs and constitution an import keeps.
+#[test]
+fn speckit_cleanup_removes_its_rules_block() {
+    let s = Sandbox::new("sk-cleanup");
+    let r = s.repo();
+    let write = |rel: &str, text: &str| {
+        let p = r.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write(
+        "AGENTS.md",
+        "# Repo\n\nMine.\n\n<!-- SPECKIT START -->\nRead the current plan.\n<!-- SPECKIT END -->\n\n## Notes\n\nKeep.\n",
+    );
+    write(
+        ".specify/memory/constitution.md",
+        "# C\n\n## Core Principles\n\n### I. Test first\n\nAlways.\nReally.\n",
+    );
+    write(".specify/scripts/bash/common.sh", "#!/bin/sh\n");
+    write(
+        "specs/001-csv/spec.md",
+        "# Feature Specification: CSV export\n\n## Summary\n\nExport rows.\n",
+    );
+    let hints = |v: &Value| v["hints"].to_string();
+    let out = s.json(&["init", "--host", "claude", "--json"], "");
+    assert!(hints(&out).contains("SpecKit layout found"), "{out}");
+    assert!(hints(&out).contains("defers"), "{out}");
+    let dry = s.json(&["import", "--dry-run", "--json"], "");
+    assert_eq!(
+        dry["rules_block"],
+        serde_json::json!(["AGENTS.md"]),
+        "{dry}"
+    );
+    s.json(&["import", "--json"], "");
+    let agents = || std::fs::read_to_string(r.join("AGENTS.md")).unwrap();
+    assert!(agents().contains("SPECKIT START"), "import alone leaves it");
+    let out = s.json(&["import", "--cleanup", "--json"], "");
+    assert_eq!(out["removed"], true, "{out}");
+    assert_eq!(
+        out["rules_block"],
+        serde_json::json!(["AGENTS.md"]),
+        "{out}"
+    );
+    let text = agents();
+    assert!(
+        text.starts_with("# Repo\n\nMine.\n\n## Notes\n\nKeep.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("SPECKIT"), "{text}");
+    assert!(
+        text.contains("Don't run other workflow frameworks"),
+        "{text}"
+    );
+    assert!(!text.contains("stays in charge"), "{text}");
+    assert!(r.join(".specify/memory/constitution.md").is_file());
+    assert!(!r.join(".specify/scripts").exists());
+    // The kept constitution and specs no longer read as a layout to import.
+    let out = s.json(&["init", "--host", "claude", "--json"], "");
+    assert_eq!(out["hints"], Value::Null, "{out}");
+    let again = s.json(&["import", "--cleanup", "--json"], "");
+    assert_eq!(again["rules_block"], Value::Null, "{again}");
+}
+
 /// int-0sv1ab#ac3: a record its source marks rejected or superseded, still
 /// active here, is a `dropped` finding; a history record is not.
 #[test]

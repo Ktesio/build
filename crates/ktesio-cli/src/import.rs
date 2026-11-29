@@ -69,6 +69,11 @@ pub struct ImportOut {
     /// the framework did not install.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<String>,
+    /// Agent rule files (AGENTS.md, CLAUDE.md) that hold the framework's own
+    /// workflow block. --cleanup removes the block, and the Ktesio Build
+    /// block stops deferring to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules_block: Vec<String>,
     pub removed: bool,
 }
 
@@ -2264,6 +2269,70 @@ pub fn ambiguous(root: &Path, found: &[&str]) -> String {
     )
 }
 
+/// `text` without the framework's own workflow block, start marker to end
+/// marker (`<!-- bmad:context -->`, `<!-- SPECKIT START -->`). `None` when
+/// it has none, or no end marker to stop at.
+fn without_block(text: &str, from: &str) -> Option<String> {
+    let (a, b) = if from == "bmad" {
+        ("<!-- bmad:context -->", "<!-- /bmad:context -->")
+    } else {
+        ("<!-- speckit start -->", "<!-- speckit end -->")
+    };
+    // ASCII lowercase keeps byte offsets.
+    let lower = text.to_ascii_lowercase();
+    let s = lower.find(a)?;
+    let e = s + lower[s..].find(b)? + b.len();
+    let head = &text[..s];
+    let tail = text[e..].trim_start_matches([' ', '\t']);
+    let tail = tail
+        .strip_prefix("\r\n")
+        .or_else(|| tail.strip_prefix('\n'))
+        .unwrap_or(tail);
+    // One blank line between what was above and below, not two.
+    let tail = if head.is_empty() || head.ends_with("\n\n") {
+        tail.trim_start_matches(['\r', '\n'])
+    } else {
+        tail
+    };
+    Some(format!("{head}{tail}"))
+}
+
+/// The rule files holding the framework's block; with `remove`, the block
+/// is cut out and the managed Ktesio Build block rewritten, so it stops
+/// deferring without a second `ktb init`.
+fn rules_block(root: &Path, from: &str, remove: bool) -> Result<Vec<String>> {
+    let mut found: Vec<String> = Vec::new();
+    for f in ["AGENTS.md", "CLAUDE.md"] {
+        let p = root.join(f);
+        // CLAUDE.md may be a link to AGENTS.md.
+        let twin = found
+            .iter()
+            .any(|g| std::fs::canonicalize(root.join(g)).ok() == std::fs::canonicalize(&p).ok());
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Some(mut new) = (!twin).then(|| without_block(&text, from)).flatten() else {
+            continue;
+        };
+        while let Some(n) = without_block(&new, from) {
+            new = n;
+        }
+        found.push(f.to_string());
+        if remove {
+            std::fs::write(&p, new)?;
+        }
+    }
+    if remove && !found.is_empty() {
+        let body = ktesio_hosts::rules_for(root);
+        if ktesio_hosts::block_current(root, "AGENTS.md", &body) == Some(false) {
+            let p = root.join("AGENTS.md");
+            let text = std::fs::read_to_string(&p)?;
+            std::fs::write(&p, ktesio_hosts::with_block(&text, &body))?;
+        }
+    }
+    Ok(found)
+}
+
 /// Groups for `by_type`, most specific first.
 const GROUPS: &[&str] = &[
     "history",
@@ -2529,6 +2598,8 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         }
         removed = true;
     }
+    let rules_block = rules_block(&repo.root, from, cleanup && !dry_run)?;
+    removed |= cleanup && !dry_run && !rules_block.is_empty();
     Ok(ImportOut {
         from: from.into(),
         dry_run,
@@ -2541,6 +2612,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         stale,
         scaffolding,
         kept: std::mem::take(&mut c.kept),
+        rules_block,
         removed,
     })
 }
@@ -2762,7 +2834,7 @@ mod tests {
         assert_eq!(third.counts["decision:changed"], 3, "{:?}", third.counts);
         assert_eq!(
             third.stale,
-            [h.meta.id.clone()],
+            std::slice::from_ref(&h.meta.id),
             "the history record is left to the person"
         );
         let _ = std::fs::remove_dir_all(&root);

@@ -375,6 +375,14 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     };
                     s.push_str(&format!("{verb}: {}\n", out.scaffolding.join(" ")));
                 }
+                if !out.rules_block.is_empty() {
+                    let files = out.rules_block.join(", ");
+                    s.push_str(&if out.removed {
+                        format!("rules block: removed from {files}\n")
+                    } else {
+                        format!("rules block in {files} (--cleanup removes it)\n")
+                    });
+                }
                 s
             })?;
             0
