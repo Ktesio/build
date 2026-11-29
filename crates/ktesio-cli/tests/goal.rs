@@ -62,8 +62,10 @@ impl Repo {
         r.ktb(&["init", "--host", "claude"], &[]);
         let cfg = r.root().join("ktesio.toml");
         let mut t = std::fs::read_to_string(&cfg).unwrap();
+        // The tests keep the real PATH for the stand-in host, so without this
+        // each repo's first sync would fetch the model with curl.
         t.push_str(&format!(
-            "\n[run]\ncmd = \"sh {}\"\nsession_s = {session_s}\n",
+            "\n[run]\ncmd = \"sh {}\"\nsession_s = {session_s}\n\n[index]\nmodel = \"off\"\n",
             r.dir.join("fake.sh").display()
         ));
         std::fs::write(&cfg, t).unwrap();
@@ -218,6 +220,20 @@ fn goal_runs_to_done() {
     assert!(log.contains(&a) && log.contains(&b), "{log}");
     let st = r.ktb(&["status", "--left"], &[]);
     assert_eq!(st["left"]["done"], 3, "{st}");
+}
+
+/// Goal test repos run with the model off, so a sync never fetches it.
+#[test]
+fn goal_repos_never_fetch_the_model() {
+    let r = Repo::new("offline", 60);
+    let out = r.ktb(&["sync"], &[]);
+    let emb = out["embeddings"].as_str().unwrap();
+    assert!(emb.starts_with("off"), "embeddings = {emb}: {out}");
+    assert!(
+        !r.dir.join("home/Library/Caches/ktesio/models").exists()
+            && !r.dir.join("home/.cache/ktesio/models").exists(),
+        "a models folder was created in the fake home"
+    );
 }
 
 /// int-vj7tyd#ac2: no cap, no run; a reached cap stops before the next call.
