@@ -59,7 +59,7 @@ The `ktb-build` skill encodes this loop for each host.
 
 - **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. On a re-plan it defaults to the slice's intent.
 - **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/how-it-works.md#plan).
-- **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check.
+- **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
 - **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.

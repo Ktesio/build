@@ -407,12 +407,12 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(bool, u64, String)
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_millis(50));
     };
-    if status.is_some() || v.detach {
-        let _ = reader.join();
-    } else {
-        // What the command started may live on and hold the pipe open:
-        // take what was printed so far instead of waiting for it.
-        std::thread::sleep(Duration::from_millis(100));
+    // Something the command started may live on and hold the pipe open (a
+    // server left in the background): give the reader a moment to drain,
+    // then take what was printed instead of waiting for it to exit.
+    let drained = Instant::now();
+    while !reader.is_finished() && drained.elapsed() < Duration::from_millis(500) {
+        std::thread::sleep(Duration::from_millis(2));
     }
     let mut text = String::from_utf8_lossy(&buf.lock().expect("reader")).into_owned();
     let ms = t0.elapsed().as_millis() as u64;
@@ -420,6 +420,9 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(bool, u64, String)
         Some(s) => s.success(),
         None => {
             text.push_str(&format!("\nerror: timed out after {} s", v.timeout_s));
+            if !v.detach {
+                text.push_str(" (detach is off: what it started may still be running)");
+            }
             false
         }
     };
@@ -532,6 +535,10 @@ mod tests {
         assert!(run_cmd(&d, own_group, &v).unwrap().0);
         v.detach = false;
         assert!(!run_cmd(&d, own_group, &v).unwrap().0);
+        // A child left running with the pipe open doesn't hold verify up.
+        let t0 = Instant::now();
+        let (ok, _, out) = run_cmd(&d, "echo up; sleep 5 & exit 0", &secs(30)).unwrap();
+        assert!(ok && out.contains("up") && t0.elapsed() < Duration::from_secs(3));
         // Not detached, a timeout still returns, with what was printed.
         v.timeout_s = 1;
         let (ok, ms, out) = run_cmd(&d, "echo started; sleep 5 & wait", &v).unwrap();

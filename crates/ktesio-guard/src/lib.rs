@@ -673,7 +673,14 @@ pub fn plan(
                 needs_triage: false,
                 assumptions: o.asms.clone(),
                 tags: tags.into_iter().collect(),
-                why: vec!["done: kept as verified".into()],
+                why: vec![
+                    if o.goal != t.goal || o.files != t.files || o.check != t.check {
+                        "done: kept as verified, the changes given were not applied; add a task for them"
+                    } else {
+                        "done: kept as verified"
+                    }
+                    .into(),
+                ],
             });
             continue;
         }
@@ -850,12 +857,30 @@ fn merge(
     amend: bool,
 ) -> Result<(Vec<TaskIn>, Vec<Option<usize>>)> {
     let named = |id: &str| old.iter().position(|o| !id.is_empty() && o.id == id);
+    for (i, t) in given.iter().enumerate() {
+        if !t.id.is_empty() && given[..i].iter().any(|x| x.id == t.id) {
+            return Err(Error::usage(format!(
+                "task {i}: id {:?} is already another task's",
+                t.id
+            )));
+        }
+    }
     if !amend {
-        let mut keep: Vec<Option<usize>> = given.iter().map(|t| named(&t.id)).collect();
+        let mut keep: Vec<Option<usize>> = vec![None; given.len()];
         for (i, t) in given.iter().enumerate() {
-            if keep[i].is_none() {
-                keep[i] = (0..old.len())
-                    .find(|k| !keep.contains(&Some(*k)) && old[*k].goal.trim() == t.goal.trim());
+            keep[i] = named(&t.id).filter(|k| !keep.contains(&Some(*k)));
+        }
+        // By goal next, a done task first: a slice planned by an older
+        // build can hold a finished task and a planned copy of it.
+        for done in [true, false] {
+            for (i, t) in given.iter().enumerate() {
+                if keep[i].is_none() {
+                    keep[i] = (0..old.len()).find(|k| {
+                        (old[*k].status == "done") == done
+                            && old[*k].goal.trim() == t.goal.trim()
+                            && !keep.contains(&Some(*k))
+                    });
+                }
             }
         }
         return Ok((given, keep));
@@ -926,7 +951,7 @@ fn merge(
 fn show(r: &TaskRef) -> String {
     match r {
         TaskRef::Idx(i) => i.to_string(),
-        TaskRef::Id(s) => format!("{s:?}"),
+        TaskRef::Id(s) => format!("the id {s:?}"),
     }
 }
 

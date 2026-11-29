@@ -110,21 +110,34 @@ pub(crate) fn st(e: ktesio_store::rusqlite::Error) -> Error {
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
 pub fn changed_files(repo: &Repo) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
+    // NUL-separated: git quotes names with spaces or non-ASCII otherwise.
+    let names = |out: String| -> Vec<String> {
+        out.split('\0')
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
     for args in [
-        &["diff", "--name-only", "HEAD"][..],
-        &["ls-files", "--others", "--exclude-standard"][..],
+        &["diff", "--name-only", "-z", "HEAD"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"][..],
     ] {
         if let Some(out) = git(&repo.root, args) {
-            v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
+            v.extend(names(out));
         }
     }
     if v.is_empty() && git(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
         // No commit yet: everything staged or not counts.
         if let Some(out) = git(
             &repo.root,
-            &["ls-files", "--cached", "--others", "--exclude-standard"],
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
         ) {
-            v.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string));
+            v.extend(names(out));
         }
     }
     v.retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
@@ -136,8 +149,8 @@ pub fn changed_files(repo: &Repo) -> Vec<String> {
 /// Untracked files that are not this task's work, so they stay out of its
 /// commit and never count as its change: with `tracked`, all of them; for
 /// a planned task, the ones that were here when its slice was planned and
-/// that the task doesn't name. With neither there is nothing to tell them
-/// from the change's new files, so a commit stops and asks.
+/// that the task doesn't name. Free-text verify has neither, and nothing
+/// to tell them from the change's new files, so its commit stops and asks.
 fn strays(repo: &Repo, store: &Store, t: &Task, a: &VerifyArgs) -> Result<Vec<String>> {
     let untracked: Vec<String> = ktesio_model::untracked(&repo.root)
         .into_iter()
@@ -159,7 +172,8 @@ fn strays(repo: &Repo, store: &Store, t: &Task, a: &VerifyArgs) -> Result<Vec<St
             .unwrap_or_default()
     };
     if base.is_empty() {
-        if !a.commit {
+        // A slice planned by an older build commits as it always did.
+        if !a.commit || !t.slice.is_empty() {
             return Ok(Vec::new());
         }
         let names: Vec<&str> = untracked.iter().take(8).map(String::as_str).collect();
@@ -892,7 +906,7 @@ pub fn verify(
                 .trim()
                 .to_string();
         }
-        if a.commit && !stray.is_empty() {
+        if !out.sha.is_empty() && !stray.is_empty() {
             let names: Vec<&str> = stray.iter().take(5).map(String::as_str).collect();
             let more = stray.len() - names.len();
             out.flags.push(format!(

@@ -137,6 +137,12 @@ fn untracked_drafts_stay_out_of_a_task_commit() {
     let t = &ids(&p)[0];
     r.put("src/b.txt", "two\n");
     r.put("src/b_test.txt", "new, and not in the plan\n");
+    // A re-plan keeps what the slice saw when it started: the new test file
+    // is still the task's, the draft still is not.
+    let again = r.plan(json!({"slice": p["slice"], "amend": true, "tasks": [
+        {"id": t, "check": "test -f src/b_test.txt"}
+    ]}));
+    assert_eq!(&ids(&again)[0], t);
     let v = r.ok(&["verify", t, "--commit", "--json"], "");
     assert_eq!(v["next"], "done", "{v}");
     assert_eq!(
@@ -367,9 +373,14 @@ fn replan_input_takes_ids_for_tasks_and_depends() {
     assert_eq!(o.status.code(), Some(2));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        err.contains("task 0: depends on \"b\", which is not an earlier task"),
+        err.contains("task 0: depends on the id \"b\", which is not an earlier task"),
         "{err}"
     );
+    let o = r.run(
+        &["plan", "--json"],
+        r#"{"tasks":[{"id":"a","goal":"A"},{"id":"a","goal":"B"}]}"#,
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is already another task's"));
 }
 
 /// Records written after a task is done (a decision, a lesson) are
@@ -436,4 +447,27 @@ fn records_alone_are_committed_without_running_checks() {
     );
     let v = r.out(&["verify", &ids(&p)[0], "--commit", "--json"], "");
     assert!(v["failure"].as_str().unwrap().contains("no changes"), "{v}");
+}
+
+/// int-e4tm0h#ac1: names git would quote (spaces, non-ASCII) are told apart
+/// the same way, and a file the plan names goes in even though it is old.
+#[test]
+fn untracked_names_with_spaces_and_accents_are_matched() {
+    let r = Repo::new("untracked-names");
+    r.put("old notes/café draft.md", "mine\n");
+    r.put("-dash.md", "mine too\n");
+    let p = r.plan(json!({"tasks": [{"goal": "Add b", "files": ["src/b file.txt"]}]}));
+    r.put("src/b file.txt", "two\n");
+    let v = r.ok(&["verify", &ids(&p)[0], "--commit", "--json"], "");
+    assert_eq!(r.committed(), ["src/b file.txt"], "{v}");
+    let left = r.git(&["status", "--porcelain", "-z"]);
+    assert!(
+        left.contains("old notes/") && left.contains("-dash.md"),
+        "{left}"
+    );
+    // Only the drafts are left, so the done task has nothing new.
+    assert_eq!(
+        r.ok(&["verify", &ids(&p)[0], "--commit", "--json"], "")["outcome"],
+        0
+    );
 }
