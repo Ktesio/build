@@ -617,7 +617,7 @@ fn acceptance_checks_need_a_citing_test_unless_docs_claim_them() {
         "Rows round-trip.\n\nac1: rows load\nac2: the changelog says so\n",
     );
     let p = r.plan(json!({"intent": intent, "tasks": [
-        {"goal": "Load rows", "files": ["src/load.txt"], "acs": ["ac1"]},
+        {"goal": "Load rows", "files": ["src/load.txt", "tests/load.txt"], "acs": ["ac1"]},
         {"goal": "Note row loading in the changelog", "kind": "docs",
          "files": ["CHANGELOG.md"], "acs": [format!("{intent}#ac2")]}
     ]}));

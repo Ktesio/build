@@ -162,7 +162,8 @@ impl Sandbox {
         {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        stdin.write_all(input.as_bytes()).unwrap();
+        // A run that never asked has ended and closed its input.
+        let _ = stdin.write_all(input.as_bytes());
         // An end of input right behind an answer can cost the answer, so a
         // run that answers a question keeps the terminal open until it ends.
         let held = (!prompt.is_empty()).then_some(stdin);
@@ -407,8 +408,9 @@ fn init_at_a_terminal_asks_before_user_level_files() {
     assert!(out.contains(" unchanged\n"), "{out}");
     assert!(profiles() > 0, "{out}");
 
-    // Nothing left to write: everything unchanged.
-    let (code, out) = s.tty_answer(&["init", "--host", "codex"], ask, "y\n");
+    // Nothing left to write: everything unchanged. Answered without waiting,
+    // since an init with no profile to change may not ask at all.
+    let (code, out) = s.tty_answer(&["init", "--host", "codex"], "", "n\n");
     assert_eq!(code, 0, "{out}");
     assert!(
         !out.contains("created") && out.contains(" unchanged\n"),
