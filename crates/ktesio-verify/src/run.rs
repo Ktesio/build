@@ -536,7 +536,10 @@ mod tests {
         v.timeout_s = 1;
         let (ok, ms, out) = run_cmd(&d, "echo started; sleep 5 & wait", &v).unwrap();
         assert!(!ok && ms < 3000, "{ms}");
-        assert!(out.contains("started") && out.contains("timed out"), "{out}");
+        assert!(
+            out.contains("started") && out.contains("timed out"),
+            "{out}"
+        );
     }
 
     #[test]

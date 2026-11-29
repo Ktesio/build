@@ -441,12 +441,7 @@ fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo.root)
-        .args([
-            "add",
-            "-A",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ])
+        .args(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())

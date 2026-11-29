@@ -158,9 +158,7 @@ pub(crate) fn report(root: &Path, name: &str, cmd: &str, text: &str) -> String {
     let mut s = format!("$ {cmd}\n{shown}");
     if total > kept {
         match save(root, name, cmd, text) {
-            Some(p) => s.push_str(&format!(
-                "\n({kept} of {total} lines shown; full log: {p})"
-            )),
+            Some(p) => s.push_str(&format!("\n({kept} of {total} lines shown; full log: {p})")),
             None => s.push_str(&format!("\n({kept} of {total} lines shown)")),
         }
     }
@@ -231,7 +229,11 @@ mod tests {
         ] {
             assert!(strong(l.trim()) && !passing(l.trim()), "{l}");
         }
-        for l in ["test error_path ... ok", "✓ fails gracefully", "ok 3 - errors"] {
+        for l in [
+            "test error_path ... ok",
+            "✓ fails gracefully",
+            "ok 3 - errors",
+        ] {
             assert!(passing(l), "{l}");
         }
         assert!(!weak("found 0 errors") && weak("found 10 errors"));

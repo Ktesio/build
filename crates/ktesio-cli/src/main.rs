@@ -617,7 +617,13 @@ fn host_key() -> Option<&'static str> {
 fn human_plan(p: &ktesio_guard::PlanOut) -> String {
     let mut s = format!("slice {}\n", p.slice);
     for t in &p.tasks {
-        let tri = if t.needs_triage { "  (triage)" } else { "" };
+        let tri = if t.needs_triage {
+            "  (triage)".to_string()
+        } else if t.status.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", t.status)
+        };
         s.push_str(&format!(
             "  g{} {} {:<8} {}{tri}\n      {}\n",
             t.group, t.id, t.tier, t.goal, t.run

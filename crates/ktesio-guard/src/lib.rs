@@ -20,7 +20,28 @@ pub use guard::{CallScore, Cost, Policy, score_call};
 pub use route::{Route, Signals, TIERS, rank, route, signals, tier_up};
 
 /// The plan input rules that JSON errors most often break.
-pub const PLAN_SHAPE: &str = "depends lists 0-based indexes of earlier tasks; direction is true or false; intent is a record id or empty; pass slice to re-plan an open slice";
+pub const PLAN_SHAPE: &str = "depends lists earlier tasks by 0-based index or by id; direction is true or false; intent is a record id or empty; pass slice to re-plan an open slice (tasks keep their ids), and amend to change only the tasks given";
+
+/// A task of the plan, by 0-based position or by id: the `id` the input
+/// gave it, or the `tsk-` id an earlier plan of the slice returned.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum TaskRef {
+    Idx(usize),
+    Id(String),
+}
+
+impl Default for TaskRef {
+    fn default() -> Self {
+        TaskRef::Idx(0)
+    }
+}
+
+impl From<usize> for TaskRef {
+    fn from(i: usize) -> Self {
+        TaskRef::Idx(i)
+    }
+}
 
 /// At most this many questions reach the person per slice.
 pub const MAX_ASKS: usize = 3;
@@ -28,15 +49,21 @@ pub const MAX_ASKS: usize = 3;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskIn {
+    /// A name for `depends` to use. On a re-plan, the `tsk-` id of the
+    /// task this one continues; with `amend`, the task to change.
+    #[serde(default)]
+    pub id: String,
+    /// Required, except for a task `amend` only changes.
+    #[serde(default)]
     pub goal: String,
     #[serde(default)]
     pub files: Vec<String>,
     /// A command or test that proves this task done (run first by verify).
     #[serde(default)]
     pub check: String,
-    /// Indexes of tasks this one needs first.
+    /// Earlier tasks this one needs first.
     #[serde(default)]
-    pub depends: Vec<usize>,
+    pub depends: Vec<TaskRef>,
     /// Short task kind (feature, fix, test, refactor, docs, rename, ...).
     #[serde(default)]
     pub kind: String,
@@ -52,9 +79,9 @@ pub struct CallIn {
     /// How sure the planner is of its answer, 0..1.
     #[serde(default)]
     pub confidence: f64,
-    /// Indexes of tasks that build on this call; empty means all.
+    /// Tasks that build on this call; empty means all.
     #[serde(default)]
-    pub depends: Vec<usize>,
+    pub depends: Vec<TaskRef>,
     /// Product scope or user-facing behaviour.
     #[serde(default)]
     pub direction: bool,
@@ -73,7 +100,7 @@ pub struct CallIn {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TriageIn {
-    pub task: usize,
+    pub task: TaskRef,
     pub tier: String,
     #[serde(default)]
     pub effort: String,
@@ -96,9 +123,16 @@ pub struct PlanArgs {
     /// Tokens spent planning this slice so far, when the host reports them.
     #[serde(default)]
     pub tokens: Option<u64>,
-    /// Re-plan an existing slice (triage verdicts, answered questions).
+    /// Re-plan an existing slice (triage verdicts, answered questions, a
+    /// changed task). A task that is still in the plan keeps its id; a done
+    /// one stays done.
     #[serde(default)]
     pub slice: String,
+    /// With `slice`: `tasks` holds only changes. A task with the `id` of
+    /// one in the slice replaces that task's fields it sets; one without
+    /// is added at the end. Every other task stays as it is.
+    #[serde(default)]
+    pub amend: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -114,6 +148,9 @@ pub struct TaskOut {
     /// Agent name or command to run the task with.
     pub with: String,
     pub group: u32,
+    /// Set when the task is not waiting to run: `done`, `failed`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub status: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_triage: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -226,12 +263,12 @@ pub fn run_for(host: Option<&str>, tier: &str, codex_profiles: bool) -> (String,
 
 /// Parallel groups: dependency levels, the walking-skeleton task alone in
 /// group 0, and no two tasks touching the same file in one group.
-fn groups(tasks: &[TaskIn]) -> Vec<u32> {
+fn groups(tasks: &[TaskIn], deps: &[Vec<usize>]) -> Vec<u32> {
     let n = tasks.len();
     let mut g = vec![0u32; n];
     for i in 0..n {
         let mut lvl = if i == 0 { 0 } else { 1 };
-        for &d in &tasks[i].depends {
+        for &d in &deps[i] {
             if d < i {
                 lvl = lvl.max(g[d] + 1);
             }
@@ -272,15 +309,20 @@ pub fn plan(
     if a.tasks.is_empty() && a.calls.is_empty() {
         return Err(Error::usage("plan needs tasks or calls"));
     }
-    for (i, t) in a.tasks.iter().enumerate() {
-        if t.goal.trim().is_empty() {
-            return Err(Error::usage(format!("task {i}: goal is empty")));
-        }
-        if let Some(d) = t.depends.iter().find(|d| **d >= i) {
-            return Err(Error::usage(format!(
-                "task {i}: depends on {d}, which is not an earlier task"
-            )));
-        }
+    if a.amend && a.slice.is_empty() {
+        return Err(Error::usage("amend needs the slice whose tasks change"));
+    }
+    let mut a = a;
+    if a.intent.is_empty() && !a.slice.is_empty() {
+        // A re-plan is about the slice's own intent.
+        a.intent = store
+            .conn
+            .query_row("SELECT intent FROM slices WHERE id=?1", [&a.slice], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(st)?
+            .unwrap_or_default();
     }
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
         return Err(Error::usage(format!(
@@ -288,6 +330,48 @@ pub fn plan(
             a.intent
         )));
     }
+    // Planning the same tasks again without `slice` (after answering a card,
+    // say) re-plans that open slice instead of copying its tasks.
+    let reuse = if a.slice.is_empty() {
+        same_plan(store, &a.intent, &a.tasks)?
+    } else {
+        None
+    };
+    let replan = !a.slice.is_empty() || reuse.is_some();
+    let slice = match (&reuse, a.slice.is_empty()) {
+        (Some(s), _) => s.clone(),
+        (None, true) => ktesio_model::new_id("slc"),
+        (None, false) => a.slice.clone(),
+    };
+    // A re-plan continues the slice's tasks: each keeps its id and state.
+    let old = if replan {
+        old_tasks(store, &slice)?
+    } else {
+        Vec::new()
+    };
+    let (tasks, keep) = merge(&slice, &old, std::mem::take(&mut a.tasks), a.amend)?;
+    a.tasks = tasks;
+    let deps = resolve(&a.tasks, &keep, &old)?;
+    let at = |r: &TaskRef, what: &str| -> Result<usize> {
+        position(&a.tasks, &keep, &old, r, a.tasks.len())
+            .ok_or_else(|| Error::usage(format!("{what}: {} is not a task of this plan", show(r))))
+    };
+    let call_deps: Vec<Vec<usize>> = a
+        .calls
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            c.depends
+                .iter()
+                .map(|r| at(r, &format!("call {i}")))
+                .collect()
+        })
+        .collect::<Result<_>>()?;
+    let triage_at: Vec<usize> = a
+        .triage
+        .iter()
+        .map(|t| at(&t.task, "triage"))
+        .collect::<Result<_>>()?;
     // Teammates' shared outcomes inform routing (a few small files).
     team::load(&repo.root, store)?;
     let (records, _) = repo.load(&Kind::ALL)?;
@@ -306,7 +390,6 @@ pub fn plan(
     }
     // Acceptance ids are stored bare (`ac1`): verify and the prompt add
     // the intent. Each must be one of the intent's own checks.
-    let mut a = a;
     if !a.intent.is_empty() {
         let known = records
             .iter()
@@ -345,19 +428,6 @@ pub fn plan(
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
 
-    // Planning the same tasks again without `slice` (after answering a card,
-    // say) re-plans that open slice instead of copying its tasks.
-    let reuse = if a.slice.is_empty() {
-        same_plan(store, &a.intent, &a.tasks)?
-    } else {
-        None
-    };
-    let replan = !a.slice.is_empty() || reuse.is_some();
-    let slice = match (&reuse, a.slice.is_empty()) {
-        (Some(s), _) => s.clone(),
-        (None, true) => ktesio_model::new_id("slc"),
-        (None, false) => a.slice.clone(),
-    };
     let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -390,7 +460,7 @@ pub fn plan(
         let gated: Vec<usize> = if c.depends.is_empty() {
             (0..a.tasks.len()).collect()
         } else {
-            c.depends.clone()
+            call_deps[ci].clone()
         };
         let files: Vec<String> = gated
             .iter()
@@ -502,17 +572,10 @@ pub fn plan(
     let card = render_card(&slice, &card_items);
 
     // --- Tasks: route, then how each tier runs on this host.
-    let grp = groups(&a.tasks);
-    let triage: HashMap<usize, &TriageIn> = a.triage.iter().map(|t| (t.task, t)).collect();
+    let grp = groups(&a.tasks, &deps);
+    let triage: HashMap<usize, &TriageIn> = triage_at.iter().copied().zip(&a.triage).collect();
     let mut tasks = Vec::new();
     let tx = store.conn.unchecked_transaction().map_err(st)?;
-    if replan {
-        tx.execute(
-            "DELETE FROM tasks WHERE slice=?1 AND status='planned'",
-            [&slice],
-        )
-        .map_err(st)?;
-    }
     // Untracked files already here are not this slice's work: verify leaves
     // them out of its commits unless a task names them.
     let untracked = if replan {
@@ -526,81 +589,45 @@ pub fn plan(
         params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
-    for tr in &a.triage {
-        if let Some(t) = a.tasks.get(tr.task) {
-            let kind = if !tr.kind.is_empty() {
-                tr.kind.clone()
-            } else if !t.kind.is_empty() {
-                t.kind.clone()
-            } else {
-                kind_of(&t.goal)
-            };
-            if TIERS.contains(&tr.tier.as_str()) {
-                tx.execute(
-                    "INSERT INTO triage(kind, tier, effort, at) VALUES(?1, ?2, ?3, ?4)
-                     ON CONFLICT(kind) DO UPDATE SET tier=excluded.tier, effort=excluded.effort, at=excluded.at",
-                    params![kind, tr.tier, tr.effort, now()],
-                )
-                .map_err(st)?;
-            }
-        }
-    }
-    for (i, t) in a.tasks.iter().enumerate() {
-        let kind = if !t.kind.is_empty() {
-            t.kind.clone()
-        } else if let Some(tr) = triage.get(&i).filter(|tr| !tr.kind.is_empty()) {
+    for (tr, at) in a.triage.iter().zip(&triage_at) {
+        let t = &a.tasks[*at];
+        let kind = if !tr.kind.is_empty() {
             tr.kind.clone()
+        } else if !t.kind.is_empty() {
+            t.kind.clone()
         } else {
             kind_of(&t.goal)
         };
-        let tags = tags_for(cfg, &rec_tags, &t.files);
-        let sig = signals(store, t, &kind, &tags)?;
-        let mut r = route(cfg, &sig, store, &kind)?;
-        if let Some(tr) = triage.get(&i) {
-            if TIERS.contains(&tr.tier.as_str()) {
-                // Triage may raise a floor but never drop below a risk floor.
-                if route::rank(&tr.tier) >= route::rank(&r.floor) {
-                    r.tier = tr.tier.clone();
-                }
-                if !tr.effort.is_empty() {
-                    r.effort = Some(tr.effort.clone());
-                }
-                r.needs_triage = false;
-                r.why.push("triage verdict".into());
-            }
+        if TIERS.contains(&tr.tier.as_str()) {
+            tx.execute(
+                "INSERT INTO triage(kind, tier, effort, at) VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(kind) DO UPDATE SET tier=excluded.tier, effort=excluded.effort, at=excluded.at",
+                params![kind, tr.tier, tr.effort, now()],
+            )
+            .map_err(st)?;
         }
-        let (model, effort) = match tiers.as_ref().and_then(|ts| ts.get(&r.tier)) {
-            Some(tt) => (
-                tt.model.clone(),
-                r.effort.clone().unwrap_or_else(|| tt.effort.clone()),
-            ),
-            None => (
-                "default".into(),
-                r.effort.clone().unwrap_or_else(|| "medium".into()),
-            ),
-        };
-        let (run, with) = run_for(host, &r.tier, codex_profiles);
-        let id = ktesio_model::new_id("tsk");
-        let asms = task_asms.remove(&i).unwrap_or_default();
-        tx.execute(
-            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'planned')",
-            params![
-                id,
-                slice,
-                i as i64,
-                t.goal,
-                json(&t.files),
-                t.check,
-                json(&t.depends),
-                kind,
-                r.tier,
-                json(&asms),
-                json(&t.acs),
-                grp[i] as i64
-            ],
-        )
-        .map_err(st)?;
+    }
+    // Tasks the new plan no longer has: a done one is history and stays,
+    // moved past the plan's positions; any other is replaced by the plan.
+    let mut past = a.tasks.len() as i64;
+    for (k, o) in old.iter().enumerate() {
+        if keep.contains(&Some(k)) {
+            continue;
+        }
+        if o.status == "done" {
+            tx.execute(
+                "UPDATE tasks SET idx=?2, depends='[]' WHERE id=?1",
+                params![o.id, past],
+            )
+            .map_err(st)?;
+            past += 1;
+        } else {
+            tx.execute("DELETE FROM tasks WHERE id=?1", [&o.id])
+                .map_err(st)?;
+        }
+    }
+    for (i, t) in a.tasks.iter().enumerate() {
+        let was = keep[i].map(|k| &old[k]);
         let decisions: Vec<String> = settled_by
             .iter()
             .filter(|d| {
@@ -613,6 +640,127 @@ pub fn plan(
             })
             .map(|d| d.meta.id.clone())
             .collect();
+        let tags = tags_for(cfg, &rec_tags, &t.files);
+        let tier_of =
+            |tier: &str, effort: Option<String>| match tiers.as_ref().and_then(|ts| ts.get(tier)) {
+                Some(tt) => (
+                    tt.model.clone(),
+                    effort.unwrap_or_else(|| tt.effort.clone()),
+                ),
+                None => ("default".into(), effort.unwrap_or_else(|| "medium".into())),
+            };
+        // A done task is settled: only its place in the plan can move.
+        if let Some(o) = was.filter(|o| o.status == "done") {
+            tx.execute(
+                "UPDATE tasks SET idx=?2, grp=?3, depends=?4 WHERE id=?1",
+                params![o.id, i as i64, grp[i] as i64, json(&deps[i])],
+            )
+            .map_err(st)?;
+            let (model, effort) = tier_of(&o.tier, None);
+            let (run, with) = run_for(host, &o.tier, codex_profiles);
+            tasks.push(TaskOut {
+                decisions,
+                id: o.id.clone(),
+                goal: o.goal.clone(),
+                kind: o.kind.clone(),
+                tier: o.tier.clone(),
+                model,
+                effort,
+                run,
+                with,
+                group: grp[i],
+                status: o.status.clone(),
+                needs_triage: false,
+                assumptions: o.asms.clone(),
+                tags: tags.into_iter().collect(),
+                why: vec!["done: kept as verified".into()],
+            });
+            continue;
+        }
+        let kind = if !t.kind.is_empty() {
+            t.kind.clone()
+        } else if let Some(tr) = triage.get(&i).filter(|tr| !tr.kind.is_empty()) {
+            tr.kind.clone()
+        } else {
+            kind_of(&t.goal)
+        };
+        let sig = signals(store, t, &kind, &tags)?;
+        let mut r = route(cfg, &sig, store, &kind)?;
+        let mut verdict = false;
+        if let Some(tr) = triage.get(&i) {
+            if TIERS.contains(&tr.tier.as_str()) {
+                // Triage may raise a floor but never drop below a risk floor.
+                if route::rank(&tr.tier) >= route::rank(&r.floor) {
+                    r.tier = tr.tier.clone();
+                }
+                if !tr.effort.is_empty() {
+                    r.effort = Some(tr.effort.clone());
+                }
+                r.needs_triage = false;
+                r.why.push("triage verdict".into());
+                verdict = true;
+            }
+        }
+        let planned_asms = task_asms.remove(&i).unwrap_or_default();
+        let (id, status, attempts, asms) = match was {
+            None => (
+                ktesio_model::new_id("tsk"),
+                "planned".to_string(),
+                0,
+                planned_asms,
+            ),
+            Some(o) => {
+                let changed = o.goal != t.goal || o.files != t.files || o.check != t.check;
+                // A changed, stopped or skipped task starts over; a failed
+                // one goes on where its attempts and escalation left it.
+                let fresh = changed || matches!(o.status.as_str(), "stopped" | "skipped");
+                if !changed && !verdict && o.attempts > 0 {
+                    r.tier = o.tier.clone();
+                }
+                (
+                    o.id.clone(),
+                    if fresh {
+                        "planned".into()
+                    } else {
+                        o.status.clone()
+                    },
+                    if fresh { 0 } else { o.attempts },
+                    // Without calls there is nothing new to build on.
+                    if a.calls.is_empty() {
+                        o.asms.clone()
+                    } else {
+                        planned_asms
+                    },
+                )
+            }
+        };
+        let (model, effort) = tier_of(&r.tier, r.effort.clone());
+        let (run, with) = run_for(host, &r.tier, codex_profiles);
+        tx.execute(
+            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(id) DO UPDATE SET idx=excluded.idx, goal=excluded.goal, files=excluded.files,
+               chk=excluded.chk, depends=excluded.depends, kind=excluded.kind, tier=excluded.tier,
+               asms=excluded.asms, acs=excluded.acs, grp=excluded.grp, status=excluded.status,
+               attempts=excluded.attempts",
+            params![
+                id,
+                slice,
+                i as i64,
+                t.goal,
+                json(&t.files),
+                t.check,
+                json(&deps[i]),
+                kind,
+                r.tier,
+                json(&asms),
+                json(&t.acs),
+                grp[i] as i64,
+                status,
+                attempts
+            ],
+        )
+        .map_err(st)?;
         tasks.push(TaskOut {
             decisions,
             id,
@@ -624,6 +772,11 @@ pub fn plan(
             run,
             with,
             group: grp[i],
+            status: if status == "planned" {
+                String::new()
+            } else {
+                status
+            },
             needs_triage: r.needs_triage,
             assumptions: asms,
             tags: tags.into_iter().collect(),
@@ -638,6 +791,184 @@ pub fn plan(
         card,
         ledger,
     })
+}
+
+/// A task as an earlier plan of the slice left it.
+struct Old {
+    id: String,
+    idx: i64,
+    goal: String,
+    files: Vec<String>,
+    check: String,
+    depends: Vec<i64>,
+    kind: String,
+    tier: String,
+    asms: Vec<String>,
+    acs: Vec<String>,
+    attempts: i64,
+    status: String,
+}
+
+fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
+    let mut q = store
+        .conn
+        .prepare(
+            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status
+             FROM tasks WHERE slice=?1 ORDER BY idx, id",
+        )
+        .map_err(st)?;
+    let v = |s: String| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default();
+    q.query_map([slice], |r| {
+        Ok(Old {
+            id: r.get(0)?,
+            idx: r.get(1)?,
+            goal: r.get(2)?,
+            files: v(r.get(3)?),
+            check: r.get(4)?,
+            depends: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+            kind: r.get(6)?,
+            tier: r.get(7)?,
+            asms: v(r.get(8)?),
+            acs: v(r.get(9)?),
+            attempts: r.get(10)?,
+            status: r.get(11)?,
+        })
+    })
+    .map_err(st)?
+    .collect::<std::result::Result<_, _>>()
+    .map_err(st)
+}
+
+/// The plan's tasks, and for each the old task it continues, if any.
+/// A plan replaces the slice's tasks: one continues an old task when it
+/// carries its `id` or, failing that, has its goal. With `amend` the plan
+/// is the old tasks, changed by the ones given and with new ones added.
+fn merge(
+    slice: &str,
+    old: &[Old],
+    given: Vec<TaskIn>,
+    amend: bool,
+) -> Result<(Vec<TaskIn>, Vec<Option<usize>>)> {
+    let named = |id: &str| old.iter().position(|o| !id.is_empty() && o.id == id);
+    if !amend {
+        let mut keep: Vec<Option<usize>> = given.iter().map(|t| named(&t.id)).collect();
+        for (i, t) in given.iter().enumerate() {
+            if keep[i].is_none() {
+                keep[i] = (0..old.len())
+                    .find(|k| !keep.contains(&Some(*k)) && old[*k].goal.trim() == t.goal.trim());
+            }
+        }
+        return Ok((given, keep));
+    }
+    if old.is_empty() {
+        return Err(Error::usage(format!("slice {slice} has no tasks to amend")));
+    }
+    let mut tasks: Vec<TaskIn> = old
+        .iter()
+        .enumerate()
+        .map(|(i, o)| TaskIn {
+            id: o.id.clone(),
+            goal: o.goal.clone(),
+            files: o.files.clone(),
+            check: o.check.clone(),
+            depends: o
+                .depends
+                .iter()
+                .filter_map(|d| old[..i].iter().position(|x| x.idx == *d))
+                .map(TaskRef::Idx)
+                .collect(),
+            kind: o.kind.clone(),
+            acs: o.acs.clone(),
+        })
+        .collect();
+    let mut keep: Vec<Option<usize>> = (0..old.len()).map(Some).collect();
+    for p in given {
+        let Some(k) = named(&p.id) else {
+            if p.id.starts_with("tsk-") {
+                return Err(Error::usage(format!(
+                    "{} is not a task of slice {slice}",
+                    p.id
+                )));
+            }
+            tasks.push(p);
+            keep.push(None);
+            continue;
+        };
+        if old[k].status == "done" {
+            return Err(Error::usage(format!(
+                "{} is done and can't be amended; add a task for the change",
+                p.id
+            )));
+        }
+        let t = &mut tasks[k];
+        if !p.goal.trim().is_empty() {
+            t.goal = p.goal;
+        }
+        if !p.files.is_empty() {
+            t.files = p.files;
+        }
+        if !p.check.is_empty() {
+            t.check = p.check;
+        }
+        if !p.depends.is_empty() {
+            t.depends = p.depends;
+        }
+        if !p.kind.is_empty() {
+            t.kind = p.kind;
+        }
+        if !p.acs.is_empty() {
+            t.acs = p.acs;
+        }
+    }
+    Ok((tasks, keep))
+}
+
+fn show(r: &TaskRef) -> String {
+    match r {
+        TaskRef::Idx(i) => i.to_string(),
+        TaskRef::Id(s) => format!("{s:?}"),
+    }
+}
+
+/// Where `r` points among the first `before` tasks: a position, the `id`
+/// a task was given, or the id of the old task it continues.
+fn position(
+    tasks: &[TaskIn],
+    keep: &[Option<usize>],
+    old: &[Old],
+    r: &TaskRef,
+    before: usize,
+) -> Option<usize> {
+    match r {
+        TaskRef::Idx(i) => (*i < before).then_some(*i),
+        TaskRef::Id(s) => {
+            (0..before).find(|j| tasks[*j].id == *s || keep[*j].is_some_and(|k| old[k].id == *s))
+        }
+    }
+}
+
+/// Each task's `depends` as positions of earlier tasks.
+fn resolve(tasks: &[TaskIn], keep: &[Option<usize>], old: &[Old]) -> Result<Vec<Vec<usize>>> {
+    let mut deps = Vec::with_capacity(tasks.len());
+    for (i, t) in tasks.iter().enumerate() {
+        if t.goal.trim().is_empty() {
+            return Err(Error::usage(format!("task {i}: goal is empty")));
+        }
+        let mut d = Vec::with_capacity(t.depends.len());
+        for r in &t.depends {
+            let Some(j) = position(tasks, keep, old, r, i) else {
+                return Err(Error::usage(format!(
+                    "task {i}: depends on {}, which is not an earlier task",
+                    show(r)
+                )));
+            };
+            if !d.contains(&j) {
+                d.push(j);
+            }
+        }
+        deps.push(d);
+    }
+    Ok(deps)
 }
 
 /// The newest open slice of `intent` whose tasks are all still planned and
@@ -922,7 +1253,7 @@ mod tests {
         TaskIn {
             goal: goal.into(),
             files: files.iter().map(|s| s.to_string()).collect(),
-            depends: depends.to_vec(),
+            depends: depends.iter().map(|d| TaskRef::Idx(*d)).collect(),
             ..Default::default()
         }
     }
@@ -935,7 +1266,8 @@ mod tests {
             t("y", &["b.rs"], &[]),
             t("z", &["c.rs"], &[1]),
         ];
-        assert_eq!(groups(&ts), vec![0, 1, 2, 2]);
+        let deps = resolve(&ts, &[None; 4], &[]).unwrap();
+        assert_eq!(groups(&ts, &deps), vec![0, 1, 2, 2]);
     }
 
     #[test]

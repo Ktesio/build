@@ -196,7 +196,11 @@ fn failure_names_the_failing_line_and_the_full_log() {
     let log = format!(".ktesio/cache/logs/{t}.log");
     assert!(f.contains(&format!("full log: {log}")), "{f}");
     let saved = std::fs::read_to_string(r.root().join(&log)).unwrap();
-    assert_eq!(saved.lines().count(), 242, "command line + every output line");
+    assert_eq!(
+        saved.lines().count(),
+        242,
+        "command line + every output line"
+    );
     // The log is cache, never part of a change.
     assert!(!r.git(&["status", "--porcelain"]).contains("logs/"));
 }
@@ -218,6 +222,152 @@ fn settings_set_env_and_drop_detected_commands() {
     ]}));
     r.put("src/b.txt", "two\n");
     let v = r.ok(&["verify", &ids(&p)[0], "--json"], "");
-    assert_eq!(v["ran"].as_array().unwrap().len(), 1, "only the task check: {v}");
+    assert_eq!(
+        v["ran"].as_array().unwrap().len(),
+        1,
+        "only the task check: {v}"
+    );
     assert!(v.get("flags").is_none(), "{v}");
+}
+
+fn statuses(r: &Repo, slice: &str) -> Vec<(String, String)> {
+    r.ok(&["run", slice, "--dry-run", "--json"], "")["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["id"].as_str().unwrap().to_string(),
+                t["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// int-e4tm0h#ac4: a re-plan keeps every task's id, a finished task stays
+/// finished, and `amend` changes one task without naming the others.
+#[test]
+fn replan_keeps_ids_and_finished_tasks() {
+    let r = Repo::new("replan");
+    let tasks = json!([
+        {"goal": "Add b", "files": ["src/b.txt"], "check": "test -f src/b.txt"},
+        {"goal": "Add c", "files": ["src/c.txt"], "check": "test -f src/nope", "depends": [0]},
+        {"goal": "Add d", "files": ["src/d.txt"], "depends": [1]}
+    ]);
+    let p1 = r.plan(json!({"tasks": tasks}));
+    let slice = p1["slice"].as_str().unwrap();
+    let id = ids(&p1);
+    r.put("src/b.txt", "two\n");
+    assert_eq!(
+        r.ok(&["verify", &id[0], "--commit", "--json"], "")["next"],
+        "done"
+    );
+
+    // The whole plan again, one check changed: same ids, and the first
+    // task is still done, so status has no finished work left to point at.
+    let mut again = tasks.clone();
+    again[1]["check"] = json!("test -f src/c.txt");
+    let p2 = r.plan(json!({"slice": slice, "tasks": again}));
+    assert_eq!(ids(&p2), id, "{p2}");
+    assert_eq!(p2["tasks"][0]["status"], "done", "{p2}");
+    assert!(p2["tasks"][1].get("status").is_none(), "{p2}");
+    let st = statuses(&r, slice);
+    assert_eq!(st.len(), 3, "no copies: {st:?}");
+    assert_eq!(st[0], (id[0].clone(), "done".to_string()));
+    let status = r.ok(&["status", "--json"], "");
+    assert!(status["next"].to_string().contains("2 planned"), "{status}");
+
+    // Amend: only the task that changes is sent.
+    let p3 = r.plan(json!({"slice": slice, "amend": true, "tasks": [
+        {"id": id[2], "check": "test -f src/d.txt"},
+        {"goal": "Add e", "files": ["src/e.txt"], "depends": [id[2]]}
+    ]}));
+    assert_eq!(ids(&p3)[..3], id[..], "{p3}");
+    assert_eq!(p3["tasks"].as_array().unwrap().len(), 4, "{p3}");
+    assert_eq!(p3["tasks"][2]["goal"], "Add d", "unset fields stay: {p3}");
+    assert!(p3["tasks"][3]["group"].as_u64() > p3["tasks"][2]["group"].as_u64());
+    // The amended check is the one verify runs.
+    r.put("src/c.txt", "three\n");
+    assert_eq!(
+        r.ok(&["verify", &id[1], "--commit", "--json"], "")["next"],
+        "done"
+    );
+    r.put("src/d.txt", "four\n");
+    let v = r.ok(&["verify", &id[2], "--commit", "--json"], "");
+    assert_eq!(v["ran"][0]["cmd"], "test -f src/d.txt", "{v}");
+
+    // A done task is history: amending it is refused.
+    let o = r.run(
+        &["plan", "--json"],
+        &json!({"slice": slice, "amend": true, "tasks": [{"id": id[0], "check": "true"}]})
+            .to_string(),
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is done"));
+}
+
+/// int-e4tm0h#ac4: a task that failed keeps its attempts across a re-plan
+/// unless the plan changes it; a changed or stopped one starts over.
+#[test]
+fn replan_restarts_only_what_changed() {
+    let r = Repo::new("replan-attempts");
+    let tasks = json!([{"goal": "Add b", "files": ["src/b.txt"], "check": "false"}]);
+    let p1 = r.plan(json!({"tasks": tasks}));
+    let slice = p1["slice"].as_str().unwrap();
+    let t = &ids(&p1)[0];
+    r.put("src/b.txt", "two\n");
+    assert_eq!(r.out(&["verify", t, "--json"], "")["next"], "retry");
+    let p2 = r.plan(json!({"slice": slice, "tasks": tasks}));
+    assert_eq!(
+        (&ids(&p2)[0], &p2["tasks"][0]["status"]),
+        (t, &json!("failed"))
+    );
+    assert_eq!(r.out(&["verify", t, "--json"], "")["next"], "escalate");
+    // A new check is a new start: the next failure is a first one again.
+    let p3 = r.plan(
+        json!({"slice": slice, "amend": true, "tasks": [{"id": t, "check": "test -f nope"}]}),
+    );
+    assert!(p3["tasks"][0].get("status").is_none(), "{p3}");
+    assert_eq!(r.out(&["verify", t, "--json"], "")["next"], "retry");
+}
+
+/// int-e4tm0h#ac5: tasks can carry an `id`, and `depends` (and a call's)
+/// may name earlier tasks by that id or by position.
+#[test]
+fn replan_input_takes_ids_for_tasks_and_depends() {
+    let r = Repo::new("replan-ids");
+    let p = r.plan(json!({
+        "tasks": [
+            {"id": "model", "goal": "Add the model", "files": ["src/m.txt"]},
+            {"id": "api", "goal": "Add the API", "files": ["src/api.txt"], "depends": ["model"]},
+            {"goal": "Document it", "files": ["docs/api.md"], "depends": ["api", 0]}
+        ],
+        "calls": [{"text": "Name the route /v1/things", "confidence": 0.95, "depends": ["api"],
+                   "recommend": "/v1/things"}]
+    }));
+    let g: Vec<u64> = p["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["group"].as_u64().unwrap())
+        .collect();
+    assert_eq!(g, [0, 1, 2], "{p}");
+    assert!(ids(&p).iter().all(|i| i.starts_with("tsk-")), "{p}");
+    assert!(p["tasks"][0].get("assumptions").is_none(), "{p}");
+    assert_eq!(
+        p["tasks"][1]["assumptions"].as_array().unwrap().len(),
+        1,
+        "{p}"
+    );
+    // An id that names no earlier task is refused, by name.
+    let o = r.run(
+        &["plan", "--json"],
+        r#"{"tasks":[{"id":"a","goal":"A","depends":["b"]},{"id":"b","goal":"B"}]}"#,
+    );
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("task 0: depends on \"b\", which is not an earlier task"),
+        "{err}"
+    );
 }
