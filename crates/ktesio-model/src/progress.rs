@@ -1,7 +1,9 @@
 //! What's left and what's next, derived from committed data only: intents
-//! and their `acN:` checks, tests that cite `<intent-id>#acN`, and
-//! `Ktesio-Intent:` commit trailers. Local run state only adds a resume
-//! hint. Nothing here is stored, so every clone gives the same answer.
+//! and their `acN:` checks, tests that cite `<intent-id>#acN`,
+//! `Ktesio-Intent:` commit trailers, and an intent's own `status-done`,
+//! `status-on-hold` or `status-in-progress` tag (what its source tracker,
+//! or a person, said). Local run state only adds a resume hint. Nothing
+//! here is stored outside the records, so every clone gives the same answer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -55,7 +57,7 @@ pub struct CapAsk {
 pub struct IntentLeft {
     pub id: String,
     pub title: String,
-    /// todo, doing or done.
+    /// todo, doing or held (tagged `status-on-hold`: not built next).
     pub state: String,
     /// Cited checks over all checks, e.g. `1/3`; empty when it has none.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -88,6 +90,9 @@ pub struct Left {
     #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
     pub done: usize,
+    /// Unfinished intents on hold; they are listed after the others.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub held: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<OpenSlice>,
     /// Read from the tree: what a repo without records can still tell.
@@ -446,17 +451,58 @@ struct State<'a> {
     deps: Vec<&'a str>,
     done: bool,
     started: bool,
+    /// Tagged `status-on-hold` and not done: nothing builds it, or what
+    /// waits on it, until a record without the tag supersedes it.
+    held: bool,
+}
+
+/// The active intent a `depends_on` id stands for: itself, or the intent
+/// that superseded it (restated with another status, rewritten), so a goal
+/// keeps its part. An id only a non-intent superseded stands for nothing.
+fn stands_for<'a>(next: &HashMap<&'a str, &'a str>, id: &'a str) -> &'a str {
+    let mut at = id;
+    for _ in 0..16 {
+        match next.get(at) {
+            Some(n) => at = n,
+            None => break,
+        }
+    }
+    at
+}
+
+/// The active intent `id` stands for among `records`: itself, or the
+/// intent that superseded it.
+pub fn live_intent<'a>(records: &'a [Record], id: &'a str) -> &'a str {
+    let intents: Vec<&Record> = records
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Intent)
+        .collect();
+    stands_for(&successors(&intents), id)
+}
+
+/// Superseded intent id -> the intent that superseded it.
+fn successors<'a>(intents: &[&'a Record]) -> HashMap<&'a str, &'a str> {
+    intents
+        .iter()
+        .flat_map(|r| {
+            r.meta
+                .supersedes
+                .iter()
+                .map(|s| (s.as_str(), r.meta.id.as_str()))
+        })
+        .collect()
 }
 
 /// Active intents in build order: depth first from the intents nothing
 /// depends on (oldest first), dependencies in link order before each intent.
-fn order<'a>(intents: &[&'a Record]) -> Vec<&'a Record> {
+fn order<'a>(intents: &[&'a Record], next: &HashMap<&'a str, &'a str>) -> Vec<&'a Record> {
     let by_id: HashMap<&str, &Record> = intents.iter().map(|r| (r.meta.id.as_str(), *r)).collect();
     let deps = |r: &'a Record| -> Vec<&'a Record> {
         r.meta
             .links
             .iter()
             .filter_map(|l| l.strip_prefix("depends_on:"))
+            .map(|id| stands_for(next, id))
             .filter(|id| *id != r.meta.id)
             .filter_map(|id| by_id.get(id).copied())
             .collect()
@@ -525,7 +571,7 @@ impl Graph<'_> {
         self.done_of.get(id).copied().unwrap_or(false)
     }
     fn ready(&self, s: &State) -> bool {
-        !s.done && s.deps.iter().all(|d| self.is_done(d))
+        !s.done && !s.held && s.deps.iter().all(|d| self.is_done(d))
     }
     /// The next intent among `st` entries `keep` allows: the first ready
     /// one, preferring one already started (a goal whose parts are done
@@ -550,6 +596,37 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         .iter()
         .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
         .collect();
+    let all_intents: Vec<&Record> = records
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Intent)
+        .collect();
+    let next_of = successors(&all_intents);
+    // An intent restated word for word (another status, the same body) is
+    // the same intent under a new id: what cited or built the old id still
+    // counts. A rewrite with another body starts from nothing.
+    let by_id: HashMap<&str, &Record> = all_intents
+        .iter()
+        .map(|r| (r.meta.id.as_str(), *r))
+        .collect();
+    let same_as = |r: &'a Record| -> Vec<&'a str> {
+        let mut ids = vec![r.meta.id.as_str()];
+        let mut i = 0;
+        while i < ids.len() && ids.len() < 16 {
+            let at = by_id[ids[i]];
+            for old in at
+                .meta
+                .supersedes
+                .iter()
+                .filter_map(|s| by_id.get(s.as_str()))
+            {
+                if old.body == r.body && !ids.contains(&old.meta.id.as_str()) {
+                    ids.push(old.meta.id.as_str());
+                }
+            }
+            i += 1;
+        }
+        ids
+    };
     let empty = intents.is_empty();
     // Any undated intent walks all history, so none of its commits is missed.
     let since = if intents.iter().all(|r| is_date(&r.meta.created)) {
@@ -577,39 +654,50 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
     cited.extend(claimed);
 
     // State per intent, dependencies first.
-    let ordered = order(&intents);
+    let ordered = order(&intents, &next_of);
     let ids: HashSet<&str> = ordered.iter().map(|r| r.meta.id.as_str()).collect();
     let mut st: Vec<State> = Vec::with_capacity(ordered.len());
     let mut done_of: HashMap<&str, bool> = HashMap::new();
     for r in &ordered {
         let id = r.meta.id.as_str();
         let acs = acs_of(&r.body);
+        let same = same_as(r);
         let missing: Vec<String> = acs
             .iter()
-            .filter(|ac| !cited.contains(&format!("{id}#{ac}")))
+            .filter(|ac| !same.iter().any(|i| cited.contains(&format!("{i}#{ac}"))))
             .cloned()
             .collect();
-        let deps: Vec<&str> = r
+        let mut deps: Vec<&str> = Vec::new();
+        for d in r
             .meta
             .links
             .iter()
             .filter_map(|l| l.strip_prefix("depends_on:"))
-            .filter(|d| *d != id && ids.contains(d))
-            .collect();
+            .map(|d| stands_for(&next_of, d))
+        {
+            if d != id && ids.contains(d) && !deps.contains(&d) {
+                deps.push(d);
+            }
+        }
         let deps_done = deps
             .iter()
             .all(|d| done_of.get(d).copied().unwrap_or(false));
-        let has_commit = built.contains(id);
-        let done = if acs.is_empty() {
-            if deps.is_empty() {
-                has_commit
+        let has_commit = same.iter().any(|i| built.contains(*i));
+        // What the intent's source tracker, or a person, said of it.
+        let tagged = |t: &str| r.meta.tags.iter().any(|x| x == t);
+        let done = tagged("status-done")
+            || if acs.is_empty() {
+                if deps.is_empty() {
+                    has_commit
+                } else {
+                    deps_done
+                }
             } else {
-                deps_done
-            }
-        } else {
-            missing.is_empty() && deps_done
-        };
+                missing.is_empty() && deps_done
+            };
+        let held = !done && tagged("status-on-hold");
         let started = done
+            || tagged("status-in-progress")
             || has_commit
             || missing.len() < acs.len()
             || deps
@@ -623,6 +711,7 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
             deps,
             done,
             started,
+            held,
         });
     }
     Graph {
@@ -650,6 +739,25 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
     let total = st.len();
     let done_n = st.iter().filter(|s| s.done).count();
     let pick = g.pick(|_| true);
+    // On hold, or waiting on an intent that is: these are not stuck.
+    let mut parked: HashSet<&str> = HashSet::new();
+    for s in st.iter().filter(|s| !s.done) {
+        if s.held || s.deps.iter().any(|d| parked.contains(d)) {
+            parked.insert(s.rec.meta.id.as_str());
+        }
+    }
+    let held_n = st.iter().filter(|s| s.held).count();
+    let settled = if parked.is_empty() {
+        format!("all {total} intents done")
+    } else {
+        format!(
+            "{done_n} of {total} intents done; {held_n} on hold{}",
+            match parked.len() - held_n {
+                0 => String::new(),
+                n => format!(", {n} waiting on them"),
+            }
+        )
+    };
 
     let skill = |name: &str| {
         let sigil = if a.host == Some("codex") { "$" } else { "/" };
@@ -762,15 +870,18 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             ));
         }
         why.push(format!("{done_n}/{total} intents done"));
+        if held_n > 0 {
+            why.push(format!("{held_n} on hold"));
+        }
         Next {
             action: format!("build: {}", clip(&s.rec.meta.title)),
             cmd: format!("{} {id}", skill("ktb-build")),
             why: why.join("; ") + unknown,
         }
-    } else if !empty && done_n < total {
+    } else if !empty && done_n + parked.len() < total {
         let stuck: Vec<&str> = st
             .iter()
-            .filter(|s| !s.done)
+            .filter(|s| !s.done && !parked.contains(s.rec.meta.id.as_str()))
             .take(5)
             .map(|s| s.rec.meta.id.as_str())
             .collect();
@@ -779,26 +890,26 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             cmd: format!("ktb recall {} --full", stuck.join(" ")),
             why: format!(
                 "{} unfinished intent(s), none ready: their depends_on links form a cycle; supersede one link",
-                total - done_n
+                total - done_n - parked.len()
             ),
         }
     } else if !empty && a.questions > 0 {
         Next {
             action: format!("answer {} open question(s)", a.questions),
             cmd: "ktb recall --kind question".into(),
-            why: format!("all {total} intents done"),
+            why: settled,
         }
     } else if !empty && a.assumptions > 0 {
         Next {
             action: format!("settle {} assumption(s)", a.assumptions),
             cmd: "ktb digest".into(),
-            why: format!("all {total} intents done"),
+            why: settled,
         }
     } else if !empty {
         Next {
             action: "shape the next goal".into(),
             cmd: skill("ktb-shape"),
-            why: format!("all {total} intents done; give ktb-shape the next goal"),
+            why: format!("{settled}; give ktb-shape the next goal"),
         }
     } else if let Some(src) = import {
         Next {
@@ -833,14 +944,23 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
     };
 
     let left = a.left.then(|| {
-        let unfinished: Vec<&State> = st.iter().filter(|s| !s.done).collect();
+        // Build order, the ones on hold last: they are not next.
+        let mut unfinished: Vec<&State> = st.iter().filter(|s| !s.done && !s.held).collect();
+        unfinished.extend(st.iter().filter(|s| s.held));
         let intents = unfinished
             .iter()
             .take(LEFT_MAX)
             .map(|s| IntentLeft {
                 id: s.rec.meta.id.clone(),
                 title: clip(&s.rec.meta.title),
-                state: if s.started { "doing" } else { "todo" }.into(),
+                state: if s.held {
+                    "held"
+                } else if s.started {
+                    "doing"
+                } else {
+                    "todo"
+                }
+                .into(),
                 acs: if s.acs.is_empty() {
                     String::new()
                 } else {
@@ -869,6 +989,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             intents,
             more: unfinished.len().saturating_sub(LEFT_MAX),
             done: done_n,
+            held: held_n,
             slice,
             signals,
             missing: missing_release_files(root),
@@ -900,6 +1021,8 @@ pub struct GoalView {
     pub done_n: usize,
     /// False when git could not run: progress is unknown.
     pub git_ok: bool,
+    /// Unfinished intents under the goal that are on hold.
+    pub held: usize,
 }
 
 /// Progress of `goal` and everything it depends on, transitively. None
@@ -951,6 +1074,10 @@ pub fn goal_view_skipping(
         of: under.len(),
         done_n: under.iter().filter(|id| g.is_done(id)).count(),
         git_ok: g.git_ok,
+        held: under
+            .iter()
+            .filter(|id| by_id.get(*id).is_some_and(|s| s.held))
+            .count(),
     })
 }
 

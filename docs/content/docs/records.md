@@ -77,6 +77,10 @@ Ktesio Build treats all four as edges in one graph: packs pull in linked records
 - Those plus `dependency` and `contract` mark a call as hard to undo. The guard then asks sooner, and an assumption it does make gets a short leash.
 - All of those except `data` add the security lens to review.
 
+### Status tags
+
+`status` reads three tags on an intent: `status-done` (done), `status-on-hold` (held: never built next) and `status-in-progress` (doing). `ktb import` writes them from the source tracker, with `status-open` for the rest, and `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with another one. See [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next).
+
 ### Body
 
 The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make it state the point: the choice for a decision, the call for an assumption, the rule for a lesson. Then say why, and what would make you revisit it.

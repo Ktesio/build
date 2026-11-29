@@ -105,6 +105,7 @@ ktb status [--left]
 ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
 ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--ref R]
            [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
+ktb record intent --supersedes ID --state open|in-progress|on-hold|done
 ktb sync [--full]
 ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktb plan [--file F] < plan.json

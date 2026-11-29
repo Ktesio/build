@@ -779,7 +779,9 @@ fn intent_body(
     (b, parts)
 }
 
-/// `done`, `in-progress`, `open` or `dropped` from a framework's status word.
+/// `done`, `in-progress`, `on-hold`, `open` or `dropped` from a framework's
+/// status word. `status` reads the first three from the tag (done, doing,
+/// held); a dropped document arrives as history.
 fn norm_status(raw: &str) -> Option<&'static str> {
     let s = raw
         .trim()
@@ -814,6 +816,10 @@ fn norm_status(raw: &str) -> Option<&'static str> {
     ]) {
         Some("in-progress")
     } else if any(&[
+        "hold", "on-hold", "on hold", "on_hold", "blocked", "paused", "parked",
+    ]) {
+        Some("on-hold")
+    } else if any(&[
         "backlog",
         "ready",
         "todo",
@@ -827,9 +833,6 @@ fn norm_status(raw: &str) -> Option<&'static str> {
         "not started",
         "not-started",
         "pending",
-        "hold",
-        "on-hold",
-        "blocked",
         "approved",
         "accepted",
     ]) {
@@ -3311,6 +3314,17 @@ mod tests {
         assert_eq!(norm_status("ready-for-dev"), Some("open"));
         assert_eq!(norm_status("Superseded by ADR 0001"), Some("dropped"));
         assert_eq!(norm_status("done"), Some("done"));
+        // int-3p1qdh#ac4: held work is not open work.
+        for w in [
+            "on-hold",
+            "On Hold",
+            "hold",
+            "blocked",
+            "paused (Q3)",
+            "parked",
+        ] {
+            assert_eq!(norm_status(w), Some("on-hold"), "{w}");
+        }
         assert_eq!(norm_status("optional"), None);
         // The front matter's line count keeps line numbers true to the file.
         let ac = doc

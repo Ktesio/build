@@ -21,6 +21,9 @@ Commands
   ktb record KIND --title T [--link REL:ID].. [--supersedes ID]..
              [--path P].. [--tag T].. [--subject S] [--ref R]
              [--confidence 0-1 --leash N] [--check CMD --severity S]  < body
+  ktb record intent --supersedes ID --state open|in-progress|on-hold|done
+                           restate an intent with that status: status
+                           counts done as done and never builds on-hold
   ktb sync [--full]        update the index from changed files and records
   ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
                            the context a task needs, cut to the tier budget

@@ -27,6 +27,7 @@ const VALUED: &[&str] = &[
     "tier",
     "check",
     "severity",
+    "state",
     "ref",
     "from",
     "since",
@@ -71,6 +72,11 @@ impl Args {
             }
         }
         Ok(Args { opts, pos })
+    }
+
+    /// Whether `--name` was given, without taking it.
+    pub fn has(&self, name: &str) -> bool {
+        self.opts.iter().any(|(k, _)| k == name)
     }
 
     pub fn flag(&mut self, name: &str) -> bool {
