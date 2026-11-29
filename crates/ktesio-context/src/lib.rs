@@ -167,7 +167,23 @@ pub fn search_records(
 ) -> Result<Vec<i64>> {
     let mut lists = Vec::new();
     if let Some(q) = fts_query(text, 16) {
-        lists.push(fts(store, "rec_fts", &q, k * 2)?);
+        // Active records only, as on the vector side: a superseded record
+        // reads like its successor and would take the rank above it.
+        let mut st = store
+            .conn
+            .prepare_cached(
+                "SELECT rowid FROM rec_fts WHERE rec_fts MATCH ?1
+                 AND rowid IN (SELECT rid FROM recs WHERE active=1)
+                 ORDER BY bm25(rec_fts) LIMIT ?2",
+            )
+            .map_err(st_err)?;
+        let rows = st
+            .query_map(params![q, (k * 2) as i64], |r| r.get(0))
+            .map_err(st_err)?;
+        lists.push(
+            rows.collect::<std::result::Result<_, _>>()
+                .map_err(st_err)?,
+        );
     }
     if let Some(v) = model.and_then(|m| m.embed(text)) {
         let qv = Vector::quantize(&v);

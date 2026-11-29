@@ -598,6 +598,31 @@ fn sync_pack_and_recall_text() {
     std::fs::write(src.join("ledger.rs"), "pub fn post_transfer() {}\n").unwrap();
     let out = s.json(&["sync", "--json"], "");
     assert_eq!(out["affected"][0], dec.as_str());
+
+    // A superseded record reads like its successor: text recall ranks only
+    // the active one.
+    let d2 = s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "Amounts are integer cents",
+            "--supersedes",
+            &dec,
+            "--subject",
+            "money-type",
+            "--json",
+        ],
+        "Never use floats for money; store i64 cents, also in logs.",
+    );
+    let r = s.json(&["recall", "--text", "floats for money", "--json"], "");
+    let ids: Vec<&str> = r["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [d2["id"].as_str().unwrap()], "{r}");
 }
 
 /// A second feature reuses the first one's decisions without
