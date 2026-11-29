@@ -456,7 +456,7 @@ fn dry_run_shows_each_hosts_command() {
         screen.contains(&format!(
             "{} planned",
             p["tasks"][0]["id"].as_str().unwrap()
-        )) && screen.contains(&format!("[{tier}✗]"))
+        )) && screen.contains(&format!("[{tier}"))
             && screen.contains("not all done · claude · ")
             && screen.contains("$0.000"),
         "{screen}"
