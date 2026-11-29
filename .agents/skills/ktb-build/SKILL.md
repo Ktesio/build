@@ -21,8 +21,9 @@ Rust decides tiers, models, asks and parallel groups; you describe the work. Wit
    - `exec`: run the command in `with`, task prompt on stdin.
    - `inline`: do it yourself, after `pack` with the task id and its `tier`.
 5. **Verify** each task: `verify {task, commit: true, tokens}` (tokens if the host reports them). Act on `next`:
-   - `done`: next task. `retry`: same tier, give it `failure` (it names the full log when lines were cut). `escalate`: rerun at `tier`. `stop`: stop only this branch and report it; others continue.
+   - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop only this branch and report it; others continue.
+   - `left_out`: `git add` the task's own, verify again.
    - `review.when` is `task`: review before moving on: one `ktb-review` agent per lens in `review.lenses`, in parallel, each given the diff and its lens. Fix blockers, then verify again. At most 2 review rounds.
-6. **Finish.** Review the slice diff the same way with the lenses from the last verify, if any (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (not counted as attempts); records written since (decisions, lessons) go in the same way. Then run ktb-learn if anything retried or stopped, and show `digest` `text` with `peek: true`.
+6. **Finish.** Review the slice diff the same way with the lenses from the last verify, if any (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (not counted as attempts); records with the slice's intent or files go in the same way. Then run ktb-learn if anything retried or stopped, and show `digest` `text` with `peek: true`.
 
 Never skip verify, never commit by hand, never edit an existing record (supersede it). To merge, `git merge --no-commit BRANCH` between tasks, resolve conflicts, then `verify {task: "merge", commit: true}`. Reply in at most 8 lines: tasks done, commits, anything paused and why.

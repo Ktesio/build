@@ -89,6 +89,11 @@ pub struct VerifyOut {
     /// Things a person or reviewer should look at; not failures.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
+    /// Changes in the tree that are not this task's, so its commit leaves
+    /// them out: files it does not name, records its slice did not write,
+    /// untracked files from before the slice. `git add` one to include it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sha: String,
     pub outcome: i64,
@@ -200,6 +205,113 @@ fn strays(repo: &Repo, store: &Store, t: &Task, a: &VerifyArgs) -> Result<Vec<St
         .into_iter()
         .filter(|p| base.contains(p) && !t.files.iter().any(|f| path_matches(f, p)))
         .collect())
+}
+
+/// The changes in `files` that are not this planned task's work, however
+/// new: paths its `files` do not cover (on a done task, its slice's tasks'
+/// `files`) and that are not staged, and records its slice did not write.
+/// A record is the slice's when it names the slice's intent, a task or an
+/// assumption of it (its id, a link or a supersede), or one of its `paths`
+/// is in scope. `None`: free text, or a task that names no files (or `.`),
+/// keeps every change.
+fn not_named(
+    repo: &Repo,
+    store: &Store,
+    t: &Task,
+    records: &mut Option<Vec<ktesio_model::Record>>,
+    files: &[String],
+) -> Result<Option<Vec<String>>> {
+    if t.id.is_empty() || files.is_empty() {
+        return Ok(None);
+    }
+    let list = |s: String| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default();
+    let mut scope = t.files.clone();
+    let mut ids: BTreeSet<String> = [&t.intent, &t.slice, &t.id]
+        .into_iter()
+        .chain(&t.asms)
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect();
+    let mut q = store
+        .conn
+        .prepare_cached("SELECT id, files, asms, status FROM tasks WHERE slice=?1")
+        .map_err(st)?;
+    let rows = q
+        .query_map([&t.slice], |r| {
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(st)?;
+    for row in rows {
+        let (id, named, asms, status): (String, String, String, String) = row.map_err(st)?;
+        ids.insert(id);
+        ids.extend(list(asms));
+        if t.status == "done" && status == "done" {
+            // A follow-up (a slice review's fixes) may touch any finished
+            // task's files; a task still running owns its own.
+            scope.extend(list(named));
+        }
+    }
+    let scope: Vec<&str> = scope
+        .iter()
+        .map(|p| p.trim().trim_start_matches("./").trim_end_matches('/'))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if scope.is_empty() || scope.iter().any(|s| *s == "." || *s == "**") {
+        return Ok(None);
+    }
+    let staged = names(repo, &["diff", "--cached", "--name-only", "-z"]);
+    // Only a record path the scope covers: a folder or `**` would claim
+    // another session's records.
+    let about = |p: &str| {
+        let p = p.trim().trim_start_matches("./");
+        !p.is_empty() && !p.contains('*') && scope.iter().any(|s| path_matches(s, p))
+    };
+    let slices = |r: &ktesio_model::Record| {
+        std::iter::once(r.meta.id.as_str())
+            .chain(
+                r.meta
+                    .links
+                    .iter()
+                    .map(|l| l.split_once(':').map_or(l.as_str(), |x| x.1.trim())),
+            )
+            .chain(r.meta.supersedes.iter().map(String::as_str))
+            .any(|i| ids.contains(i))
+            || r.meta.paths.iter().any(|p| about(p))
+    };
+    let out: Vec<&String> = files
+        .iter()
+        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !staged.contains(f))
+        .collect();
+    // Records are read only when one is in question.
+    if records.is_none() && out.iter().any(|f| f.starts_with(".ktesio/")) {
+        *records = Some(repo.load(&Kind::ALL)?.0);
+    }
+    let records = records.as_deref().unwrap_or_default();
+    Ok(Some(
+        out.into_iter()
+            .filter(|f| {
+                !(f.starts_with(".ktesio/") && records.iter().any(|r| r.path == **f && slices(r)))
+            })
+            .cloned()
+            .collect(),
+    ))
+}
+
+/// The flag for changes left out because they are not the task's.
+fn unnamed_flag(unnamed: &[String], committed: bool) -> String {
+    let names: Vec<&str> = unnamed.iter().take(5).map(String::as_str).collect();
+    let more = unnamed.len() - names.len();
+    format!(
+        "{} change(s) not the task's (outside its files, or records its slice did not write), left out{}: {}{}; `git add` the ones that are its work and verify again",
+        unnamed.len(),
+        if committed { " of the commit" } else { "" },
+        names.join(", "),
+        if more > 0 {
+            format!(" (+{more} more)")
+        } else {
+            String::new()
+        }
+    )
 }
 
 /// Build and tool droppings that never count as a change (see [`JUNK`]).
@@ -646,7 +758,32 @@ fn with_message(message: &str, generated: String) -> String {
 }
 
 /// Stage the task's change: everything but tool droppings and `stray`.
-fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
+/// For a planned task, only its own paths instead ([`Staging::Only`]).
+fn stage(repo: &Repo, how: &Staging) -> Result<()> {
+    let stray = match how {
+        Staging::Except(s) => s,
+        Staging::Only(own) => {
+            // A path gone from the tree is a deletion: `git add` refuses one
+            // already staged, `git rm --cached` takes both.
+            let (here, gone): (Vec<&String>, Vec<&String>) = own
+                .iter()
+                .partition(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok());
+            let spec = |ps: Vec<&String>| -> String {
+                ps.iter().map(|p| format!(":(literal){p}\0")).collect()
+            };
+            if !here.is_empty() {
+                git_paths(repo, &["add", "-A"], &spec(here))?;
+            }
+            if !gone.is_empty() {
+                git_paths(
+                    repo,
+                    &["rm", "-q", "--cached", "--ignore-unmatch"],
+                    &spec(gone),
+                )?;
+            }
+            return Ok(());
+        }
+    };
     if stray.is_empty() {
         let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
         add.extend(JUNK);
@@ -665,10 +802,24 @@ fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
         spec.push_str(p);
         spec.push('\0');
     }
+    git_paths(repo, &["add", "-A"], &spec)
+}
+
+/// What a commit takes: every change but some paths, or only some.
+enum Staging {
+    Except(Vec<String>),
+    /// A planned task's own paths: a file another session writes while the
+    /// checks run is not among them.
+    Only(Vec<String>),
+}
+
+/// Run git with NUL-separated pathspecs on stdin: no argument-length limit.
+fn git_paths(repo: &Repo, args: &[&str], spec: &str) -> Result<()> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo.root)
-        .args(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .args(args)
+        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -678,10 +829,11 @@ fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
             ch.stdin.take().expect("piped").write_all(spec.as_bytes())?;
             ch.wait_with_output()
         })
-        .map_err(|e| Error::env(format!("git add: {e}")))?;
+        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
     if !out.status.success() {
         return Err(Error::env(format!(
-            "git add failed: {}",
+            "git {} failed: {}",
+            args[0],
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
@@ -798,10 +950,28 @@ pub fn verify(
     // that minus the untracked files that are not its own.
     let all = changed_files(repo);
     let stray = strays(repo, store, &t, &a)?;
-    let files: Vec<String> = if stray.is_empty() {
-        all.clone()
+    // A planned task's commit holds only its own work: in a checkout that
+    // other tasks or sessions share, the rest is theirs.
+    let mut loaded = None;
+    let scoped = if merging {
+        None
     } else {
-        all.iter().filter(|f| !stray.contains(f)).cloned().collect()
+        let mine: Vec<String> = all.iter().filter(|f| !stray.contains(f)).cloned().collect();
+        not_named(repo, store, &t, &mut loaded, &mine)?
+    };
+    let unnamed = scoped.clone().unwrap_or_default();
+    out.left_out = stray.iter().chain(&unnamed).cloned().collect();
+    out.left_out.sort();
+    let files: Vec<String> = all
+        .iter()
+        .filter(|f| !out.left_out.contains(f))
+        .cloned()
+        .collect();
+    // The untracked files from before the slice, flagged on their own.
+    let before = stray;
+    let stray = match scoped {
+        Some(_) => Staging::Only(files.clone()),
+        None => Staging::Except(out.left_out.clone()),
     };
     // Records alone (a decision, a lesson, a settled assumption) change no
     // code: nothing of the repo's needs to run before they are committed.
@@ -811,7 +981,16 @@ pub fn verify(
     // Records written since are committed when asked.
     if t.status == "done" && !merging && (files.is_empty() || (records_only && !a.commit)) {
         out.pass = true;
-        out.flags.push("already verified and committed".into());
+        if a.commit && !unnamed.is_empty() {
+            // Not "committed": a host must not read this as its fix landed.
+            out.flags
+                .push("already verified; nothing of this task's to commit".into());
+        } else {
+            out.flags.push("already verified and committed".into());
+        }
+        if !unnamed.is_empty() {
+            out.flags.push(unnamed_flag(&unnamed, false));
+        }
         out.sha = git(&repo.root, &["rev-parse", "HEAD"])
             .unwrap_or_default()
             .trim()
@@ -823,7 +1002,10 @@ pub fn verify(
     // checked and committed like any attempt, but not counted as one, so
     // they never skew the task's first-try record.
     let follow_up = t.status == "done" || merging;
-    let (records, _) = repo.load(&Kind::ALL)?;
+    let records = match loaded {
+        Some(r) => r,
+        None => repo.load(&Kind::ALL)?.0,
+    };
     let gone: BTreeSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -1143,7 +1325,14 @@ pub fn verify(
         && !follow_up
         && (files.is_empty() || (records_only && !records_task))
     {
-        failure = "no changes in the working tree: the task's work is missing".into();
+        failure = if unnamed.is_empty() {
+            "no changes in the working tree: the task's work is missing".into()
+        } else {
+            format!(
+                "no changes to the task's files: the work is missing, or is in files it does not name. {}",
+                unnamed_flag(&unnamed, false)
+            )
+        };
     }
     out.pass = failure.is_empty();
     // What failed, in one line, for the learn step.
@@ -1173,6 +1362,14 @@ pub fn verify(
             ktesio_guard::team::share(&repo.root, store)?;
         }
         if a.commit && (merging || !files.is_empty()) {
+            // The index as it was: a failed commit must not leave this
+            // task's paths staged, where the next verify would count them
+            // as its own.
+            let index = if merging {
+                None
+            } else {
+                git(&repo.root, &["write-tree"])
+            };
             let intent_ref = if t.intent.is_empty() {
                 String::new()
             } else {
@@ -1218,6 +1415,9 @@ pub fn verify(
                 })
                 .map_err(|e| Error::env(format!("git commit: {e}")))?;
             if !ok.status.success() {
+                if let Some(tree) = &index {
+                    git(&repo.root, &["read-tree", tree.trim()]);
+                }
                 return Err(Error::env(format!(
                     "git commit failed: {} {}",
                     String::from_utf8_lossy(&ok.stderr).trim(),
@@ -1229,12 +1429,15 @@ pub fn verify(
                 .trim()
                 .to_string();
         }
-        if !out.sha.is_empty() && !stray.is_empty() {
-            let names: Vec<&str> = stray.iter().take(5).map(String::as_str).collect();
-            let more = stray.len() - names.len();
+        if !unnamed.is_empty() {
+            out.flags.push(unnamed_flag(&unnamed, !out.sha.is_empty()));
+        }
+        if !out.sha.is_empty() && !before.is_empty() {
+            let names: Vec<&str> = before.iter().take(5).map(String::as_str).collect();
+            let more = before.len() - names.len();
             out.flags.push(format!(
                 "left out of the commit: {} untracked file(s) {}: {}{}; `git add` one to include it",
-                stray.len(),
+                before.len(),
                 if merging {
                     "that are not part of the merge"
                 } else if a.tracked {
