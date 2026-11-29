@@ -32,6 +32,7 @@ const VALUED: &[&str] = &[
     "since",
     "scope",
     "tokens",
+    "message",
     "edge",
     "depth",
     "note",
@@ -55,6 +56,10 @@ impl Args {
             let Some(name) = a.strip_prefix("--") else {
                 if a == "-h" {
                     opts.push(("help".into(), None));
+                } else if a == "-m" {
+                    // As in `git commit -m`.
+                    let v = it.next().ok_or_else(|| Error::usage("-m needs a value"))?;
+                    opts.push(("message".into(), Some(v)));
                 } else {
                     pos.push(a);
                 }

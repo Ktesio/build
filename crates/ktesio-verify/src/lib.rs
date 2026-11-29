@@ -47,6 +47,10 @@ pub struct VerifyArgs {
     /// every untracked file alone.
     #[serde(default)]
     pub tracked: bool,
+    /// With `commit`: the commit message, its first line the subject. The
+    /// Ktesio trailers are still added. Empty writes the usual message.
+    #[serde(default)]
+    pub message: String,
     /// Tokens the task used, when the host reports them.
     #[serde(default)]
     pub tokens: Option<u64>,
@@ -613,6 +617,34 @@ fn commit_message(
     m
 }
 
+/// A line that can stand in a trailer block: `Key: value`.
+fn is_trailer(line: &str) -> bool {
+    line.split_once(": ").is_some_and(|(k, v)| {
+        !k.is_empty()
+            && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !v.trim().is_empty()
+    })
+}
+
+/// The commit message when the caller gave one: their subject and body,
+/// then the trailers verify would have written. Trailers the caller ended
+/// the message with (`Assisted-by:`, say) join that block, since git reads
+/// only the last paragraph as trailers.
+fn with_message(message: &str, generated: String) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        return generated;
+    }
+    let trailers = generated
+        .trim_end()
+        .rsplit_once("\n\n")
+        .map_or("", |(_, t)| t);
+    let own = message
+        .rsplit_once("\n\n")
+        .is_some_and(|(_, last)| last.lines().all(is_trailer));
+    format!("{message}{}{trailers}\n", if own { "\n" } else { "\n\n" })
+}
+
 /// Stage the task's change: everything but tool droppings and `stray`.
 fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
     if stray.is_empty() {
@@ -749,6 +781,18 @@ pub fn verify(
         // The merge holds what git staged plus the tracked files resolved
         // or fixed since; untracked files are never part of it.
         a.tracked = true;
+    }
+    if !a.message.trim().is_empty() {
+        if !a.commit {
+            return Err(Error::usage(
+                "a message is for the commit: pass `--commit` (`commit: true`) with it",
+            ));
+        }
+        if merging {
+            return Err(Error::usage(
+                "a merge in progress is committed under the message git prepared: verify it without a message",
+            ));
+        }
     }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
@@ -1152,6 +1196,7 @@ pub fn verify(
                 commit_message(repo, cfg, &t, &intent_ref, &files, follow_up)
             };
             stage(repo, &stray)?;
+            let msg = with_message(&a.message, msg);
             // A merge keeps git's own message, minus its comment lines.
             let how: &[&str] = if merging {
                 &["commit", "-q", "--no-edit", "--cleanup=strip"]

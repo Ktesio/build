@@ -109,7 +109,7 @@ ktb sync [--full]
 ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktb plan [--file F] < plan.json
 ktb plan --close SLICE
-ktb verify TASK [--commit [--tracked]] [--tokens N]
+ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
 ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
 ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
 ktb run --answer keep|pause|kill|continue|redo [RUN]
