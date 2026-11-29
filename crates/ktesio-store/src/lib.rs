@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS outcomes(
   usd REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS slices(
   id TEXT PRIMARY KEY, intent TEXT NOT NULL, at INTEGER NOT NULL, base TEXT NOT NULL,
-  status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+  status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0,
+  untracked TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, slice TEXT NOT NULL, idx INTEGER NOT NULL, goal TEXT NOT NULL,
   files TEXT NOT NULL, chk TEXT NOT NULL, depends TEXT NOT NULL, kind TEXT NOT NULL,
@@ -158,6 +159,7 @@ impl Store {
             ("goal_runs", "answer", "TEXT NOT NULL DEFAULT ''"),
             ("goal_runs", "ask_at", "INTEGER NOT NULL DEFAULT 0"),
             ("goal_runs", "ask_part", "TEXT NOT NULL DEFAULT ''"),
+            ("slices", "untracked", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let has: bool = self
                 .conn

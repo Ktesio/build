@@ -42,6 +42,10 @@ pub struct VerifyArgs {
     /// Commit the task on a pass (one commit per task, ids as trailers).
     #[serde(default)]
     pub commit: bool,
+    /// With `commit`: commit tracked and staged changes only, and leave
+    /// every untracked file alone.
+    #[serde(default)]
+    pub tracked: bool,
     /// Tokens the task used, when the host reports them.
     #[serde(default)]
     pub tokens: Option<u64>,
@@ -127,6 +131,55 @@ pub fn changed_files(repo: &Repo) -> Vec<String> {
     v.sort();
     v.dedup();
     v
+}
+
+/// Untracked files that are not this task's work, so they stay out of its
+/// commit and never count as its change: with `tracked`, all of them; for
+/// a planned task, the ones that were here when its slice was planned and
+/// that the task doesn't name. With neither there is nothing to tell them
+/// from the change's new files, so a commit stops and asks.
+fn strays(repo: &Repo, store: &Store, t: &Task, a: &VerifyArgs) -> Result<Vec<String>> {
+    let untracked: Vec<String> = ktesio_model::untracked(&repo.root)
+        .into_iter()
+        .filter(|p| !p.starts_with(".ktesio/") && !is_junk(p))
+        .collect();
+    if untracked.is_empty() || a.tracked {
+        return Ok(untracked);
+    }
+    let base: String = if t.slice.is_empty() {
+        String::new()
+    } else {
+        store
+            .conn
+            .query_row(
+                "SELECT untracked FROM slices WHERE id=?1",
+                [&t.slice],
+                |r| r.get(0),
+            )
+            .unwrap_or_default()
+    };
+    if base.is_empty() {
+        if !a.commit {
+            return Ok(Vec::new());
+        }
+        let names: Vec<&str> = untracked.iter().take(8).map(String::as_str).collect();
+        let more = untracked.len() - names.len();
+        return Err(Error::usage(format!(
+            "verify --commit: {} untracked file(s) and no plan to say whose they are: {}{}. `git add` the ones this change needs, then verify again with `--tracked` (`tracked: true`): it commits tracked and staged changes and leaves other untracked files alone",
+            untracked.len(),
+            names.join(", "),
+            if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            }
+        )));
+    }
+    let base: BTreeSet<String> = serde_json::from_str(&base).unwrap_or_default();
+    Ok(untracked
+        .into_iter()
+        .filter(|p| base.contains(p) && !t.files.iter().any(|f| path_matches(f, p)))
+        .collect())
 }
 
 /// Build and tool droppings that never count as a change (see [`JUNK`]).
@@ -391,6 +444,54 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
     m
 }
 
+/// Stage the task's change: everything but tool droppings and `stray`.
+fn stage(repo: &Repo, stray: &[String]) -> Result<()> {
+    if stray.is_empty() {
+        let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
+        add.extend(JUNK);
+        return git(&repo.root, &add)
+            .map(|_| ())
+            .ok_or_else(|| Error::env("git add failed"));
+    }
+    // One exclude per stray file, on stdin: no argument-length limit.
+    let mut spec = String::from(".\0");
+    for j in JUNK {
+        spec.push_str(j);
+        spec.push('\0');
+    }
+    for p in stray {
+        spec.push_str(":(exclude,literal)");
+        spec.push_str(p);
+        spec.push('\0');
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo.root)
+        .args([
+            "add",
+            "-A",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut ch| {
+            use std::io::Write;
+            ch.stdin.take().expect("piped").write_all(spec.as_bytes())?;
+            ch.wait_with_output()
+        })
+        .map_err(|e| Error::env(format!("git add: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::env(format!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Estimated tokens for a task when the host reports none.
 pub fn estimate_tokens(tier: &str) -> u64 {
     match tier {
@@ -429,7 +530,15 @@ pub fn verify(
         next: "done".into(),
         ..Default::default()
     };
-    let files = changed_files(repo);
+    // Everything in the tree feeds the cache key; the task's change is
+    // that minus the untracked files that are not its own.
+    let all = changed_files(repo);
+    let stray = strays(repo, store, &t, &a)?;
+    let files: Vec<String> = if stray.is_empty() {
+        all.clone()
+    } else {
+        all.iter().filter(|f| !stray.contains(f)).cloned().collect()
+    };
     // A done task verified again with nothing new to check (a host that
     // calls verify after `ktb run` did): no second outcome, no attempt.
     if t.status == "done" && files.iter().all(|f| f.starts_with(".ktesio/")) {
@@ -532,7 +641,7 @@ pub fn verify(
             }
         }
     }
-    let key_base = tree_key(repo, &files);
+    let key_base = tree_key(repo, &all);
     if failure.is_empty() {
         if cmds.is_empty() {
             out.flags.push(
@@ -762,9 +871,7 @@ pub fn verify(
                     .unwrap_or_default()
             };
             let msg = commit_message(repo, cfg, &t, &intent_ref);
-            let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
-            add.extend(JUNK);
-            git(&repo.root, &add).ok_or_else(|| Error::env("git add failed"))?;
+            stage(repo, &stray)?;
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
@@ -790,6 +897,25 @@ pub fn verify(
                 .unwrap_or_default()
                 .trim()
                 .to_string();
+        }
+        if a.commit && !stray.is_empty() {
+            let names: Vec<&str> = stray.iter().take(5).map(String::as_str).collect();
+            let more = stray.len() - names.len();
+            out.flags.push(format!(
+                "left out of the commit: {} untracked file(s) {}: {}{}; `git add` one to include it",
+                stray.len(),
+                if a.tracked {
+                    "(--tracked)"
+                } else {
+                    "from before this slice that no task names"
+                },
+                names.join(", "),
+                if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                }
+            ));
         }
         for asm in &t.asms {
             store

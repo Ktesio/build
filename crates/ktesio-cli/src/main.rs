@@ -489,6 +489,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "verify" => {
             let commit = a.flag("commit");
+            let tracked = a.flag("tracked");
             let tokens = a
                 .value("tokens")?
                 .map(|n| {
@@ -499,7 +500,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
                 return Err(Error::usage(
-                    "usage: ktb verify <task-id or text> [--commit]",
+                    "usage: ktb verify <task-id or text> [--commit [--tracked]]",
                 ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
@@ -511,6 +512,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 ktesio_verify::VerifyArgs {
                     task,
                     commit,
+                    tracked,
                     tokens,
                     ..Default::default()
                 },

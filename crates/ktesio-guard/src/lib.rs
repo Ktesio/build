@@ -513,10 +513,17 @@ pub fn plan(
         )
         .map_err(st)?;
     }
+    // Untracked files already here are not this slice's work: verify leaves
+    // them out of its commits unless a task names them.
+    let untracked = if replan {
+        String::new()
+    } else {
+        json(&ktesio_model::untracked(&repo.root))
+    };
     tx.execute(
-        "INSERT INTO slices(id, intent, at, base, status, planning_tokens) VALUES(?1, ?2, ?3, ?4, 'open', ?5)
+        "INSERT INTO slices(id, intent, at, base, status, planning_tokens, untracked) VALUES(?1, ?2, ?3, ?4, 'open', ?5, ?6)
          ON CONFLICT(id) DO UPDATE SET planning_tokens = planning_tokens + excluded.planning_tokens",
-        params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64],
+        params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
     for tr in &a.triage {
