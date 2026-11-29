@@ -474,10 +474,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
 pub fn human(o: &RunOut) -> String {
     let mut s = String::new();
     for t in &o.tasks {
+        // A dry run's attempt never ran: its tier, with no pass or fail.
+        let ran = t.status != "planned";
         let tiers: Vec<String> = t
             .attempts
             .iter()
-            .map(|a| format!("{}{}", a.tier, if a.ok { "" } else { "✗" }))
+            .map(|a| format!("{}{}", a.tier, if a.ok || !ran { "" } else { "✗" }))
             .collect();
         let sha = if t.sha.is_empty() {
             String::new()
