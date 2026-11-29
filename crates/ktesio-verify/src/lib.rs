@@ -47,6 +47,10 @@ pub struct VerifyArgs {
     /// every untracked file alone.
     #[serde(default)]
     pub tracked: bool,
+    /// With `commit`: the commit message, its first line the subject. The
+    /// Ktesio trailers are still added. Empty writes the usual message.
+    #[serde(default)]
+    pub message: String,
     /// Tokens the task used, when the host reports them.
     #[serde(default)]
     pub tokens: Option<u64>,
@@ -461,11 +465,66 @@ fn conventional(log: &str) -> bool {
     conv * 10 >= subjects.len() * 6
 }
 
-/// `s` cut to 72 bytes for a commit subject, at a word boundary.
-fn subject_cut(s: &str) -> &str {
-    subject_cut_to(s, 72)
+/// A commit subject's room, in bytes.
+const SUBJECT: usize = 72;
+
+/// Words a phrase cannot end on: what they lead into was cut.
+const LEADS: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "nor", "not", "of", "to", "for", "from", "in", "on",
+    "at", "by", "with", "without", "as", "into", "onto", "than", "that", "which", "when", "while",
+    "so", "if", "via", "per", "its", "their", "is", "are", "be",
+];
+
+/// Of those, the ones that take an object.
+const PREPOSITIONS: &[&str] = &[
+    "of", "to", "for", "from", "in", "on", "at", "by", "with", "without", "as", "into", "onto",
+    "than", "via", "per",
+];
+
+/// Where the last clause of `s` starts: after a colon, a semicolon, a
+/// sentence, a dash or before a bracket. What stands before is a phrase.
+fn clause_break(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    (1..s.len())
+        .rev()
+        .filter(|i| s.is_char_boundary(*i))
+        .find(|&i| {
+            let rest = &s[i..];
+            if rest.starts_with(": ") || rest.starts_with("; ") {
+                return true;
+            }
+            if [" (", " - ", " \u{2013} ", " \u{2014} "]
+                .iter()
+                .any(|p| rest.starts_with(p))
+            {
+                return true;
+            }
+            // A sentence end, not `e.g. ` or `v1. `.
+            rest.starts_with(". ") && {
+                let word = s[..i].rsplit(' ').next().unwrap_or("");
+                word.len() > 3 && !word.contains('.') && b[i - 1].is_ascii_alphabetic()
+            }
+        })
 }
 
+fn tidy(s: &str) -> &str {
+    s.trim_end_matches([',', ';', ':', '-', '\u{2013}', '\u{2014}', '(', ' '])
+}
+
+/// `s` without the words at its end that only lead into what was cut.
+fn drop_leads(mut s: &str, floor: usize) -> &str {
+    while let Some((rest, last)) = s.rsplit_once(' ') {
+        if rest.len() < floor || !LEADS.contains(&last.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        s = tidy(rest);
+    }
+    s
+}
+
+/// `s` cut to `max` bytes for a commit subject: at its last clause break
+/// when it has one, else at a word, and never ending on a word that only
+/// leads into what was cut. The commit body carries what is left out.
 fn subject_cut_to(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -474,10 +533,46 @@ fn subject_cut_to(s: &str, max: usize) -> &str {
     while !s.is_char_boundary(e) {
         e -= 1;
     }
-    let head = &s[..e];
-    match head.rfind(' ') {
-        Some(i) if i > max / 2 => head[..i].trim_end_matches([',', ';', ':', '-', ' ']),
-        _ => head,
+    // Whole words only. One word that takes most of the room is cut as is.
+    let head = if s[e..].starts_with(' ') {
+        &s[..e]
+    } else {
+        match s[..e].rfind(' ') {
+            Some(i) if i > max / 2 => &s[..i],
+            _ => return &s[..e],
+        }
+    };
+    // A subject shorter than this says too little to stop at.
+    let floor = max / 4;
+    // The cut fell on a break: the head is whole as it is.
+    if head.ends_with([':', ';'])
+        || [" (", " - ", " \u{2013} ", " \u{2014} "]
+            .iter()
+            .any(|p| s[head.len()..].starts_with(p))
+    {
+        return tidy(head);
+    }
+    if let Some(i) = clause_break(head).filter(|i| *i >= floor) {
+        return tidy(&head[..i]);
+    }
+    let whole = tidy(head);
+    let out = drop_leads(whole, floor);
+    if out.len() < whole.len() {
+        return out;
+    }
+    // `... for ktb` with `0.0.4` cut off: an object that lost its end goes,
+    // with the preposition that leads into it.
+    match out
+        .rsplit_once(' ')
+        .and_then(|(rest, _)| rest.rsplit_once(' '))
+    {
+        Some((before, prep))
+            if before.len() >= max / 2
+                && PREPOSITIONS.contains(&prep.to_ascii_lowercase().as_str()) =>
+        {
+            drop_leads(tidy(before), floor)
+        }
+        _ => out,
     }
 }
 
@@ -487,11 +582,42 @@ fn claims_checks(t: &Task) -> bool {
     matches!(t.kind.as_str(), "docs" | "chore") && !t.intent.is_empty() && !t.acs.is_empty()
 }
 
-fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> String {
-    let mut subject = t.goal.lines().next().unwrap_or("").trim().to_string();
+/// The files a commit changed, named for its subject: `a.rs`, `a.rs and
+/// b.rs`, `a.rs and 3 more`. Records are named only when nothing else changed.
+fn what_changed(files: &[String]) -> String {
+    let code: Vec<&String> = files
+        .iter()
+        .filter(|f| !f.starts_with(".ktesio/"))
+        .collect();
+    let all: Vec<&String> = if code.is_empty() {
+        files.iter().collect()
+    } else {
+        code
+    };
+    let name = |f: &String| f.rsplit('/').next().unwrap_or(f).to_string();
+    match all.as_slice() {
+        [] => String::new(),
+        [a] => name(a),
+        [a, b] if name(a).len() + name(b).len() <= 28 => format!("{} and {}", name(a), name(b)),
+        [a, rest @ ..] => format!("{} and {} more", name(a), rest.len()),
+    }
+}
+
+/// The message for a task's commit. `changed` is what the commit holds;
+/// `follow_up` marks a commit on a task that is already done.
+fn commit_message(
+    repo: &Repo,
+    cfg: &Config,
+    t: &Task,
+    intent_ref: &str,
+    changed: &[String],
+    follow_up: bool,
+) -> String {
+    let goal = t.goal.lines().next().unwrap_or("").trim();
     // One `git log` for the style and for repeated subjects.
     let log = git(&repo.root, &["log", "-50", "--format=%s"]).unwrap_or_default();
-    if conventional(&log) {
+    let recent = |s: &str| log.lines().take(20).any(|l| l == s);
+    let prefix = if conventional(&log) {
         let p = match t.kind.as_str() {
             "fix" => "fix",
             "test" => "test",
@@ -500,28 +626,81 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
             "chore" | "migration" => "chore",
             _ => "feat",
         };
-        let mut c = subject.chars();
-        let lower = c
-            .next()
+        format!("{p}: ")
+    } else {
+        String::new()
+    };
+    // After a type the description starts in lower case.
+    let lower = |s: &str| {
+        let mut c = s.chars();
+        c.next()
             .map(|f| f.to_lowercase().collect::<String>() + c.as_str())
-            .unwrap_or_default();
-        subject = format!("{p}: {lower}");
-    }
-    // A subject that a recent commit already has names what differs.
-    if log.lines().take(20).any(|l| l == subject_cut(&subject)) {
-        let what = t
-            .files
-            .first()
-            .map(|f| f.rsplit('/').next().unwrap_or(f).to_string())
-            .unwrap_or_else(|| t.id.clone());
-        subject = format!(
-            "{} ({what})",
-            subject_cut_to(&subject, 72usize.saturating_sub(what.len() + 3).max(24))
-        );
-    }
-    subject = subject_cut(&subject).to_string();
+            .unwrap_or_default()
+    };
+    let room = SUBJECT.saturating_sub(prefix.len());
+    let (subject, whole) = if follow_up {
+        // Not the task's work again: say it is a fix, and to what.
+        let what = what_changed(changed);
+        let about = if prefix.is_empty() {
+            goal.to_string()
+        } else {
+            lower(goal)
+        };
+        let mut n = 1;
+        loop {
+            let mut lead = String::from(if prefix == "fix: " {
+                "Follow-up"
+            } else {
+                "Follow-up fix"
+            });
+            if n > 1 {
+                lead.push_str(&format!(" {n}"));
+            }
+            if !what.is_empty() {
+                lead.push_str(&format!(" in {what}"));
+            }
+            lead.push_str(": ");
+            if !prefix.is_empty() {
+                lead = lower(&lead);
+            }
+            let cut = subject_cut_to(&about, room.saturating_sub(lead.len()).max(24));
+            let subject = format!("{prefix}{lead}{cut}");
+            // A second fix to the same files is numbered.
+            if !recent(&subject) || n == 9 {
+                break (subject, cut.len() == about.len());
+            }
+            n += 1;
+        }
+    } else {
+        let about = if prefix.is_empty() {
+            goal.to_string()
+        } else {
+            lower(goal)
+        };
+        let cut = subject_cut_to(&about, room);
+        let subject = format!("{prefix}{cut}");
+        if recent(&subject) {
+            // A subject that a recent commit already has names what differs.
+            let what = t
+                .files
+                .first()
+                .map(|f| f.rsplit('/').next().unwrap_or(f).to_string())
+                .unwrap_or_else(|| t.id.clone());
+            let cut = subject_cut_to(&about, room.saturating_sub(what.len() + 3).max(24));
+            (format!("{prefix}{cut} ({what})"), cut.len() == about.len())
+        } else {
+            (subject, cut.len() == about.len())
+        }
+    };
+    // What the subject left out of the goal is kept: the goal opens the body.
+    let full = t.goal.trim();
+    let body = if whole && full.lines().count() <= 1 {
+        String::new()
+    } else {
+        format!("{full}\n\n")
+    };
     let mut m = format!(
-        "{subject}\n\nKtesio-Task: {}\nKtesio-Slice: {}\n",
+        "{subject}\n\n{body}Ktesio-Task: {}\nKtesio-Slice: {}\n",
         t.id, t.slice
     );
     if !t.intent.is_empty() {
@@ -548,6 +727,34 @@ fn commit_message(repo: &Repo, cfg: &Config, t: &Task, intent_ref: &str) -> Stri
         m.push('\n');
     }
     m
+}
+
+/// A line that can stand in a trailer block: `Key: value`.
+fn is_trailer(line: &str) -> bool {
+    line.split_once(": ").is_some_and(|(k, v)| {
+        !k.is_empty()
+            && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !v.trim().is_empty()
+    })
+}
+
+/// The commit message when the caller gave one: their subject and body,
+/// then the trailers verify would have written. Trailers the caller ended
+/// the message with (`Assisted-by:`, say) join that block, since git reads
+/// only the last paragraph as trailers.
+fn with_message(message: &str, generated: String) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        return generated;
+    }
+    let trailers = generated
+        .trim_end()
+        .rsplit_once("\n\n")
+        .map_or("", |(_, t)| t);
+    let own = message
+        .rsplit_once("\n\n")
+        .is_some_and(|(_, last)| last.lines().all(is_trailer));
+    format!("{message}{}{trailers}\n", if own { "\n" } else { "\n\n" })
 }
 
 /// Stage the task's change: everything but tool droppings and `stray`.
@@ -726,6 +933,18 @@ pub fn verify(
         // The merge holds what git staged plus the tracked files resolved
         // or fixed since; untracked files are never part of it.
         a.tracked = true;
+    }
+    if !a.message.trim().is_empty() {
+        if !a.commit {
+            return Err(Error::usage(
+                "a message is for the commit: pass `--commit` (`commit: true`) with it",
+            ));
+        }
+        if merging {
+            return Err(Error::usage(
+                "a merge in progress is committed under the message git prepared: verify it without a message",
+            ));
+        }
     }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
@@ -1169,11 +1388,12 @@ pub fn verify(
                     files: Vec::new(),
                     ..t.clone()
                 };
-                commit_message(repo, cfg, &about, &intent_ref)
+                commit_message(repo, cfg, &about, &intent_ref, &files, false)
             } else {
-                commit_message(repo, cfg, &t, &intent_ref)
+                commit_message(repo, cfg, &t, &intent_ref, &files, follow_up)
             };
             stage(repo, &stray)?;
+            let msg = with_message(&a.message, msg);
             // A merge keeps git's own message, minus its comment lines.
             let how: &[&str] = if merging {
                 &["commit", "-q", "--no-edit", "--cleanup=strip"]
@@ -1329,6 +1549,10 @@ pub fn verify(
                 params![t.id, attempts as i64, status, new_tier, tokens as i64],
             )
             .map_err(st)?;
+        if out.pass {
+            // The slice's last task: it stops being open.
+            ktesio_guard::task_done(store, &t.slice)?;
+        }
     }
     if out.pass && !out.sha.is_empty() {
         ktesio_index::sync(repo, cfg, store, false)?;
@@ -1340,6 +1564,10 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn subject_cut(s: &str) -> &str {
+        subject_cut_to(s, SUBJECT)
+    }
 
     #[test]
     fn lens_choice() {
@@ -1363,5 +1591,74 @@ mod tests {
             "Add the release notes generator that reads every merged pull request"
         );
         assert_eq!(subject_cut("short"), "short");
+    }
+
+    /// int-5y8as8#ac1
+    #[test]
+    fn subjects_end_on_a_whole_phrase() {
+        // A clause that does not fit ends before the phrase that was cut.
+        assert_eq!(
+            subject_cut(
+                "Rename the Ktesio Build skills and agents from kb-* to ktb-* for ktb 0.0.4: ktb init's new files, AGENTS.md, the kit guide and ADR 0009 (dec-n879am)"
+            ),
+            "Rename the Ktesio Build skills and agents from kb-* to ktb-*"
+        );
+        // A clause that fits is the subject.
+        assert_eq!(
+            subject_cut(
+                "add a test citing int-s55zrc#ac3: the packaged ktb-build skill names the merge steps"
+            ),
+            "add a test citing int-s55zrc#ac3"
+        );
+        assert_eq!(
+            subject_cut(
+                "Restore the kit's design documents from the archive (22 files under docs/kit and docs/design)"
+            ),
+            "Restore the kit's design documents from the archive"
+        );
+        assert_eq!(
+            subject_cut(
+                "Add --message to verify; update the README, the docs site and the help text for it"
+            ),
+            "Add --message to verify"
+        );
+        // A break too early to be the subject is passed over, and no word
+        // that only leads on is left at the end.
+        assert_eq!(
+            subject_cut(
+                "Fix plan: a re-plan of an open slice keeps the ids of its tasks and the state of each one"
+            ),
+            "Fix plan: a re-plan of an open slice keeps the ids of its tasks"
+        );
+        assert_eq!(
+            subject_cut(
+                "Make the importer keep every acceptance check and retire specs with a superseded status"
+            ),
+            "Make the importer keep every acceptance check and retire specs"
+        );
+        // Not `e.g.`, and one long word is cut as it is.
+        assert_eq!(
+            subject_cut(
+                "Document the flags of the run command in the README, e.g. the dry run and the host flag"
+            ),
+            "Document the flags of the run command in the README, e.g. the dry run"
+        );
+        let word = "x".repeat(90);
+        assert_eq!(subject_cut(&word).len(), 72);
+        // Never inside a character.
+        let wide = "Écrire les règles de césure des sujets de commit pour qu'ils restent lisibles à l'écran";
+        assert!(subject_cut(wide).len() <= 72 && wide.starts_with(subject_cut(wide)));
+    }
+
+    /// int-5y8as8#ac3
+    #[test]
+    fn changed_files_are_named_briefly() {
+        let f = |v: &[&str]| what_changed(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(f(&["docs/adr/0009-kit.md"]), "0009-kit.md");
+        assert_eq!(f(&["src/a.rs", "src/b.rs"]), "a.rs and b.rs");
+        assert_eq!(f(&["src/a.rs", "src/b.rs", "c.rs"]), "a.rs and 2 more");
+        // A record goes with the fix it explains; it is not what was fixed.
+        assert_eq!(f(&[".ktesio/decisions/dec-aaaaaa.md", "src/a.rs"]), "a.rs");
+        assert_eq!(f(&[".ktesio/decisions/dec-aaaaaa.md"]), "dec-aaaaaa.md");
     }
 }

@@ -11,6 +11,7 @@ mod goal;
 mod import;
 mod init;
 mod report;
+mod restate;
 mod runner;
 mod update;
 
@@ -55,6 +56,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
     }
     let json = a.flag("json") || !std::io::stdout().is_terminal();
     let cwd = std::env::current_dir()?;
+    // `check`, as a command or a tool call, asks the importer which source
+    // documents changed.
+    model::set_source_drift(import::drift);
     let code = match cmd {
         "help" | "--help" | "-h" => return print_help(),
         "--version" | "-V" | "version" => {
@@ -152,6 +156,11 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             emit(json, &out, || human_recall(&out))?;
             0
         }
+        "record" if a.has("state") => {
+            let out = restate::run(&cwd, &mut a)?;
+            emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;
+            0
+        }
         "record" => {
             let title = a
                 .value("title")?
@@ -164,6 +173,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let a_check = a.value("check")?.unwrap_or_default();
             let a_sev = a.value("severity")?.unwrap_or_default();
             let a_ref = a.value("ref")?.unwrap_or_default();
+            let source = a.value("source")?.unwrap_or_default();
+            let fresh = a.flag("fresh");
             let confidence = a
                 .value("confidence")?
                 .map(|v| {
@@ -204,7 +215,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     check: a_check,
                     severity: a_sev,
                     tracker: a_ref,
-                    ..Default::default()
+                    source,
+                    fresh,
                 },
             )?;
             emit(json, &out, || {
@@ -360,6 +372,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 if !out.folders.is_empty() {
                     s.push_str(&format!("folders: {}\n", out.folders.join(" ")));
                 }
+                if !out.links.is_empty() {
+                    s.push_str(&format!(
+                        "read through symlinks (records name the real path): {}\n",
+                        out.links.join(", ")
+                    ));
+                }
                 if let Some(t) = &out.tracker {
                     s.push_str(&format!(
                         "tracker {}: {} keys matched, {} without a file, {} story files not tracked\n",
@@ -511,18 +529,31 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "plan" => {
             let file = a.value("file")?;
+            let close = a.value("close")?;
             a.done()?;
-            let text = match file {
-                Some(f) => std::fs::read_to_string(&f)?,
-                None => {
-                    let mut t = String::new();
-                    std::io::stdin().read_to_string(&mut t)?;
-                    t
+            let args: ktesio_guard::PlanArgs = if let Some(slice) = close {
+                if file.is_some() {
+                    return Err(Error::usage("--close takes a slice id and no plan"));
                 }
+                // Nothing to plan: stdin is not read.
+                ktesio_guard::PlanArgs {
+                    slice,
+                    close: true,
+                    ..Default::default()
+                }
+            } else {
+                let text = match file {
+                    Some(f) => std::fs::read_to_string(&f)?,
+                    None => {
+                        let mut t = String::new();
+                        std::io::stdin().read_to_string(&mut t)?;
+                        t
+                    }
+                };
+                serde_json::from_str(&text).map_err(|e| {
+                    Error::usage(format!("plan JSON: {e} ({})", ktesio_guard::PLAN_SHAPE))
+                })?
             };
-            let args: ktesio_guard::PlanArgs = serde_json::from_str(&text).map_err(|e| {
-                Error::usage(format!("plan JSON: {e} ({})", ktesio_guard::PLAN_SHAPE))
-            })?;
             let (repo, cfg, mut store) = open(&cwd)?;
             ktesio_index::sync(&repo, &cfg, &mut store, false)?;
             let host = host_key();
@@ -540,10 +571,26 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         .map_err(|_| Error::usage("--tokens takes a number"))
                 })
                 .transpose()?;
+            let message = match a.value("message")? {
+                // `-`: the message is on stdin, with no shell quoting.
+                Some(m) if m == "-" => {
+                    let mut t = String::new();
+                    std::io::stdin().read_to_string(&mut t)?;
+                    if t.trim().is_empty() {
+                        return Err(Error::usage("--message -: no message on stdin"));
+                    }
+                    t
+                }
+                Some(m) if m.trim().is_empty() => {
+                    return Err(Error::usage("--message needs the message text"));
+                }
+                Some(m) => m,
+                None => String::new(),
+            };
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
                 return Err(Error::usage(
-                    "usage: ktb verify <task-id or text> [--commit [--tracked]]",
+                    "usage: ktb verify <task-id or text> [--commit [--tracked] [--message TEXT]]",
                 ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
@@ -557,6 +604,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     commit,
                     tracked,
                     tokens,
+                    message,
                     ..Default::default()
                 },
             )?;
@@ -658,7 +706,14 @@ fn host_key() -> Option<&'static str> {
 }
 
 fn human_plan(p: &ktesio_guard::PlanOut) -> String {
-    let mut s = format!("slice {}\n", p.slice);
+    let mut s = if p.status.is_empty() {
+        format!("slice {}\n", p.slice)
+    } else {
+        format!("slice {} {}\n", p.slice, p.status)
+    };
+    if !p.dropped.is_empty() {
+        s.push_str(&format!("  dropped {}\n", p.dropped.join(" ")));
+    }
     for t in &p.tasks {
         let tri = if t.needs_triage {
             "  (triage)".to_string()
@@ -830,9 +885,14 @@ fn human_status(s: &model::StatusOut) -> String {
     }
     if let Some(l) = &s.left {
         o.push_str(&format!(
-            "left      {} intent(s), {} done\n",
+            "left      {} intent(s), {} done{}\n",
             l.intents.len() + l.more,
-            l.done
+            l.done,
+            if l.held > 0 {
+                format!(", {} on hold", l.held)
+            } else {
+                String::new()
+            }
         ));
         for i in &l.intents {
             let mut extra = Vec::new();

@@ -339,6 +339,10 @@ pub struct RecordArgs {
     pub confidence: Option<f64>,
     #[serde(default)]
     pub leash: Option<u32>,
+    /// With `supersedes`: write only what was given, taking nothing from
+    /// the superseded records.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -362,10 +366,69 @@ fn norm_title(t: &str) -> String {
         .to_lowercase()
 }
 
-pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
+/// What a superseding record takes from the records it replaces, for each
+/// field the call left empty: their `paths` merged in order, and their
+/// `source` and `ref` when they hold one value between them (the source
+/// only while no other live record of the kind has it). Only records
+/// of the same kind are read, so a document's source stays on its record
+/// and does not move onto, say, the decision that drops it.
+fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<()> {
+    if a.fresh || a.supersedes.is_empty() {
+        return Ok(());
+    }
+    if !a.source.is_empty() && !a.tracker.is_empty() && !a.paths.is_empty() {
+        return Ok(());
+    }
+    let (all, _) = repo.load(&[a.kind])?;
+    // In the order given, so merged paths do not depend on the ids.
+    let old: Vec<&Record> = a
+        .supersedes
+        .iter()
+        .filter_map(|id| all.iter().find(|r| &r.meta.id == id))
+        .collect();
+    let one = |f: fn(&Record) -> &str| -> String {
+        let mut v: Vec<&str> = old.iter().map(|r| f(r)).filter(|s| !s.is_empty()).collect();
+        v.sort_unstable();
+        v.dedup();
+        match v[..] {
+            [s] => s.to_string(),
+            _ => String::new(),
+        }
+    };
+    if a.source.is_empty() {
+        // One live record per source: a second record that supersedes the
+        // same one (a split, a retry) does not claim the document too.
+        let gone = superseded(&all);
+        let src = one(|r| &r.meta.source);
+        let loc = |s: &str| s.rsplit_once('#').map_or(s, |x| x.0).to_string();
+        let held = all.iter().any(|r| {
+            !gone.contains(r.meta.id.as_str())
+                && !a.supersedes.contains(&r.meta.id)
+                && !r.meta.source.is_empty()
+                && loc(&r.meta.source) == loc(&src)
+        });
+        if !held {
+            a.source = src;
+        }
+    }
+    if a.tracker.is_empty() {
+        a.tracker = one(|r| &r.meta.tracker);
+    }
+    if a.paths.is_empty() {
+        for p in old.iter().flat_map(|r| &r.meta.paths) {
+            if !a.paths.contains(p) {
+                a.paths.push(p.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
         return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
+    carry(repo, &mut a)?;
     // A title too long to fit is cut, never refused: the rest opens the body.
     let (title, rest) = crate::record::fit_title(&a.title);
     let moved = rest.len();
@@ -583,6 +646,147 @@ mod tests {
                 .findings,
             1
         );
+        let _ = fs::remove_dir_all(&repo.root);
+    }
+
+    #[test]
+    fn superseding_carries_source_ref_and_paths() {
+        let repo = tmp_repo("carry");
+        let new = |title: &str, a: RecordArgs| {
+            record(
+                &repo,
+                RecordArgs {
+                    kind: Kind::Intent,
+                    title: title.into(),
+                    body: "body".into(),
+                    ..a
+                },
+            )
+            .unwrap()
+        };
+        let meta = |id: &str| {
+            let (all, _) = repo.load(&Kind::ALL).unwrap();
+            all.into_iter().find(|r| r.meta.id == id).unwrap().meta
+        };
+        let old = new(
+            "Spec",
+            RecordArgs {
+                source: "docs/spec.md#0badc0de".into(),
+                tracker: "LIN-1".into(),
+                paths: vec!["src/a.rs".into()],
+                ..Default::default()
+            },
+        );
+        // int-98a8pj#ac1: nothing given, so all three come from the old record.
+        let b = new(
+            "Spec, rewritten",
+            RecordArgs {
+                supersedes: vec![old.id.clone()],
+                ..Default::default()
+            },
+        );
+        let m = meta(&b.id);
+        assert_eq!(
+            (m.source.as_str(), m.tracker.as_str(), &m.paths[..]),
+            (
+                "docs/spec.md#0badc0de",
+                "LIN-1",
+                &["src/a.rs".to_string()][..]
+            )
+        );
+        // What the call sets wins, field by field.
+        let c = new(
+            "Spec, moved",
+            RecordArgs {
+                supersedes: vec![b.id.clone()],
+                paths: vec!["src/b.rs".into()],
+                tracker: "LIN-2".into(),
+                ..Default::default()
+            },
+        );
+        let m = meta(&c.id);
+        assert_eq!(
+            (m.source.as_str(), m.tracker.as_str(), &m.paths[..]),
+            (
+                "docs/spec.md#0badc0de",
+                "LIN-2",
+                &["src/b.rs".to_string()][..]
+            )
+        );
+        // int-98a8pj#ac2: `fresh` writes only what was given.
+        let d = new(
+            "Spec, from scratch",
+            RecordArgs {
+                supersedes: vec![c.id.clone()],
+                fresh: true,
+                ..Default::default()
+            },
+        );
+        let m = meta(&d.id);
+        assert!(m.source.is_empty() && m.tracker.is_empty() && m.paths.is_empty());
+        // A split: the first part takes the source, the second leaves it,
+        // so one live record answers for the document.
+        let whole = new(
+            "Whole",
+            RecordArgs {
+                source: "docs/whole.md#00000003".into(),
+                tracker: "LIN-3".into(),
+                ..Default::default()
+            },
+        );
+        let part = |t: &str| {
+            new(
+                t,
+                RecordArgs {
+                    supersedes: vec![whole.id.clone()],
+                    ..Default::default()
+                },
+            )
+        };
+        let (p1, p2) = (part("Part one"), part("Part two"));
+        assert_eq!(meta(&p1.id).source, "docs/whole.md#00000003");
+        assert!(meta(&p2.id).source.is_empty());
+        assert_eq!(meta(&p2.id).tracker, "LIN-3");
+        // Two sources between the superseded records: paths merge, the
+        // source is left out. Another kind is not read at all.
+        let x = new(
+            "X",
+            RecordArgs {
+                source: "docs/x.md#00000001".into(),
+                paths: vec!["src/x.rs".into()],
+                ..Default::default()
+            },
+        );
+        let y = new(
+            "Y",
+            RecordArgs {
+                source: "docs/y.md#00000002".into(),
+                paths: vec!["src/y.rs".into(), "src/x.rs".into()],
+                ..Default::default()
+            },
+        );
+        let both = new(
+            "X and Y",
+            RecordArgs {
+                supersedes: vec![x.id.clone(), y.id.clone()],
+                ..Default::default()
+            },
+        );
+        let m = meta(&both.id);
+        assert!(m.source.is_empty());
+        assert_eq!(m.paths, ["src/x.rs", "src/y.rs"]);
+        let dropped = record(
+            &repo,
+            RecordArgs {
+                kind: Kind::Decision,
+                title: "Dropped: X and Y".into(),
+                body: "body".into(),
+                supersedes: vec![both.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(meta(&dropped.id).paths.is_empty());
         let _ = fs::remove_dir_all(&repo.root);
     }
 

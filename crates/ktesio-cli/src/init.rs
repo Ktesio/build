@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use ktesio_hosts::{self as hosts, Detected, Env, Host, Op, Stale, Step, StepState};
-use ktesio_model::{Config, Error, Repo, Result, VERSION};
+use ktesio_model::{Error, Repo, Result, VERSION};
 use serde::Serialize;
 
 use crate::args::Args;
@@ -38,15 +38,7 @@ fn root_for(cwd: &Path) -> PathBuf {
 
 fn pick_hosts(root: &Path, arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     if arg == "auto" {
-        // Hosts already configured in ktesio.toml, then the detected ones.
-        let mut v: Vec<Host> = Config::load(root)
-            .map(|c| c.tiers.keys().filter_map(|k| Host::parse(k)).collect())
-            .unwrap_or_default();
-        for d in found.iter().filter(|d| d.found()) {
-            if !v.contains(&d.host) {
-                v.push(d.host);
-            }
-        }
+        let v = hosts::auto_hosts(root, found);
         if v.is_empty() {
             return Err(Error::env(
                 "no supported host found (Claude Code, Codex, Copilot CLI, ZCode); pass --host claude, codex, copilot or zcode",
@@ -105,24 +97,32 @@ fn hints(root: &Path) -> Vec<String> {
     h
 }
 
-fn ask_user_level(ops: &[Op]) -> bool {
-    let n = ops
-        .iter()
-        .filter(|o| {
-            matches!(
-                o,
-                Op::File {
-                    user: true,
-                    content: Some(_),
-                    ..
-                } | Op::Remove { user: true, .. }
-            )
+/// User-level files this run would change: a file whose content differs
+/// from what is on disk, or a removal of a path that is there.
+fn user_level_changes(ops: &[Op]) -> usize {
+    ops.iter()
+        .filter(|o| match o {
+            Op::File {
+                user: true,
+                abs,
+                content: Some(c),
+                ..
+            } => std::fs::read(abs).map_or(true, |cur| cur != c.as_bytes()),
+            Op::Remove {
+                user: true, abs, ..
+            } => abs.symlink_metadata().is_ok(),
+            _ => false,
         })
-        .count();
+        .count()
+}
+
+fn ask_user_level(ops: &[Op]) -> bool {
+    let n = user_level_changes(ops);
     if n == 0 || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return false;
     }
-    print!("Write or remove {n} tier profiles in your Codex home folder (user-level)? [y/N] ");
+    let what = if n == 1 { "profile" } else { "profiles" };
+    print!("Write or remove {n} tier {what} in your Codex home folder (user-level)? [y/N] ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")

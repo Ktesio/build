@@ -45,9 +45,13 @@ Softer doubts come back in `warn`, once, and don't block: an option left with an
 
 **Re-planning:** pass the returned `slice` to plan again, for example after answering questions or passing triage verdicts. Planning the same tasks again without `slice` re-plans the open slice instead of copying it.
 
-A re-plan continues the slice's tasks. A task that carries the `id` of an earlier one, or has its goal, keeps that id. A done task stays done and is not changed. A failed one keeps its attempts and tier; a changed, stopped or skipped one starts over. Tasks the new plan leaves out are dropped unless they are done.
+A re-plan continues the slice's tasks. A task that carries the `id` of an earlier one, or has its goal, keeps that id. A done task stays done and is not changed. A failed one keeps its attempts and tier; a changed, stopped or skipped one starts over. Tasks the new plan leaves out are dropped unless they are done, and the reply names them in `dropped`.
 
 **Amending:** to change one task, send `slice`, `amend: true` and only that task, with its `id` and the fields to change. Every other task stays as it is. A task without an `id` is added at the end. A done task can't be amended; add a task for the change.
+
+**When a slice ends:** a slice is open while it has work left. It is done when its last task is verified, and a re-plan that adds a task opens it again. To give up on what is left, close it: `ktb plan --close SLICE` (plan input `{"slice": "slc-…", "close": true}`) drops the unfinished tasks, keeps the done ones and their commits, and closes the slice. `status` stops offering a slice that is done or closed.
+
+Run state written by ktb 0.0.4 or earlier can hold a planned or failed copy of a task next to the task itself, left by a re-plan. `status` doesn't count such copies, and the first command that writes run state removes them: beside a done task the copies go, otherwise the one tried most stays.
 
 ## Guard: the cost of being wrong
 
@@ -83,7 +87,11 @@ Cargo tests are scoped to the touched crates and their dependents. With `require
 
 Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout ends everything it started. If a check passes in your shell and fails here, set `detach = false`: the command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
 
-**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them, cut at a word to 72 bytes; when a recent commit has the same subject, it adds the task's first file. These trailers follow:
+**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them. A line longer than 72 bytes is cut where it still reads as a phrase: at its last clause break (a colon, a semicolon, a dash or an opening bracket) when it has one, else at a word, and never on a word that only leads into what was cut, such as `for` or `the`. The whole goal then opens the commit body. When a recent commit has the same subject, it adds the task's first file.
+
+A commit on a task that is already done, such as a review fix, says so and names the files it changed: `Follow-up fix in ledger.rs: Add transfer fees`, or `fix: follow-up in ledger.rs: add transfer fees` with a type. A second fix to the same files is numbered.
+
+These trailers follow:
 
 - `Ktesio-Task`
 - `Ktesio-Slice`
@@ -93,6 +101,8 @@ Each command runs through `sh` in the repo root, with `[verify] env` added to it
 - the tracker reference from the intent's `ref`, when `[trackers]` is set
 
 It also stores the outcome.
+
+**Your own message:** `ktb verify TASK --commit --message TEXT` (`-m TEXT`, or `--message -` to read it from stdin; MCP `message`) commits under your message instead: its first line is the subject and the rest the body, taken as given. The trailers above are still added, in one block with any trailers your message ends with, such as `Assisted-by:`. A message needs `--commit`, and a merge keeps the message git wrote.
 
 **What the commit holds:** a planned task's own changes, so tasks running side by side, or two sessions in one checkout, never commit each other's work. That is every change under the task's `files` (a path, a folder or a glob), every staged path (whoever ran `git add`: staging says a file belongs), and the records its slice wrote: a record under `.ktesio/` whose id, links or supersedes name the slice's intent, one of its tasks or assumptions, or one of whose `paths` falls under the task's files. Everything else stays out, tracked or new, and verify lists it in `left_out` with a line in `flags`. When a task needed a file it doesn't name, `git add` the file and verify again: on a done task that is a follow-up commit. A follow-up covers the files of every done task in the slice, so a slice review's fixes go in on its last task. A task whose changes are all outside its files fails with "no changes" and names them. The checks run on the whole tree, so a task that needs a file it left unstaged still passes: read `left_out`. A task with no `files` commits every change. Verify stages only the task's paths, so a file another session writes while the checks run stays out too, and a commit that fails leaves the index as it was. `plan` also notes the untracked files that exist when a slice starts: those stay out unless a task lists them in `files`. Free-text verify (`ktb verify "fix the typo" --commit`) has no plan to tell old files from new ones. If the tree has untracked files, it stops before running anything and lists them: `git add` the ones the change needs, then run it again with `--tracked`, which commits tracked and staged changes and leaves other untracked files alone.
 
@@ -158,27 +168,30 @@ The reply has `pass`, `stopped` (why it ended early), `stashes` (work of stopped
 - **`digest`** is the one screen to read after a build. It shows the commits built since the last digest, assumptions to settle, drift, open questions, and tokens by tier, with the planning and rolled-back shares.
 - **`accept ASM`** turns an assumption into a decision.
 - **`reject ASM`** writes a "Rejected:" decision with the reason, and lists the commits built on the assumption (`git log --grep "Ktesio-Assumption: <id>"`). With `--revert`, it reverts their code in one commit and keeps every record.
-- **`check`** finds drift: invalid files, broken links, two active decisions on one `subject` where neither `depends_on` the other, active records their source marks dropped, `paths` that match no file, records whose code changed after they were written, and spent leashes.
+- **`check`** finds drift: invalid files, broken links, two active decisions on one `subject` where neither `depends_on` the other, active records their source marks dropped, imported records whose document changed since (`source-changed`), `paths` that match no file, records whose code changed after they were written, and spent leashes.
 
 ## What's left and what's next
 
 `status` always answers with `next`: one `action`, the `cmd` for it and `why`. `status {left: true}` (`ktb status --left`) also lists what's left. Both are worked out on every call from committed data, so every clone gives the same answer, and they cost no tokens and at most two `git` processes. Matches in tracked files are cached in `.ktesio/cache/scan` under each file's blob id from the git index, so a call greps only files changed since the last one; with none changed it reads the index instead of running `git grep`. The cache never changes an answer: deleting it only makes the next call slower.
 
-An intent's state comes from its `acN` checks and the tracked tests that cite them as `<intent-id>#acN`:
+An intent's state comes from its `acN` checks and the tracked tests that cite them as `<intent-id>#acN`, and from its own status tag, which says what its source tracker or a person said of it:
 
 | State | When |
 | --- | --- |
-| `done` | every check is cited (by a test, or by a commit's `Ktesio-Checks:` trailer) and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done |
-| `doing` | some checks are cited, a commit carries it, or a part is done |
+| `done` | every check is cited (by a test, or by a commit's `Ktesio-Checks:` trailer) and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done. Or it is tagged `status-done` |
+| `held` | not done and tagged `status-on-hold`. It is never `next`, nor is an intent that waits on it. `left` lists held intents last and counts them in `held` |
+| `doing` | some checks are cited, a commit carries it, a part is done, or it is tagged `status-in-progress` |
 | `todo` | none of that yet |
+
+Import writes those tags from the tracker. To change one, restate the intent: `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` writes the same intent (title, body, links, paths, ref, source and other tags) with that status tag, under a new id. A tool call does the same by recording the intent again with `supersedes` and the tag. A restated intent is the same intent: while its body is unchanged, the tests and trailers that cite the old id still count for it, and a `depends_on` link to the old id follows to it, so a goal keeps its part. A rewrite with another body starts from nothing. Three things to know: the restated intent is dated today, so it builds after older ones; holding a goal does not hold its parts, so hold the parts; and when an imported intent's document changes, the next import supersedes the restated record with the tracker's status. To drop an intent, supersede it with a decision that says why.
 
 Build order walks each goal's `depends_on` links in order, parts before the goal. `next` is, in order of preference:
 
 1. answer a goal run's open cap question (`ktb run --answer ...`), from this clone's run state;
 2. fix invalid record files, if any;
-3. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
+3. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state; its `why` names `ktb plan --close <slice>` for when that work is done or dropped;
 4. build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`);
-5. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
+5. once every intent is done or on hold: answer open questions, settle assumptions, then shape the next goal. `why` says how many are on hold.
 
 A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`. `left` then reports what the tree itself shows, from tracked files (the same cached scan):
 
@@ -192,7 +205,7 @@ Markers and skipped tests count in code only, not in docs folders, Markdown or t
 
 ## Import from BMAD or SpecKit
 
-`ktb import` turns BMAD documents and SpecKit documents (`.specify/`, `specs/*/`) into records. BMAD folders come from BMAD's own config (`output_folder`, `planning_artifacts` and `implementation_artifacts` in `_bmad/bmm/config.yaml`, `_bmad/config.toml` or `_bmad/core/config.yaml`; `devStoryLocation` in v4's `.bmad-core/core-config.yaml`), else `_bmad-output/`, plus `docs/`. `ktb doctor` shows the folders it resolved.
+`ktb import` turns BMAD documents and SpecKit documents (`.specify/`, `specs/*/`) into records. BMAD folders come from BMAD's own config (`output_folder`, `planning_artifacts` and `implementation_artifacts` in `_bmad/bmm/config.yaml`, `_bmad/config.toml` or `_bmad/core/config.yaml`; `devStoryLocation` in v4's `.bmad-core/core-config.yaml`), else `_bmad-output/`, plus `docs/`. When the config names no folder, as after `--cleanup` removed it, import also reads the folders its live BMAD records came from, so a later edit to a story still reaches its record. The reply's `folders` lists what it read, and `ktb doctor` shows the folders the config resolves to.
 
 | Source documents | Become |
 | --- | --- |
@@ -207,12 +220,14 @@ Markers and skipped tests count in code only, not in docs folders, Markdown or t
 
 - **Checks** come from list items, `AC1 …` sub-headings, `**AC1 — …**` paragraphs and `Given …` paragraphs under acceptance, criteria, requirement, success and outcome headings or bold labels such as `**Acceptance Scenarios**:`. Wrapped lines stay with their item. `### FR-1 …` requirement headings (also `NFR`, `REQ`, `SC`) are checks too: the heading and its first paragraph. Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check over 240 characters is cut and names its line.
 - **Large documents**: when a document's checks would take its intent past 6 KB (a record holds 8 KB), each section that holds checks becomes an intent of its own tagged `part`, a requirement heading being one section, and the document's intent `depends_on` them. `ktb status` then walks the parts in order. A check without a source number is numbered from `ac1` within its part.
-- **Build state** becomes a tag: `status-open`, `status-in-progress`, `status-done` or `status-dropped`. It comes from the file's YAML front matter or `Status:` line, else BMAD's `sprint-status.yaml` (keyed by file name) or SpecKit's `tasks.md` checkboxes. `recall --full` shows tags.
+- **Build state** becomes a tag: `status-open`, `status-in-progress`, `status-on-hold` (hold, blocked, paused, parked), `status-done` or `status-dropped`. `status` reads it: a done story is done, a held one is never `next` (see [What's left](#what-s-left-and-what-s-next)). It comes from the file's YAML front matter or `Status:` line, else BMAD's `sprint-status.yaml` (keyed by file name) or SpecKit's `tasks.md` checkboxes. `recall --full` shows tags.
 - **ADRs** are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. `Status: Superseded by ADR 0004`, or a `Supersedes:` line that names only ADRs, links the records; a partial one ("ADR 0001 only for X") stays as text.
 - **Dropped documents**: a spec, PRD or story whose status says superseded, cancelled, rejected, deprecated or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it (for SpecKit, the feature's plan, research, data model and contracts), so `recall`, packs and `status` leave them out. Mark the document live again and the next import brings it back. `ktb check` warns (`dropped`) about any other active record whose status tag says the same, such as a rejected ADR.
 - **Story folders**: a file the tracker does not list is imported only if it reads like a story (a `Story` heading or acceptance criteria). The reply lists `skipped` files, tracker keys without a file, story files without a key, and `stale` records: ones an earlier import made from a file now skipped or a section its file no longer has.
 - **Both frameworks** in one repo: `ktb import` without `--from` exits 2 and names each with its counts and newest date.
 
-Each record keeps its `source`, so a re-import skips what it already has and supersedes what changed. A file that moved (a renamed output folder, a removed symlink) supersedes its old record too; a match on the file name alone also needs the same title. An ADR superseded by a later one stays superseded on every re-import. `--cleanup` removes only the framework's scaffolding: under `_bmad/`, `_config/`, BMAD's config files and the folders whose files its install manifest lists (with no manifest, only BMAD's module folders). `_bmad/custom/` and everything else are reported as `kept`. A dry run (`ktb import --cleanup --dry-run`) and the cleanup itself list `references`: tracked files outside the scaffolding that still mention a path it removes, such as a `package.json` script or a CI step, code and config before Markdown.
+Each record keeps its `source`, so a re-import skips what it already has and supersedes what changed. The path in it is the file's real path in the repo: a document read through a symlink (a `_bmad-output` link to `docs/_bmad`, say) is recorded where git holds it, and the reply's `links` names each symlink as `name -> real path`. A link that leads out of the repo has no such path: its records keep the link's name and `links` says `(outside the repo)`. A file that moved (a renamed output folder, a removed symlink) supersedes its old record too; a match on the file name alone also needs the same title. If that old record was already superseded, the document stays settled under its new path and is not imported again. An ADR superseded by a later one stays superseded on every re-import. `--cleanup` removes only the framework's scaffolding: under `_bmad/`, `_config/`, BMAD's config files and the folders whose files its install manifest lists (with no manifest, only BMAD's module folders). `_bmad/custom/` and everything else are reported as `kept`. A dry run (`ktb import --cleanup --dry-run`) and the cleanup itself list `references`: tracked files outside the scaffolding that still mention a path it removes, such as a `package.json` script or a CI step, code and config before Markdown.
+
+Between imports a record keeps the text it was imported with. `ktb check` reads the documents again the same way, writing nothing, and warns `source-changed` for each one whose records no longer match it: the finding names the records and the `ktb import --from ...` that supersedes them. It is one finding per document, in both scopes, and a document or section that no longer exists gives none. `digest` lists it with its other drift lines.
 
 If `AGENTS.md` or `CLAUDE.md` has a BMAD (`<!-- bmad:context -->`) or SpecKit (`<!-- SPECKIT START -->`) block, `ktb init` writes a Ktesio Build block that defers to it, the MCP instructions say the same, and `ktb doctor` shows a `rules conflict` row. `ktb import --cleanup` removes that block (`rules_block` in the reply names the files) and rewrites the Ktesio Build block with the normal rules. A block with no end marker is left and named in `rules_open`: delete it by hand, then run `ktb init`. A session that started under the old block is told in its next tool reply, and in every `status` after it, since a host reads the instructions only once. `ktb init` hints at a BMAD or SpecKit layout only until it is imported. `ktb verify` fails a task that removed the Ktesio Build block from `AGENTS.md`.

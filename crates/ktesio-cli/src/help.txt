@@ -18,15 +18,20 @@ Commands
                            next step; --left lists what's left
   ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
              [--full] [--limit N]
-  ktb record KIND --title T [--link REL:ID].. [--supersedes ID]..
-             [--path P].. [--tag T].. [--subject S] [--ref R]
+  ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh]
+             [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
              [--confidence 0-1 --leash N] [--check CMD --severity S]  < body
+  ktb record intent --supersedes ID --state open|in-progress|on-hold|done
+                           restate an intent with that status: status
+                           counts done as done and never builds on-hold
   ktb sync [--full]        update the index from changed files and records
   ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
                            the context a task needs, cut to the tier budget
   ktb plan [--file F]      plan a slice from JSON (stdin): tiers, asks, groups
-  ktb verify TASK [--commit [--tracked]] [--tokens N]
+  ktb plan --close SLICE   drop a slice's unfinished tasks and close it
+  ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
                            tests, checks, controls; commit with trailers
+                           (--message, -m: your commit message; - = stdin)
   ktb run [SLICE|TASK] [--host H] [--dry-run]
                            run planned tasks headless on their tiers:
                            verify, retry, escalate, stop a branch

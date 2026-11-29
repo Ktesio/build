@@ -12,6 +12,27 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use rusqlite;
 
 pub const DB_FILE: &str = "index.db";
+/// How long a `ktb` waits for another one's lock on the cache.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Put the cache in WAL mode. Switching a new file to WAL needs every
+/// other connection gone, and SQLite answers busy at once instead of
+/// waiting, so two `ktb`s opening a new cache together retry here for up
+/// to [`BUSY`]. A cache already in WAL mode passes on the first try.
+fn wal(conn: &Connection) -> rusqlite::Result<()> {
+    let t0 = std::time::Instant::now();
+    loop {
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())) {
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && t0.elapsed() < BUSY =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            r => return r,
+        }
+    }
+}
 /// Bump when the schema changes; an old cache is dropped and rebuilt.
 const SCHEMA: i64 = 4;
 
@@ -125,9 +146,10 @@ impl Store {
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(DB_FILE);
         let conn = Connection::open(&path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.busy_timeout(BUSY)?;
+        wal(&conn)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
+            "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
              PRAGMA mmap_size=268435456; PRAGMA cache_size=-32000;",
         )?;
         let mut s = Store { conn, path };
@@ -174,6 +196,7 @@ impl Store {
                     .execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {decl};"))?;
             }
         }
+        self.tidy_slices()?;
         let v: Option<i64> = self
             .meta("schema")
             .unwrap_or(None)
@@ -182,7 +205,17 @@ impl Store {
             return Ok(());
         }
         // The index is rebuildable: drop it and start over. State stays.
-        let tx = self.conn.transaction()?;
+        // Take the write lock first (waiting on another `ktb`), then look
+        // again: that one may have rebuilt it meanwhile.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now: Option<String> = tx
+            .query_row("SELECT v FROM meta WHERE k='schema'", [], |r| r.get(0))
+            .optional()?;
+        if now.and_then(|s| s.parse().ok()) == Some(SCHEMA) {
+            return Ok(());
+        }
         for t in INDEX_TABLES {
             tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{t}\";"))?;
         }
@@ -192,6 +225,36 @@ impl Store {
             [SCHEMA.to_string()],
         )?;
         tx.execute("DELETE FROM meta WHERE k IN ('gen', 'synced')", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Once per cache: tidy what earlier builds left in the run state.
+    /// Their re-plans gave a task a new row at the same position instead
+    /// of continuing it, and no slice stopped being open when its tasks
+    /// were done. Of the copies of one task, the done one stays, else the
+    /// one tried most; a slice whose tasks are all done is done.
+    fn tidy_slices(&mut self) -> Result<()> {
+        const KEY: &str = "tidy_slices";
+        if self.meta(KEY).unwrap_or(None).is_some() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM tasks WHERE status!='done' AND EXISTS (
+                 SELECT 1 FROM tasks d
+                 WHERE d.slice=tasks.slice AND d.idx=tasks.idx AND d.id!=tasks.id
+                   AND trim(d.goal)=trim(tasks.goal)
+                   AND (d.status='done' OR d.attempts>tasks.attempts
+                        OR (d.attempts=tasks.attempts AND d.id<tasks.id)));
+             UPDATE slices SET status='done' WHERE status='open'
+                 AND EXISTS (SELECT 1 FROM tasks WHERE slice=slices.id)
+                 AND NOT EXISTS (SELECT 1 FROM tasks WHERE slice=slices.id AND status!='done');",
+        )?;
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES(?1, '1') ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            [KEY],
+        )?;
         tx.commit()?;
         Ok(())
     }

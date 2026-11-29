@@ -5,7 +5,8 @@
 //! ones questions; API contracts become contracts. Every check is kept: a
 //! document with more than one record holds is split into part intents.
 //! A dropped document arrives superseded by one `history` decision. Every
-//! record keeps a `source` (`path#hash`), so a re-import skips what it has
+//! record keeps a `source` (`path#hash`, the file's real path in the repo),
+//! so a re-import skips what it has
 //! and supersedes what changed. Cleanup removes the framework's scaffolding
 //! and its rules block, after listing what still mentions them. Rust only:
 //! no model tokens.
@@ -57,9 +58,14 @@ pub struct ImportOut {
     pub counts: BTreeMap<String, usize>,
     /// Items by what they came from: story, epic, adr, change-proposal, ...
     pub by_type: BTreeMap<String, usize>,
-    /// Document folders read, as resolved from the framework's config.
+    /// Document folders read: from the framework's config, else its
+    /// default folders and the folders earlier imports read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// Symlinks the documents were read through, as `name -> real path`.
+    /// Records name the real path, unless it is outside the repo.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     /// How the build tracker (BMAD sprint-status.yaml) matched story files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracker: Option<Tracker>,
@@ -779,7 +785,9 @@ fn intent_body(
     (b, parts)
 }
 
-/// `done`, `in-progress`, `open` or `dropped` from a framework's status word.
+/// `done`, `in-progress`, `on-hold`, `open` or `dropped` from a framework's
+/// status word. `status` reads the first three from the tag (done, doing,
+/// held); a dropped document arrives as history.
 fn norm_status(raw: &str) -> Option<&'static str> {
     let s = raw
         .trim()
@@ -814,6 +822,10 @@ fn norm_status(raw: &str) -> Option<&'static str> {
     ]) {
         Some("in-progress")
     } else if any(&[
+        "hold", "on-hold", "on hold", "on_hold", "blocked", "paused", "parked",
+    ]) {
+        Some("on-hold")
+    } else if any(&[
         "backlog",
         "ready",
         "todo",
@@ -827,9 +839,6 @@ fn norm_status(raw: &str) -> Option<&'static str> {
         "not started",
         "not-started",
         "pending",
-        "hold",
-        "on-hold",
-        "blocked",
         "approved",
         "accepted",
     ]) {
@@ -930,6 +939,10 @@ fn adr_number(p: &Path) -> Option<u32> {
 
 struct Ctx<'a> {
     root: &'a Path,
+    /// `root` with symlinks resolved: what a file's real path is cut from.
+    real_root: PathBuf,
+    /// Symlinks read through, as `name -> real path`.
+    links: std::collections::BTreeSet<String>,
     out: Vec<Item>,
     /// Files already read (canonical), so a symlinked or twice-listed file
     /// is imported once.
@@ -954,6 +967,8 @@ impl<'a> Ctx<'a> {
     fn new(root: &'a Path) -> Self {
         Ctx {
             root,
+            real_root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+            links: Default::default(),
             out: Vec::new(),
             seen: Default::default(),
             locs: BTreeMap::new(),
@@ -969,11 +984,47 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The path a record names: the file's real path under the repo, so a
+    /// document read through a symlink is recorded where git holds it. A
+    /// file whose real path is outside the repo keeps the name it was read by.
     fn rel(&self, p: &Path) -> String {
-        p.strip_prefix(self.root)
-            .unwrap_or(p)
+        let real = std::fs::canonicalize(p).ok();
+        real.as_deref()
+            .and_then(|r| r.strip_prefix(&self.real_root).ok())
+            .unwrap_or_else(|| p.strip_prefix(self.root).unwrap_or(p))
             .to_string_lossy()
             .replace('\\', "/")
+    }
+
+    /// Note the symlink `p` was read through, if any: the first part of
+    /// its name that is a link, and where that leads.
+    fn note_link(&mut self, p: &Path) {
+        let Ok(named) = p.strip_prefix(self.root) else {
+            return;
+        };
+        let mut at = self.root.to_path_buf();
+        for part in named.components() {
+            at.push(part);
+            if !std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
+            let name = at
+                .strip_prefix(self.root)
+                .unwrap_or(&at)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let to = match std::fs::canonicalize(&at) {
+                Ok(real) => match real.strip_prefix(&self.real_root) {
+                    Ok(r) => r.to_string_lossy().replace('\\', "/"),
+                    // Outside the repo there is no path to record: the
+                    // records keep the link's name, and the reply says so.
+                    Err(_) => format!("{} (outside the repo)", real.display()),
+                },
+                Err(_) => return,
+            };
+            self.links.insert(format!("{name} -> {to}"));
+            return;
+        }
     }
 
     fn unsee(&mut self, p: &Path) {
@@ -988,6 +1039,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let text = std::fs::read_to_string(p).ok()?;
+        self.note_link(p);
         if let Some(t) = std::fs::metadata(p)
             .and_then(|m| m.modified())
             .ok()
@@ -1815,7 +1867,8 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
 /// BMAD's document folders, from its own config: v6 `_bmad/bmm/config.yaml`,
 /// 6.12+ `_bmad/config.toml`, `_bmad/core/config.yaml`, v4
 /// `.bmad-core/core-config.yaml`. Falls back to `_bmad-output/` when no
-/// config names one.
+/// config names one; `bmad` then adds the folders live `bmad` records came
+/// from (`known_folders`).
 #[derive(Debug, Default)]
 pub struct BmadFolders {
     pub planning: Vec<PathBuf>,
@@ -1899,6 +1952,67 @@ pub fn bmad_folders(root: &Path) -> BmadFolders {
             &mut f.implementation,
         );
         keep(root.join("_bmad-output"), &mut f.output);
+    }
+    f
+}
+
+/// The folders live `bmad` records were imported from. A file under
+/// `prds|architecture|briefs/<name>/` gives its planning folder; a file in
+/// a folder named `prd`, `architecture`, `epics`, `stories`, `adr` or
+/// `decisions` gives the folder above it as a document folder; a story
+/// elsewhere gives its own folder as a story folder; anything else its own
+/// folder as a document folder. The repo root is never one of them.
+fn known_folders(root: &Path) -> BmadFolders {
+    let mut f = BmadFolders::default();
+    let Ok((records, _)) = Repo::new(root.to_path_buf()).load(&[Kind::Intent, Kind::Decision])
+    else {
+        return f;
+    };
+    let gone: std::collections::BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let live = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()));
+    let name = |p: &Path| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    for r in live {
+        let has = |t: &str| r.meta.tags.iter().any(|x| x == t);
+        if !has("bmad") || has("bmad-custom") {
+            continue;
+        }
+        let file = root.join(loc(&r.meta.source).split('@').next().unwrap_or(""));
+        let Some(dir) = file.parent().filter(|d| file.is_file() && *d != root) else {
+            continue;
+        };
+        let up = dir.parent().unwrap_or(root);
+        let (d, to) = if ["prds", "architecture", "briefs"].contains(&name(up).as_str()) {
+            (up.parent().unwrap_or(root), &mut f.planning)
+        } else if [
+            "prd",
+            "architecture",
+            "epics",
+            "stories",
+            "adr",
+            "decisions",
+        ]
+        .contains(&name(dir).as_str())
+        {
+            (up, &mut f.output)
+        } else if has("story") {
+            (dir, &mut f.implementation)
+        } else {
+            (dir, &mut f.output)
+        };
+        // Reading the root, or above it, would take in files BMAD never had.
+        if d != root && d.starts_with(root) && !to.iter().any(|x| x == d) {
+            to.push(d.to_path_buf());
+        }
     }
     f
 }
@@ -2065,7 +2179,23 @@ fn bmad_scaffold(root: &Path) -> (Vec<String>, Vec<String>) {
 
 fn bmad(c: &mut Ctx) -> Vec<String> {
     let root = c.root.to_path_buf();
-    let f = bmad_folders(&root);
+    let mut f = bmad_folders(&root);
+    if !f.from_config {
+        // The config is gone (cleanup removes it): read what was read before.
+        let known = known_folders(&root);
+        for (from, to) in [
+            (known.planning, &mut f.planning),
+            (known.implementation, &mut f.implementation),
+            (known.output, &mut f.output),
+        ] {
+            for d in from {
+                // `docs/` is read below either way.
+                if d.is_dir() && d != root.join("docs") && !to.contains(&d) {
+                    to.push(d);
+                }
+            }
+        }
+    }
     for d in f.output.iter().chain(&f.planning).chain(&f.implementation) {
         let r = c.rel(d);
         if !c.folders.contains(&r) {
@@ -2599,7 +2729,8 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
     // its records: match an old source whose path is gone, or is the same
     // file, by file name and section key, nearest path first. A match on
     // the file name alone (`spec.md` in another feature folder) also needs
-    // the same title.
+    // the same title. A document whose old record was already superseded
+    // stays settled under its new path too: it is not imported again.
     let split = |l: &str| -> (String, String) {
         let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
         (path.to_string(), key.to_string())
@@ -2608,19 +2739,19 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         let (ip, ik) = split(loc(&it.source));
         let iname = Path::new(&ip).file_name();
         let canon = std::fs::canonicalize(repo.root.join(&ip)).ok();
-        let mut best: Option<(usize, &Record)> = None;
-        let mut tie = false;
-        for r in &live {
-            if taken.contains(&r.meta.id) || r.meta.kind != it.kind {
-                continue;
+        // How much of its path an old record shares with this item, when it
+        // may be the same document.
+        let shared = |r: &Record| -> Option<usize> {
+            if r.meta.kind != it.kind {
+                return None;
             }
             let (rp, rk) = split(loc(&r.meta.source));
             if rk != ik || Path::new(&rp).file_name() != iname {
-                continue;
+                return None;
             }
             let old = repo.root.join(&rp);
             if old.exists() && std::fs::canonicalize(&old).ok() != canon {
-                continue;
+                return None;
             }
             let common = Path::new(&rp)
                 .components()
@@ -2628,9 +2759,17 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 .zip(Path::new(&ip).components().rev())
                 .take_while(|(a, b)| a == b)
                 .count();
-            if common < 2 && r.meta.title != it.title {
+            (common >= 2 || r.meta.title == it.title).then_some(common)
+        };
+        let mut best: Option<(usize, &Record)> = None;
+        let mut tie = false;
+        for r in &live {
+            if taken.contains(&r.meta.id) {
                 continue;
             }
+            let Some(common) = shared(r) else {
+                continue;
+            };
             match best {
                 Some((n, _)) if n == common => tie = true,
                 Some((n, _)) if n > common => {}
@@ -2640,10 +2779,20 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 }
             }
         }
+        let settled_as = || {
+            records.iter().find(|r| {
+                !r.meta.source.is_empty()
+                    && gone.contains(r.meta.id.as_str())
+                    && shared(r).is_some()
+            })
+        };
         if let (Some((_, r)), false) = (best, tie) {
             taken.insert(r.meta.id.clone());
             it.state = "changed";
             it.old = r.meta.id.clone();
+        } else if let (None, Some(r)) = (best, settled_as()) {
+            it.state = "same";
+            it.id = r.meta.id.clone();
         }
     }
     // A history record whose document is live again is superseded by the
@@ -2809,6 +2958,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         counts,
         by_type,
         folders: std::mem::take(&mut c.folders),
+        links: std::mem::take(&mut c.links).into_iter().collect(),
         tracker,
         skipped: std::mem::take(&mut c.skipped),
         stale,
@@ -2819,6 +2969,81 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         references,
         removed,
     })
+}
+
+/// Documents whose live imported records no longer match them: the
+/// documents are read again and each item's `source` is compared with the
+/// live record at the same location (`path@key`). Only the frameworks
+/// whose records are here are read (with only ADR records, the ones
+/// `detect` finds). A document or section that is gone or moved is not
+/// reported, nor is a dropped document made live again: `import` handles
+/// those.
+pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> {
+    let gone: std::collections::BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let by_loc: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
+        .map(|r| (loc(&r.meta.source), r))
+        .collect();
+    if by_loc.is_empty() {
+        return Vec::new();
+    }
+    let has = |tags: &[&str]| {
+        by_loc
+            .values()
+            .any(|r| r.meta.tags.iter().any(|t| tags.contains(&t.as_str())))
+    };
+    let mut froms: Vec<&'static str> = Vec::new();
+    if has(&["speckit", "constitution"]) {
+        froms.push("speckit");
+    }
+    if has(&["bmad"]) {
+        froms.push("bmad");
+    }
+    if froms.is_empty() {
+        // No record an importer wrote: nothing to read the tree for.
+        if !has(&["adr"]) {
+            return Vec::new();
+        }
+        // Only ADRs were imported: either importer reads those.
+        froms = detect(&repo.root);
+        if froms.is_empty() {
+            froms.push("bmad");
+        }
+    }
+    let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
+    for from in froms {
+        let mut c = Ctx::new(&repo.root);
+        match from {
+            "speckit" => speckit(&mut c),
+            _ => bmad(&mut c),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for it in c.out.iter().filter(|i| seen.insert(i.source.as_str())) {
+            let l = loc(&it.source);
+            let Some(r) = by_loc.get(l).filter(|r| r.meta.source != it.source) else {
+                continue;
+            };
+            let path = l.split('@').next().unwrap_or(l).to_string();
+            let d = out
+                .entry(path.clone())
+                .or_insert_with(|| ktesio_model::SourceDrift {
+                    path,
+                    ids: Vec::new(),
+                    from: Vec::new(),
+                });
+            if !d.ids.contains(&r.meta.id) {
+                d.ids.push(r.meta.id.clone());
+            }
+            if !d.from.contains(&from) {
+                d.from.push(from);
+            }
+        }
+    }
+    out.into_values().collect()
 }
 
 #[cfg(test)]
@@ -3311,6 +3536,17 @@ mod tests {
         assert_eq!(norm_status("ready-for-dev"), Some("open"));
         assert_eq!(norm_status("Superseded by ADR 0001"), Some("dropped"));
         assert_eq!(norm_status("done"), Some("done"));
+        // int-3p1qdh#ac4: held work is not open work.
+        for w in [
+            "on-hold",
+            "On Hold",
+            "hold",
+            "blocked",
+            "paused (Q3)",
+            "parked",
+        ] {
+            assert_eq!(norm_status(w), Some("on-hold"), "{w}");
+        }
         assert_eq!(norm_status("optional"), None);
         // The front matter's line count keeps line numbers true to the file.
         let ac = doc

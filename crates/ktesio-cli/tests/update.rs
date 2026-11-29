@@ -163,11 +163,111 @@ fn update_says_why_a_repo_was_left_alone() {
 }
 
 /// Copy the built ktb to `dir` and return its path.
+/// int-e7wcqn#ac3: a repo whose files a newer ktb wrote, with that ktb (or
+/// a later one) out: the real run installs it and refreshes, so the dry run
+/// reports no error and plans nothing with this ktb.
+#[test]
+fn dry_run_leaves_a_newer_stamp_to_the_newer_ktb() {
+    let s = Sandbox::new("drynewer");
+    s.index(&["9.9.9"]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &ktb(), &["init", "--host", "claude", "--json"]);
+    std::fs::write(repo.join(".ktesio/installed"), "9.9.0 00000000\n").unwrap();
+    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["update"], true, "{v}");
+    assert_eq!(v["repo"]["stale"], true, "{v}");
+    assert!(v["repo"].get("error").is_none(), "{v}");
+    assert_eq!(v["repo"]["changed"], 0, "{v}");
+}
+
 fn install_copy(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let to = dir.join(ktb().file_name().unwrap());
     std::fs::copy(ktb(), &to).unwrap();
     to
+}
+
+/// int-4ekwpx#ac1, int-4ekwpx#ac2: a ktb that mise installed is pinned by a
+/// config file. `update` names the way to move the pin and leaves the binary
+/// alone, where it used to replace the file inside mise's version folder.
+#[test]
+fn a_mise_install_is_left_to_mise() {
+    let s = Sandbox::new("mise");
+    s.index(&["9.9.9"]);
+    let exe = install_copy(&s.0.join("home/.local/share/mise/installs/github-ktesio-build/0.0.5"));
+    let before = std::fs::read(&exe).unwrap();
+    let v = s.json(&exe, &["update", "--dry-run", "--json"]);
+    assert_eq!(v["method"], "mise", "{v}");
+    let how = "set its version to 9.9.9 in the mise config that pins it (in mise.toml: \"github:Ktesio/build\" = \"9.9.9\"), then run `mise install`";
+    assert_eq!(v["command"], how, "{v}");
+    let o = s.run(&exe, &["update", "--json"]);
+    assert_eq!(o.status.code(), Some(3), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains(&format!(
+            "is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to 9.9.9: {how}"
+        )),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read(&exe).unwrap(),
+        before,
+        "the binary is untouched"
+    );
+    let left: Vec<_> = std::fs::read_dir(exe.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left, [exe.file_name().unwrap()], "nothing was downloaded");
+
+    // At the pinned version nothing is said about the pin, and a stale repo
+    // is refreshed as with any other install.
+    s.index(&[env!("CARGO_PKG_VERSION")]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &exe, &["init", "--host", "claude", "--json"]);
+    std::fs::write(repo.join(".ktesio/installed"), "0.0.1 00000000\n").unwrap();
+    let v = s.json_in(&repo, &exe, &["update", "--json"]);
+    assert_eq!(v["update"], false, "{v}");
+    assert_eq!(v["method"], "mise", "{v}");
+    assert_eq!(v["repo"]["changed"], 1, "{v}");
+
+    // A mise data folder that was moved is named by MISE_DATA_DIR.
+    let data = s.0.join("tools");
+    let exe = install_copy(&data.join("installs/github-ktesio-build/0.0.5"));
+    let o = s
+        .cmd(&s.0, &exe, &["update", "--dry-run", "--json"])
+        .env("MISE_DATA_DIR", &data)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["method"], "mise", "{v}");
+    let v = s.json(&exe, &["update", "--dry-run", "--json"]);
+    assert_eq!(
+        v["method"], "binary",
+        "without it the path says nothing: {v}"
+    );
+}
+
+/// int-4ekwpx#ac3: the Updating page names the mise method, shows the pin
+/// and says where the version that wrote the skills is recorded.
+#[test]
+fn the_docs_show_the_mise_pin() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/content/docs/getting-started.md"
+    );
+    let page = std::fs::read_to_string(path).expect("docs/content/docs/getting-started.md");
+    for want in [
+        "| a mise `installs` folder | mise |",
+        "### Pinning a version for a repo",
+        "\"github:Ktesio/build\" = \"",
+        "`.ktesio/installed`, which names the `ktb` that wrote them",
+    ] {
+        assert!(page.contains(want), "getting-started.md lost {want:?}");
+    }
 }
 
 #[test]
@@ -184,7 +284,8 @@ fn cargo_installs_update_with_cargo() {
 }
 
 /// A repo set up for claude, with its skills and stamp made out of date.
-/// `update` reports and refreshes it. int-q33ghc#ac2
+/// `update` reports and refreshes it (int-q33ghc#ac2), and the dry run names
+/// the files the real run then changes (int-e7wcqn#ac1, int-e7wcqn#ac2).
 #[test]
 fn update_refreshes_the_repo_it_runs_in() {
     let s = Sandbox::new("repo");
@@ -197,15 +298,21 @@ fn update_refreshes_the_repo_it_runs_in() {
     std::fs::write(&skill, "old\n").unwrap();
     std::fs::write(&stamp, "0.0.1 00000000\n").unwrap();
 
-    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
-    assert_eq!(v["repo"]["stale"], true, "{v}");
-    assert_eq!(v["repo"]["changed"], 0, "{v}");
+    let dry = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(dry["repo"]["stale"], true, "{dry}");
+    assert_eq!(
+        dry["repo"]["files"],
+        serde_json::json!([".agents/skills/ktb-help/SKILL.md", ".ktesio/installed"]),
+        "{dry}"
+    );
+    assert_eq!(dry["repo"]["changed"], 2, "{dry}");
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), "old\n");
     assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "0.0.1 00000000\n");
 
     let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
     assert_eq!(v["repo"]["stale"], true, "{v}");
-    assert!(v["repo"]["changed"].as_u64().unwrap() >= 2, "{v}");
+    assert_eq!(v["repo"]["changed"], dry["repo"]["changed"], "{v}");
+    assert_eq!(v["repo"]["files"], dry["repo"]["files"], "{v}");
     assert!(v["repo"].get("error").is_none(), "{v}");
     assert!(!std::fs::read_to_string(&skill).unwrap().contains("old"));
     assert!(
@@ -214,6 +321,10 @@ fn update_refreshes_the_repo_it_runs_in() {
             .starts_with(env!("CARGO_PKG_VERSION"))
     );
 
+    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["repo"]["stale"], false, "{v}");
+    assert_eq!(v["repo"]["changed"], 0, "{v}");
+    assert!(v["repo"].get("files").is_none(), "{v}");
     let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
     assert_eq!(v["repo"]["stale"], false, "{v}");
     assert_eq!(v["repo"]["changed"], 0, "{v}");

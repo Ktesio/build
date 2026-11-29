@@ -182,19 +182,58 @@ pub fn stale(root: &Path) -> Option<Stale> {
     })
 }
 
+/// The hosts `ktb init` covers with no `--host`: the ones in ktesio.toml,
+/// then the ones detected on this machine or in the repo.
+pub fn auto_hosts(root: &Path, found: &[crate::Detected]) -> Vec<Host> {
+    let mut v: Vec<Host> = Config::load(root)
+        .map(|c| c.tiers.keys().filter_map(|k| Host::parse(k)).collect())
+        .unwrap_or_default();
+    for d in found.iter().filter(|d| d.found()) {
+        if !v.contains(&d.host) {
+            v.push(d.host);
+        }
+    }
+    v
+}
+
+/// The repo files `ktb init` (no `--host`, no `--yes`) would create,
+/// update or remove here, the stamp aside. `None` when that can't be
+/// planned (no host, or a file init would not parse). Writes nothing, but
+/// reads every installed file: for doctor, not for commands that must stay
+/// cheap in any repo.
+pub fn pending(root: &Path, env: &Env) -> Option<Vec<String>> {
+    let hosts = auto_hosts(root, &crate::detect(root, env));
+    if hosts.is_empty() {
+        return None;
+    }
+    let (_, ops) = plan(root, &hosts, env).ok()?;
+    let steps = apply(&ops, true, false).ok()?;
+    let mut paths = Vec::new();
+    for (op, st) in ops.iter().zip(steps) {
+        let changed = matches!(
+            st.state,
+            StepState::Created | StepState::Updated | StepState::Removed
+        );
+        if changed && !matches!(op, Op::Dir { .. }) && st.path != STAMP_FILE {
+            paths.push(st.path);
+        }
+    }
+    Some(paths)
+}
+
 /// What to tell a person whose installed files don't match this ktb, and
 /// what to run; `None` when they match.
 pub fn stale_note(root: &Path) -> Option<String> {
     Some(match stale(root)? {
         Stale::Older(v) if v.is_empty() => format!(
-            "skills and agents here are from an older ktb; this is ktb {VERSION}. Run `ktb init`."
+            "skills and agents here are from an older ktb; this is ktb {VERSION}. Run `ktb init` (`ktb init --dry-run` lists what it changes)."
         ),
         // A build between releases: same version, other files.
         Stale::Older(v) if v == VERSION => format!(
-            "skills and agents here differ from the ones this ktb ({VERSION}) installs. Run `ktb init`."
+            "skills and agents here differ from the ones this ktb ({VERSION}) installs. Run `ktb init` (`ktb init --dry-run` lists what it changes)."
         ),
         Stale::Older(v) => format!(
-            "skills and agents here are from ktb {v}; this is ktb {VERSION}. Run `ktb init`."
+            "skills and agents here are from ktb {v}; this is ktb {VERSION}. Run `ktb init` (`ktb init --dry-run` lists what it changes)."
         ),
         Stale::Newer(v) => format!(
             "skills and agents here are from ktb {v}, newer than this ktb ({VERSION}). Run `ktb update`."
@@ -229,6 +268,11 @@ pub enum Op {
         rel: String,
         abs: PathBuf,
         user: bool,
+    },
+    /// An old-name file this run leaves alone, and why.
+    Keep {
+        rel: String,
+        note: String,
     },
 }
 
@@ -463,32 +507,70 @@ fn ours(text: &str, old: &str) -> bool {
 /// Claude Code links, tier agents and Codex profiles. Only files whose
 /// content shows Ktesio Build wrote them are listed.
 pub fn legacy(root: &Path, env: &Env) -> Vec<Op> {
+    old_names(root, env)
+        .into_iter()
+        .map(|o| Op::Remove {
+            rel: o.rel,
+            abs: o.abs,
+            user: o.user,
+        })
+        .collect()
+}
+
+/// One old-name file and the host that reads it; `None` for the skills in
+/// `.agents/skills/`, which every host reads.
+struct Old {
+    host: Option<Host>,
+    rel: String,
+    abs: PathBuf,
+    user: bool,
+}
+
+fn old_names(root: &Path, env: &Env) -> Vec<Old> {
     let old = |name: &str| name.replacen("ktb-", OLD_PREFIX, 1);
     let mut ops = Vec::new();
-    let mut add = |rel: String, abs: PathBuf, user: bool| {
-        ops.push(Op::Remove { rel, abs, user });
+    let mut add = |host: Option<Host>, rel: String, abs: PathBuf, user: bool| {
+        ops.push(Old {
+            host,
+            rel,
+            abs,
+            user,
+        });
     };
     for (name, _) in SKILLS {
         let o = old(name);
-        for dir in [".claude/skills", ".agents/skills"] {
+        for (host, dir) in [
+            (Some(Host::Claude), ".claude/skills"),
+            (None, ".agents/skills"),
+        ] {
             let rel = format!("{dir}/{o}");
             let abs = root.join(&rel);
             let linked = fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink());
-            if linked || fs::read_to_string(abs.join("SKILL.md")).is_ok_and(|t| ours(&t, &o)) {
-                add(rel, abs, false);
+            // With `.claude/skills` itself a link to `.agents/skills`, this
+            // is the shared folder, listed under its own path.
+            let shared = host.is_some()
+                && !linked
+                && fs::canonicalize(&abs)
+                    .ok()
+                    .zip(fs::canonicalize(root.join(".agents/skills").join(&o)).ok())
+                    .is_some_and(|(a, b)| a == b);
+            if !shared
+                && (linked || fs::read_to_string(abs.join("SKILL.md")).is_ok_and(|t| ours(&t, &o)))
+            {
+                add(host, rel, abs, false);
             }
         }
     }
     for (name, ..) in AGENTS {
         let o = old(name);
-        for rel in [
-            format!(".claude/agents/{o}.md"),
-            format!(".github/agents/{o}.agent.md"),
-            format!(".zcode/agents/{o}.md"),
+        for (host, rel) in [
+            (Host::Claude, format!(".claude/agents/{o}.md")),
+            (Host::Copilot, format!(".github/agents/{o}.agent.md")),
+            (Host::Zcode, format!(".zcode/agents/{o}.md")),
         ] {
             let abs = root.join(&rel);
             if fs::read_to_string(&abs).is_ok_and(|t| ours(&t, &o)) {
-                add(rel, abs, false);
+                add(Some(host), rel, abs, false);
             }
         }
     }
@@ -501,7 +583,7 @@ pub fn legacy(root: &Path, env: &Env) -> Vec<Op> {
                     .file_name()
                     .map(|n| n.to_string_lossy())
                     .unwrap_or_default();
-                add(format!("~/{dir}/{name}"), abs, true);
+                add(Some(Host::Codex), format!("~/{dir}/{name}"), abs, true);
             }
         }
     }
@@ -622,14 +704,36 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
             }
         }
     }
-    ops.extend(legacy(root, env));
-    // A run for only some configured hosts must not mark the repo current.
-    if cfg
+    let whole = cfg
         .tiers
         .keys()
         .filter_map(|k| Host::parse(k))
-        .all(|h| hosts.contains(&h))
-    {
+        .all(|h| hosts.contains(&h));
+    // Old names go when a run covers every configured host. A run for some
+    // of them leaves the rest their old skills and agents, which call each
+    // other by name and share `.agents/skills/`; only Claude Code's own
+    // links and agents can go early, since nothing else reads them. A
+    // user-level file serves other repos too: it needs its host in the run.
+    for o in old_names(root, env) {
+        let in_run = o.host.is_some_and(|h| hosts.contains(&h));
+        let note = match o.host {
+            Some(h) if o.user && !in_run => format!("{} is not in this run", h.key()),
+            Some(Host::Claude) if in_run => String::new(),
+            _ if whole => String::new(),
+            _ => "waits for a run that covers every host in ktesio.toml".into(),
+        };
+        ops.push(if note.is_empty() {
+            Op::Remove {
+                rel: o.rel,
+                abs: o.abs,
+                user: o.user,
+            }
+        } else {
+            Op::Keep { rel: o.rel, note }
+        });
+    }
+    // A run for only some configured hosts must not mark the repo current.
+    if whole {
         ops.push(Op::File {
             rel: STAMP_FILE.into(),
             abs: root.join(STAMP_FILE),
@@ -680,7 +784,15 @@ fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
     Ok(state)
 }
 
-fn link(abs: &Path, target: &str, copy_from: &Path, dry: bool) -> Result<StepState> {
+/// `planned` is what this run writes to a path: a dry run has not written
+/// it yet, so a copied folder is compared with that, not with the disk.
+fn link(
+    abs: &Path,
+    target: &str,
+    copy_from: &Path,
+    dry: bool,
+    planned: &dyn Fn(&Path) -> Option<String>,
+) -> Result<StepState> {
     if let Ok(cur) = fs::read_link(abs) {
         if cur == Path::new(target) {
             return Ok(StepState::Unchanged);
@@ -695,7 +807,8 @@ fn link(abs: &Path, target: &str, copy_from: &Path, dry: bool) -> Result<StepSta
         // A copied skill folder (no symlink support): keep it in step.
         let mut state = StepState::Unchanged;
         for ent in fs::read_dir(copy_from).into_iter().flatten().flatten() {
-            let src = fs::read_to_string(ent.path()).unwrap_or_default();
+            let src = planned(&ent.path())
+                .unwrap_or_else(|| fs::read_to_string(ent.path()).unwrap_or_default());
             if write_if_changed(&abs.join(ent.file_name()), &src, dry)? != StepState::Unchanged {
                 state = StepState::Updated;
             }
@@ -757,6 +870,16 @@ fn make_link(abs: &Path, target: &str, copy_from: &Path) -> Result<()> {
 /// Apply ops in order. User-level files are written only when `allow_user`.
 pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
     let mut steps = Vec::with_capacity(ops.len());
+    let planned = |p: &Path| {
+        ops.iter().find_map(|o| match o {
+            Op::File {
+                abs,
+                content: Some(c),
+                ..
+            } if abs == p => Some(c.clone()),
+            _ => None,
+        })
+    };
     for op in ops {
         let (path, state, note) = match op {
             Op::Dir { rel, abs } => {
@@ -802,7 +925,7 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                 abs,
                 target,
                 copy_from,
-            } => (rel, link(abs, target, copy_from, dry)?, ""),
+            } => (rel, link(abs, target, copy_from, dry, &planned)?, ""),
             Op::Remove { rel, abs, user } => {
                 if *user && !allow_user {
                     (rel, StepState::Skipped, "user-level; rerun with --yes")
@@ -811,6 +934,7 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                     (rel, s, note)
                 }
             }
+            Op::Keep { rel, note } => (rel, StepState::Skipped, note.as_str()),
         };
         steps.push(Step {
             path: path.clone(),

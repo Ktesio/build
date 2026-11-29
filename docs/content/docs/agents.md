@@ -31,7 +31,7 @@ No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
 5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/how-it-works.md#run-a-goal)).
-6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task. Records written after the last task (decisions, lessons) are committed the same way.
+6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task; `message` sets the commit message when the fix deserves its own words. Records written after the last task (decisions, lessons) are committed the same way.
 7. To merge another branch in, run `git merge --no-commit BRANCH` between tasks, resolve any conflicts, then `verify` with task `merge` and `commit` (see [Verify](@/docs/how-it-works.md#verify)).
 8. Finish with `digest`, with `peek: true`.
 
@@ -61,6 +61,7 @@ The `ktb-build` skill encodes this loop for each host.
 - **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. On a re-plan it defaults to the slice's intent.
 - **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/how-it-works.md#plan).
 - **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
+- **`close`:** with `slice` and nothing else, `{"slice": "slc-…", "close": true}` drops the slice's unfinished tasks, keeps the done ones and closes it. The reply has `status: "closed"` and the dropped ids in `dropped`. On the command line: `ktb plan --close slc-…`.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
 - **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
 - **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/how-it-works.md#plan). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
@@ -79,6 +80,8 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
 - **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
 - **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when no check raises a doubt.
+- **`dropped`:** the ids of unfinished tasks this call removed: the ones a re-plan left out, or all of them after `close`. It's absent when there are none.
+- **`status`:** `closed` in the reply to `close`; absent otherwise.
 
 ## Verify output
 
