@@ -120,7 +120,136 @@ pub struct Tracker {
     pub keys_without_file: Vec<String>,
     /// Imported story files the tracker does not list.
     pub files_without_key: Vec<String>,
+    /// Stories the tracker has not marked done that a merge commit on
+    /// HEAD names: the tracker may be behind the code.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<Merged>,
 }
+
+#[derive(Debug, Serialize)]
+pub struct Merged {
+    pub key: String,
+    pub status: String,
+    /// `<short sha> <subject>` of the newest merge that names it.
+    pub commit: String,
+}
+
+/// Tracker stories not marked done (or dropped) that a merge on HEAD
+/// names and no later revert took back: a squash merge whose subject ends
+/// `(N-M) (#398)` or is scoped `type(N-M):` and ends with a pull request
+/// number, or a merged branch with an `N-M-...` part (`Merge pull request
+/// #398 from me/21-5-ps`, `Merge branch '21-5-ps'`, `Merge remote-tracking
+/// branch 'origin/21-5-ps'`, `Merged in 21-5-ps (pull request #12)`). One
+/// `git log` of subjects since the tracker file was first committed, at
+/// most [`MERGE_LOG`] of them, and only when such a story exists.
+fn merged_open(root: &Path, tracker: &BTreeMap<String, String>, file: &str) -> Vec<Merged> {
+    // `21-5` of `21-5-hekma-ps`.
+    let number = |k: &str| -> Option<String> {
+        let mut it = k.splitn(3, '-');
+        let (a, b) = (it.next()?, it.next()?);
+        let num = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit());
+        (num(a) && num(b) && it.next().is_some()).then(|| format!("{a}-{b}"))
+    };
+    let open: Vec<(&String, &String, String)> = tracker
+        .iter()
+        .filter(|(_, v)| matches!(norm_status(v), Some("open" | "in-progress" | "on-hold")))
+        .filter_map(|(k, v)| Some((k, v, number(k)?)))
+        .collect();
+    if open.is_empty() {
+        return Vec::new();
+    }
+    // An older plan in the same history may have used the same numbers.
+    let since = ktesio_model::git(root, &["log", "--format=%H", "--diff-filter=A", "--", file])
+        .and_then(|l| l.lines().last().map(|h| format!("{h}..HEAD")));
+    let cap = format!("-n{MERGE_LOG}");
+    let mut args = vec!["log", "--format=%h %s", cap.as_str()];
+    args.extend(since.as_deref());
+    let Some(log) = ktesio_model::git(root, &args) else {
+        return Vec::new();
+    };
+    // The story numbers a squash subject names: its last group before the
+    // pull request number, or its conventional scope.
+    let squash = |t: &str| -> Vec<String> {
+        let Some((rest, n)) = t
+            .trim_end()
+            .strip_suffix(')')
+            .and_then(|r| r.rsplit_once("(#"))
+        else {
+            return Vec::new();
+        };
+        if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+            return Vec::new();
+        }
+        let last = rest
+            .trim_end()
+            .strip_suffix(')')
+            .and_then(|r| r.rsplit_once('('))
+            .map(|x| x.1);
+        let scope = t
+            .split_once(':')
+            .and_then(|(head, _)| head.strip_suffix(')'))
+            .and_then(|h| h.split_once('('))
+            .map(|x| x.1);
+        last.into_iter()
+            .chain(scope)
+            .filter_map(|x| number(&format!("{x}-")))
+            .collect()
+    };
+    // The story numbers a merge subject names.
+    let named = |subject: &str| -> Vec<String> {
+        let branch = subject
+            .strip_prefix("Merge pull request #")
+            .and_then(|r| r.split_once(" from "))
+            .map(|x| x.1.trim())
+            .or_else(|| {
+                ["Merge branch '", "Merge remote-tracking branch '"]
+                    .iter()
+                    .find_map(|p| subject.strip_prefix(p))
+                    .and_then(|r| r.split_once('\''))
+                    .map(|x| x.0)
+            })
+            .or_else(|| {
+                subject
+                    .strip_prefix("Merged in ")
+                    .and_then(|r| r.split_once(' '))
+                    .map(|x| x.0)
+            });
+        match branch {
+            Some(b) => b.split('/').filter_map(number).take(1).collect(),
+            None => squash(subject),
+        }
+    };
+    let mut first: BTreeMap<String, String> = BTreeMap::new();
+    let mut reverted = std::collections::BTreeSet::new();
+    // Newest first: a revert hides the merges before it.
+    for l in log.lines() {
+        let Some((_, subject)) = l.split_once(' ') else {
+            continue;
+        };
+        if let Some(inner) = subject.strip_prefix("Revert \"") {
+            let inner = inner.rsplit_once('"').map_or(inner, |x| x.0);
+            reverted.extend(named(inner));
+            continue;
+        }
+        for n in named(subject) {
+            if !reverted.contains(&n) {
+                first.entry(n).or_insert_with(|| l.to_string());
+            }
+        }
+    }
+    open.into_iter()
+        .filter_map(|(k, v, n)| {
+            first.get(&n).map(|c| Merged {
+                key: k.clone(),
+                status: v.clone(),
+                commit: c.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The most commit subjects the tracker cross-check reads.
+const MERGE_LOG: usize = 20_000;
 
 struct Section {
     level: usize,
@@ -2901,6 +3030,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
             .map(|(k, _)| k.clone())
             .collect(),
         files_without_key: std::mem::take(&mut c.untracked),
+        merged: merged_open(&repo.root, &c.tracker, &c.tracker_file),
     });
     // Records from an earlier import of files now skipped as non-stories.
     let skipped_names: std::collections::BTreeSet<&std::ffi::OsStr> = c
