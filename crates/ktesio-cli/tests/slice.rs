@@ -371,3 +371,69 @@ fn replan_input_takes_ids_for_tasks_and_depends() {
         "{err}"
     );
 }
+
+/// Records written after a task is done (a decision, a lesson) are
+/// committed through verify, and nothing of the repo's runs for them.
+#[test]
+fn records_alone_are_committed_without_running_checks() {
+    let r = Repo::new("records");
+    let mut cfg = std::fs::read_to_string(r.root().join("ktesio.toml")).unwrap();
+    cfg.push_str("\n[verify]\ncommands = [\"test -f src/b.txt\"]\n");
+    r.put("ktesio.toml", &cfg);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "commands"]);
+    let p = r.plan(json!({"tasks": [{"goal": "Add b", "files": ["src/b.txt"]}]}));
+    let t = &ids(&p)[0];
+    r.put("src/b.txt", "two\n");
+    let v = r.ok(&["verify", t, "--commit", "--json"], "");
+    assert_eq!(
+        (v["ran"].as_array().unwrap().len(), &v["next"]),
+        (1, &json!("done")),
+        "{v}"
+    );
+
+    // On the done task: committed as a follow-up, with no command run.
+    r.ok(
+        &["record", "lesson", "--title", "b needs a", "--json"],
+        "Seen once.",
+    );
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let peek = r.ok(&["verify", t, "--json"], "");
+    assert_eq!(
+        peek["sha"],
+        head.trim(),
+        "without --commit nothing happens: {peek}"
+    );
+    let v = r.ok(&["verify", t, "--commit", "--json"], "");
+    assert_eq!(
+        (v["ran"].as_array().unwrap().len(), &v["outcome"]),
+        (0, &json!(0)),
+        "{v}"
+    );
+    let show = r.git(&["show", "--name-only", "--format=%s%n%b", "HEAD"]);
+    assert!(show.starts_with("Update records for Add b\n"), "{show}");
+    assert!(show.contains(&format!("Ktesio-Task: {t}")) && show.contains(".ktesio/lessons/"));
+    assert!(r.committed().is_empty(), "records only: {show}");
+
+    // With free text too.
+    r.ok(
+        &["record", "decision", "--title", "Keep b small", "--json"],
+        "Why.",
+    );
+    let v = r.ok(
+        &["verify", "Record why b stays small", "--commit", "--json"],
+        "",
+    );
+    assert_eq!(v["ran"].as_array().unwrap().len(), 0, "{v}");
+    assert!(v.get("flags").is_none(), "{v}");
+    assert!(r.git(&["status", "--porcelain"]).is_empty());
+
+    // Records are still not the work of a task that names other files.
+    let p = r.plan(json!({"tasks": [{"goal": "Add c", "files": ["src/c.txt"]}]}));
+    r.ok(
+        &["record", "decision", "--title", "Use c", "--json"],
+        "Because.",
+    );
+    let v = r.out(&["verify", &ids(&p)[0], "--commit", "--json"], "");
+    assert!(v["failure"].as_str().unwrap().contains("no changes"), "{v}");
+}

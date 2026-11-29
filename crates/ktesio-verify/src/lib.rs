@@ -508,9 +508,13 @@ pub fn verify(
     } else {
         all.iter().filter(|f| !stray.contains(f)).cloned().collect()
     };
+    // Records alone (a decision, a lesson, a settled assumption) change no
+    // code: nothing of the repo's needs to run before they are committed.
+    let records_only = !files.is_empty() && files.iter().all(|f| f.starts_with(".ktesio/"));
     // A done task verified again with nothing new to check (a host that
     // calls verify after `ktb run` did): no second outcome, no attempt.
-    if t.status == "done" && files.iter().all(|f| f.starts_with(".ktesio/")) {
+    // Records written since are committed when asked.
+    if t.status == "done" && (files.is_empty() || (records_only && !a.commit)) {
         out.pass = true;
         out.flags.push("already verified and committed".into());
         out.sha = git(&repo.root, &["rev-parse", "HEAD"])
@@ -556,10 +560,12 @@ pub fn verify(
 
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
-    if !t.check.trim().is_empty() {
+    if !t.check.trim().is_empty() && !(records_only && follow_up) {
         cmds.push(t.check.trim().to_string());
     }
-    let repo_cmds = if !cfg.verify.commands.is_empty() {
+    let repo_cmds = if records_only {
+        Vec::new()
+    } else if !cfg.verify.commands.is_empty() {
         cfg.verify.commands.clone()
     } else if !cfg.verify.detect {
         Vec::new()
@@ -615,7 +621,7 @@ pub fn verify(
     let key_base = tree_key(repo, &all);
     let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
-        if cmds.is_empty() && cfg.verify.detect {
+        if cmds.is_empty() && cfg.verify.detect && !records_only {
             out.flags.push(
                 "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
             );
@@ -802,8 +808,14 @@ pub fn verify(
             .push("user-facing files changed: confirm the copy matches the intent".into());
     }
 
-    // A planned task that changed nothing did not do its work.
-    if failure.is_empty() && planned.is_some() && files.iter().all(|f| f.starts_with(".ktesio/")) {
+    // A planned task that changed nothing did not do its work. Records are
+    // its work only when they are the files it names.
+    let records_task = !t.files.is_empty() && t.files.iter().all(|f| f.starts_with(".ktesio/"));
+    if failure.is_empty()
+        && planned.is_some()
+        && !follow_up
+        && (files.is_empty() || (records_only && !records_task))
+    {
         failure = "no changes in the working tree: the task's work is missing".into();
     }
     out.pass = failure.is_empty();
@@ -841,7 +853,18 @@ pub fn verify(
                     .map(|r| r.meta.tracker)
                     .unwrap_or_default()
             };
-            let msg = commit_message(repo, cfg, &t, &intent_ref);
+            let msg = if records_only && follow_up {
+                // Not the task's work again: say what this commit holds.
+                let about = Task {
+                    goal: format!("Update records for {}", t.goal.trim()),
+                    kind: "docs".into(),
+                    acs: Vec::new(),
+                    ..t.clone()
+                };
+                commit_message(repo, cfg, &about, &intent_ref)
+            } else {
+                commit_message(repo, cfg, &t, &intent_ref)
+            };
             stage(repo, &stray)?;
             let ok = std::process::Command::new("git")
                 .arg("-C")
