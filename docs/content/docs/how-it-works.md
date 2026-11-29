@@ -37,9 +37,9 @@ Outcomes override the heuristics, as described in [Learning](@/docs/learning.md)
 **Checks are vetted, not run.** A check is meant to fail until its task is done, and it can be slow, so `plan` only reads it. It refuses the plan, writing nothing, when a check:
 
 - doesn't parse (`sh -n`), for example a quote that the shell ate on the way in;
-- runs a file from outside the repo, such as a script in a scratch folder. Nobody else who runs `verify` has that file.
+- runs a script from outside the repo, such as one in a scratch folder. Nobody else who runs `verify` has that file.
 
-Softer doubts come back in `warn` and don't block: an option left with an empty value (`--exclude-dir=`), an empty argument (`""`), a variable that isn't set where checks run, a command that isn't on `PATH`, a file read from outside the repo, and an absolute path into this clone.
+Softer doubts come back in `warn`, once, and don't block: an option left with an empty value (`--exclude-dir=`), an empty argument (`""`), a variable that isn't set where checks run, a command that isn't on `PATH`, another file from outside the repo, and an absolute path into this clone. A check that a re-plan leaves unchanged isn't vetted again.
 
 **Goals are planned part by part:** for a goal with unfinished parts, `plan` refuses tasks and names the next part to plan, so commits and checks name that part. `ktb-shape` only shapes; building is `ktb-build` or `ktb run --intent`.
 
@@ -100,11 +100,11 @@ It also stores the outcome.
 
 **On a fail**, `failure` holds the failed command and its output. Output over 40 lines is cut to the lines that say what failed: test-runner, compiler and linter failure lines with the two lines after each, then other lines that mention an error, then the last three. Lines that report a pass are never kept. The whole output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
 
-**Review lenses** come back with every verify. `ux` and `copy`, and the flag that asks you to confirm the copy, are raised only when a UI file changed outside its comments: a file that equals its committed version once comments and whitespace are stripped doesn't count.
-
 It answers `retry`, then `escalate` one tier, then `stop`. A check that fails because a tool isn't installed (`command not found`, `No module named pytest`), or because it needs a clean tree (checks run before the commit, so `cargo package` needs `--allow-dirty`), answers `stop` at once with the reason: no attempt can fix either.
 
 New changes on a task that's already done, such as review fixes, are verified and committed, but not counted as an attempt.
+
+**Review lenses** come back with every verify. `ux` and `copy`, and the flag that asks you to confirm the copy, are raised only when a UI file changed outside its comments: a file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises them.
 
 ## Run headless
 

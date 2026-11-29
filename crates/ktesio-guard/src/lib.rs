@@ -360,10 +360,12 @@ pub fn plan(
     let (tasks, keep) = merge(&slice, &old, std::mem::take(&mut a.tasks), a.amend)?;
     a.tasks = tasks;
     let deps = resolve(&a.tasks, &keep, &old)?;
-    // A broken check is cheaper to catch now than at verify. Done tasks are history.
+    // A broken check is cheaper to catch now than at verify. One that a
+    // re-plan leaves as it was has been vetted, and a done task is history.
     let (mut refused, mut warn) = (Vec::new(), Vec::new());
     for (i, t) in a.tasks.iter().enumerate() {
-        if t.check.trim().is_empty() || keep[i].is_some_and(|k| old[k].status == "done") {
+        let vetted = keep[i].is_some_and(|k| old[k].status == "done" || old[k].check == t.check);
+        if t.check.trim().is_empty() || vetted {
             continue;
         }
         let v = vet::vet(&repo.root, &cfg.verify.env, &t.check);

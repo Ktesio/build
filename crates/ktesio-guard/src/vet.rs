@@ -47,6 +47,17 @@ const SPECIAL: &[&str] = &[
     "REPLY",
     "PIPESTATUS",
 ];
+/// Scratch space: a script here is nobody else's.
+const TEMP: &[&str] = &[
+    "/tmp",
+    "/private/tmp",
+    "/var/tmp",
+    "/var/folders",
+    "/private/var/folders",
+];
+const SCRIPTS: &[&str] = &[
+    "sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "php",
+];
 const SYSTEM: &[&str] = &[
     "/dev",
     "/proc",
@@ -72,7 +83,7 @@ pub(crate) fn vet(root: &Path, env: &BTreeMap<String, String>, check: &str) -> V
     if let Some(r) = parse_error(check) {
         v.refuse = Some(r);
     } else if let Some(toks) = lex(check) {
-        scan(root, env, &toks, &mut v);
+        scan(root, env, check, &toks, &mut v);
     }
     v
 }
@@ -129,26 +140,6 @@ fn is_name(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `$NAME` outside single quotes in a copied `$(...)` or backtick body.
-fn inner_vars(seg: &[char], vars: &mut Vec<String>) {
-    let (mut i, mut sq) = (0, false);
-    while i < seg.len() {
-        match seg[i] {
-            '\'' => sq = !sq,
-            '\\' => i += 1,
-            '$' if !sq && seg.get(i + 1).is_some_and(|c| name_start(*c)) => {
-                let n: String = seg[i + 1..]
-                    .iter()
-                    .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
-                    .collect();
-                vars.push(n);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-}
-
 /// One `$...` at `c[*i]`, copied into the word; `$NAME` and `${NAME}` count.
 fn dollar(c: &[char], i: &mut usize, text: &mut String, raw: &mut String, vars: &mut Vec<String>) {
     let start = *i;
@@ -171,7 +162,6 @@ fn dollar(c: &[char], i: &mut usize, text: &mut String, raw: &mut String, vars: 
                 }
                 *i += 1;
             }
-            inner_vars(&c[start + 1..*i], vars);
         }
         Some('{') => match c[*i..].iter().position(|x| *x == '}') {
             Some(p) => {
@@ -258,10 +248,6 @@ fn word(c: &[char], i: &mut usize) -> Tok {
                     *i += if c[*i] == '\\' { 2 } else { 1 };
                 }
                 *i = (*i + 1).min(c.len());
-                inner_vars(
-                    &c[start + 1..(*i).saturating_sub(1).max(start + 1)],
-                    &mut vars,
-                );
                 let s: String = c[start..*i].iter().collect();
                 text.push_str(&s);
                 raw.push_str(&s);
@@ -405,9 +391,10 @@ fn normalise(p: &Path) -> PathBuf {
     out
 }
 
-/// Is `w` a file that exists now, outside the repo and the system folders?
-/// After a `cd` (`moved`) a relative path no longer starts at the root.
-fn outside_file(root: &Path, w: &str, moved: bool) -> bool {
+/// `w` as a path, when it is a file that exists now outside the repo, its
+/// git work tree and the system folders. After a `cd` (`moved`) a relative
+/// path no longer starts at the root.
+fn outside_file(root: &Path, w: &str, moved: bool) -> Option<PathBuf> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let home = |p: &str| {
         w.strip_prefix(p)
@@ -429,16 +416,37 @@ fn outside_file(root: &Path, w: &str, moved: bool) -> bool {
     } else if !moved && Path::new(w).components().any(|c| c == Component::ParentDir) {
         root.join(w)
     } else {
-        return false;
+        return None;
     };
     if full.to_string_lossy().contains(['$', '`', '*', '?', '[']) {
-        return false;
+        return None;
     }
     let p = normalise(&full);
     if p.starts_with(root) || SYSTEM.iter().any(|s| p.starts_with(s)) || !p.is_file() {
-        return false;
+        return None;
     }
-    !matches!((p.canonicalize(), root.canonicalize()), (Ok(a), Ok(b)) if a.starts_with(&b))
+    let real = p.canonicalize().ok()?;
+    if root.canonicalize().is_ok_and(|r| real.starts_with(r)) {
+        return None;
+    }
+    // A repo nested in a larger checkout: its neighbours are tracked too.
+    let top = ktesio_model::git(root, &["rev-parse", "--show-toplevel"]);
+    let inside = top.is_some_and(|t| {
+        Path::new(t.trim())
+            .canonicalize()
+            .is_ok_and(|t| real.starts_with(t))
+    });
+    (!inside).then_some(p)
+}
+
+/// A script kept in scratch space, or one by its extension.
+fn scratch_script(p: &Path) -> bool {
+    let tmp = std::env::var_os("TMPDIR").filter(|t| !t.is_empty());
+    TEMP.iter().any(|t| p.starts_with(t))
+        || tmp.is_some_and(|t| p.starts_with(t))
+        || p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| SCRIPTS.contains(&e))
 }
 
 fn on_path(cmd: &str) -> bool {
@@ -454,7 +462,7 @@ fn warn(v: &mut Vet, s: String) {
     }
 }
 
-fn scan(root: &Path, env: &BTreeMap<String, String>, toks: &[Tok], v: &mut Vet) {
+fn scan(root: &Path, env: &BTreeMap<String, String>, check: &str, toks: &[Tok], v: &mut Vet) {
     let own = assigned(toks);
     // A sourced file or an `eval` can set any name.
     let sourced = toks.iter().any(
@@ -464,11 +472,15 @@ fn scan(root: &Path, env: &BTreeMap<String, String>, toks: &[Tok], v: &mut Vet) 
     let rs = root.to_string_lossy().trim_end_matches('/').to_string();
     let (mut cmd, mut stop, mut skip, mut wrapped) = (true, false, false, false);
     let (mut interp, mut redir): (bool, Option<bool>) = (false, None);
-    let mut prev: Option<&str> = None;
+    // The command of the words being read, and the word before this one.
+    let (mut cur, mut prev): (&str, Option<&str>) = ("", None);
     for (i, t) in toks.iter().enumerate() {
         let (text, raw, vars) = match t {
-            Tok::Op(_) => {
-                (cmd, skip, wrapped, interp, redir, prev) = (true, false, false, false, None, None);
+            Tok::Op(o) => {
+                // `(( i < 3 ))` is arithmetic: its words are not commands.
+                stop |= *o == "(" && matches!(toks.get(i + 1), Some(Tok::Op("(")));
+                (cmd, skip, wrapped, interp, redir) = (true, false, false, false, None);
+                (cur, prev) = ("", None);
                 continue;
             }
             Tok::Redirect(w) => {
@@ -487,17 +499,15 @@ fn scan(root: &Path, env: &BTreeMap<String, String>, toks: &[Tok], v: &mut Vet) 
                 ),
             );
         }
+        // An empty string is at home in a test, an `echo` or `sed -i ''`.
+        let at_home = matches!(cur, "[" | "[[" | "test" | "echo" | "printf" | "read")
+            || matches!(prev, Some("-i" | "-d"));
         if text.starts_with('-') && text.ends_with('=') && text.len() > 1 {
             warn(
                 v,
                 format!("has an empty {text}: was a value lost when the plan was written?"),
             );
-        } else if (raw == "\"\"" || raw == "''")
-            && prev.is_some_and(|p| {
-                !["-i", "-d", "=", "==", "!=", "-z", "-n", "echo", "printf"].contains(&p)
-            })
-        {
-            let p = prev.unwrap_or_default();
+        } else if let Some(p) = prev.filter(|_| (raw == "\"\"" || raw == "''") && !at_home) {
             warn(
                 v,
                 format!(
@@ -547,20 +557,25 @@ fn scan(root: &Path, env: &BTreeMap<String, String>, toks: &[Tok], v: &mut Vet) 
                         "names {c} by its absolute path: write it relative to the repo root ({rel})"
                     ),
                 );
-            } else if outside_file(root, c, moved) {
-                if runs && c == text {
-                    v.refuse.get_or_insert(format!("runs {c}, a file outside the repo that others who run verify won't have: move it into the repo, or call a tool on PATH by its name"));
+            } else if let Some(p) = outside_file(root, c, moved) {
+                // Refused only when sure: it is run, it is a script, and
+                // the check does not make the file itself (named once).
+                let run = runs && c == text;
+                if run && check.matches(c).count() == 1 && (script || scratch_script(&p)) {
+                    v.refuse.get_or_insert(format!("runs {c}, a file outside the repo that others who run verify won't have: move it into the repo"));
                 } else if to_redirect != Some(true) {
+                    let verb = if run { "runs" } else { "reads" };
                     warn(
                         v,
                         format!(
-                            "reads {c} from outside the repo: others who run verify won't have it"
+                            "{verb} {c} from outside the repo: others who run verify won't have it"
                         ),
                     );
                 }
             }
         }
         if head && !stop && !skip {
+            cur = text;
             moved |= matches!(text, "cd" | "pushd");
             interp = INTERPRETERS.contains(&text);
             let plain =
@@ -659,12 +674,21 @@ mod tests {
         clean(&d.root, &format!("echo x > {o}"));
         clean(&d.root, &format!("sh {}/new.sh", d.outside.display()));
         clean(&d.root, "/usr/bin/env true");
+        // Not sure enough to refuse: a tool by its path, a file the check
+        // writes itself and, at the end, a neighbour in the same work tree.
+        let tool = std::env::current_exe().unwrap();
+        let v = run(&d.root, &format!("{} --x", tool.display()));
+        assert!(v.refuse.is_none() && has(&v, "runs"), "{v:?}");
+        let v = run(&d.root, &format!("printf true > {o} && sh {o}"));
+        assert!(v.refuse.is_none() && has(&v, "runs"), "{v:?}");
         let v = run(&d.root, &format!("sh {}/scripts/a.sh", d.root.display()));
         assert!(has(&v, "(scripts/a.sh)"), "{v:?}");
         let v = run(&d.root, "cat ../sibling/file");
         assert!(has(&v, "reads ../sibling/file"), "{v:?}");
         clean(&d.root, "cat ../missing");
         clean(&d.root, "cd sub && cat ../sibling/file");
+        assert!(ktesio_model::git(&d.base, &["init", "-q"]).is_some());
+        clean(&d.root, "sh ../sibling/tool.sh && cat ../sibling/file");
     }
 
     /// int-czntxr#ac3
@@ -679,6 +703,7 @@ mod tests {
         assert!(has(&v, "(after -v)"), "{v:?}");
         clean(&d.root, "sed -i '' s/a/b/ f");
         clean(&d.root, "[ \"$HOME\" = \"\" ]");
+        clean(&d.root, "[ \"\" = \"$HOME\" ] || test \"\" = x");
         clean(&d.root, "echo \"\" >> f && read -r -d '' x < f");
     }
 
@@ -707,6 +732,8 @@ mod tests {
         );
         clean(&d.root, "cargo --version");
         clean(&d.root, "f() { echo a; }; f");
+        clean(&d.root, "i=0; while (( i < 3 )); do i=$((i+1)); done");
+        clean(&d.root, "x=$(for f in a b; do echo $f; done)");
         clean(&d.root, "cat <<'EOF'\nnosuchtool-ktb-vet\nEOF");
     }
 }

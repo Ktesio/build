@@ -614,7 +614,8 @@ fn vet_refuses_a_script_outside_the_repo() {
     );
 }
 
-/// A lost value only warns; a clean plan carries no `warn`.
+/// int-czntxr#ac3: a lost value only warns, once: a re-plan that leaves the
+/// check alone says nothing, and a clean plan carries no `warn`.
 #[test]
 fn vet_warns_without_blocking() {
     let r = Repo::new("vet-warn");
@@ -623,6 +624,12 @@ fn vet_warns_without_blocking() {
     ]}));
     assert_eq!(p["warn"].as_array().map(Vec::len), Some(1), "{p}");
     assert!(p["warn"][0].as_str().unwrap().starts_with("task 0:"), "{p}");
+    let (slice, id) = (p["slice"].clone(), p["tasks"][0]["id"].clone());
+    let again =
+        r.plan(json!({"slice": slice, "amend": true, "tasks": [{"id": id, "goal": "Add b now"}]}));
+    assert!(again.get("warn").is_none(), "{again}");
+    let again = r.plan(json!({"slice": slice, "amend": true, "tasks": [{"id": id, "check": "grep -v \"\" src/b.txt"}]}));
+    assert_eq!(again["warn"].as_array().map(Vec::len), Some(1), "{again}");
     let q = r.plan(json!({"tasks": [
         {"goal": "Add c", "files": ["src/c.txt"], "check": "test -f src/c.txt"}
     ]}));
