@@ -395,6 +395,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         format!("rules block in {files} (--cleanup removes it)\n")
                     });
                 }
+                if !out.rules_open.is_empty() {
+                    s.push_str(&format!(
+                        "rules block without an end marker in {}: delete it by hand, then run `ktb init`\n",
+                        out.rules_open.join(", ")
+                    ));
+                }
                 s
             })?;
             0

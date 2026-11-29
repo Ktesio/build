@@ -69,14 +69,24 @@ fn hints(root: &Path) -> Vec<String> {
     let bmad = ["_bmad", ".bmad-core", "bmad"]
         .iter()
         .any(|d| root.join(d).is_dir());
-    let imported = (speckit || bmad)
-        && Repo::new(root)
+    // Imported records carry a `source` and the framework's tag.
+    let recs = if speckit || bmad {
+        Repo::new(root)
             .load(&ktesio_model::Kind::ALL)
-            .is_ok_and(|(recs, _)| recs.iter().any(|r| !r.meta.source.is_empty()));
-    if speckit && !imported {
+            .map(|x| x.0)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let imported = |tags: &[&str]| {
+        recs.iter().any(|r| {
+            !r.meta.source.is_empty() && r.meta.tags.iter().any(|t| tags.contains(&t.as_str()))
+        })
+    };
+    if speckit && !imported(&["speckit", "constitution"]) {
         h.push("SpecKit layout found: /ktb-migrate will import it".into());
     }
-    if bmad && !imported {
+    if bmad && !imported(&["bmad"]) {
         h.push("BMAD layout found: /ktb-migrate will import it".into());
     }
     if let Some((fw, file)) = ktesio_model::framework_block(root) {

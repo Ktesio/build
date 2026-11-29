@@ -2,9 +2,13 @@
 //! into Ktesio Build records. Specs, PRDs, epics and stories become intents with
 //! acceptance checks; architecture, ADRs, research and the constitution
 //! become decisions; answered clarifications become decisions and open
-//! ones questions; API contracts become contracts. Every record keeps a
-//! `source` (`path#hash`), so a re-import skips what it has and supersedes
-//! what changed. Rust only: no model tokens.
+//! ones questions; API contracts become contracts. Every check is kept: a
+//! document with more than one record holds is split into part intents.
+//! A dropped document arrives superseded by one `history` decision. Every
+//! record keeps a `source` (`path#hash`), so a re-import skips what it has
+//! and supersedes what changed. Cleanup removes the framework's scaffolding
+//! and its rules block, after listing what still mentions them. Rust only:
+//! no model tokens.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +44,9 @@ pub struct Item {
     /// Source locations of the part intents this one depends on.
     #[serde(skip)]
     parts: Vec<String>,
+    /// Ids of history records this one ends: its document is live again.
+    #[serde(skip)]
+    revives: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -74,6 +81,10 @@ pub struct ImportOut {
     /// block stops deferring to it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules_block: Vec<String>,
+    /// Rule files whose framework block has no end marker. Cleanup leaves
+    /// it; delete it by hand, then run `ktb init`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules_open: Vec<String>,
     /// Scaffolding paths that tracked files outside them still mention (a
     /// package.json script, a CI step): cleanup breaks those. Listed on a
     /// dry run and when cleanup runs.
@@ -503,6 +514,17 @@ struct Check {
 /// first paragraph), and list items (or `Given …` paragraphs) under
 /// acceptance-like headings or bold labels such as `**Acceptance Scenarios**:`.
 fn checks(secs: &[Section]) -> Vec<Check> {
+    // An `Acceptance Criteria` sub-section groups under the feature it
+    // belongs to, so parts are named after features, not after the list.
+    let group = |mut u: usize| {
+        while ac_like(&secs[u].head) {
+            match (0..u).rev().find(|&j| secs[j].level < secs[u].level) {
+                Some(j) if secs[j].level >= 2 => u = j,
+                _ => break,
+            }
+        }
+        u
+    };
     let mut out: Vec<Check> = Vec::new();
     // The requirement heading in scope: (section index, level).
     let mut req: Option<(usize, usize)> = None;
@@ -527,10 +549,12 @@ fn checks(secs: &[Section]) -> Vec<Check> {
             };
             // `### AC1` headings group under the section that holds them.
             let unit = req.map(|r| r.0).unwrap_or_else(|| {
-                (0..si)
-                    .rev()
-                    .find(|&j| secs[j].level < s.level)
-                    .unwrap_or(si)
+                group(
+                    (0..si)
+                        .rev()
+                        .find(|&j| secs[j].level < s.level)
+                        .unwrap_or(si),
+                )
             });
             out.push(Check {
                 text,
@@ -554,7 +578,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
                 unit: si,
             });
         }
-        let unit = req.map_or(si, |r| r.0);
+        let unit = req.map_or_else(|| group(si), |r| r.0);
         // Blocks split at bold labels; the labelled acceptance blocks win.
         let mut blocks: Vec<(Option<&str>, usize, usize)> = vec![(None, 0, s.body.len())];
         for (i, l) in s.body.iter().enumerate() {
@@ -1050,6 +1074,7 @@ impl<'a> Ctx<'a> {
             tags,
             replaces: Vec::new(),
             parts: Vec::new(),
+            revives: Vec::new(),
         });
     }
 
@@ -2305,9 +2330,10 @@ fn mentions(text: &str, p: &str) -> bool {
 
 /// Tracked files that still mention a path cleanup removes, by path: one
 /// `git grep` for all of them, then an exact match per file. Files inside
-/// the scaffolding, the imported document folders, `.ktesio/` and Ktesio
-/// Build's own skills do not count.
-fn references(root: &Path, scaffolding: &[String], docs: &[String]) -> Vec<Mention> {
+/// the scaffolding, the imported document folders, `.ktesio/`, Ktesio
+/// Build's own installed skills and the framework's rules block do not
+/// count.
+fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) -> Vec<Mention> {
     if scaffolding.is_empty() {
         return Vec::new();
     }
@@ -2333,12 +2359,24 @@ fn references(root: &Path, scaffolding: &[String], docs: &[String]) -> Vec<Menti
     };
     let mut hits: Vec<Vec<String>> = vec![Vec::new(); scaffolding.len()];
     for f in out.split('\0').filter(|f| !f.is_empty()) {
-        if f.split('/').any(|c| c.starts_with("ktb-")) {
+        // Ktesio Build's own skills and agents name the frameworks.
+        if AGENT_DIRS
+            .iter()
+            .any(|d| f.strip_prefix(d).is_some_and(|r| r.starts_with("/ktb-")))
+        {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(root.join(f)) else {
+        let Ok(mut text) = std::fs::read_to_string(root.join(f)) else {
             continue;
         };
+        // The framework's own block goes with cleanup.
+        if let Some(t) = RULE_FILES
+            .contains(&f)
+            .then(|| without_block(&text, from))
+            .flatten()
+        {
+            text = t;
+        }
         for (p, h) in scaffolding.iter().zip(&mut hits) {
             if mentions(&text, p) {
                 h.push(f.to_string());
@@ -2362,9 +2400,11 @@ fn references(root: &Path, scaffolding: &[String], docs: &[String]) -> Vec<Menti
         .collect()
 }
 
-/// `text` without the framework's own workflow block, start marker to end
-/// marker (`<!-- bmad:context -->`, `<!-- SPECKIT START -->`). `None` when
-/// it has none, or no end marker to stop at.
+/// `text` without the framework's own workflow blocks, each from its start
+/// marker to its end marker (`<!-- bmad:context -->`, `<!-- SPECKIT START
+/// -->`). `None` when it has no complete block. An end marker pairs with
+/// the nearest start before it, so a marker quoted in prose, or a stray
+/// end, never widens the cut.
 fn without_block(text: &str, from: &str) -> Option<String> {
     let (a, b) = if from == "bmad" {
         ("<!-- bmad:context -->", "<!-- /bmad:context -->")
@@ -2373,43 +2413,72 @@ fn without_block(text: &str, from: &str) -> Option<String> {
     };
     // ASCII lowercase keeps byte offsets.
     let lower = text.to_ascii_lowercase();
-    let s = lower.find(a)?;
-    let e = s + lower[s..].find(b)? + b.len();
-    let head = &text[..s];
-    let tail = text[e..].trim_start_matches([' ', '\t']);
-    let tail = tail
-        .strip_prefix("\r\n")
-        .or_else(|| tail.strip_prefix('\n'))
-        .unwrap_or(tail);
-    // One blank line between what was above and below, not two.
-    let tail = if head.is_empty() || head.ends_with("\n\n") {
-        tail.trim_start_matches(['\r', '\n'])
-    } else {
-        tail
-    };
-    Some(format!("{head}{tail}"))
+    let mut out = String::new();
+    let mut pos = 0;
+    let mut cut = false;
+    while let Some(e) = lower[pos..].find(b).map(|i| pos + i + b.len()) {
+        let Some(s) = lower[pos..e].rfind(a).map(|i| pos + i) else {
+            out.push_str(&text[pos..e]);
+            pos = e;
+            continue;
+        };
+        cut = true;
+        out.push_str(&text[pos..s]);
+        // The rest of the marker's line goes too, and the blank lines after
+        // it when one already ends what is kept.
+        let rest = text[e..].trim_start_matches([' ', '\t']);
+        let rest = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(rest);
+        let rest = if out.is_empty() || out.ends_with("\n\n") {
+            rest.trim_start_matches(['\r', '\n'])
+        } else {
+            rest
+        };
+        pos = text.len() - rest.len();
+    }
+    out.push_str(&text[pos..]);
+    cut.then_some(out)
 }
 
-/// The rule files holding the framework's block; with `remove`, the block
-/// is cut out and the managed Ktesio Build block rewritten, so it stops
-/// deferring without a second `ktb init`.
-fn rules_block(root: &Path, from: &str, remove: bool) -> Result<Vec<String>> {
-    let mut found: Vec<String> = Vec::new();
-    for f in ["AGENTS.md", "CLAUDE.md"] {
+const RULE_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+
+/// The rule files holding the framework's block, and those whose block has
+/// no end marker (left alone: where it stops is the person's call). With
+/// `remove`, each complete block is cut out and the managed Ktesio Build
+/// block rewritten, so it stops deferring without a second `ktb init`.
+fn rules_block(root: &Path, from: &str, remove: bool) -> Result<(Vec<String>, Vec<String>)> {
+    let start = if from == "bmad" {
+        "<!-- bmad:context -->"
+    } else {
+        "<!-- speckit start -->"
+    };
+    let (mut found, mut open): (Vec<String>, Vec<String>) = Default::default();
+    let mut seen = Vec::new();
+    for f in RULE_FILES {
         let p = root.join(f);
-        // CLAUDE.md may be a link to AGENTS.md.
-        let twin = found
-            .iter()
-            .any(|g| std::fs::canonicalize(root.join(g)).ok() == std::fs::canonicalize(&p).ok());
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
-        let Some(mut new) = (!twin).then(|| without_block(&text, from)).flatten() else {
+        // CLAUDE.md may be a link to AGENTS.md.
+        let real = std::fs::canonicalize(&p).ok();
+        if seen.contains(&real) {
+            continue;
+        }
+        seen.push(real);
+        let new = without_block(&text, from);
+        if new
+            .as_deref()
+            .unwrap_or(&text)
+            .to_ascii_lowercase()
+            .contains(start)
+        {
+            open.push(f.to_string());
+        }
+        let Some(new) = new else {
             continue;
         };
-        while let Some(n) = without_block(&new, from) {
-            new = n;
-        }
         found.push(f.to_string());
         if remove {
             std::fs::write(&p, new)?;
@@ -2417,13 +2486,15 @@ fn rules_block(root: &Path, from: &str, remove: bool) -> Result<Vec<String>> {
     }
     if remove && !found.is_empty() {
         let body = ktesio_hosts::rules_for(root);
-        if ktesio_hosts::block_current(root, "AGENTS.md", &body) == Some(false) {
-            let p = root.join("AGENTS.md");
-            let text = std::fs::read_to_string(&p)?;
-            std::fs::write(&p, ktesio_hosts::with_block(&text, &body))?;
+        for f in RULE_FILES {
+            if ktesio_hosts::block_current(root, f, &body) == Some(false) {
+                let p = root.join(f);
+                let text = std::fs::read_to_string(&p)?;
+                std::fs::write(&p, ktesio_hosts::with_block(&text, &body))?;
+            }
         }
     }
-    Ok(found)
+    Ok((found, open))
 }
 
 /// Groups for `by_type`, most specific first.
@@ -2482,10 +2553,15 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
     items.retain(|i| seen.insert(i.source.clone()));
     // Unless it was only dropped (a history record superseded it) and the
     // document is live again: then it is imported anew.
-    let was_dropped: std::collections::BTreeSet<&str> = records
+    let dropped_ids: std::collections::BTreeSet<&str> = records
         .iter()
         .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let was_dropped: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| dropped_ids.contains(r.meta.id.as_str()))
+        .map(|r| (loc(&r.meta.source), r))
         .collect();
     let dropped_now: std::collections::BTreeSet<String> = items
         .iter()
@@ -2504,7 +2580,13 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 it.old = r.meta.id.clone();
             }
         } else if let Some(r) = settled.get(loc(&it.source)) {
-            if was_dropped.contains(r.meta.id.as_str()) && !dropped_now.contains(loc(&it.source)) {
+            let l = loc(&it.source);
+            if let Some(d) = was_dropped.get(l).filter(|_| !dropped_now.contains(l)) {
+                it.state = "changed";
+                it.old = d.meta.id.clone();
+            } else if it.replaces.iter().any(|l| by_loc.contains_key(l.as_str())) {
+                // Dropped again after a revival: its history record ended
+                // with that revival, so a new one is written.
                 it.state = "changed";
                 it.old = r.meta.id.clone();
             } else {
@@ -2564,6 +2646,23 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
             it.old = r.meta.id.clone();
         }
     }
+    // A history record whose document is live again is superseded by the
+    // document's new intent, so nothing active still calls it dropped.
+    for r in &live {
+        let l = loc(&r.meta.source);
+        let path = l.split('@').next().unwrap_or("");
+        if r.meta.tags.iter().any(|t| t == "history")
+            && !taken.contains(&r.meta.id)
+            && l != path
+            && !items.iter().any(|i| loc(&i.source) == l)
+            && let Some(it) = items
+                .iter_mut()
+                .find(|i| loc(&i.source) == path && i.state != "same")
+        {
+            it.revives.push(r.meta.id.clone());
+            taken.insert(r.meta.id.clone());
+        }
+    }
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
@@ -2591,7 +2690,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                     .cloned()
                     .or_else(|| by_loc.get(l.as_str()).map(|r| r.meta.id.clone()))
             };
-            let mut supersedes: Vec<String> = Vec::new();
+            let mut supersedes: Vec<String> = it.revives.clone();
             if !it.old.is_empty() {
                 supersedes.push(it.old.clone());
             }
@@ -2685,7 +2784,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         if from == "speckit" {
             docs.extend(["specs".to_string(), ".specify/memory".to_string()]);
         }
-        references(&repo.root, &scaffolding, &docs)
+        references(&repo.root, from, &scaffolding, &docs)
     } else {
         Vec::new()
     };
@@ -2701,7 +2800,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         }
         removed = true;
     }
-    let rules_block = rules_block(&repo.root, from, cleanup && !dry_run)?;
+    let (rules_block, rules_open) = rules_block(&repo.root, from, cleanup && !dry_run)?;
     removed |= cleanup && !dry_run && !rules_block.is_empty();
     Ok(ImportOut {
         from: from.into(),
@@ -2716,6 +2815,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         scaffolding,
         kept: std::mem::take(&mut c.kept),
         rules_block,
+        rules_open,
         references,
         removed,
     })
@@ -2936,10 +3036,158 @@ mod tests {
         let third = import(&repo, "speckit", false, false).unwrap();
         assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["decision:changed"], 3, "{:?}", third.counts);
+        assert!(third.stale.is_empty(), "{:?}", third.stale);
+        let (recs, _) = repo.load(&Kind::ALL).unwrap();
+        let intent = recs
+            .iter()
+            .find(|r| r.meta.title == "Old sync" && r.meta.tags.iter().any(|t| t == "status-open"))
+            .unwrap();
+        assert!(
+            intent.meta.supersedes.contains(&h.meta.id),
+            "the revived intent ends the history record: {:?}",
+            intent.meta.supersedes
+        );
+        let fourth = import(&repo, "speckit", false, false).unwrap();
+        assert!(
+            fourth.items.iter().all(|i| i.state == "same"),
+            "{:?}",
+            fourth.counts
+        );
+        assert!(fourth.stale.is_empty(), "{:?}", fourth.stale);
+        // Edited and dropped again, then picked up again: each turn is
+        // followed, whichever earlier version of the intent is found first.
+        write(
+            &root,
+            "specs/001-old/spec.md",
+            &old.replace("every minute", "every hour"),
+        );
+        let fifth = import(&repo, "speckit", false, false).unwrap();
+        assert_eq!(fifth.counts["intent:changed"], 1, "{:?}", fifth.counts);
+        assert_eq!(fifth.counts["decision:changed"], 1, "{:?}", fifth.counts);
+        let (recs, _) = repo.load(&Kind::ALL).unwrap();
+        let gone: std::collections::BTreeSet<&str> = recs
+            .iter()
+            .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+            .collect();
+        let mut active: Vec<&str> = recs
+            .iter()
+            .filter(|r| !gone.contains(r.meta.id.as_str()))
+            .map(|r| r.meta.title.as_str())
+            .collect();
+        active.sort();
         assert_eq!(
-            third.stale,
-            std::slice::from_ref(&h.meta.id),
-            "the history record is left to the person"
+            active,
+            ["Dropped: Old sync", "New sync", "Which store? Postgres"]
+        );
+        write(
+            &root,
+            "specs/001-old/spec.md",
+            &old.replace("every minute", "every hour")
+                .replace("Superseded", "Draft"),
+        );
+        let sixth = import(&repo, "speckit", false, false).unwrap();
+        assert_eq!(sixth.counts["intent:changed"], 1, "{:?}", sixth.counts);
+        let seventh = import(&repo, "speckit", false, false).unwrap();
+        assert!(
+            seventh.items.iter().all(|i| i.state == "same"),
+            "{:?}",
+            seventh.counts
+        );
+        let (recs, _) = repo.load(&Kind::ALL).unwrap();
+        let gone: std::collections::BTreeSet<&str> = recs
+            .iter()
+            .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+            .collect();
+        assert!(
+            !recs
+                .iter()
+                .any(|r| !gone.contains(r.meta.id.as_str()) && r.meta.title == "Dropped: Old sync"),
+            "no active record still calls it dropped"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// int-0sv1ab#ac2: parts are named after the feature a criteria list
+    /// sits under, not after the list.
+    #[test]
+    fn parts_group_under_their_feature() {
+        let line =
+            "the system must keep doing this one thing for every user, every time ".repeat(3);
+        let mut prd = String::from("# PRD: Shop\n\n## Overview\n\nA shop.\n\n## Features\n\n");
+        for f in ["Cart", "Checkout", "Refunds"] {
+            prd.push_str(&format!(
+                "### {f}\n\nAbout {f}.\n\n#### Acceptance Criteria\n\n"
+            ));
+            for i in 1..=10 {
+                prd.push_str(&format!("- {f} {i}: {line}\n"));
+            }
+            prd.push('\n');
+        }
+        prd.push_str("## Success Criteria\n\n### Measurable Outcomes\n\n- SC-001: fast\n");
+        let (_, parts) = intent_body(&Doc::parse(&prd), "Shop", "prd.md", None);
+        let heads: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(heads, ["Cart", "Checkout", "Refunds", "Success Criteria"]);
+    }
+
+    /// int-0sv1ab#ac4: only complete blocks are cut, each from the nearest
+    /// start before its end.
+    #[test]
+    fn framework_blocks_are_cut_exactly() {
+        let b = |s: &str| without_block(s, "bmad");
+        assert_eq!(b("# R\n\nNo block.\n"), None);
+        assert_eq!(b("<!-- bmad:context -->\nno end\n"), None);
+        assert_eq!(
+            b("# R\n\n<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n\n## Mine\n").as_deref(),
+            Some("# R\n\n## Mine\n")
+        );
+        // Two blocks, a stray end marker between them, CRLF line ends.
+        assert_eq!(
+            b("A\r\n<!-- bmad:context -->\r\nx\r\n<!-- /bmad:context -->\r\nB\r\n<!-- /bmad:context -->\r\n<!-- bmad:context -->\r\ny\r\n<!-- /bmad:context -->\r\nC\r\n").as_deref(),
+            Some("A\r\nB\r\n<!-- /bmad:context -->\r\nC\r\n")
+        );
+        // A start marker quoted in prose does not widen the cut.
+        assert_eq!(
+            b("See `<!-- bmad:context -->` below.\n\nKeep.\n\n<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n").as_deref(),
+            Some("See `<!-- bmad:context -->` below.\n\nKeep.\n\n")
+        );
+        assert_eq!(
+            without_block(
+                "<!-- SPECKIT START -->\nx\n<!-- SPECKIT END -->\n# R\n",
+                "speckit"
+            )
+            .as_deref(),
+            Some("# R\n")
+        );
+    }
+
+    /// int-0sv1ab#ac4: a block without an end marker is reported and left;
+    /// a complete one goes, and the managed block in that file is rewritten.
+    #[test]
+    fn rules_block_reports_and_refreshes() {
+        let root = tmp("rules-open");
+        write(&root, "AGENTS.md", "# R\n\n<!-- bmad:context -->\nno end\n");
+        let (found, open) = rules_block(&root, "bmad", true).unwrap();
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(open, ["AGENTS.md"]);
+        std::fs::remove_file(root.join("AGENTS.md")).unwrap();
+        write(
+            &root,
+            "CLAUDE.md",
+            "# R\n\n<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
+        );
+        let text = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+        let pending = ktesio_hosts::with_block(&text, &ktesio_hosts::rules_for(&root));
+        assert!(pending.contains("BMAD"), "{pending}");
+        write(&root, "CLAUDE.md", &pending);
+        let (found, open) = rules_block(&root, "bmad", true).unwrap();
+        assert_eq!(found, ["CLAUDE.md"]);
+        assert!(open.is_empty(), "{open:?}");
+        let text = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+        assert!(!text.contains("bmad:context"), "{text}");
+        assert_eq!(
+            ktesio_hosts::block_current(&root, "CLAUDE.md", &ktesio_hosts::rules_for(&root)),
+            Some(true),
+            "{text}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -1362,6 +1362,12 @@ fn import_dry_run_lists_references_to_scaffolding() {
         "See `_bmad/core` and the _bmad-output folder.\n",
     );
     write("notes.txt", "my_bmad/core is not it, nor _bmad-output/x\n");
+    write("scripts/ktb-notes.sh", "cat _bmad/core/config.yaml\n");
+    // Cleanup removes this block, so its own mention is not a broken use.
+    write(
+        "AGENTS.md",
+        "# Repo\n\n<!-- bmad:context -->\nWorkflows live in `_bmad/core`.\n<!-- /bmad:context -->\n",
+    );
     s.json(&["init", "--host", "claude"], "");
     git(&["add", "-A"]);
     // The sandbox PATH holds only ktb; the search needs git.
@@ -1394,7 +1400,11 @@ fn import_dry_run_lists_references_to_scaffolding() {
     // not counted, nor is a longer name.
     assert_eq!(
         files("_bmad/core"),
-        Some(serde_json::json!([".github/workflows/ci.yml", "README.md"])),
+        Some(serde_json::json!([
+            ".github/workflows/ci.yml",
+            "scripts/ktb-notes.sh",
+            "README.md"
+        ])),
         "{dry}"
     );
     assert_eq!(files(".claude/skills/bmad-sprint"), None, "{dry}");

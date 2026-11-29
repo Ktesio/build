@@ -17,7 +17,8 @@ pub(crate) fn lost_block(repo: &Repo, changed: &[String]) -> Option<String> {
     if std::fs::read_to_string(repo.root.join(FILE)).is_ok_and(|t| t.contains(MARK)) {
         return None;
     }
-    git(&repo.root, &["show", &format!("HEAD:{FILE}")])
+    // `./`: relative to the repo root, which may sit inside a larger git repo.
+    git(&repo.root, &["show", &format!("HEAD:./{FILE}")])
         .filter(|head| head.contains(MARK))
         .map(|_| {
             format!(
