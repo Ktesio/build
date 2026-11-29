@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ktesio_model::{CONFIG_FILE, Config, Error, KTESIO_DIR, Result, Tiers};
+use ktesio_model::{CONFIG_FILE, Config, Error, KTESIO_DIR, Result, Tiers, VERSION};
 use serde::Serialize;
 
 use crate::Host;
@@ -109,6 +109,69 @@ pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
 /// The skill and agent prefix before the rename to `ktb-`. init removes
 /// what it installed under the old names; doctor lists what is left.
 pub const OLD_PREFIX: &str = "kb-";
+
+/// Records which ktb wrote the installed files: `<version> <REV hex>`.
+pub const STAMP_FILE: &str = ".ktesio/installed";
+
+const fn mix(mut h: u32, s: &str) -> u32 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        h = (h ^ b[i] as u32).wrapping_mul(0x0100_0193);
+        i += 1;
+    }
+    (h ^ 0xff).wrapping_mul(0x0100_0193)
+}
+
+const fn rev() -> u32 {
+    let mut h = 0x811c_9dc5;
+    let mut i = 0;
+    while i < SKILLS.len() {
+        h = mix(h, SKILLS[i].0);
+        h = mix(h, SKILLS[i].1);
+        i += 1;
+    }
+    i = 0;
+    while i < AGENTS.len() {
+        h = mix(h, AGENTS[i].0);
+        h = mix(h, AGENTS[i].2);
+        i += 1;
+    }
+    h = mix(h, RULES);
+    h = mix(h, RULES_PENDING);
+    mix(h, MCP_CMD)
+}
+
+/// FNV-1a over the packaged skills, agents, rules and MCP command, computed at compile time.
+pub const REV: u32 = rev();
+
+/// Installed files don't match what this ktb installs. The string is the
+/// version in the stamp, empty when the file is missing or not a stamp.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stale {
+    Older(String),
+    Newer(String),
+}
+
+/// `None` when the stamp in `root` holds this ktb's [`REV`].
+pub fn stale(root: &Path) -> Option<Stale> {
+    let text = fs::read_to_string(root.join(STAMP_FILE)).unwrap_or_default();
+    let (v, rev) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    if u32::from_str_radix(rev, 16) == Ok(REV) {
+        return None;
+    }
+    // The version reaches the terminal: a junk value becomes "".
+    let v = if ktesio_model::ver(v).is_some() {
+        v
+    } else {
+        ""
+    };
+    Some(if ktesio_model::newer(v, VERSION) {
+        Stale::Newer(v.into())
+    } else {
+        Stale::Older(v.into())
+    })
+}
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -531,6 +594,20 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
         }
     }
     ops.extend(legacy(root, env));
+    // A run for only some configured hosts must not mark the repo current.
+    if cfg
+        .tiers
+        .keys()
+        .filter_map(|k| Host::parse(k))
+        .all(|h| hosts.contains(&h))
+    {
+        ops.push(Op::File {
+            rel: STAMP_FILE.into(),
+            abs: root.join(STAMP_FILE),
+            content: stale(root).map(|_| format!("{VERSION} {REV:08x}\n")),
+            user: false,
+        });
+    }
     Ok((cfg, ops))
 }
 

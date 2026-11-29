@@ -1,0 +1,167 @@
+//! The install stamp: written once per packaged-file hash, never over a
+//! newer ktb, and only when every configured host is current.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+const STAMP: &str = ".ktesio/installed";
+const SKILL: &str = ".agents/skills/ktb-help/SKILL.md";
+
+struct Repo {
+    dir: PathBuf,
+}
+
+impl Repo {
+    fn new(name: &str) -> Repo {
+        let dir = std::env::temp_dir().join(format!("ktesio-stamp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo")).unwrap();
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        Repo { dir }
+    }
+    fn root(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.root().join(rel)).unwrap()
+    }
+    fn put(&self, rel: &str, text: &str) {
+        std::fs::write(self.root().join(rel), text).unwrap();
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        let bin = env!("CARGO_BIN_EXE_ktb");
+        // Only the test binary's folder and the system dirs: no host CLI.
+        let path = format!(
+            "{}:/usr/bin:/bin",
+            Path::new(bin).parent().unwrap().display()
+        );
+        Command::new(bin)
+            .args(args)
+            .current_dir(self.root())
+            .env_clear()
+            .env("HOME", self.dir.join("home"))
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        let o = self.run(args);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&o.stderr),
+            String::from_utf8_lossy(&o.stdout)
+        );
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+    /// The state of the stamp step in an init reply.
+    fn stamp_state(out: &Value) -> String {
+        out["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"] == STAMP)
+            .map(|s| s["state"].as_str().unwrap().to_string())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn hash_of(stamp: &str) -> &str {
+    stamp.trim().split_once(' ').unwrap().1
+}
+
+/// int-q33ghc#ac1: init writes `<version> <hash>` once and leaves it alone
+/// while the hash holds, whatever the version says.
+#[test]
+fn stamp_is_written_once() {
+    let r = Repo::new("once");
+    let out = r.ok(&["init", "--host", "claude", "--json"]);
+    assert_eq!(Repo::stamp_state(&out), "created");
+    let stamp = r.read(STAMP);
+    let (v, h) = stamp.trim().split_once(' ').unwrap();
+    assert_eq!(v, env!("CARGO_PKG_VERSION"));
+    assert_eq!(h.len(), 8);
+    assert!(h.bytes().all(|b| b.is_ascii_hexdigit()), "{h}");
+
+    let out = r.ok(&["init", "--host", "claude", "--json"]);
+    assert_eq!(Repo::stamp_state(&out), "unchanged");
+
+    let old = format!("0.0.1 {h}\n");
+    r.put(STAMP, &old);
+    let out = r.ok(&["init", "--host", "claude", "--json"]);
+    assert_eq!(Repo::stamp_state(&out), "unchanged");
+    assert_eq!(r.read(STAMP), old);
+}
+
+/// int-q33ghc#ac1: another hash, or no file, is rewritten to the current stamp.
+#[test]
+fn stamp_with_another_hash_is_rewritten() {
+    let r = Repo::new("rewrite");
+    r.ok(&["init", "--host", "claude", "--json"]);
+    let want = r.read(STAMP);
+
+    r.put(STAMP, "0.0.1 00000000\n");
+    let out = r.ok(&["init", "--host", "claude", "--json"]);
+    assert_eq!(Repo::stamp_state(&out), "updated");
+    assert_eq!(r.read(STAMP), want);
+
+    std::fs::remove_file(r.root().join(STAMP)).unwrap();
+    let out = r.ok(&["init", "--host", "claude", "--json"]);
+    assert_eq!(Repo::stamp_state(&out), "created");
+    assert_eq!(r.read(STAMP), want);
+}
+
+/// int-q33ghc#ac4: a stamp from a newer ktb stops init before it writes
+/// anything, so an old binary never downgrades the skills.
+#[test]
+fn stamp_from_a_newer_ktb_stops_init() {
+    let r = Repo::new("newer");
+    r.ok(&["init", "--host", "claude", "--json"]);
+    r.put(SKILL, "edited\n");
+    r.put(STAMP, "99.0.0 00000000\n");
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["init", "--host", "claude", "--json"];
+        args.extend_from_slice(extra);
+        let o = r.run(&args);
+        assert_eq!(o.status.code(), Some(3), "{args:?}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("ktb update"), "{err}");
+        assert!(err.contains("99.0.0"), "{err}");
+        assert_eq!(r.read(SKILL), "edited\n");
+        assert_eq!(r.read(STAMP), "99.0.0 00000000\n");
+    }
+}
+
+/// int-q33ghc#ac4: a run for some configured hosts leaves the stamp; a run
+/// for all of them (auto takes the configured hosts) rewrites it.
+#[test]
+fn stamp_waits_for_every_configured_host() {
+    let r = Repo::new("hosts");
+    r.ok(&["init", "--host", "claude,codex", "--json"]);
+    let want = r.read(STAMP);
+    assert_eq!(hash_of(&want).len(), 8);
+
+    let old = "0.0.1 00000000\n";
+    r.put(STAMP, old);
+    r.ok(&["init", "--host", "codex", "--json"]);
+    assert_eq!(r.read(STAMP), old);
+
+    let out = r.ok(&["init", "--json"]);
+    let hosts: Vec<&str> = out["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(hosts, ["claude", "codex"]);
+    assert_eq!(r.read(STAMP), want);
+}
