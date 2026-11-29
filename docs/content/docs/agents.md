@@ -61,6 +61,7 @@ The `ktb-build` skill encodes this loop for each host.
 - **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. On a re-plan it defaults to the slice's intent.
 - **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/how-it-works.md#plan).
 - **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
+- **`close`:** with `slice` and nothing else, `{"slice": "slc-…", "close": true}` drops the slice's unfinished tasks, keeps the done ones and closes it. The reply has `status: "closed"` and the dropped ids in `dropped`. On the command line: `ktb plan --close slc-…`.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
 - **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
 - **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/how-it-works.md#plan). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
@@ -79,6 +80,8 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
 - **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
 - **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when no check raises a doubt.
+- **`dropped`:** the ids of unfinished tasks this call removed: the ones a re-plan left out, or all of them after `close`. It's absent when there are none.
+- **`status`:** `closed` in the reply to `close`; absent otherwise.
 
 ## Verify output
 

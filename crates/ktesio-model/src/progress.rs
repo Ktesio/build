@@ -720,7 +720,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             action: "resume the open slice".into(),
             cmd: format!("ktb run {}", s.id),
             why: format!(
-                "{} planned task(s){}{}",
+                "{} planned task(s){}{}; if that work is done or dropped, `ktb plan --close {}`",
                 s.planned,
                 if s.intent.is_empty() {
                     String::new()
@@ -731,7 +731,8 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
                     format!(", {} stopped", s.stopped)
                 } else {
                     String::new()
-                }
+                },
+                s.id
             ),
         }
     } else if let Some(s) = pick {
