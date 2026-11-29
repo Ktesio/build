@@ -201,7 +201,7 @@ A repo with no intents, such as a brownfield repo right after `ktb init`, gets `
 | `skipped-test` | `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `it.skip(`, `describe.skip(`, `test.skip(`, `xit(`, `xdescribe(`, `t.Skip(` |
 | `unchecked` | `- [ ]` items in Markdown, except in templates |
 
-Markers and skipped tests count in code only, not in docs folders, Markdown or text files, changelogs, READMEs or man pages. Each signal has a count and up to five locations. `left` also names the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a spec source to import. `.ktesio/` and the installed skill folders are not scanned. At most 20 unfinished intents are listed; `more` counts the rest.
+Markers and skipped tests count in code only, not in docs folders, Markdown or text files, changelogs, READMEs or man pages. Each signal has a count and up to five locations. `left` also names the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a spec source to import. `.ktesio/` and the installed skill folders are not scanned. At most 20 unfinished intents are listed. `total` counts them all, and when some are left out `more` counts those after the list and `page` says which are shown (`1-20 of 45, next skip 20`): `status {left: true, skip: 20}` (`ktb status --left --skip 20`) lists the next 20.
 
 ## Import from BMAD or SpecKit
 
