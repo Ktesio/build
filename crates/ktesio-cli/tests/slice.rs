@@ -812,13 +812,11 @@ fn build_skill_names_the_merge_steps() {
     let merge = skill.find("`git merge --no-commit BRANCH`");
     let verify = skill.find("`verify {task: \"merge\", commit: true}`");
     assert!(merge.is_some(), "skill lacks the git merge step");
-    assert!(
-        skill.contains("resolve conflicts"),
-        "skill lacks the resolve step"
-    );
     assert!(verify.is_some(), "skill lacks the verify merge step");
+    let (merge, verify) = (merge.unwrap(), verify.unwrap());
+    assert!(merge < verify, "the merge step must come before verify");
     assert!(
-        merge.unwrap() < verify.unwrap(),
-        "the merge step must come before the verify step"
+        skill[merge..verify].contains("resolve conflicts"),
+        "skill lacks the resolve step between merge and verify"
     );
 }
