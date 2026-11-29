@@ -68,3 +68,89 @@
     }
   });
 })();
+
+// Search: Zola's index (a JSON array of {url, title, description, body}) fetched on first open,
+// scored here. Every word of the query must appear; a hit in the title counts most.
+(() => {
+  const dlg = document.getElementById("search");
+  const open = document.querySelector(".search-open");
+  if (!dlg || !open || !dlg.showModal) return;
+  const input = dlg.querySelector("input");
+  const list = dlg.querySelector(".search-results");
+  const hint = dlg.querySelector(".search-hint");
+  const idle = hint.textContent;
+  let docs = null;
+  let picked = -1;
+
+  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const mark = (text, words) => {
+    let out = esc(text);
+    for (const w of words) out = out.replace(new RegExp("(" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi"), "<mark>$1</mark>");
+    return out;
+  };
+  const load = () => {
+    if (docs) return Promise.resolve();
+    return fetch(dlg.dataset.index)
+      .then((r) => r.json())
+      .then((all) => {
+        docs = all
+          .filter((d) => d.title && d.body)
+          .map((d) => ({ path: new URL(d.url).pathname, title: d.title, desc: d.description || "", body: d.body.replace(/\s+/g, " "), low: (d.title + " " + (d.description || "") + " " + d.body).toLowerCase() }));
+      });
+  };
+  const pick = (i) => {
+    const links = list.querySelectorAll("a");
+    links.forEach((a, n) => a.setAttribute("aria-selected", n === i ? "true" : "false"));
+    picked = i;
+    if (links[i]) links[i].scrollIntoView({ block: "nearest" });
+  };
+  const run = () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    list.textContent = "";
+    picked = -1;
+    if (!words.length || !docs) return void (hint.textContent = idle);
+    const hits = [];
+    for (const d of docs) {
+      if (!words.every((w) => d.low.includes(w))) continue;
+      const title = d.title.toLowerCase();
+      const desc = d.desc.toLowerCase();
+      let score = 0;
+      for (const w of words) score += (title.includes(w) ? 20 : 0) + (desc.includes(w) ? 6 : 0) + Math.min(d.low.split(w).length - 1, 8);
+      hits.push({ d, score });
+    }
+    hits.sort((a, b) => b.score - a.score);
+    for (const { d } of hits.slice(0, 12)) {
+      const at = d.body.toLowerCase().indexOf(words[0]);
+      const from = Math.max(0, at - 60);
+      const snip = at < 0 ? d.desc : (from ? "… " : "") + d.body.slice(from, from + 180);
+      const where = d.path.split("/").filter(Boolean).slice(0, -1).join(" / ") || "home";
+      const li = document.createElement("li");
+      li.innerHTML = '<a href="' + esc(d.path) + '"><small>' + esc(where) + "</small><b>" + mark(d.title, words) + "</b><span>" + mark(snip, words) + "</span></a>";
+      list.append(li);
+    }
+    hint.textContent = hits.length ? "" : "Nothing matches. Try one word, such as a command name.";
+    if (hits.length) pick(0);
+  };
+  const show = () => {
+    if (dlg.open) return;
+    dlg.showModal();
+    input.select();
+    load().then(run, () => (hint.textContent = "The search index did not load. The docs overview lists every page."));
+  };
+
+  open.hidden = false;
+  open.addEventListener("click", show);
+  dlg.querySelector(".search-close").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  input.addEventListener("input", run);
+  input.addEventListener("keydown", (e) => {
+    const n = list.querySelectorAll("a").length;
+    if (e.key === "ArrowDown" && n) { e.preventDefault(); pick((picked + 1) % n); }
+    else if (e.key === "ArrowUp" && n) { e.preventDefault(); pick((picked - 1 + n) % n); }
+    else if (e.key === "Enter" && picked >= 0) { e.preventDefault(); list.querySelectorAll("a")[picked].click(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
+    if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !typing)) { e.preventDefault(); show(); }
+  });
+})();

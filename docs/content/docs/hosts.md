@@ -1,0 +1,211 @@
+---
+title: "Hosts"
+description: "The four supported hosts, the files ktb init writes for each, what ktb doctor shows, and what each host can and can't do."
+weight: 66
+extra:
+  group: "reference"
+---
+
+Ktesio Build isn't an agent. It adds skills, tier agents and an MCP server to the host you already run. This page lists the hosts it supports, the files `ktb init` writes for each one, and the limits of each host. Read it when you add a host to a repo, or when `ktb doctor` shows a row that isn't `yes`.
+
+## Supported hosts
+
+| Host | `--host` key | Headless CLI that `ktb run` starts |
+| --- | --- | --- |
+| Claude Code | `claude` | `claude -p` |
+| Codex | `codex` | `codex exec` |
+| GitHub Copilot CLI | `copilot` | `copilot -p` |
+| ZCode | `zcode` | `zcode -p --json` |
+
+T3 Code drives Claude Code or Codex underneath, so a repo set up for either works in T3 Code as is. Use that host's key.
+
+Cursor and Gemini CLI aren't supported yet.
+
+### How init picks hosts
+
+`ktb init` with no `--host` is `--host auto`. It covers the hosts already in `ktesio.toml`, plus every host it detects. A host is detected by any of these signals, and no process is started to find them:
+
+| Signal | Claude Code | Codex | Copilot CLI | ZCode |
+| --- | --- | --- | --- | --- |
+| `init` runs inside the host | `CLAUDECODE` or `CLAUDE_CODE_ENTRYPOINT` is set | a Codex session variable such as `CODEX_THREAD_ID` or `CODEX_SANDBOX` is set | not detected | not detected |
+| CLI on PATH | `claude` | `codex` | `copilot` | `zcode`, or the CLI inside `ZCode.app` on macOS |
+| Config folder exists | `~/.claude` | `~/.codex` | `~/.copilot` | `~/.zcode` |
+| Files in the repo | `CLAUDE.md`, `.claude` or `.mcp.json` | `.codex` or `AGENTS.md` | `.github/copilot-instructions.md` or `.github/agents` | `.zcode` |
+
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `ZCODE_HOME` move a host's config folder, and `init` follows them.
+
+When nothing is found, `init` exits 3 with `no supported host found`. Name the hosts yourself: `ktb init --host claude,codex`.
+
+## What init writes
+
+Everything is inside the repo except the Codex tier profiles. Review the files and commit them. [Work as a team](@/docs/teams.md) says what each engineer then gets from a clone.
+
+For every host:
+
+| Path | Holds |
+| --- | --- |
+| `ktesio.toml` | the config: `[budgets]` and one `[tiers.<host>]` table per host. An existing file keeps your edits. `init` only appends the table of a host that has none. See [Configuration](@/docs/configuration.md) |
+| `.ktesio/cache/` | the local index and run state, git-ignored through `.ktesio/.gitignore` |
+| `.agents/skills/<name>/SKILL.md` | the eight skills, one source for every host |
+| `AGENTS.md` | the managed rules block (see below) |
+| `.ktesio/installed` | the `ktb` version and a hash of the packaged skills, agents and rules. Written by a run that covers every host in `ktesio.toml` |
+
+For each host:
+
+| Host | Skills | Tier routing | MCP entry |
+| --- | --- | --- | --- |
+| Claude Code | `.claude/skills/<name>`, symlinked to `.agents/skills/<name>` | `.claude/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `model` and `effort` | `.mcp.json` |
+| Codex | `.agents/skills/<name>` | `~/.codex/ktb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile ktb-fast` | `.codex/config.toml` (loaded for trusted projects) |
+| GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/ktb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
+| ZCode | `.agents/skills/<name>` | `.zcode/agents/ktb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
+
+Details that matter when you read the diff:
+
+- **MCP entry.** Each file gets a server named `ktesio` that starts `ktb mcp`. Other servers in the file stay as they are. The Codex entry also sets `default_tools_approval_mode = "approve"`, because `codex exec` refuses MCP calls that would need an approval.
+- **Tier agents.** The model and effort in each agent file come from `[tiers.<host>]`. `ktb-triage` runs on the fast tier's model at medium effort, and `ktb-review` on the balanced tier. A tier whose model is `default` gets no `model` line on Copilot CLI and ZCode, and no `model` in a Codex profile: the host picks.
+- **Claude Code.** `CLAUDE.md` gets an `@AGENTS.md` import, unless it already has one or is a symlink to `AGENTS.md`. Where symlinks fail, the skill folders are copied.
+- **Codex profiles are user-level.** Codex reads profiles only from its home folder, so they are the one thing `init` writes outside the repo. It writes them only after you confirm, or with `--yes`. Until then the step shows as `skipped`.
+
+### Rules init follows
+
+- A rerun writes only files whose content changed. With nothing new it writes nothing.
+- `ktb init --dry-run` lists what a run would create, update or remove, and writes nothing.
+- Inside a host, `init` never prompts. An agent passes `--yes` after asking you.
+- `init` never writes through a symlink that leads out of the repo.
+- When `.ktesio/installed` names a newer `ktb` than the one running, `init` stops before it writes older files over newer ones. Run `ktb update` first. See [Updating](@/docs/getting-started.md#updating).
+- The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import.
+
+### The AGENTS.md block
+
+`init` keeps one short block in `AGENTS.md`, between two marker comments. Claude Code reads it through the `@AGENTS.md` import. This is the block:
+
+```markdown
+<!-- ktesio-build:begin (managed by `ktb init`) -->
+## Ktesio Build
+
+This repo runs on Ktesio Build. Use its skills and tools for all work here:
+
+- Code changes (features, fixes, refactors): the `ktb-build` skill. Edit outside it only when the user asks for a one-off edit.
+- Context: start from the ktesio `status` (its `next` says what to do) and `pack` tools, not broad repo reads (no MCP: `ktb <tool> --json`).
+- Decisions: `recall` before deciding again, `record` what you decide.
+- `ktb-shape` for a new product, big feature or broad goal (a release), `ktb-sync` after a pull or branch switch, `ktb-help` when unsure.
+- Don't run other workflow frameworks (BMAD, SpecKit) here; `ktb-migrate` imports them.
+<!-- ktesio-build:end -->
+```
+
+It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`.
+
+- Only the text between the markers is managed. The rest of the file is yours.
+- `ktb verify` fails a task that removed the block.
+- While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, `init` writes a block that defers to it until `ktb-migrate` finishes. See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
+
+### Upgrading from older names
+
+The command was called `ktesio` before 0.1. Run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
+
+Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skills, links, agents and Codex profiles it wrote earlier. A skill folder loses only its `SKILL.md`, so files you added stay.
+
+- A run that covers every host in `ktesio.toml` removes them all. `ktb init` with no `--host` is such a run.
+- A run for only some hosts removes Claude Code's own `kb-*` links and agents when Claude Code is one of them, and leaves the rest, because the old skills and agents call each other by name.
+- The Codex profiles in `~/.codex/` go only when Codex is in the run.
+
+What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old names`.
+
+## What doctor shows
+
+`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH` or `mcp server` is `no`. Then it exits 3.
+
+An example, shortened:
+
+```text
+Ktesio Build 0.0.6  /home/you/your-repo
+  yes     config              ktesio.toml, hosts: claude, codex
+  yes     rules               AGENTS.md block is current
+  yes     installed files     what ktb 0.0.6 installs
+  yes     on PATH             /home/you/.cargo/bin/ktb
+
+Codex
+  tiers   fast default/low · balanced default/medium · deep default/high
+  partial tier profiles       0 of 3 in Codex home  -> run `ktb init --yes` (user-level)
+  partial mcp client          project not trusted, so Codex skips .codex/config.toml  -> trust the project in Codex, or use the CLI twins
+
+ok
+```
+
+Rows for Ktesio Build itself:
+
+| Row | Says |
+| --- | --- |
+| `config` | whether `ktesio.toml` was found and parses, and the hosts in it |
+| `records` | how many record files are valid, and the first invalid one |
+| `cache ignored` | whether `.ktesio/.gitignore` ignores `cache/` |
+| `rules` | whether the `AGENTS.md` block is there and current |
+| `installed files` | whether the skills and agents are what this `ktb` installs. When they are behind, it names the files `ktb init` would change: the first four and a count of the rest |
+| `rules conflict` | shown when `AGENTS.md` or `CLAUDE.md` also has a BMAD or SpecKit workflow block |
+| `other workflows` | BMAD or SpecKit folders, skills, commands or Claude Code plugins that compete with the `ktb` skills, and the folders an import would read BMAD documents from |
+| `old names` | shown when `kb-*` files from before the rename are left |
+| `on PATH` | where `ktb` is. Hosts start the MCP server as `ktb mcp`, so it must be on PATH |
+| `mcp server` | an in-process test: initialize, list the tools, call `status` |
+| `index` | files, symbols, edges and vectors in the index, and the commit it was synced at |
+| `embeddings` | the model and its dimensions, or why search runs without one |
+
+Rows for each host that is in `ktesio.toml` or detected on the machine:
+
+| Row | Says |
+| --- | --- |
+| `cli` | the host CLI's version, or that it isn't on PATH |
+| `installed` | shown when the host isn't in `ktesio.toml`, with the `ktb init --host` command to add it |
+| `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode) |
+| `tier profiles` | how many of the three profiles are in Codex's home folder |
+| `rules import` | shown when `CLAUDE.md` doesn't import `AGENTS.md` |
+| capability rows | the table below, with `skills` and `mcp client` tested on this machine. For Codex, `mcp client` is `partial` until you trust the project |
+
+## What each host can do
+
+Claude Code is the only host where every task of a live session runs on its own model and effort. On the others, the session you type in has one model, so routing there is advice, and per-task models apply to headless runs. This is the table `ktb doctor` starts from:
+
+| Capability | Claude Code | Codex | Copilot CLI | ZCode |
+| --- | --- | --- | --- | --- |
+| Per-task model | yes | partial | partial | partial |
+| Per-task effort | yes | partial | partial | partial |
+| Subagents | yes | partial | yes | yes |
+| Parallel subagents | yes | partial | partial | yes |
+| Skills | yes | yes | yes | yes |
+| MCP client | yes | yes | yes | yes |
+| Headless runs | yes | yes | yes | yes |
+| Token usage | partial | partial | partial | partial |
+
+What `partial` means on each host, and what Ktesio Build does instead:
+
+| Host | Capability | How it works there | Fallback |
+| --- | --- | --- | --- |
+| Codex | per-task model | tier profiles for `codex exec --profile`; one model per live session | routing is advice inside a live session |
+| Codex | per-task effort | `model_reasoning_effort` in each tier profile | the live session runs at its own effort |
+| Codex | subagents | one `codex exec` per task | tasks run in the main session, one after another |
+| Codex | parallel subagents | parallel `codex exec` runs | tasks run in sequence: wall time goes up, tokens don't |
+| Copilot CLI | per-task model | `copilot -p --model` per tier; custom agents in `.github/agents/` | routing is advice inside a live session |
+| Copilot CLI | per-task effort | `copilot -p --effort` per tier | the live session runs at its own effort |
+| Copilot CLI | parallel subagents | parallel `copilot -p` runs | tasks run in sequence |
+| ZCode | per-task model | `model` and `effort` in each `.zcode/agents/ktb-*.md` | headless `zcode -p` has no model flag: one model per run |
+| ZCode | per-task effort | `effort` in each `.zcode/agents/ktb-*.md` | headless runs use the provider's effort |
+| every host | token usage | reported by headless runs, not to tools in a live session | numbers are estimated from pack sizes and labelled as estimates |
+
+### Headless runs, cost and limits
+
+`ktb run` starts the host's CLI once per task. What it can pass and read back differs by host:
+
+| Host | Model and effort per task | Usage read back | Cost in USD | Kept inside the repo by |
+| --- | --- | --- | --- | --- |
+| Claude Code | `--model` and `--effort` | tokens, streamed, so a killed run still counts | yes | a `--disallowedTools` rule per denied command |
+| Codex | `--profile ktb-<tier>` when the profiles exist, else `-m` and `-c model_reasoning_effort=` | tokens | no | Codex's `workspace-write` sandbox |
+| Copilot CLI | `--model` and `--effort` | tokens, from `--usage-output-file` | no: Copilot bills premium requests | a `--deny-tool` rule per denied command |
+| ZCode | none: one model per run | tokens, when `zcode -p --json` reports them | no | the prompt only |
+| a custom `[run] cmd` | `KTESIO_MODEL` and `KTESIO_EFFORT` in its environment | a `ktesio-usage:` line it prints | when the line carries one | the prompt only |
+
+What follows from that:
+
+- **Cost.** `ktb report` shows USD for Claude Code runs. For the other hosts it counts tokens and marks a release's USD figure with `*`: some attempts ran on a host that reports no price. The digest shows tokens by tier on every host.
+- **Spend caps.** A goal run with only `--max-usd` stops after a call that reports no cost. On Codex, Copilot CLI and ZCode, cap with `--max-tokens`. See [Budgets and cost](@/docs/budgets.md#spend-caps).
+- **Deny rules.** The denied commands are the ones that change the machine: `sudo`, system package managers, global installs and toolchain changes. The prompt tells every host to stop and name a missing tool instead of installing it. On ZCode and a custom runner, that prompt is the only guard. [Headless and goal runs](@/docs/run.md) has the list.
+
+`KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN` and `KTESIO_COPILOT_BIN` name the binary `ktb run` starts. The custom runner is described under [`[run]`](@/docs/configuration.md#run).

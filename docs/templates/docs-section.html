@@ -1,5 +1,5 @@
 {% extends "docs-base.html" %}
-{# Section pages. /docs/ gets the landing below; any other section (Benchmarks) shows its Markdown, then its pages. #}
+{# Section pages. /docs/ gets the landing; any other section (Benchmarks) shows its Markdown, then its pages. #}
 {% block title %}{{ section.title }} · {{ config.title }}{% endblock title %}
 {% block description %}{{ section.description | default(value=config.description) }}{% endblock description %}
 {% block doc_crumbs %}
@@ -18,9 +18,9 @@
 {% endif %}
 {% if section.pages %}
 <h2 class="list-h" id="pages">Pages in this section</h2>
-<nav class="index-list" aria-labelledby="pages">
+<nav class="index" aria-labelledby="pages">
   {% for p in section.pages %}
-  <a href="{{ p.path }}"><b>{{ p.title }}</b>{% if p.description %}<span>{{ p.description }}</span>{% endif %}<i aria-hidden="true">→</i></a>
+  <a href="{{ p.path }}"><b>{{ p.title }}</b>{% if p.description %}<span>{{ p.description }}</span>{% endif %}</a>
   {% endfor %}
 </nav>
 {% endif %}

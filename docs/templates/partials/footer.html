@@ -10,13 +10,19 @@
       <nav aria-label="Docs">
         <h2>Docs</h2>
         <ul role="list">
-          {% for p in docs.pages %}{% if loop.index <= 5 %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+          {% for p in docs.pages %}{% if p.extra.group == "start" or p.extra.group == "concepts" %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+        </ul>
+      </nav>
+      <nav aria-label="Guides">
+        <h2>Guides</h2>
+        <ul role="list">
+          {% for p in docs.pages %}{% if p.extra.group == "guides" %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
         </ul>
       </nav>
       <nav aria-label="Reference">
         <h2>Reference</h2>
         <ul role="list">
-          {% for p in docs.pages %}{% if loop.index > 5 %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+          {% for p in docs.pages %}{% if p.extra.group == "reference" or p.extra.group == "internals" %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
           <li><a href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Benchmarks</a></li>
         </ul>
       </nav>

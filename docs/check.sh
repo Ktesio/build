@@ -54,6 +54,21 @@ fi
 grep -q 'Ktesio Build, a <a href=[^>]*ktesio.dev[^>]*>Ktesio</a> project' "$home" || bad "the footer line 'Ktesio Build, a Ktesio project.' is missing"
 grep -q 'ktesio.dev/legal/' "$home" && grep -q 'ktesio.dev/privacy/' "$home" || bad "the footer's Legal and Privacy links are missing"
 
+# Every docs page sits in a sidebar group and has a weight; the pager follows both (int-m5qfma#ac1).
+for f in content/docs/*.md; do
+  [ "${f##*/}" = _index.md ] && continue
+  grep -q '^weight: ' "$f" || bad "$f has no weight"
+  grep -Eq '^  group: "(start|concepts|guides|reference|internals)"' "$f" || bad "$f has no extra.group (start, concepts, guides, reference or internals)"
+done
+
+# Docs pages are plain Markdown, so they read on GitHub: no Zola shortcodes (int-m5qfma#ac6).
+if grep -rnE '\{\{[%<]|\{%' content/docs; then
+  bad "a docs page uses a Zola shortcode or template tag"
+fi
+
+# The search dialog needs the index Zola builds (int-m5qfma#ac5).
+[ -f public/search_index.en.json ] || bad "public/search_index.en.json is missing: build_search_index must be on"
+
 # Page weight: uncompressed totals, in bytes (dec-famxeh, int-zy8tcq#ac8).
 # Each ceiling sits about 15% above what the site weighs. Raise one on purpose, in the PR that needs it.
 FONTS_MAX=372000

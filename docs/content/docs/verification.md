@@ -1,0 +1,197 @@
+---
+title: "Verification and review"
+description: "What verify runs, what its commit holds, how failures are handled, how merges and review work, and how reject reverts code."
+weight: 28
+extra:
+  group: "concepts"
+---
+
+`ktb verify` (MCP `verify`) decides whether a task is done, and commits it when it is. Read this page when a commit left a file out, when a check passes in your shell and fails here, or when you need to merge a branch or review a slice.
+
+```sh
+ktb verify tsk-… --commit
+```
+
+The reply's fields are listed in [Verify output](@/docs/agents.md#verify-output).
+
+## What verify runs
+
+`ktb verify TASK` runs these, in order:
+
+1. the task's own `check`;
+2. the repo's tests, type checks and lint: `[verify] commands` when set, otherwise the detected ones;
+3. per-path rules from `[[verify.rules]]`: required test levels and coverage floors;
+4. `control` records in scope.
+
+Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the repo configures or imports it (else unittest for `tests/test*.py`), ruff, Go, Gradle and Maven. Cargo tests are scoped to the touched crates and their dependents. `[verify] detect = false` runs none of them, for a repo whose task checks already cover them.
+
+With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
+
+Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
+
+Before anything runs, verify stops in two cases:
+
+- A task that builds on an assumption whose leash is spent answers `pause`. Settle the assumption first. See [The leash](@/docs/planning.md#the-leash).
+- A task that removed the Ktesio Build block from `AGENTS.md` fails.
+
+## How commands run
+
+Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout (`[verify] timeout_s`) ends everything it started.
+
+If a check passes in your shell and fails here, set `[verify] detach = false`. The command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
+
+## Commit rules
+
+On a pass with `--commit`, verify makes one commit per task. Nothing is committed on a fail.
+
+- **Subject:** the first line of the task's goal, with a Conventional Commits type when the repo's history uses them.
+- **Long lines:** a line longer than 72 bytes is cut where it still reads as a phrase. That is its last clause break (a colon, a semicolon, a dash or an opening bracket) when it has one, else a word. It never ends on a word that only leads into what was cut, such as `for` or `the`. The whole goal then opens the commit body.
+- **Same subject twice:** when a recent commit has the same subject, verify adds the task's first file.
+- **Follow-up fixes:** a commit on a task that is already done, such as a review fix, says so and names the files it changed: `Follow-up fix in ledger.rs: Add transfer fees`, or `fix: follow-up in ledger.rs: add transfer fees` with a type. A second fix to the same files is numbered. A follow-up is verified and committed, and it does not count as an attempt.
+
+Verify also stores the outcome that [routing learns from](@/docs/routing.md#how-routing-learns).
+
+## What a commit holds
+
+A planned task's commit holds that task's own changes. Tasks running side by side, or two sessions in one checkout, never commit each other's work.
+
+In the commit:
+
+- every change under the task's `files`, each a path, a folder or a glob;
+- every staged path, whoever ran `git add`. Staging says a file belongs;
+- the records its slice wrote. A record under `.ktesio/` is the slice's when its id, links or supersedes name the slice's intent, one of its tasks or one of its assumptions, or when one of its `paths` falls under the task's files.
+
+Everything else stays out, tracked or new. Verify lists it in `left_out`, with a line in `flags`.
+
+- **A file the task needed and didn't name:** `git add` it and verify again. On a done task that makes a follow-up commit.
+- **Follow-ups:** a follow-up covers the files of every done task in the slice, so the fixes from a slice review go in on the slice's last task.
+- **No changes:** a task whose changes are all outside its `files` fails with "no changes" and names them.
+- **Checks see the whole tree:** a task that needs a file it left unstaged still passes. Read `left_out`.
+- **No `files`:** a task with no `files` commits every change.
+- **Other sessions:** verify stages only the task's paths, so a file another session writes while the checks run stays out. A commit that fails leaves the index as it was.
+- **Old untracked files:** `plan` notes the untracked files that exist when a slice starts. They stay out unless a task lists them in `files`.
+
+Free-text verify, such as `ktb verify "fix the typo" --commit`, has no plan to tell old files from new ones. If the tree has untracked files, it stops before running anything and lists them. `git add` the ones the change needs, then run it again with `--tracked`, which commits tracked and staged changes and leaves other untracked files alone.
+
+## Commit trailers
+
+Verify ends each task commit with these trailers:
+
+| Trailer | Value |
+| --- | --- |
+| `Ktesio-Task` | the task id |
+| `Ktesio-Slice` | the slice id |
+| `Ktesio-Intent` | the intent the slice delivers, when it has one |
+| `Ktesio-Checks` | on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...` |
+| `Ktesio-Assumption` | one line for each assumption the task builds on |
+| the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
+
+The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. Don't edit or drop them.
+
+A revert made by `ktb reject --revert` carries `Ktesio-Rejected` and `Ktesio-Decision` instead. See [Reject and revert](#reject-and-revert).
+
+## Your own commit message
+
+```sh
+ktb verify tsk-… --commit --message "fix(pay): round fees half up"
+```
+
+`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added, in one block with any trailers your message ends with, such as `Assisted-by:`. A message needs `--commit`, and a merge keeps the message git wrote.
+
+## Records-only commits
+
+When every changed file is under `.ktesio/` (a decision, a lesson, a settled assumption), verify runs none of the repo's commands.
+
+- With `--commit` on a done task, it commits the slice's records as `Update records for <goal>` and counts no attempt.
+- Free-text verify commits them too.
+- A planned task whose only changes are records still fails with "no changes", unless its `files` are all under `.ktesio/`.
+
+## Merges
+
+To bring another branch in:
+
+```sh
+git merge --no-commit BRANCH
+# resolve any conflicts
+ktb verify merge --commit
+```
+
+While a merge is in progress, verify checks the merged tree like any change.
+
+- **Conflicts:** verify fails while one is unresolved. A text file both branches have is resolved once its conflict markers are gone. Any other conflict, such as a binary file or a file one branch deleted, is resolved once you `git add` or `git rm` the path.
+- **On a pass:** it concludes the merge with the message git wrote, adds no trailers and counts no attempt.
+- **What the commit holds:** what git merged plus every tracked change made since. Untracked files stay out.
+- **Review:** the review lenses cover only the files that differ from both branches: the conflicts you resolved and the files both changed.
+- **Fast-forward:** if git fast-forwards, there is no merge to conclude.
+
+Give verify free text or a done task. A task that isn't done is refused until the merge is concluded or dropped with `git merge --abort`.
+
+## When a check fails
+
+`failure` holds the failed command and its output. Output over 40 lines is cut to the lines that say what failed:
+
+1. test-runner, compiler and linter failure lines, with the two lines after each;
+2. other lines that mention an error;
+3. the last three lines.
+
+Lines that report a pass are never kept. The whole output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
+
+`next` then says what to do: `retry` on the same tier, then `escalate` one tier, then `stop` for that branch only. [Escalation](@/docs/routing.md#escalation) covers the steps.
+
+Some checks fail for a reason no attempt can fix. They answer `stop` at once, with the reason:
+
+- a tool that isn't installed (`command not found`, `No module named pytest`);
+- a command that needs a clean tree. Checks run before the commit, so `cargo package` needs `--allow-dirty`.
+
+## Review lenses
+
+Every verify reply carries `review`: the `lenses` to review the change through, and `when` to do it.
+
+| Lens | Raised when |
+| --- | --- |
+| `correctness` | always |
+| `adversarial` | always |
+| `consistency` | always |
+| `security` | the task carries a risk tag, a dependency manifest changed (`Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml` and the like), or a changed file's path names auth, login, token, crypto, secret, password, session or permission |
+| `ux` and `copy` | a UI file changed outside its comments |
+| `performance` | the task carries the tag `hot` |
+
+The risk tags that raise `security` are `security`, `auth`, `money`, `payment`, `migration`, `public-api` and `schema`.
+
+A UI file is UI code, a stylesheet, markup or a copy catalog. A UI file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises `ux` and `copy`. With `copy` raised, `flags` also asks you to confirm that the copy matches the intent.
+
+`when` says at which point to review:
+
+| `when` | Meaning |
+| --- | --- |
+| `task` | the task carries one of those risk tags. Review it before moving on |
+| `slice` | review with the slice diff, once its tasks are done |
+
+The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each with a fresh context, the diff and its lens, for at most 2 rounds. Codex reviews inline, one lens at a time. Commit the fixes with `verify` on the slice's last task. They go in as follow-up commits and don't count as attempts.
+
+## Reject and revert
+
+`ktb reject ASM` settles an assumption that turned out wrong. It writes a "Rejected:" decision that supersedes the assumption, and lists the commits built on it. `--note T` puts your reason at the top of that decision.
+
+```sh
+ktb reject asm-… --note "fees are charged to the receiver" --revert
+```
+
+With `--revert`, it also undoes the code:
+
+1. It refuses when the working tree has uncommitted changes to tracked files. Commit or stash them first.
+2. It reverts every commit that carries `Ktesio-Assumption: <id>`, newest first, without committing.
+3. It restores `.ktesio/` from `HEAD`, so every record survives, the rejected decision included.
+4. It makes one commit, `Revert work built on rejected assumption <id>`, with `Ktesio-Rejected` and `Ktesio-Decision` trailers.
+
+The records stay so the memory of what was tried, and why it was rejected, survives the rollback.
+
+If the revert hits a conflict, `reject` aborts it and says so. The decision is already written, and the error gives the `git revert` command to run by hand.
+
+Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list the same commits yourself:
+
+```sh
+git log --grep "Ktesio-Assumption: asm-…"
+```
+
+`ktb accept` and the rest of settling are in [Status, digest and settling](@/docs/status.md#accept-or-reject-an-assumption).

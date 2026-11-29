@@ -1,0 +1,155 @@
+---
+title: "Budgets and cost"
+description: "The token budgets, what digest and ktb report count, spend caps for goal runs, and which numbers are tokens and which are USD."
+weight: 42
+extra:
+  group: "guides"
+---
+
+Ktesio Build bounds what an agent reads, counts what each task spends, and stops an unattended run at a cap. Read this page to learn where each number comes from, and which unit it is in.
+
+## Tokens and USD
+
+Tokens are counted everywhere. USD appears only where the host reports a price.
+
+| Where | Unit |
+| --- | --- |
+| `[budgets]`: context packs and tool replies | tokens |
+| `ktb digest` | tokens |
+| `ktb report` | USD and tokens, per merged change |
+| goal-run caps | USD with `--max-usd`, tokens with `--max-tokens` |
+
+What a host reports decides what you get:
+
+| Host | Tokens | USD |
+| --- | --- | --- |
+| Claude Code | reported by headless runs, and streamed while a call runs | yes |
+| Codex | reported by `codex exec --json` | no |
+| GitHub Copilot CLI | reported through `copilot -p --usage-output-file` | no. Copilot bills in premium requests |
+| ZCode | read from `zcode -p --json` when it reports usage | no |
+| a custom `[run] cmd` | the stdout line `ktesio-usage: TOKENS [USD]` | when the line carries it |
+
+A token count is every token the call moved: input, output, cache reads and cache writes.
+
+These numbers come from headless runs. In a live session, a host doesn't report token use to its tools. When the host shows you the count, pass it on: `ktb verify TASK --tokens N` for a task, and `tokens` in the plan input for planning. Without it, `verify` stores an estimate for the attempt (8,000 tokens on `fast`, 25,000 on `balanced`, 60,000 on `deep`) and marks it as estimated.
+
+## Token budgets
+
+`[budgets]` in `ktesio.toml` sets how much an agent reads at a time:
+
+| Key | Default | Limits |
+| --- | --- | --- |
+| `fast` | 4,000 tokens | the context pack for a task on the fast tier |
+| `balanced` | 12,000 tokens | the context pack for a task on the balanced tier |
+| `deep` | 30,000 tokens | the context pack for a task on the deep tier |
+| `reply` | 2,000 tokens | one tool reply |
+
+`ktb pack` cuts each pack to its tier's budget. [Context packs](@/docs/context.md#context-packs) says what goes in first. No tool reply is longer than `reply` tokens unless you ask for more, for example with `full` or `limit`.
+
+Ktesio Build's own prompt cost has ceilings too, checked in CI by `crates/ktesio-cli/tests/budgets.rs`: each skill and agent file stays under 1,200 tokens, and the MCP tool schemas together stay under 1,500.
+
+## What digest reports
+
+`ktb digest` reports tokens, never USD. It covers the time since the last digest, or since `--since D`.
+
+| Field | Holds |
+| --- | --- |
+| `cost` | one row per tier: `tier`, `tasks`, `first_try` and `tokens`. `tasks` counts verified attempts on that tier, and `first_try` the ones that passed first time |
+| `planning_share` | planning tokens over all tokens. Planning tokens are what the host passed to `plan` as `tokens` |
+| `wasted_share` | tokens spent on work that was later rolled back, over all tokens. Work is rolled back when you reject the assumption it was built on |
+| `estimated` | true when any count is an estimate. The text then says `(estimates)` |
+
+"All tokens" is the task tokens plus the planning tokens. An example of the lines in `text`:
+
+```text
+Cost by tier (estimates):
+  fast      3 task(s), 3 first try, 24000 tokens
+  balanced  3 task(s), 2 first try, 75000 tokens
+  planning 4%, rolled back 0%
+```
+
+The rest of the digest is in [Status, digest and settling](@/docs/status.md#digest).
+
+## Spend caps
+
+A goal run spends without anyone watching, so it needs a hard bound. `ktb run --intent` will not start without a cap:
+
+```sh
+ktb run --intent int-… --max-usd 20
+ktb run --intent int-… --max-tokens 4000000
+```
+
+| Cap | Flag | Config | Works on |
+| --- | --- | --- | --- |
+| USD | `--max-usd N` | `[run] max_usd` | hosts that report a price: Claude Code, or a custom command that prints one |
+| tokens | `--max-tokens N` | `[run] max_tokens` | every host that reports usage |
+
+A flag overrides the config value. With both caps set, the run stops at whichever is reached first.
+
+> [!NOTE]
+> Codex, Copilot and ZCode report tokens and no price. With only a USD cap, the run stops after the first call that reports no cost, because the cap can't be enforced. Use `--max-tokens` on those hosts.
+
+### What is counted
+
+Every call the run causes is metered in the run state:
+
+- its own sessions, one per intent;
+- each attempt of the `ktb run` those sessions start. The variable `KTESIO_GOAL_RUN` names the goal run, and a nested run refuses to start when it names no running goal run in this clone;
+- calls that were killed or timed out.
+
+Each call is metered before it starts and settled with its tokens and cost when it ends. Claude Code streams its usage, so the cap sees a call's tokens while it runs. Other hosts report when the call ends.
+
+### Reruns
+
+The cap counts the spend of every run of that goal, so running the command again can't start the cap over. `--reset-spend` stops counting the earlier runs.
+
+### Crashes and kills
+
+A call that is killed before it can report stays open in the run state, and the goal run closes it as unmetered. Spend that was never reported can't be checked against a cap, so:
+
+- a call that reported no usage at all stops the run, and later runs of that goal, until `--reset-spend`;
+- a call that reported tokens and no cost does the same when the only cap is in USD.
+
+A session you end at the cap with `kill` or `redo` reported no final usage of its own, so expect to pass `--reset-spend` on the next run.
+
+### At the cap
+
+Nothing new starts once the metered spend reaches the cap. Tasks a nested run doesn't start because of the cap get the status `capped` and keep their work in the tree. A session that is already running keeps going while the run asks you to `keep`, `pause` or `kill` it. See [At the cap](@/docs/run.md#at-the-cap).
+
+The reply's `cap` holds the limits. `spent` holds the spend across the goal's counted runs:
+
+| Field | Holds |
+| --- | --- |
+| `tokens` | tokens metered |
+| `usd` | USD metered |
+| `usd_partial` | true when some call reported no cost |
+| `unmetered` | true when some call reported no usage at all |
+
+A plain `ktb run SLICE` has no cap. Its reply still totals `tokens` and `usd`, with `usd_partial` when some task's cost was not reported.
+
+## Cost per merged change
+
+`ktb report` shows what a merged change costs, release over release, in USD and in tokens.
+
+- **What counts as a change:** a planned task whose commit is on `HEAD`.
+- **Its cost:** every attempt it took, including the failed ones.
+- **Releases:** git tags merged into `HEAD`, in creation order. Commits after the last tag are listed as `unreleased`.
+- **Unmerged work:** planned tasks whose work never reached `HEAD` (stopped, rejected or on another branch) are counted separately, as `unmerged_tasks` and `unmerged_usd`.
+- **Trend:** `falling`, `flat` or `rising`, comparing the last two rows. It compares USD per change when both rows have a price, and tokens per change otherwise. A change of less than 3% either way is `flat`.
+
+An example:
+
+```text
+release      changes  attempts  usd/change  tokens/change
+v0.0.5            14        17     $0.412          48210
+v0.0.6             9        10     $0.371          44050
+unreleased         3         3     $0.290          39800
+unmerged: 2 tasks, $0.310
+cost per change is falling
+```
+
+A `*` after a USD figure means some attempts ran on a host that reports no price, so the figure is partial (`usd_partial`). Read the tokens column for those rows.
+
+As JSON, each row of `releases` has `release`, `changes`, `attempts`, `usd`, `tokens`, `usd_per_change`, `tokens_per_change` and `usd_partial`.
+
+The report counts the task runs. The planning session around them is reported by the host.

@@ -1,18 +1,22 @@
 ---
 title: "For agents"
-description: "The MCP tools, their JSON replies and the plan input."
-weight: 60
+description: "The nine MCP tools, the loop an agent follows, the plan input and the JSON replies."
+weight: 64
+extra:
+  group: "reference"
 ---
 
-Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools, and their schemas cost about 1,450 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktb <tool> --json`. `plan` reads its input on stdin.
+This page is for a coding agent, or for someone writing a skill: the tools Ktesio Build gives you, the order to call them in, and the shape of what goes in and comes out.
 
-To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md): it is written for agents and ends with `ktb init` and `ktb doctor`.
+Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools. Their schemas cost about 1,450 tokens in total (estimated), and CI fails at 1,500. Each tool has a CLI command with the same name, which takes the same input and prints the same JSON. An agent with only a shell calls `ktb <tool> --json`. `plan` reads its input on stdin. [CLI](@/docs/cli.md) lists the flags of each command, and the commands that have no tool.
+
+To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md). It is written for agents and ends with `ktb init` and `ktb doctor`.
 
 ## Tools
 
 | Tool | Does |
 | --- | --- |
-| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`; `skills` when the installed skills are behind this `ktb`. With `left: true`, also what's left (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)) |
+| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`. With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
 | `record` | writes a record and returns its id and path. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |
@@ -22,7 +26,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | `check` | drift between records and code |
 | `digest` | the one screen since the last digest. Given `accept` or `reject` and an assumption id, it settles that assumption |
 
-No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more, for example with `full` or `limit`.
+`recall` cuts its reply to `[budgets] reply` tokens (2,000 by default) and counts the records it left out in `more`. `pack` is cut to its tier's budget.
 
 ## The loop
 
@@ -30,9 +34,9 @@ No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more
 2. If `card` is not empty: show it exactly as given, and wait for the answers. Record each answer as a decision whose `subject` is that call's `subject`, then `plan` again with the same `slice`.
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
-5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/how-it-works.md#run-a-goal)).
-6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task; `message` sets the commit message when the fix deserves its own words. Records written after the last task (decisions, lessons) are committed the same way.
-7. To merge another branch in, run `git merge --no-commit BRANCH` between tasks, resolve any conflicts, then `verify` with task `merge` and `commit` (see [Verify](@/docs/how-it-works.md#verify)).
+5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/run.md#run-a-goal)).
+6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task. `message` sets the commit message when the fix deserves its own words. Records written after the last task (decisions, lessons) are committed the same way.
+7. To merge another branch in, run `git merge --no-commit BRANCH` between tasks, resolve any conflicts, then `verify` with task `merge` and `commit` (see [Merges](@/docs/verification.md#merges)).
 8. Finish with `digest`, with `peek: true`.
 
 The `ktb-build` skill encodes this loop for each host.
@@ -59,12 +63,12 @@ The `ktb-build` skill encodes this loop for each host.
 ```
 
 - **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. On a re-plan it defaults to the slice's intent.
-- **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/how-it-works.md#plan).
+- **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/planning.md#re-planning).
 - **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
 - **`close`:** with `slice` and nothing else, `{"slice": "slc-…", "close": true}` drops the slice's unfinished tasks, keeps the done ones and closes it. The reply has `status: "closed"` and the dropped ids in `dropped`. On the command line: `ktb plan --close slc-…`.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
-- **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
-- **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/how-it-works.md#plan). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
+- **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call. Empty means all of them. `triage[].task` takes a position or an id too.
+- **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/planning.md#checks-are-vetted-not-run). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.
 - **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone.
 - **`match`:** optional. Literal text that the files to change contain. With it, `files` can list folders, and the task is sized by the files under them that hold the text: `{"goal": "Rewrite the HACR citations in comments", "files": ["src", "tests"], "match": "HACR-", "kind": "docs"}`. Without it, a folder counts as one file of unknown size.
@@ -81,7 +85,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
 - **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when no check raises a doubt.
 - **`dropped`:** the ids of unfinished tasks this call removed: the ones a re-plan left out, or all of them after `close`. It's absent when there are none.
-- **`status`:** `closed` in the reply to `close`; absent otherwise.
+- **`status`:** `closed` in the reply to `close`. It's absent otherwise.
 
 ## Verify output
 
@@ -92,16 +96,11 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - `left_out`: changes in the tree that aren't the task's, so its commit leaves them out: files its `files` don't cover, records its slice didn't write, untracked files from before the slice. `git add` one that is the task's work and verify again. A record is the slice's when it links the slice's intent, a task or an assumption, or has a path under the task's files; a slice review's fix to a file no done task names needs `git add` too.
 - `sha`: the commit
 - `outcome`: the row id, 0 when nothing was counted
-- `review`: `lenses` and `when` (`task` or `slice`). `ux` and `copy` are among them only when a UI file changed outside its comments.
+- `review`: `lenses` and `when` (`task` or `slice`). `ux` and `copy` are among them only when a UI file changed outside its comments. See [Review lenses](@/docs/verification.md#review-lenses).
 - `next`
 - `tier`: set on escalate
 - `ms`
 
 ## Exit codes
 
-| Code | Meaning |
-| --- | --- |
-| 0 | ok |
-| 1 | a check failed |
-| 2 | usage error. The message says what to change |
-| 3 | environment problem. Run `ktb doctor` |
+A command exits 0 when it worked, 1 when a check failed, 2 on a usage error (the message says what to change) and 3 on an environment problem (run `ktb doctor`). [CLI](@/docs/cli.md#exit-codes) has the table.

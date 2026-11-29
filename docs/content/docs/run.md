@@ -1,0 +1,153 @@
+---
+title: "Headless and goal runs"
+description: "How ktb run drives a planned slice or a whole goal with nobody at the keyboard, and what to do when a run reaches its cap."
+weight: 40
+extra:
+  group: "guides"
+---
+
+`ktb run` builds without a person in the session. Use `ktb run SLICE` to finish a planned slice headless, and `ktb run --intent GOAL` to build every unfinished intent under a goal. Read this page before you leave a run unattended.
+
+```sh
+ktb run slc-…                            # a planned slice
+ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
+```
+
+## Run a slice
+
+`ktb run SLICE` drives a planned slice with no model chosen by hand. It also takes a task id, to run that one task, or nothing, to run the newest open slice. For each task, in group order and one at a time, it does the following:
+
+1. It builds the prompt from the task and its context pack. This happens in Rust and costs no tokens.
+2. It runs the task on its tier through the host's CLI.
+3. It reads back the token use and, where the host reports it, the cost.
+4. It calls `verify` with `--commit`.
+
+The prompt tells the session that only the task's `files` are committed, and to `git add` any other file it needs. What verify left out is in the task's `left_out`. See [What a commit holds](@/docs/verification.md#what-a-commit-holds).
+
+Tasks that are already done are passed over, so running the same command again resumes the slice. `--dry-run` runs nothing: it lists each task with its tier, model, effort and the command that would start it. `--host H` picks the host, in place of `[run] host` or the host in use.
+
+Parallel groups don't apply here. A headless run starts one task at a time. Groups run together only when a host dispatches subagents in a live session.
+
+## How each host is driven
+
+| Host | Command |
+| --- | --- |
+| Claude Code | `claude -p --model M --effort E --output-format stream-json` |
+| Codex | `codex exec --json -c model_reasoning_effort=E`, or `codex exec --json --profile ktb-<tier>` when the tier profiles are installed |
+| GitHub Copilot CLI | `copilot -p --model M --effort E` |
+| ZCode | `zcode -p --json`. It has no model flag, so it runs its own model |
+| anything else | the command in `[run] cmd` |
+
+`M` and `E` are the tier's model and effort from `[tiers.<host>]`. A model of `default` passes no model flag.
+
+A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` set. It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`.
+
+The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN` and `KTESIO_COPILOT_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
+
+## When an attempt goes wrong
+
+| What happens | What `ktb run` does |
+| --- | --- |
+| verify fails | it retries once on the same tier, with the failure in the prompt. Then it escalates one tier. Then it stops that branch only |
+| a check no attempt can fix: a missing tool, or one that needs a clean tree | it stops that branch at once and says why |
+| the attempt is stuck: it changes no file for `[run] stall_s` seconds, or passes `[run] timeout_s` | the attempt is stopped and the task escalates straight away. Its tokens still count |
+| the host finishes but never exits | the process is ended, and its result still counts |
+| the task waits on an assumption whose leash is spent | the task is paused before anything runs |
+
+A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going.
+
+Each task in the reply has a `status`:
+
+| Status | Meaning |
+| --- | --- |
+| `done` | verified and committed |
+| `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash` |
+| `paused` | an assumption must be settled first |
+| `skipped` | a task it depends on stopped or paused |
+| `capped` | a goal run's cap was reached before it started |
+| `planned` | a dry run |
+
+[Escalation](@/docs/routing.md#escalation) explains the retry and tier steps.
+
+## Safety rules for headless sessions
+
+A headless session may not change the machine outside the repo.
+
+- **Claude Code** runs with a `--disallowedTools` rule, and **Copilot** with a `--deny-tool` rule, for each of these: `sudo`, system package managers (`brew`, `port`, `apt`, `dnf`, `yum`, `pacman`, `snap`), global `npm`, `pnpm`, `yarn`, `pip`, `pipx`, `uv tool`, `cargo`, `go` and `gem` installs, and `rustup`, `mise` or `asdf` global changes.
+- **Codex** runs in its `workspace-write` sandbox.
+- **Every host** gets a prompt rule: stop and name a missing tool instead of installing it. A custom `[run] cmd` and ZCode get only this rule.
+
+The prompt also tells the session not to commit and not to touch `.ktesio/`. `verify` makes the commit.
+
+> [!WARNING]
+> The deny rules exist because a prompt rule alone was not enough: a goal session once ran `brew install` on the machine it ran on. With a custom `[run] cmd`, or on ZCode, the prompt rule is the only guard.
+
+## Run a goal
+
+`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. A goal is an intent whose `depends_on` links name its parts. A single intent works too.
+
+The run works through every unfinished intent under the goal, in the order `status` would pick them. Each intent gets one fresh headless host session on `[run] goal_tier` (`balanced` by default), so context never piles up across intents. That session follows the unattended path of `ktb-build`:
+
+1. `ktb pack`;
+2. `ktb plan`, taking each recommended answer and recording it as a decision tagged `unattended`;
+3. `ktb run <slice>`, which runs, verifies and commits each task.
+
+Progress is worked out again from records and git after each session. Running the same command again resumes at the first unfinished intent.
+
+A goal run will not start without a cap, from `--max-usd`, `--max-tokens`, or `[run] max_usd` / `max_tokens`. [Spend caps](@/docs/budgets.md#spend-caps) says how spend is counted, across reruns and crashes.
+
+`--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
+
+### When a goal run stops
+
+The run stops on its own:
+
+- when the goal is done;
+- when every intent left is unfinished after its session, or waits on one that is. An unfinished intent is passed over, so intents that don't depend on it still get their session. The reason lists each one with the last line of its session's reply;
+- when every intent left is on hold;
+- when the cap is reached. Nothing new starts once the metered spend reaches it. A session that reaches it while running is asked about first, as described below;
+- when a call reports no usage at all, or no cost while the only cap is in USD, since the cap can't be enforced after that. Codex reports tokens only, so use `--max-tokens` there;
+- after twice as many sessions as there were unfinished intents at the start.
+
+One session may take `[run] session_s` seconds, its nested runs included. A session killed at that limit also ends the agents its nested run started.
+
+## At the cap
+
+The run checks each session every 2 seconds, counting the usage it has reported so far. When the cap is reached mid-session, the session keeps running and the run asks what to do, on stderr and in `ktb status` (its `next`). Its nested run starts no new attempt until there is an answer.
+
+Answer with `ktb run --answer WORD [RUN]` from any shell, or type the word in the terminal that runs the goal. Without `RUN`, the answer goes to the newest goal run that is waiting.
+
+| Answer | What it does |
+| --- | --- |
+| `keep` | lets the session run past the cap. Its nested attempts continue. No new session starts after it |
+| `pause` | stops the session's processes so you can inspect the tree. Paused time doesn't count toward `session_s` or `timeout_s` |
+| `kill` | ends the session. Its commits stay, and its uncommitted work is stashed as `ktb: stopped <intent> at the cap` |
+
+A paused session waits for a second answer:
+
+| Answer | What it does |
+| --- | --- |
+| `continue` | resumes it past the cap, as `keep` does |
+| `redo` | ends it, stashes its uncommitted work and starts the intent over, past the cap |
+| `kill` | ends it, as above |
+
+With no answer within `[run] cap_wait_s` (30 minutes by default), the session is paused.
+
+After a `kill`, the reply's `stopped` says how many commits the session made and gives the `git revert` command that undoes them, so you can decide what to keep.
+
+Pausing uses `SIGSTOP`, so it needs a Unix system. Elsewhere `pause` kills the session.
+
+## The reply
+
+A goal run's reply has:
+
+| Field | Holds |
+| --- | --- |
+| `pass` | true when the goal is done |
+| `stopped` | why it ended early |
+| `steps` | one per session: `intent`, `done`, `tokens`, `usd`, `ms` and `reply` |
+| `stashes` | the work of stopped tasks kept in `git stash`, when there is any |
+| `cap` and `spent` | the cap, and the spend across the goal's counted runs. See [Spend caps](@/docs/budgets.md#spend-caps) |
+| `order` | on a dry run: the unfinished intents in build order |
+
+`ktb run` exits 1 when the slice or the goal is not done.

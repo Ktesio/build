@@ -1,12 +1,16 @@
 ---
 title: "Records"
-description: "The .ktesio/ format and every record kind."
+description: "The .ktesio/ file format: every record kind, field, link and tag, and the drift that ktb check reports."
 weight: 20
+extra:
+  group: "concepts"
 ---
 
-Each record is one file: Markdown with TOML front matter. Records are reviewed in PRs like code.
+Records are the project memory: what to build, what was decided and why, and what was assumed. This page is the reference for their format. Read it when you write or review a record by hand, or when `ktb check` reports one.
 
-```
+Each record is one file under `.ktesio/`: Markdown with TOML front matter. Records are reviewed in PRs like code.
+
+```text
 .ktesio/decisions/dec-06c2yb.md
 +++
 id = "dec-06c2yb"
@@ -49,7 +53,7 @@ Ids are random, so records made on different branches never collide. A record is
 | `paths` | no | Files, folder prefixes or `*` globs, relative to the repo, `/` separators, no `..`. Packs for tasks that touch them include the record, and `check` flags it when they change. |
 | `tags` | no | Lowercase letters, digits and `-`. Risk tags change routing, the guard and review (see below). |
 | `subject` | no | A short key for what a decision or contract settles. Two active ones must not share a subject, unless one `depends_on` the other: it extends it. A call whose subject matches an active decision is settled by it. |
-| `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`. Verify adds it to commits when `[trackers]` is set. |
+| `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`. Verify adds it to commits as a trailer when `[trackers] trailers = true`. See [Commit trailers](@/docs/verification.md#commit-trailers). |
 | `source` | no | Where an imported record came from, as `path[@key[~n]]#hash`: the file, the section key when one file gives several records, and a content hash. Import uses it to skip unchanged files and supersede changed ones. `record` takes it from `--source` or, on a superseding record, from the records it replaces: see [Superseding](#superseding). |
 | `check` | controls only | The command `verify` runs to enforce the control. |
 | `severity` | controls only | `error` fails verify; `warn` only reports. |
@@ -58,7 +62,7 @@ Ids are random, so records made on different branches never collide. A record is
 
 Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record.
 
-`ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them.
+`ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them. See [Drift](#drift).
 
 ### Superseding
 
@@ -69,7 +73,7 @@ A record written with `supersedes` keeps what ties the old one to the repo. For 
 - `source` goes to one live record only: a second record that supersedes the same one (a split) is written without it.
 - A record of another kind is not read: a decision that supersedes an intent does not take the intent's source.
 
-`--fresh` (`fresh: true` in a tool call) writes only what was given; it only matters with `supersedes`. Title, body, tags, links and subject are never copied.
+`--fresh` (`fresh: true` in a tool call) writes only what was given. It only matters with `supersedes`. Title, body, tags, links and subject are never copied.
 
 So the record that replaces an imported one is still found by its `source`, and the next `ktb import` reads it as that document's record: unchanged while the file is, superseded when the file changes.
 
@@ -86,13 +90,21 @@ Ktesio Build treats all four as edges in one graph: packs pull in linked records
 
 ### Risk tags
 
-- `security`, `auth`, `money`, `payment`, `migration`, `public-api`, `schema` and `data` keep a task on balanced or deep.
-- Those plus `dependency` and `contract` mark a call as hard to undo. The guard then asks sooner, and an assumption it does make gets a short leash.
-- All of those except `data` add the security lens to review.
+Risk tags change routing, the guard and review:
+
+| Tags | Keep a task on balanced or deep | Mark a call as hard to undo | Add the security lens to review |
+| --- | --- | --- | --- |
+| `security`, `auth`, `money`, `payment`, `migration`, `public-api`, `schema` | yes | yes | yes |
+| `data` | yes | yes | no |
+| `dependency`, `contract` | no | yes | no |
+
+When a call is hard to undo, the guard asks sooner, and an assumption it does make gets a short leash. See [Routing](@/docs/routing.md#risk-tags-set-a-floor), [the guard](@/docs/planning.md#the-guard-the-cost-of-being-wrong) and [Review lenses](@/docs/verification.md#review-lenses).
+
+Two more tags are read: `copy` on a call means the guard always asks, and `hot` on a task adds the performance lens.
 
 ### Status tags
 
-`status` reads three tags on an intent: `status-done` (done), `status-on-hold` (held: never built next) and `status-in-progress` (doing). `ktb import` writes them from the source tracker, with `status-open` for the rest, and `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with another one. See [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next).
+`status` reads three tags on an intent: `status-done` (done), `status-on-hold` (held: never built next) and `status-in-progress` (doing). `ktb import` writes them from the source tracker, along with `status-open` and `status-dropped`. `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with another one. See [Intent states](@/docs/status.md#intent-states).
 
 ### Body
 
@@ -100,9 +112,30 @@ The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make i
 
 Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites, unless it is a `docs` or `chore` task: its commit's `Ktesio-Checks:` trailer cites them. `plan` takes checks as `ac1` or `<intent-id>#ac1` and refuses ones the intent doesn't list.
 
-A **goal** is an intent with `depends_on` links to other intents, its parts. The links are in build order. `ktb-shape` writes one for a broad ask such as "prepare the release", and `status` reports its progress (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)).
+A **goal** is an intent with `depends_on` links to other intents, its parts. The links are in build order. `ktb-shape` writes one for a broad ask such as "prepare the release", and `status` reports its progress. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
+
+## Drift
+
+Records go out of date as the code moves. `ktb check` compares them with the repo and reports each mismatch as a finding: a `kind`, a `severity`, the record's `id` and a message. An `error` fails the check. A `warn` is for a person to look at.
+
+| Kind | Severity | What it means | What to do |
+| --- | --- | --- | --- |
+| `invalid` | error | a record file breaks a rule on this page | repair its front matter as the message says |
+| `broken-link` | error | a link or a `supersedes` entry names a record that does not exist | supersede the record without the dead link, or restore the missing record |
+| `contradiction` | error | two or more active decisions or contracts share a `subject`, and none `depends_on` the other | supersede the older ones |
+| `dropped` | warn | an active record carries a status tag that says its source marked it superseded, rejected or dropped | supersede it with what replaced it, or run `ktb import` again |
+| `source-changed` | warn | an imported record no longer matches the document it came from | run the `ktb import --from ...` the message names, with `--dry-run` first |
+| `leash` | warn | an assumption has used its leash | accept or reject it |
+| `gone` | warn | an entry in a record's `paths` matches no file | supersede the record with the new paths |
+| `stale` | warn | code under a decision, contract, control or assumption changed after the record was written | read the record and the diff. Still true: leave it. Not true: supersede it |
+
+A record is never edited to fix a finding. Write a new one with `supersedes`.
+
+`gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both.
+
+`ktb digest` lists the same findings as its drift lines, except `leash`, which it shows with the assumptions to settle. [Check for drift](@/docs/status.md#check-for-drift) covers the command, and the `ktb-check` skill works through the findings with you.
 
 ## Generated files
 
 - `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`.
-- `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. See [Learning](@/docs/learning.md).
+- `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. It is committed. See [Teams](@/docs/routing.md#teams).

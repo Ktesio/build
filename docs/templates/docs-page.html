@@ -10,7 +10,8 @@
 <div class="prose">
 {{ page.content | safe }}
 </div>
-{# Weight order: `lower` is the page before, `higher` the page after. Date order (benchmark runs) is the reverse. #}
+{# Weight order: `lower` is the page before, `higher` the page after. Date order (benchmark runs) is the reverse.
+   Weights are banded by group (docs-nav.html), so the pager walks the sidebar top to bottom. #}
 {# The first page links back to its section; the last one on to the section's first subsection (Benchmarks). #}
 {% if page.date %}{% set prev = page.higher %}{% set next = page.lower %}{% else %}{% set prev = page.lower %}{% set next = page.higher %}{% endif %}
 {% set parent = get_section(path=page.ancestors | last) %}

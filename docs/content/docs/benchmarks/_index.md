@@ -7,7 +7,7 @@ template: "docs-section.html"
 page_template: "docs-page.html"
 ---
 
-Every run has its own page, named `<date>-<version>-<commit>.md`, so results can be compared across releases. Each flow builds the same features, from the same prompt, in a fresh copy of the repo. Every run is scored by hidden acceptance tests that the agent never sees.
+This page lists every benchmark run of Ktesio Build against SpecKit, BMAD and plain Claude Code, and says how a run is measured. Each run has its own page, named `<date>-<version>-<commit>.md`, so you can compare results across releases. Each flow builds the same features, from the same prompt, in a fresh copy of the repo. Every run is scored by hidden acceptance tests that the agent never sees.
 
 ## Runs
 
@@ -20,6 +20,8 @@ Every run has its own page, named `<date>-<version>-<commit>.md`, so results can
 \* The run was killed at the time limit after its work was committed, and part of its cost was estimated. The run's page has the details.
 
 A flow that didn't run is marked n/a. To compare across flows, read a row against the last row that ran that flow on the same suite.
+
+On the three small `bench/` fixtures, plain Claude Code cost less than every workflow, Ktesio Build included: $1.02 against $2.42. On the real repo, the latest Ktesio Build run cost $5.53, against $5.93 for the last plain run.
 
 ## How a run is measured
 
@@ -34,7 +36,7 @@ Caveats:
 
 ## Adding a run
 
-```
+```sh
 cargo build --release
 scripts/bench-compare.py target/release/ktb --flows ktesio,plain,speckit,bmad --budget-usd 20 --out run.json
 ```

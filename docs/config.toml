@@ -1,12 +1,13 @@
 # Zola site for build.ktesio.dev. Build: `zola build` (output in public/, untracked).
 base_url = "https://build.ktesio.dev"
 title = "Ktesio Build"
-description = "Memory, context, model routing and verification for AI coding agents. One Rust binary."
+description = "A memory, a budget and a definition of done for the coding agent you already use. One Rust binary."
 default_language = "en"
 compile_sass = false
 minify_html = true
 generate_feeds = false
-build_search_index = false
+# The search dialog fetches this index from the site itself (js/site.js).
+build_search_index = true
 generate_sitemap = true
 generate_robots_txt = true
 # og.html is the source of static/og.png (render it at 1200x630).
@@ -27,6 +28,12 @@ add_color_scheme = false
 extra_themes = ["highlight/ledger-light.json", "highlight/ledger-dark.json"]
 light_theme = "ledger-light"
 dark_theme = "ledger-dark"
+
+[search]
+index_format = "fuse_json"
+include_title = true
+include_description = true
+include_content = true
 
 [link_checker]
 internal_level = "error"

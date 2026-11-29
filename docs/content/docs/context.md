@@ -1,39 +1,111 @@
 ---
-title: "Index and context packs"
-description: "What sync indexes and what a context pack contains."
-weight: 30
+title: "Context packs"
+description: "What ktb sync indexes, what a context pack contains, how it is cut to a tier budget, and how to build one."
+weight: 22
+extra:
+  group: "concepts"
 ---
 
-## The index
+A context pack is the slice of the project one task needs: the records that apply, the signatures of the code in scope and its neighbours, cut to a token budget. `ktb pack` builds it from an index that `ktb sync` keeps. Read this page when you want to know what your agent sees before it writes code, or when a pack looks wrong.
 
-`ktb sync` keeps a cache that can be rebuilt at any time, in `.ktesio/cache/index.db` (SQLite). It holds:
+## What sync indexes
+
+`ktb sync` (MCP `sync`) keeps a local index in `.ktesio/cache/index.db`. It is a cache: git-ignored, and rebuilt from the repo at any time. It holds:
 
 - every file's symbols, with their signatures and doc lines;
-- module edges;
+- the edges between modules: which file uses names from which;
 - a copy of the records;
-- FTS5 full-text search;
-- quantized vectors.
+- a full-text index of symbols and records;
+- one embedding vector per exported symbol, per file and per active record.
 
 Symbols come from tree-sitter. Supported languages are Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C# and Kotlin, plus Vue and Svelte script blocks and CSS/SCSS design tokens.
 
-Sync is incremental. An unchanged file costs a `stat`. Vectors are keyed by the hash of their text, so nothing is embedded twice. Vendored, generated and git-ignored files are skipped, and so is anything listed in `[index] skip` or larger than `max_file_kb`.
+Sync is incremental. An unchanged file costs a `stat`, and text that was embedded once is never embedded again. These files are skipped:
+
+- dependency folders, build output and folders whose name starts with a dot, such as `node_modules/`, `vendor/`, `target/` and `dist/`;
+- generated files, such as `*.min.js` and `*.pb.go`;
+- files git ignores;
+- anything listed in `[index] skip`;
+- files larger than `[index] max_file_kb` (1,024 KB by default).
+
+### When to run it
+
+`pack`, `plan`, `check` and `recall --text` sync before they answer, so a stale index never gives a wrong pack. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
+
+`ktb sync --full` parses every file again. Use it only when the index looks wrong.
 
 ## Embeddings
 
-Embeddings run locally inside the binary. Ktesio Build uses static [model2vec](https://github.com/MinishLab/model2vec) embeddings, `minishlab/potion-base-8M` by default. The model is fetched once per machine with `curl` into the user cache folder and converted to a compact file. Set `KTESIO_HOME` to change that folder.
+Search uses full text and embeddings together. The embeddings run locally, inside the `ktb` binary: there is no service to call and no network at query time.
 
-There is no ONNX runtime and no network at query time. Set `[index] model` to `off`, or to a local folder. Without a model, search falls back to full-text plus graph walks, and `ktb doctor` says so.
+- **The model.** `minishlab/potion-base-8M` by default, a static [model2vec](https://github.com/MinishLab/model2vec) model.
+- **The one download.** The first sync fetches the model with `curl` into the user cache folder, once per machine. Every repo on the machine shares it. `KTESIO_HOME` moves the folder.
+- **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`.
+- **Without a model.** Search falls back to full text plus graph walks. The `embeddings` row of `ktb doctor` says when that is the case, and why.
 
-[Storage and search](@/docs/search.md) covers the tables, the search pipeline and how the model was chosen.
+[Storage and search](@/docs/search.md) covers the tables, the search pipeline, the measurements, and how the model was chosen.
 
 ## Context packs
 
-`ktb pack` (MCP `pack`) gives an agent the slice of the project its task needs:
+`ktb pack` (MCP `pack`) returns what one task needs to know, as Markdown cut to the tier's token budget.
 
-- the intent;
-- records whose `paths` cover the touched code, and the records linked to them;
-- signatures of the files in scope;
-- the modules that use those files, and the modules they use;
-- hybrid search hits.
+### What a pack contains
 
-The pack is cut to the tier's token budget: 4k, 12k or 30k tokens by default (`[budgets]`). Repo-wide controls, lessons and decisions come first, so the host's prompt cache can reuse that prefix. Each pack lists the records it included. Packs are cached until the index changes.
+A pack has up to eight sections, in this order:
+
+| Section | Holds |
+| --- | --- |
+| Controls | every control with no `paths`: the rules `verify` enforces repo-wide |
+| Lessons | every lesson with no `paths` |
+| Repo decisions | every decision with no `paths`, one line each |
+| Task | the intent in full when you pass a record id, else your task text |
+| Related records | the records you name, the records they link to, the records whose `paths` cover the code in scope, and the best record search hits |
+| Code in scope | each file in scope: path, language, line count, and the signature and doc line of each exported symbol |
+| Neighbouring modules | the modules that use those files and the modules they use, up to 10 |
+| Search hits | other files that search found for the task, up to 8, with only the symbols that matched |
+
+The first three sections are the same for every task in the repo. They come first so the host's prompt cache can reuse that prefix.
+
+The files in scope are, in order: the ones you pass, the `paths` of the record you pass, files the task text names, and files that define a symbol the task text names. When none of those gives a file, the top four search hits are the scope. A pack takes at most 24 files in scope, and lists at most 40 symbols for one file before it only names the rest.
+
+The reply also lists `ids` (the records included) and `files`, with `tokens`, `budget` and `cached`.
+
+### Tier budgets
+
+A pack is cut to the token budget of the task's tier:
+
+| Tier | Default budget | Key |
+| --- | --- | --- |
+| fast | 4,000 tokens | `[budgets] fast` |
+| balanced | 12,000 tokens | `[budgets] balanced` |
+| deep | 30,000 tokens | `[budgets] deep` |
+
+The cut works section by section. Each one has a priority: the task, controls and lessons first, then the records you named, the code in scope and the records tied to it, then repo decisions, neighbours and search hits. In that order, a section goes in whole when it fits. When it doesn't, its short form goes in: one line for a record, the first signatures for a file. Neighbours and search hits get their whole form only while the pack is under half its budget.
+
+Token counts are estimates: bytes divided by 3.5. [Budgets and cost](@/docs/budgets.md#token-budgets) covers the other token budgets.
+
+### Build a pack
+
+Agents call `pack` before they read code. The `ktb-build` skill does it for the goal and again for each task it runs inline. You can run it to see what they get:
+
+```sh
+ktb pack int-0ke8et                                      # the pack for an intent
+ktb pack "add transfer fees" --file src/pay --tier fast  # free text, a folder in scope, the fast budget
+ktb pack --id dec-06c2yb --file src/mcp.rs               # one record and one file
+```
+
+| Argument | What it does |
+| --- | --- |
+| a record id | uses that record as the task, with its `paths` and links |
+| free text | describes the task. Name files and symbols in it: they join the scope |
+| `--file` | a file, folder or glob the task touches. Repeat |
+| `--id` | a record to include. Repeat |
+| `--tier` | `fast`, `balanced` (the default) or `deep` |
+
+On a terminal the last line reports the size, as in this example:
+
+```text
+-- ~3120 tokens (estimated) of 4000 · 9 records · 6 files · 14 ms
+```
+
+Packs are cached until the index changes, so asking twice costs nothing. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).

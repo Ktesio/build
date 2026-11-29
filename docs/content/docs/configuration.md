@@ -1,78 +1,195 @@
 ---
 title: "Configuration"
-description: "Every ktesio.toml section."
-weight: 50
+description: "Every ktesio.toml table and key with its default, and the environment variables ktb reads."
+weight: 62
+extra:
+  group: "reference"
 ---
 
-`ktb init` writes this file, and you can edit it freely. A rerun of `init` adds new hosts and keeps your edits. Every section is optional, and an unknown key is an error.
+`ktesio.toml` sits in the repo root and holds every setting. `ktb init` writes it with `[budgets]` and one `[tiers.<host>]` table per host. Edit it freely: a rerun of `init` adds the table of a new host and keeps your edits. Read this page when you want to change a default.
+
+Every table is optional. So is every key, with two exceptions: a `[tiers.<host>]` table needs all three tiers, each with a `model` and an `effort`, and a rule needs its `path`. An unknown table or key is an error: `ktb` exits 3 and names it.
+
+An example with the settings teams change most:
 
 ```toml
 [budgets]
-fast = 4000        # context pack tokens per tier
+fast = 4000
 balanced = 12000
 deep = 30000
-reply = 2000       # max tokens in one tool reply
+reply = 2000
 
-[tiers.claude]     # one table per host: claude, codex, copilot, zcode
+[tiers.claude]
 fast = { model = "haiku", effort = "low" }
 balanced = { model = "sonnet", effort = "medium" }
 deep = { model = "opus", effort = "high" }
 
-[index]
-model = "minishlab/potion-base-8M"   # hub name, local folder, or "off"
-skip = []                            # extra paths or globs, on top of .gitignore
-max_file_kb = 1024
+[tiers.codex]
+fast = { model = "default", effort = "low" }
+balanced = { model = "default", effort = "medium" }
+deep = { model = "default", effort = "high" }
 
 [verify]
-commands = []            # run in order, in place of the detected ones (Cargo, npm, Python, Go, ...)
-detect = true            # false: with no commands, run none; only task checks, rules and controls
-env = {}                 # variables set for every command, e.g. { CI = "1" }
-detach = true            # own process group, no stdin; false: run as from the shell (ktb's group, terminal stdin)
-require_ac_tests = true  # each intent acceptance check must be cited by a test (int-xxxxxx#ac1); docs/chore tasks cite by commit
-timeout_s = 900
+commands = ["cargo fmt --all --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]
 
 [[verify.rules]]
 path = "src/pay/**"
 require = ["integration"]
 levels = { integration = "cargo test --test it" }
-coverage = 80.0                      # minimum line coverage, percent
-coverage_cmd = "scripts/coverage.sh" # output ends with the percentage
+coverage = 80.0
+coverage_cmd = "scripts/coverage.sh"
 
 [guard]
-leash = 2                # tasks that may build on a costly assumption
 always_ask = ["public-api"]
 risk = { money = ["src/pay/**"], auth = ["src/auth/**"] }
 
 [run]
-host = ""                # a [tiers] key; empty = the host in use
-cmd = ""                 # custom runner: sh -c, prompt on stdin, KTESIO_TIER/MODEL/EFFORT/TASK set;
-                         # it reports usage with a stdout line "ktesio-usage: TOKENS [USD]" (total
-                         # tokens); a goal run stops after a call without one
-timeout_s = 1800         # per attempt
-stall_s = 600            # stop an attempt that changes no file for this long; 0 = off
-max_usd = 0.0            # goal runs: cost cap; 0 = none (a goal run needs this or max_tokens)
-max_tokens = 0           # goal runs: token cap; 0 = none
-goal_tier = "balanced"   # tier of the session that plans and drives each intent of a goal (fast, balanced or deep)
-session_s = 7200         # seconds one intent's session may take, its nested runs included
-cap_wait_s = 1800        # seconds to wait for keep, pause or kill when a session reaches the cap; then it pauses
-
-[trackers]
-trailers = false         # add the intent's ref as a commit trailer
-trailer = ""             # its format, with {ref}
-pr = false               # open the slice's PR at slice end (never merges)
+max_usd = 20.0
 
 [team]
-share = false            # refresh .ktesio/learned/<member>.toml on each task commit
+share = true
 ```
 
-Codex tiers default to `model = "default"`, which is Codex's own model, tiered by effort. That way no machine-specific model name is committed.
+## `[budgets]`
+
+Token budgets. [Budgets and cost](@/docs/budgets.md#token-budgets) explains how they are used.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `fast` | `4000` | tokens in a context pack for the fast tier |
+| `balanced` | `12000` | tokens in a context pack for the balanced tier. `ktb pack` uses this tier when you name none |
+| `deep` | `30000` | tokens in a context pack for the deep tier |
+| `reply` | `2000` | the most tokens in one `recall` reply. `more` in the reply counts the records left out |
+
+## `[tiers.<host>]`
+
+One table per host: `[tiers.claude]`, `[tiers.codex]`, `[tiers.copilot]` and `[tiers.zcode]`. The tables present are the hosts the repo is set up for. Each maps Ktesio Build's three tiers to that host's model and effort.
+
+| Key | What it does |
+| --- | --- |
+| `fast` | `{ model = "...", effort = "..." }` for small, clear tasks |
+| `balanced` | the same, for most features and fixes |
+| `deep` | the same, for new architecture and hard debugging |
+
+`model` is the host's name for a model. `default` means the host's own default model, so the tier differs by effort only. `ktb init` writes these defaults:
+
+| Host | fast | balanced | deep |
+| --- | --- | --- | --- |
+| `claude` | `haiku`, `low` | `sonnet`, `medium` | `opus`, `high` |
+| `codex` | `default`, `low` | `default`, `medium` | `default`, `high` |
+| `copilot` | `default`, `low` | `default`, `medium` | `default`, `high` |
+| `zcode` | `default`, `low` | `default`, `medium` | `default`, `high` |
+
+Claude Code resolves `haiku`, `sonnet` and `opus` to the newest model of each family. The other hosts default to `default` so that no machine-specific model name is committed. Set a model per tier to pin one.
+
+The tier agent files and the Codex profiles are written from these tables. After you edit a tier, run `ktb init` to rewrite them. [Hosts](@/docs/hosts.md#what-each-host-can-do) says where each host can apply a per-task model.
+
+## `[index]`
+
+What `ktb sync` reads and how it embeds. See [Context packs](@/docs/context.md).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `model` | `"minishlab/potion-base-8M"` | the embedding model: a hub name (`org/name`), a local folder, or `"off"` |
+| `skip` | `[]` | extra paths or globs to skip, on top of `.gitignore` and the built-in skips |
+| `max_file_kb` | `1024` | files larger than this are skipped |
+
+## `[verify]`
+
+What `ktb verify` runs for every task. See [Verification and review](@/docs/verification.md).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0 |
+| `detect` | `true` | with no `commands`, run the test, type and lint commands detected from the repo. `false` runs none: only task checks, rules and controls |
+| `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
+| `detach` | `true` | run each command in its own process group with no stdin, so a timeout ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one |
+| `require_ac_tests` | `true` | each acceptance check of the intent must be cited by a test, as `int-xxxxxx#ac1`. A `docs` or `chore` task cites its checks in the commit |
+| `timeout_s` | `900` | seconds one command may run |
+
+## `[[verify.rules]]`
+
+Per-path rules, one `[[verify.rules]]` table each. A rule applies to a task when one of its changed files, or one of the files it names, matches `path`.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `path` | required | the files the rule covers: a path, a folder or a glob |
+| `require` | `[]` | names of the test levels that must run for these files |
+| `levels` | `{}` | the command for each level name, such as `{ integration = "cargo test --test it" }`. A required level with no command fails verify |
+| `coverage` | none | the minimum line coverage, in percent |
+| `coverage_cmd` | `""` | the command that measures it. Verify reads the last percentage in its output. Both `coverage` and `coverage_cmd` must be set for the floor to apply |
+
+## `[guard]`
+
+How `ktb plan` decides to ask, probe or assume. See [Planning and the guard](@/docs/planning.md).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `leash` | `2` | how many tasks may build on a costly assumption before its branch pauses |
+| `always_ask` | `[]` | tags that always ask, whatever the confidence |
+| `risk` | `{}` | tag to paths: code under these paths carries the tag. `{ money = ["src/pay/**"] }` tags every task that touches `src/pay/` as `money` |
+
+## `[run]`
+
+How `ktb run` drives tasks and goals headless. See [Headless and goal runs](@/docs/run.md).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `host` | `""` | the host to run on: a `[tiers]` key. Empty means the host `ktb` runs inside, else the first one in `ktesio.toml` |
+| `cmd` | `""` | a custom runner, in place of a host CLI (see below) |
+| `timeout_s` | `1800` | seconds one attempt may take |
+| `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off |
+| `max_usd` | `0.0` | goal runs: the spend cap in USD. `0` means none |
+| `max_tokens` | `0` | goal runs: the spend cap in tokens. `0` means none. A goal run needs one cap, here or as a flag |
+| `goal_tier` | `"balanced"` | the tier of the session that plans and drives each intent of a goal: `fast`, `balanced` or `deep` |
+| `session_s` | `7200` | seconds one intent's session may take, its nested runs included |
+| `cap_wait_s` | `1800` | seconds to wait for an answer when a session reaches the cap. With no answer the session is paused |
+
+### A custom runner
+
+`cmd` runs any CLI in place of a host's. `ktb run` starts it with `sh -c`, once per attempt:
+
+- The prompt arrives on stdin.
+- `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` are set in its environment.
+- It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`, where `TOKENS` is the call's total. The last such line wins.
+
+A goal run stops after a call that reports no usage, because the cap can't be enforced after that.
+
+## `[trackers]`
+
+Commit trailers for issue trackers. Everything is off until set.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `trailers` | `false` | add the intent's `ref` to each task commit as a trailer |
+| `trailer` | `""` | the trailer's format, with `{ref}` for the reference. Empty means `Refs {ref}` |
+| `pr` | `false` | parsed, and nothing reads it yet. Setting it changes nothing |
+
+## `[team]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `share` | `false` | refresh `.ktesio/learned/<member>.toml` on each task commit. See [Work as a team](@/docs/teams.md#share-what-routing-learned) |
 
 ## Environment variables
 
+Variables `ktb` reads:
+
 | Variable | Effect |
 | --- | --- |
-| `KTESIO_HOME` | the cache folder for the embedding model and the update check |
-| `KTESIO_NO_UPDATE_CHECK` | `1` (any value but empty or `0`) turns off the daily check for a newer `ktb` (it is already off when `CI` is set or an agent runs `ktb`) |
-| `KTESIO_INDEX_ENDPOINT`, `KTESIO_RELEASES_ENDPOINT` | where `ktb update` reads the crates.io index and release archives (default `https://index.crates.io` and the GitHub releases), for mirrors and tests; https or file only |
+| `KTESIO_HOME` | the folder for the embedding model and the update check. The default is `ktesio` in the user cache folder: `$XDG_CACHE_HOME`, else `~/Library/Caches` on macOS and `~/.cache` elsewhere |
+| `KTESIO_NO_UPDATE_CHECK` | `1` (any value but empty or `0`) turns off the daily check for a newer `ktb`. It is already off when `CI` is set or an agent runs `ktb` |
+| `KTESIO_INDEX_ENDPOINT`, `KTESIO_RELEASES_ENDPOINT` | where `ktb update` reads the crates.io index and the release archives (default `https://index.crates.io` and the GitHub releases), for mirrors and tests. https or file only |
+| `KTESIO_HF_ENDPOINT` | where the embedding model is fetched from (default `https://huggingface.co`) |
 | `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` | the host binary `ktb run` starts |
 | `KTESIO_LINGER_S` | seconds a finished Claude run may stay open before it is ended (default 30) |
+| `KTESIO_APPS_DIR` | where `ktb` looks for `ZCode.app` (default `/Applications` on macOS) |
+
+Variables `ktb` sets for what it starts:
+
+| Variable | Set for | Holds |
+| --- | --- | --- |
+| `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT`, `KTESIO_TASK` | each attempt `ktb run` starts | the task's tier, model, effort and id |
+| `KTESIO_GOAL_RUN` | the sessions of a goal run | the run's name, so nested runs are metered against its cap |
+
+The install script has its own variables. See [Install](@/docs/getting-started.md#install).
