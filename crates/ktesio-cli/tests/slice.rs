@@ -126,7 +126,8 @@ fn ids(plan: &Value) -> Vec<String> {
 }
 
 /// int-e4tm0h#ac1: drafts that were lying around before the slice stay out
-/// of its commits; the task's own new files go in.
+/// of its commits; the task's own new files go in. int-x69hgp#ac1: a new
+/// file the task does not name stays out too, and is named.
 #[test]
 fn untracked_drafts_stay_out_of_a_task_commit() {
     let r = Repo::new("untracked");
@@ -138,22 +139,23 @@ fn untracked_drafts_stay_out_of_a_task_commit() {
     let t = &ids(&p)[0];
     r.put("src/b.txt", "two\n");
     r.put("src/b_test.txt", "new, and not in the plan\n");
-    // A re-plan keeps what the slice saw when it started: the new test file
-    // is still the task's, the draft still is not.
+    // A re-plan keeps what the slice saw when it started: the draft is
+    // still not the task's.
     let again = r.plan(json!({"slice": p["slice"], "amend": true, "tasks": [
         {"id": t, "check": "test -f src/b_test.txt"}
     ]}));
     assert_eq!(&ids(&again)[0], t);
     let v = r.ok(&["verify", t, "--commit", "--json"], "");
     assert_eq!(v["next"], "done", "{v}");
-    assert_eq!(
-        r.committed(),
-        ["fixture.json", "src/b.txt", "src/b_test.txt"],
-        "{v}"
-    );
+    assert_eq!(r.committed(), ["fixture.json", "src/b.txt"], "{v}");
     assert!(
         v["flags"].to_string().contains("drafts/october.md"),
         "the file left out is named: {v}"
+    );
+    assert_eq!(
+        v["left_out"],
+        json!(["drafts/october.md", "src/b_test.txt"]),
+        "{v}"
     );
     assert!(r.root().join("drafts/october.md").is_file());
     // The draft is not a change either: the done task has nothing new.
@@ -404,9 +406,18 @@ fn records_alone_are_committed_without_running_checks() {
         "{v}"
     );
 
-    // On the done task: committed as a follow-up, with no command run.
+    // On the done task: committed as a follow-up, with no command run. The
+    // lesson is about the task's file, so it is the slice's (int-x69hgp#ac1).
     r.ok(
-        &["record", "lesson", "--title", "b needs a", "--json"],
+        &[
+            "record",
+            "lesson",
+            "--title",
+            "b needs a",
+            "--path",
+            "src/b.txt",
+            "--json",
+        ],
         "Seen once.",
     );
     let head = r.git(&["rev-parse", "HEAD"]);
