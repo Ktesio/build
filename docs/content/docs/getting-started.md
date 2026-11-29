@@ -62,7 +62,7 @@ ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entr
 ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
-`ktb init` writes only inside the repo: `ktesio.toml`, `.ktesio/`, the skills in `.agents/skills/`, each host's agent files and MCP entry, and a marked block in `AGENTS.md`. Review the files and commit them. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
+`ktb init` writes inside the repo: `ktesio.toml`, `.ktesio/`, the skills in `.agents/skills/`, each host's agent files and MCP entry, and a marked block in `AGENTS.md`. Review the files and commit them. The one exception is Codex: its tier profiles go in `~/.codex/`, and `init` writes them only after you confirm, or with `--yes`. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
 
 `ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH` or `mcp server` row is `no`: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
 

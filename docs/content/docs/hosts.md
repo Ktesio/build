@@ -162,7 +162,7 @@ Rows for each host that is in `ktesio.toml` or detected on the machine:
 
 ## What each host can do
 
-Claude Code is the only host where every task of a live session runs on its own model and effort. On the others, the session you type in has one model, so routing there is advice, and per-task models apply to headless runs. This is the table `ktb doctor` starts from:
+Claude Code is the only host where per-task model and effort are a plain `yes`. On Codex and Copilot CLI, a tier's model applies to headless runs, and a live session keeps the one model it started with. ZCode is the other way round: its tier agents carry a model, and a headless run has no model flag. This is the table `ktb doctor` starts from:
 
 | Capability | Claude Code | Codex | Copilot CLI | ZCode |
 | --- | --- | --- | --- | --- |

@@ -112,15 +112,25 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 
 | Read | For |
 | --- | --- |
-| [Getting started](https://build.ktesio.dev/docs/getting-started/) | install, set up a repo, skills, hosts and commands |
-| [How it works](https://build.ktesio.dev/docs/how-it-works/) | the workflow: plan, guard, verify, run, settle |
-| [Records](https://build.ktesio.dev/docs/records/) | the `.ktesio/` format and record kinds |
-| [Index and context packs](https://build.ktesio.dev/docs/context/) | what `sync` indexes and what a pack contains |
-| [Learning, teams and cost](https://build.ktesio.dev/docs/learning/) | how routing learns, team sharing, `ktb report` |
-| [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` section |
+| [Getting started](https://build.ktesio.dev/docs/getting-started/) | install, set up a repo, the skills, a first build, updating and pinning |
+| [How it works](https://build.ktesio.dev/docs/how-it-works/) | the four steps: plan, guard, run, settle |
+| [Records](https://build.ktesio.dev/docs/records/) | the `.ktesio/` format: record kinds, fields, links and tags |
+| [Context packs](https://build.ktesio.dev/docs/context/) | what `sync` indexes, what a pack contains and how it is cut to a budget |
+| [Routing and learning](https://build.ktesio.dev/docs/routing/) | how a task gets its tier and how routing learns from outcomes |
+| [Planning and the guard](https://build.ktesio.dev/docs/planning/) | what `plan` takes and returns, re-planning, and which calls ask you |
+| [Verification and review](https://build.ktesio.dev/docs/verification/) | what `verify` runs, what a commit holds, merges and review lenses |
+| [Headless and goal runs](https://build.ktesio.dev/docs/run/) | `ktb run` for a slice or a whole goal, and what happens at the cap |
+| [Budgets and cost](https://build.ktesio.dev/docs/budgets/) | token budgets, spend caps, and cost per merged change with `ktb report` |
+| [Status, digest and settling](https://build.ktesio.dev/docs/status/) | the next step, what's left, the digest, and settling assumptions |
+| [Work as a team](https://build.ktesio.dev/docs/teams/) | what to commit, reviewing records, one config, one `ktb` version, shared routing |
+| [Migrate from BMAD or SpecKit](https://build.ktesio.dev/docs/migrate/) | what `ktb import` reads, what maps to what, and cleanup |
+| [CLI](https://build.ktesio.dev/docs/cli/) | every command, flag and exit code |
+| [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` table and key, and the environment variables |
 | [For agents](https://build.ktesio.dev/docs/agents/) | the MCP tools, their JSON, and the plan input |
+| [Hosts](https://build.ktesio.dev/docs/hosts/) | the four hosts, what `init` writes, and what each host can and can't do |
+| [Storage and search](https://build.ktesio.dev/docs/search/) | internals: the SQLite index, the search pipeline and the measurements |
+| [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests, fixtures and releases |
 | [Benchmarks](https://build.ktesio.dev/docs/benchmarks/) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
-| [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests and fixtures |
 
 ## Benchmarks
 
