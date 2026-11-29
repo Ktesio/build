@@ -72,6 +72,8 @@ In your other repos, `ktb` says when the installed files are behind. `status` ca
 
 `init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
 
+After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` server it started, and the instructions that server sent, until it ends. When a repo's files are from a newer `ktb` than a session's server, `status` in that session says to update if the `ktb` on PATH is older too, then to restart.
+
 `ktb update` finds how `ktb` was installed from where the running binary lives:
 
 | Binary in | Method | Update runs |

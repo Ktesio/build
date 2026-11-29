@@ -28,6 +28,12 @@ pub const INSTRUCTIONS_PENDING: &str = "Ktesio Build is installed. While {file} 
 /// learns the rules changed.
 pub const SWITCHED: &str = "Rules changed: the {framework} block in {file} is gone, so this repo now runs on Ktesio Build. Use the ktb-build skill for any code change and start from the status and pack tools. The earlier instruction to follow the {framework} block no longer applies.";
 
+/// The `skills` note of `status` when the repo's installed files are from a
+/// newer ktb than this server. A host keeps the server it started, with the
+/// instructions it sent at `initialize`, until the session restarts, so
+/// `ktb update` alone does not help, and the `ktb` on PATH may already be new.
+pub const OUTLIVED: &str = "skills and agents here are from ktb {theirs}; this session's ktesio server is ktb {ours}. If `ktb --version` is older than {theirs}, run `ktb update`. Then restart the session: a server keeps its version's instructions and tools until the session ends.";
+
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tool definitions, kept terse: they sit in every host session's context.
@@ -195,7 +201,14 @@ impl Server {
                     Some(s) => (ktesio_guard::open_slice(s)?, ktesio_guard::cap_ask(s)),
                     None => ktesio_guard::local_at(&repo.root),
                 };
-                a.skills = ktesio_hosts::stale_note(&repo.root);
+                a.skills = match ktesio_hosts::stale(&repo.root) {
+                    Some(ktesio_hosts::Stale::Newer(v)) => Some(
+                        OUTLIVED
+                            .replace("{theirs}", &v)
+                            .replace("{ours}", model::VERSION),
+                    ),
+                    _ => ktesio_hosts::stale_note(&repo.root),
+                };
                 serde_json::to_value(model::status(repo, cfg, host.as_deref(), a)?)
             }
             "recall" => {
@@ -434,6 +447,38 @@ mod tests {
             .unwrap();
         assert_eq!(init["result"]["instructions"], INSTRUCTIONS);
         assert_eq!(call(&mut fresh, "status").len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// int-t2jm62#ac1: a server that outlived an upgrade (the repo's stamp
+    /// is from a newer ktb) tells the session to restart, not only to update.
+    #[test]
+    fn an_outlived_server_says_to_restart() {
+        let d = std::env::temp_dir().join(format!("ktesio-mcp-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".ktesio")).unwrap();
+        std::fs::write(d.join("ktesio.toml"), "").unwrap();
+        std::fs::write(d.join(".ktesio/installed"), "99.0.0 00000000\n").unwrap();
+        let mut s = Server::new(d.clone());
+        let st = s
+            .handle(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}),
+            )
+            .unwrap();
+        let st: Value =
+            serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let note = st["skills"].as_str().unwrap();
+        assert!(
+            note.starts_with(&format!(
+                "skills and agents here are from ktb 99.0.0; this session's ktesio server is ktb {}. If `ktb --version` is older than 99.0.0, run `ktb update`. Then restart the session",
+                model::VERSION
+            )),
+            "{note}"
+        );
+        // int-t2jm62#ac2: the command line names the update (`ktb status`
+        // prints this same note).
+        let cli = ktesio_hosts::stale_note(&d).unwrap();
+        assert!(cli.ends_with("Run `ktb update`."), "{cli}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
