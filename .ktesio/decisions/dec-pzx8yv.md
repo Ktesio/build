@@ -9,4 +9,4 @@ tags = ["verify"]
 subject = "verify-environment"
 +++
 
-`env` adds variables to every check. With `detach` off a check keeps ktb's process group and gets the terminal as stdin when ktb has one, never ktb's own stdin (MCP speaks over it); a timeout then ends only the check's shell. With `detect` off the auto-found commands are skipped, for repos whose own checks already cover them. Why: a check that passed in the shell failed detached, and npm scripts repeated lanes that had already passed.
+`env` adds variables to every check. With `detach` off a check keeps ktb's process group and takes the terminal as stdin, never ktb's own (MCP speaks over it); a timeout then ends only the check's shell. With `detect` off the auto-found commands are skipped. Why: a check that passed in the shell failed detached, and npm scripts repeated lanes that had already passed.
