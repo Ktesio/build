@@ -472,7 +472,7 @@ fn init_defers_to_an_existing_bmad_block() {
         serde_json::from_slice(o.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
     let ins = first["result"]["instructions"].as_str().unwrap();
     assert!(
-        ins.contains("BMAD workflow block in AGENTS.md stays in charge"),
+        ins.contains("While AGENTS.md holds this repo's BMAD workflow block"),
         "{ins}"
     );
     // After the move the block goes, and init writes the normal rules.
@@ -1250,6 +1250,326 @@ fn command_help_is_its_own() {
     assert!(!h.contains("ktb-help") && !h.contains("ktb init"), "{h}");
     let o = s.run(&["frobnicate", "--help"], "", &[]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("ktb-help"));
+}
+
+/// int-0sv1ab#ac4: cleanup removes SpecKit's own block from AGENTS.md, the
+/// Ktesio Build block stops deferring, and init no longer hints a layout
+/// because of the specs and constitution an import keeps.
+#[test]
+fn speckit_cleanup_removes_its_rules_block() {
+    let s = Sandbox::new("sk-cleanup");
+    let r = s.repo();
+    let write = |rel: &str, text: &str| {
+        let p = r.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write(
+        "AGENTS.md",
+        "# Repo\n\nMine.\n\n<!-- SPECKIT START -->\nRead the current plan.\n<!-- SPECKIT END -->\n\n## Notes\n\nKeep.\n",
+    );
+    write(
+        ".specify/memory/constitution.md",
+        "# C\n\n## Core Principles\n\n### I. Test first\n\nAlways.\nReally.\n",
+    );
+    write(".specify/scripts/bash/common.sh", "#!/bin/sh\n");
+    write(
+        "specs/001-csv/spec.md",
+        "# Feature Specification: CSV export\n\n## Summary\n\nExport rows.\n",
+    );
+    let hints = |v: &Value| v["hints"].to_string();
+    let out = s.json(&["init", "--host", "claude", "--json"], "");
+    assert!(hints(&out).contains("SpecKit layout found"), "{out}");
+    assert!(hints(&out).contains("defers"), "{out}");
+    let dry = s.json(&["import", "--dry-run", "--json"], "");
+    assert_eq!(
+        dry["rules_block"],
+        serde_json::json!(["AGENTS.md"]),
+        "{dry}"
+    );
+    s.json(&["import", "--json"], "");
+    let agents = || std::fs::read_to_string(r.join("AGENTS.md")).unwrap();
+    assert!(agents().contains("SPECKIT START"), "import alone leaves it");
+    let out = s.json(&["import", "--cleanup", "--json"], "");
+    assert_eq!(out["removed"], true, "{out}");
+    assert_eq!(
+        out["rules_block"],
+        serde_json::json!(["AGENTS.md"]),
+        "{out}"
+    );
+    let text = agents();
+    assert!(
+        text.starts_with("# Repo\n\nMine.\n\n## Notes\n\nKeep.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("SPECKIT"), "{text}");
+    assert!(
+        text.contains("Don't run other workflow frameworks"),
+        "{text}"
+    );
+    assert!(!text.contains("stays in charge"), "{text}");
+    assert!(r.join(".specify/memory/constitution.md").is_file());
+    assert!(!r.join(".specify/scripts").exists());
+    // The kept constitution and specs no longer read as a layout to import.
+    let out = s.json(&["init", "--host", "claude", "--json"], "");
+    assert_eq!(out["hints"], Value::Null, "{out}");
+    let again = s.json(&["import", "--cleanup", "--json"], "");
+    assert_eq!(again["rules_block"], Value::Null, "{again}");
+}
+
+/// int-0sv1ab#ac5: a dry run names the tracked files that still mention a
+/// path cleanup removes, so a script that runs a framework file is seen
+/// before it breaks.
+#[test]
+fn import_dry_run_lists_references_to_scaffolding() {
+    let s = Sandbox::new("refs");
+    let r = s.repo();
+    std::fs::remove_dir_all(r.join(".git")).unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t.t"])
+            .args(args)
+            .current_dir(&r)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+    };
+    let write = |rel: &str, text: &str| {
+        let p = r.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    git(&["init", "-q"]);
+    write("_bmad/core/config.yaml", "output_folder: _bmad-output\n");
+    write("_bmad/custom/review.toml", "[review]\nstrict = true\n");
+    write(
+        ".claude/skills/bmad-sprint-status/scripts/check.mjs",
+        "// reads _bmad-output\n",
+    );
+    write(".claude/skills/bmad-sprint/SKILL.md", "x\n");
+    write(
+        "_bmad-output/planning-artifacts/prd.md",
+        "# PRD: Ledger\n\n## Overview\n\nA ledger. Config in _bmad/core/config.yaml.\n",
+    );
+    write(
+        "package.json",
+        "{\"scripts\":{\"check:sprint-status\":\"node .claude/skills/bmad-sprint-status/scripts/check.mjs\"}}\n",
+    );
+    write(
+        ".github/workflows/ci.yml",
+        "run: cat _bmad/core/config.yaml\n",
+    );
+    write(
+        "README.md",
+        "See `_bmad/core` and the _bmad-output folder.\n",
+    );
+    write("notes.txt", "my_bmad/core is not it, nor _bmad-output/x\n");
+    write("scripts/ktb-notes.sh", "cat _bmad/core/config.yaml\n");
+    // Cleanup removes this block, so its own mention is not a broken use.
+    write(
+        "AGENTS.md",
+        "# Repo\n\n<!-- bmad:context -->\nWorkflows live in `_bmad/core`.\n<!-- /bmad:context -->\n",
+    );
+    s.json(&["init", "--host", "claude"], "");
+    git(&["add", "-A"]);
+    // The sandbox PATH holds only ktb; the search needs git.
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_ktb"))
+            .parent()
+            .unwrap()
+            .display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let json = |args: &[&str]| -> Value {
+        let o = s.run(args, "", &[("PATH", path.as_str())]);
+        assert!(o.status.success(), "{args:?}");
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let dry = json(&["import", "--dry-run", "--json"]);
+    let refs = dry["references"].as_array().unwrap();
+    let files = |path: &str| {
+        refs.iter()
+            .find(|m| m["path"] == path)
+            .map(|m| m["files"].clone())
+    };
+    assert_eq!(
+        files(".claude/skills/bmad-sprint-status"),
+        Some(serde_json::json!(["package.json"])),
+        "{dry}"
+    );
+    // Code and config first, Markdown last; the PRD and `_bmad/` itself are
+    // not counted, nor is a longer name.
+    assert_eq!(
+        files("_bmad/core"),
+        Some(serde_json::json!([
+            ".github/workflows/ci.yml",
+            "scripts/ktb-notes.sh",
+            "README.md"
+        ])),
+        "{dry}"
+    );
+    assert_eq!(files(".claude/skills/bmad-sprint"), None, "{dry}");
+    // A plain import does not pay for the search.
+    let out = json(&["import", "--json"]);
+    assert_eq!(out["references"], Value::Null, "{out}");
+    let out = json(&["import", "--cleanup", "--json"]);
+    assert_eq!(out["references"].as_array().map(Vec::len), Some(2), "{out}");
+}
+
+/// int-0sv1ab#ac7: a task that cut the managed block out of AGENTS.md
+/// fails verify and nothing is committed; with the block back it passes.
+#[test]
+fn verify_fails_when_the_rules_block_is_removed() {
+    let s = Sandbox::new("lost-rules");
+    let r = s.repo();
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_ktb"))
+            .parent()
+            .unwrap()
+            .display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = [("PATH", path.as_str())];
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t.t"])
+            .args(args)
+            .current_dir(&r)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    std::fs::remove_dir_all(r.join(".git")).unwrap();
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t.t"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(r.join("AGENTS.md"), "# Repo\n\nMine.\n").unwrap();
+    s.json(&["init", "--host", "claude"], "");
+    std::fs::write(r.join("ktesio.toml"), "[verify]\ncommands = [\"true\"]\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "start"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let with_block = std::fs::read_to_string(r.join("AGENTS.md")).unwrap();
+    std::fs::write(r.join("AGENTS.md"), "# Repo\n\nMine, tidied.\n").unwrap();
+    let verify = || -> Value {
+        let o = s.run(
+            &["verify", "tidy the agent notes", "--commit", "--json"],
+            "",
+            &env,
+        );
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let v = verify();
+    assert_eq!(v["pass"], false, "{v}");
+    assert!(
+        v["failure"]
+            .as_str()
+            .unwrap()
+            .contains("AGENTS.md lost its Ktesio Build block"),
+        "{v}"
+    );
+    assert_eq!(
+        v["ran"].as_array().map(Vec::len),
+        Some(0),
+        "no command runs first: {v}"
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), head, "nothing committed");
+    std::fs::write(
+        r.join("AGENTS.md"),
+        with_block.replace("Mine.", "Mine, tidied."),
+    )
+    .unwrap();
+    let v = verify();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_ne!(git(&["rev-parse", "HEAD"]), head);
+}
+
+/// int-0sv1ab#ac3: text recall answers with the record that holds now,
+/// never the one it superseded (a dropped spec's decisions, say).
+#[test]
+fn recall_by_text_skips_superseded_records() {
+    let s = Sandbox::new("recall-active");
+    s.json(&["init", "--host", "claude"], "");
+    std::fs::write(s.repo().join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+    let old = s.json(
+        &["record", "decision", "--title", "Sync storage is Mongo"],
+        "Poll the sync storage every minute.",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let new = s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "Dropped: old sync",
+            "--supersedes",
+            &old,
+        ],
+        "The sync storage plan is history.",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = s.json(&["recall", "--text", "sync storage", "--json"], "");
+    let ids: Vec<&str> = out["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [new.as_str()], "{out}");
+    // By id it is still there, marked superseded.
+    let out = s.json(&["recall", &old, "--json"], "");
+    assert_eq!(out["records"][0]["superseded"], true, "{out}");
+}
+
+/// int-0sv1ab#ac3: a record its source marks rejected or superseded, still
+/// active here, is a `dropped` finding; a history record is not.
+#[test]
+fn check_flags_active_records_marked_dropped() {
+    let s = Sandbox::new("dropped");
+    s.json(&["init", "--host", "claude"], "");
+    let rec = |title: &str, tag: &str| {
+        s.json(
+            &["record", "decision", "--title", title, "--tag", tag],
+            "Why.",
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let rejected = rec("ADR 3: Use Kafka", "status-rejected");
+    rec("ADR 4: Use Postgres", "status-accepted");
+    rec("Dropped: Old sync", "history");
+    let v = s.json(&["check", "--all", "--json"], "");
+    let found: Vec<&Value> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "dropped")
+        .collect();
+    assert_eq!(found.len(), 1, "{v}");
+    assert_eq!(found[0]["id"], rejected.as_str());
+    assert_eq!(found[0]["severity"], "warn");
+    assert_eq!(v["ok"], true, "a warning does not fail the check");
+    s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "No Kafka",
+            "--supersedes",
+            &rejected,
+        ],
+        "Rejected in ADR 3.",
+    );
+    let v = s.json(&["check", "--all", "--json"], "");
+    assert!(!v["findings"].to_string().contains("dropped"), "{v}");
 }
 
 /// int-3naq4k#ac5: decisions on one subject that extend each other through
