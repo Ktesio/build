@@ -108,6 +108,10 @@ pub struct Mention {
     pub path: String,
     /// Up to 8 files, code and config before Markdown.
     pub files: Vec<String>,
+    /// Those of `files` that name it only in comments (a `#` line in a
+    /// `.gitignore`): cleanup breaks nothing there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<String>,
     #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
 }
@@ -2714,10 +2718,41 @@ fn adr_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Whether `_bmad/custom/` holds only what BMAD writes there: `.gitignore`
+/// and `.toml` files with nothing but comments and blank lines.
+fn custom_stock(d: &Path) -> bool {
+    std::fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .all(|e| {
+            let p = e.path();
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            // A link is the person's: never followed, never stock.
+            let Ok(ft) = e.file_type() else {
+                return false;
+            };
+            if ft.is_symlink() {
+                return false;
+            }
+            if ft.is_dir() {
+                return custom_stock(&p);
+            }
+            n == ".gitignore"
+                || n.ends_with(".toml")
+                    && std::fs::read_to_string(&p).is_ok_and(|t| {
+                        t.lines().all(|l| {
+                            let l = l.trim();
+                            l.is_empty() || l.starts_with('#')
+                        })
+                    })
+        })
+}
+
 /// What cleanup may remove under `_bmad/`, and what it keeps: `custom/`
-/// always, and any folder holding files BMAD's install manifest does not
-/// list (archives, notes). Without a manifest, folders with Markdown that
-/// are not BMAD modules are kept.
+/// unless it holds only BMAD's commented template, and any folder holding
+/// files BMAD's install manifest does not list (archives, notes). Without
+/// a manifest, folders with Markdown that are not BMAD modules are kept.
 fn bmad_scaffold(root: &Path) -> (Vec<String>, Vec<String>) {
     let b = root.join("_bmad");
     if !b.is_dir() {
@@ -2769,7 +2804,7 @@ fn bmad_scaffold(root: &Path) -> (Vec<String>, Vec<String>) {
         // when there is no manifest to check them against. Anything else
         // the person added is kept.
         let ok = if name == "custom" {
-            false
+            custom_stock(&p)
         } else if name == "_config" {
             true
         } else if !p.is_dir() {
@@ -2994,6 +3029,7 @@ const AGENT_DIRS: &[&str] = &[
     ".gemini/commands",
     ".windsurf/workflows",
     ".opencode/command",
+    ".opencode/commands",
     ".qwen/commands",
     ".roo/commands",
     ".kilocode/workflows",
@@ -3106,7 +3142,8 @@ fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) 
     let Some(out) = ktesio_model::git(root, &args) else {
         return Vec::new();
     };
-    let mut hits: Vec<Vec<String>> = vec![Vec::new(); scaffolding.len()];
+    // (file, whether every line naming the path is a comment)
+    let mut hits: Vec<Vec<(String, bool)>> = vec![Vec::new(); scaffolding.len()];
     for f in out.split('\0').filter(|f| !f.is_empty()) {
         // Ktesio Build's own skills and agents name the frameworks.
         if AGENT_DIRS
@@ -3128,7 +3165,11 @@ fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) 
         }
         for (p, h) in scaffolding.iter().zip(&mut hits) {
             if mentions(&text, p) {
-                h.push(f.to_string());
+                let comment = text
+                    .lines()
+                    .filter(|l| mentions(l, p))
+                    .all(|l| comment_line(f, l));
+                h.push((f.to_string(), comment));
             }
         }
     }
@@ -3137,16 +3178,79 @@ fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) 
         .zip(hits)
         .filter(|(_, files)| !files.is_empty())
         .map(|(p, mut files)| {
-            files.sort_by_key(|f| (f.ends_with(".md"), f.clone()));
+            // Real uses first, then code and config before Markdown.
+            files.sort_by_key(|(f, c)| (*c, f.ends_with(".md"), f.clone()));
             let more = files.len().saturating_sub(8);
             files.truncate(8);
             Mention {
                 path: p.clone(),
-                files,
+                comments: files.iter().filter(|f| f.1).map(|f| f.0.clone()).collect(),
+                files: files.into_iter().map(|f| f.0).collect(),
                 more,
             }
         })
         .collect()
+}
+
+/// A comment line in `file`, by its kind: `#` in shell, Python, YAML,
+/// TOML, ignore files and the like (not `#!` or `#include`), `//`, `/*`
+/// and `*` in C-like code (not `//go:` or `/// <reference`), `--` in SQL
+/// and Lua, `;` in INI, `<!--` in Markdown and HTML. Anything else, or a
+/// file of another kind, is a real use.
+fn comment_line(file: &str, line: &str) -> bool {
+    let t = line.trim_start();
+    let name = file.rsplit('/').next().unwrap_or(file).to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map_or("", |x| x.1);
+    let hash = [
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "py",
+        "rb",
+        "pl",
+        "r",
+        "yml",
+        "yaml",
+        "toml",
+        "cfg",
+        "ini",
+        "conf",
+        "mk",
+        "tf",
+        "nix",
+        "cmake",
+        "ps1",
+        "properties",
+        "env",
+    ]
+    .contains(&ext)
+        || name.ends_with("ignore")
+        || name.starts_with(".env")
+        || [
+            "makefile",
+            "dockerfile",
+            ".gitattributes",
+            ".editorconfig",
+            "procfile",
+        ]
+        .contains(&name.as_str());
+    let clike = [
+        "rs", "c", "h", "cc", "cpp", "hpp", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "java",
+        "kt", "swift", "cs", "scala", "dart", "css", "scss", "less", "jsonc", "php", "groovy",
+    ]
+    .contains(&ext);
+    let markup = ["md", "mdx", "markdown", "html", "htm", "xml", "svg", "vue"].contains(&ext);
+    (hash && t.starts_with('#') && !t.starts_with("#!") && !t.starts_with("#include"))
+        || (clike
+            && (t.starts_with("/*")
+                || t.starts_with('*') && !t.starts_with("*/")
+                || t.starts_with("//")
+                    && !t.starts_with("//go:")
+                    && !t.replace(' ', "").starts_with("///<reference")))
+        || (["sql", "lua", "hs"].contains(&ext) && t.starts_with("--"))
+        || (ext == "ini" && t.starts_with(';'))
+        || (markup && t.starts_with("<!--"))
 }
 
 /// `text` without the framework's own workflow blocks, each from its start

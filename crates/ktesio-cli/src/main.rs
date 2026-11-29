@@ -424,8 +424,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     } else {
                         String::new()
                     };
+                    let comments = if m.comments.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (only in comments: {})", m.comments.join(", "))
+                    };
                     s.push_str(&format!(
-                        "still mentioned: {} in {}{more}\n",
+                        "still mentioned: {} in {}{more}{comments}\n",
                         m.path,
                         m.files.join(", ")
                     ));
