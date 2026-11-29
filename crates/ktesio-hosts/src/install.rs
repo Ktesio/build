@@ -19,36 +19,36 @@ pub const MCP_ARGS: &[&str] = &["mcp"];
 /// Skills, one source in crates/ktesio-hosts/packages/, installed to `.agents/skills/<name>/`.
 pub const SKILLS: &[(&str, &str)] = &[
     (
-        "kb-help",
-        include_str!("../packages/skills/kb-help/SKILL.md"),
+        "ktb-help",
+        include_str!("../packages/skills/ktb-help/SKILL.md"),
     ),
     (
-        "kb-sync",
-        include_str!("../packages/skills/kb-sync/SKILL.md"),
+        "ktb-sync",
+        include_str!("../packages/skills/ktb-sync/SKILL.md"),
     ),
     (
-        "kb-shape",
-        include_str!("../packages/skills/kb-shape/SKILL.md"),
+        "ktb-shape",
+        include_str!("../packages/skills/ktb-shape/SKILL.md"),
     ),
     (
-        "kb-build",
-        include_str!("../packages/skills/kb-build/SKILL.md"),
+        "ktb-build",
+        include_str!("../packages/skills/ktb-build/SKILL.md"),
     ),
     (
-        "kb-check",
-        include_str!("../packages/skills/kb-check/SKILL.md"),
+        "ktb-check",
+        include_str!("../packages/skills/ktb-check/SKILL.md"),
     ),
     (
-        "kb-digest",
-        include_str!("../packages/skills/kb-digest/SKILL.md"),
+        "ktb-digest",
+        include_str!("../packages/skills/ktb-digest/SKILL.md"),
     ),
     (
-        "kb-migrate",
-        include_str!("../packages/skills/kb-migrate/SKILL.md"),
+        "ktb-migrate",
+        include_str!("../packages/skills/ktb-migrate/SKILL.md"),
     ),
     (
-        "kb-learn",
-        include_str!("../packages/skills/kb-learn/SKILL.md"),
+        "ktb-learn",
+        include_str!("../packages/skills/ktb-learn/SKILL.md"),
     ),
 ];
 
@@ -56,7 +56,7 @@ pub const SKILLS: &[(&str, &str)] = &[
 /// through an `@AGENTS.md` import in CLAUDE.md).
 pub const RULES: &str = include_str!("../packages/rules.md");
 /// The block while another framework's own block is still in the file:
-/// it defers to that block until kb-migrate finishes, so a session never
+/// it defers to that block until ktb-migrate finishes, so a session never
 /// gets two opposite rules. `{framework}` is BMAD or SpecKit, `{file}` the
 /// file that holds its block.
 pub const RULES_PENDING: &str = include_str!("../packages/rules-pending.md");
@@ -78,33 +78,37 @@ const CLAUDE_IMPORT: &str = "@AGENTS.md";
 /// Claude Code agents; `{model}` and `{effort}` come from the host's tiers.
 pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
     (
-        "kb-fast",
+        "ktb-fast",
         Some("fast"),
-        include_str!("../packages/agents/kb-fast.md"),
+        include_str!("../packages/agents/ktb-fast.md"),
     ),
     (
-        "kb-balanced",
+        "ktb-balanced",
         Some("balanced"),
-        include_str!("../packages/agents/kb-balanced.md"),
+        include_str!("../packages/agents/ktb-balanced.md"),
     ),
     (
-        "kb-deep",
+        "ktb-deep",
         Some("deep"),
-        include_str!("../packages/agents/kb-deep.md"),
+        include_str!("../packages/agents/ktb-deep.md"),
     ),
     // Triage runs on the fast tier's model at medium effort.
     (
-        "kb-triage",
+        "ktb-triage",
         None,
-        include_str!("../packages/agents/kb-triage.md"),
+        include_str!("../packages/agents/ktb-triage.md"),
     ),
     // Review lenses need judgment, not breadth: the balanced tier.
     (
-        "kb-review",
+        "ktb-review",
         Some("balanced"),
-        include_str!("../packages/agents/kb-review.md"),
+        include_str!("../packages/agents/ktb-review.md"),
     ),
 ];
+
+/// The skill and agent prefix before the rename to `ktb-`. init removes
+/// what it installed under the old names; doctor lists what is left.
+pub const OLD_PREFIX: &str = "kb-";
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -127,6 +131,13 @@ pub enum Op {
         target: String,
         copy_from: PathBuf,
     },
+    /// A file, or a skill folder or link, that init installed under an old
+    /// name. A folder loses only its SKILL.md, and stays if anything else is in it.
+    Remove {
+        rel: String,
+        abs: PathBuf,
+        user: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -136,6 +147,7 @@ pub enum StepState {
     Updated,
     Unchanged,
     Skipped,
+    Removed,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -349,6 +361,61 @@ pub fn claude_md_ok(root: &Path) -> bool {
     matches!(claude_md_op(root), Op::File { content: None, .. })
 }
 
+/// Whether `text` is a skill or agent init wrote as `old`: its front
+/// matter names it.
+fn ours(text: &str, old: &str) -> bool {
+    text.lines().any(|l| l == format!("name: {old}"))
+}
+
+/// What init installed under the `kb-` names, for any host: skills, their
+/// Claude Code links, tier agents and Codex profiles. Only files whose
+/// content shows Ktesio Build wrote them are listed.
+pub fn legacy(root: &Path, env: &Env) -> Vec<Op> {
+    let old = |name: &str| name.replacen("ktb-", OLD_PREFIX, 1);
+    let mut ops = Vec::new();
+    let mut add = |rel: String, abs: PathBuf, user: bool| {
+        ops.push(Op::Remove { rel, abs, user });
+    };
+    for (name, _) in SKILLS {
+        let o = old(name);
+        for dir in [".claude/skills", ".agents/skills"] {
+            let rel = format!("{dir}/{o}");
+            let abs = root.join(&rel);
+            let linked = fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink());
+            if linked || fs::read_to_string(abs.join("SKILL.md")).is_ok_and(|t| ours(&t, &o)) {
+                add(rel, abs, false);
+            }
+        }
+    }
+    for (name, ..) in AGENTS {
+        let o = old(name);
+        for rel in [
+            format!(".claude/agents/{o}.md"),
+            format!(".github/agents/{o}.agent.md"),
+            format!(".zcode/agents/{o}.md"),
+        ] {
+            let abs = root.join(&rel);
+            if fs::read_to_string(&abs).is_ok_and(|t| ours(&t, &o)) {
+                add(rel, abs, false);
+            }
+        }
+    }
+    if let Some(home) = env.host_home(Host::Codex) {
+        for tier in ["fast", "balanced", "deep"] {
+            let name = format!("{OLD_PREFIX}{tier}.config.toml");
+            let abs = home.join(&name);
+            if fs::read_to_string(&abs).is_ok_and(|t| t.starts_with("# Ktesio Build ")) {
+                let dir = home
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default();
+                add(format!("~/{dir}/{name}"), abs, true);
+            }
+        }
+    }
+    ops
+}
+
 /// Everything `ktb init` would write for `hosts`.
 pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
@@ -446,7 +513,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
                             s.push_str(&format!("model = {:?}\n", t.model));
                         }
                         s.push_str(&format!("model_reasoning_effort = {:?}\n", t.effort));
-                        let name = format!("kb-{tier}.config.toml");
+                        let name = format!("ktb-{tier}.config.toml");
                         ops.push(Op::File {
                             rel: format!(
                                 "~/{}/{name}",
@@ -463,6 +530,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
             }
         }
     }
+    ops.extend(legacy(root, env));
     Ok((cfg, ops))
 }
 
@@ -510,6 +578,35 @@ fn link(abs: &Path, target: &str, copy_from: &Path, dry: bool) -> Result<StepSta
         make_link(abs, target, copy_from)?;
     }
     Ok(StepState::Created)
+}
+
+/// Remove an old-name install: a link or file outright, a skill folder
+/// only down to what init put there.
+fn remove(abs: &Path, dry: bool) -> Result<(StepState, &'static str)> {
+    let meta = fs::symlink_metadata(abs)?;
+    if !meta.is_dir() {
+        if !dry {
+            fs::remove_file(abs)?;
+        }
+        return Ok((StepState::Removed, ""));
+    }
+    let others = fs::read_dir(abs)?
+        .flatten()
+        .any(|e| e.file_name() != "SKILL.md");
+    if !dry {
+        fs::remove_file(abs.join("SKILL.md"))?;
+        if !others {
+            fs::remove_dir(abs)?;
+        }
+    }
+    Ok((
+        StepState::Removed,
+        if others {
+            "SKILL.md only; other files kept"
+        } else {
+            ""
+        },
+    ))
 }
 
 fn make_link(abs: &Path, target: &str, copy_from: &Path) -> Result<()> {
@@ -573,6 +670,14 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                 target,
                 copy_from,
             } => (rel, link(abs, target, copy_from, dry)?, ""),
+            Op::Remove { rel, abs, user } => {
+                if *user && !allow_user {
+                    (rel, StepState::Skipped, "user-level; rerun with --yes")
+                } else {
+                    let (s, note) = remove(abs, dry)?;
+                    (rel, s, note)
+                }
+            }
         };
         steps.push(Step {
             path: path.clone(),

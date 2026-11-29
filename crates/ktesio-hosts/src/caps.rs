@@ -50,19 +50,19 @@ pub fn caps(h: Host) -> Vec<Cap> {
             cap(
                 "per-task model",
                 Yes,
-                "model: in each .claude/agents/kb-*.md",
+                "model: in each .claude/agents/ktb-*.md",
                 "",
             ),
             cap(
                 "per-task effort",
                 Yes,
-                "effort: in each .claude/agents/kb-*.md",
+                "effort: in each .claude/agents/ktb-*.md",
                 "",
             ),
             cap(
                 "subagents",
                 Yes,
-                "tier agents kb-fast, kb-balanced, kb-deep",
+                "tier agents ktb-fast, ktb-balanced, ktb-deep",
                 "",
             ),
             cap(
@@ -142,7 +142,7 @@ pub fn caps(h: Host) -> Vec<Cap> {
             cap(
                 "subagents",
                 Yes,
-                "custom agents kb-fast, kb-balanced, kb-deep (.github/agents/)",
+                "custom agents ktb-fast, ktb-balanced, ktb-deep (.github/agents/)",
                 "",
             ),
             cap(
@@ -165,19 +165,19 @@ pub fn caps(h: Host) -> Vec<Cap> {
             cap(
                 "per-task model",
                 Partial,
-                "model and effort in each .zcode/agents/kb-*.md",
+                "model and effort in each .zcode/agents/ktb-*.md",
                 "headless zcode -p has no model flag: one model per run",
             ),
             cap(
                 "per-task effort",
                 Partial,
-                "effort in each .zcode/agents/kb-*.md",
+                "effort in each .zcode/agents/ktb-*.md",
                 "headless runs use the provider's effort",
             ),
             cap(
                 "subagents",
                 Yes,
-                "tier agents kb-fast, kb-balanced, kb-deep (.zcode/agents/)",
+                "tier agents ktb-fast, ktb-balanced, ktb-deep (.zcode/agents/)",
                 "",
             ),
             cap("parallel subagents", Yes, "background agents", ""),

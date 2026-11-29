@@ -64,17 +64,17 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
 fn hints(root: &Path) -> Vec<String> {
     let mut h = Vec::new();
     if root.join(".specify").is_dir() {
-        h.push("SpecKit layout found: /kb-migrate will import it".into());
+        h.push("SpecKit layout found: /ktb-migrate will import it".into());
     }
     if ["_bmad", ".bmad-core", "bmad"]
         .iter()
         .any(|d| root.join(d).is_dir())
     {
-        h.push("BMAD layout found: /kb-migrate will import it".into());
+        h.push("BMAD layout found: /ktb-migrate will import it".into());
     }
     if let Some((fw, file)) = ktesio_model::framework_block(root) {
         h.push(format!(
-            "{file} has a {fw} workflow block: the Ktesio Build block defers to it until /kb-migrate finishes"
+            "{file} has a {fw} workflow block: the Ktesio Build block defers to it until /ktb-migrate finishes"
         ));
     }
     h
@@ -90,14 +90,14 @@ fn ask_user_level(ops: &[Op]) -> bool {
                     user: true,
                     content: Some(_),
                     ..
-                }
+                } | Op::Remove { user: true, .. }
             )
         })
         .count();
     if n == 0 || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return false;
     }
-    print!("Write {n} tier profiles to your Codex home folder (user-level)? [y/N] ");
+    print!("Write or remove {n} tier profiles in your Codex home folder (user-level)? [y/N] ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
@@ -163,6 +163,7 @@ fn human(o: &Out) -> String {
             StepState::Created => "created",
             StepState::Updated => "updated",
             StepState::Skipped => "skipped",
+            StepState::Removed => "removed",
             StepState::Unchanged => {
                 same += 1;
                 continue;

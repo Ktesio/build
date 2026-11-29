@@ -1,14 +1,14 @@
 ktb: memory, context, routing and verification for AI coding hosts.
 
 Skills (Claude Code: /name, Codex: $name)
-  kb-help      what to run next, or when stuck
-  kb-sync      update the graph after edits or pull
-  kb-shape     new product or big feature -> intents
-  kb-build     any unit of work: plan, run, verify
-  kb-check     find stale or contradictory records
-  kb-digest    one screen: built, assumptions, cost
-  kb-migrate   move a BMAD or SpecKit repo over
-  kb-learn     turn repeated procedures into skills
+  ktb-help     what to run next, or when stuck
+  ktb-sync     update the graph after edits or pull
+  ktb-shape    new product or big feature -> intents
+  ktb-build    any unit of work: plan, run, verify
+  ktb-check    find stale or contradictory records
+  ktb-digest   one screen: built, assumptions, cost
+  ktb-migrate  move a BMAD or SpecKit repo over
+  ktb-learn    turn repeated procedures into skills
 
 Commands
   ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]

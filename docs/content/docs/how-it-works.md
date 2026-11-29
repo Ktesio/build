@@ -11,7 +11,7 @@ A unit of work, such as a feature, a fix or a refactor, goes through four steps:
 3. **Run and verify:** each task runs on its tier, is checked, and is committed.
 4. **Settle:** assumptions get accepted or rejected, and drift gets fixed.
 
-The `kb-build` skill walks a host through these steps. Every step is also a command and an MCP tool, so you can drive it yourself.
+The `ktb-build` skill walks a host through these steps. Every step is also a command and an MCP tool, so you can drive it yourself.
 
 ## Plan
 
@@ -26,13 +26,13 @@ The `kb-build` skill walks a host through these steps. Every step is also a comm
 - the task kind
 - risk tags: `money`, `auth`, `migration`, `public-api` and others raise the floor to balanced
 
-Outcomes override the heuristics, as described in [Learning](@/docs/learning.md). Only scores near a tier boundary, or vague tasks, go to the `kb-triage` agent, and its verdict is cached per task kind.
+Outcomes override the heuristics, as described in [Learning](@/docs/learning.md). Only scores near a tier boundary, or vague tasks, go to the `ktb-triage` agent, and its verdict is cached per task kind.
 
-**How each task runs on this host:** a Claude Code subagent with the tier's model and effort, `codex exec --profile kb-<tier>` when those profiles exist, or inline.
+**How each task runs on this host:** a Claude Code subagent with the tier's model and effort, `codex exec --profile ktb-<tier>` when those profiles exist, or inline.
 
 **Parallel groups:** the walking skeleton runs first and alone. After it, tasks that share no files and no dependencies run together.
 
-**Goals are planned part by part:** for a goal with unfinished parts, `plan` refuses tasks and names the next part to plan, so commits and checks name that part. `kb-shape` only shapes; building is `kb-build` or `ktb run --intent`.
+**Goals are planned part by part:** for a goal with unfinished parts, `plan` refuses tasks and names the next part to plan, so commits and checks name that part. `ktb-shape` only shapes; building is `ktb-build` or `ktb run --intent`.
 
 **Re-planning:** pass the returned `slice` to plan again, for example after answering questions or passing triage verdicts. Planning the same tasks again without `slice` re-plans the open slice instead of copying it.
 
@@ -88,7 +88,7 @@ New changes on a task that's already done, such as review fixes, are verified an
 `ktb run SLICE` drives a planned slice with no model chosen by hand. For each task, in group order, it does the following:
 
 1. It builds the prompt from the task and its context pack. This happens in Rust and costs no tokens.
-2. It runs the task on its tier through the host's CLI. That is `claude -p --model M --effort E --output-format stream-json`; `codex exec --json -c model_reasoning_effort=E` (or `--profile kb-<tier>`); `copilot -p --model M --effort E`; `zcode -p --json`; or any command in `[run] cmd`.
+2. It runs the task on its tier through the host's CLI. That is `claude -p --model M --effort E --output-format stream-json`; `codex exec --json -c model_reasoning_effort=E` (or `--profile ktb-<tier>`); `copilot -p --model M --effort E`; `zcode -p --json`; or any command in `[run] cmd`.
 3. It reads back the real token use and cost.
 4. It calls `verify`.
 
@@ -104,7 +104,7 @@ When an attempt goes wrong:
 
 ## Run a goal
 
-`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. It works through every unfinished intent under the goal, in the order `next` would pick them. Each intent gets one fresh headless host session on `[run] goal_tier`, so context never piles up across intents. That session follows kb-build's unattended path: `ktb pack`, `ktb plan` taking the recommended answers (recorded as decisions tagged `unattended`), then `ktb run <slice>`. Progress is worked out again from records and git after each session.
+`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. It works through every unfinished intent under the goal, in the order `next` would pick them. Each intent gets one fresh headless host session on `[run] goal_tier`, so context never piles up across intents. That session follows ktb-build's unattended path: `ktb pack`, `ktb plan` taking the recommended answers (recorded as decisions tagged `unattended`), then `ktb run <slice>`. Progress is worked out again from records and git after each session.
 
 The run stops on its own:
 
@@ -152,10 +152,10 @@ Build order walks each goal's `depends_on` links in order, parts before the goal
 1. answer a goal run's open cap question (`ktb run --answer ...`), from this clone's run state;
 2. fix invalid record files, if any;
 3. resume the newest open slice that still has planned tasks (`ktb run <slice>`), from this clone's run state;
-4. build the first unfinished intent whose dependencies are done, preferring one already started (`/kb-build <id>`);
+4. build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`);
 5. once every intent is done: answer open questions, settle assumptions, then shape the next goal.
 
-A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `kb-shape "what's left"`. `left` then reports what the tree itself shows, from tracked files (the same cached scan):
+A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`. `left` then reports what the tree itself shows, from tracked files (the same cached scan):
 
 | Signal | Matches |
 | --- | --- |
@@ -188,4 +188,4 @@ Markers and skipped tests count in code only, not in docs folders, Markdown or t
 
 Each record keeps its `source`, so a re-import skips what it already has and supersedes what changed. A file that moved (a renamed output folder, a removed symlink) supersedes its old record too; a match on the file name alone also needs the same title. An ADR superseded by a later one stays superseded on every re-import. `--cleanup` removes only the framework's scaffolding: under `_bmad/`, `_config/`, BMAD's config files and the folders whose files its install manifest lists (with no manifest, only BMAD's module folders). `_bmad/custom/` and everything else are reported as `kept`.
 
-If `AGENTS.md` or `CLAUDE.md` has a BMAD (`<!-- bmad:context -->`) or SpecKit (`<!-- SPECKIT START -->`) block, `ktb init` writes a Ktesio Build block that defers to it, the MCP instructions say the same, and `ktb doctor` shows a `rules conflict` row. `kb-migrate` removes that block once the import is done, and the next `ktb init` writes the normal rules.
+If `AGENTS.md` or `CLAUDE.md` has a BMAD (`<!-- bmad:context -->`) or SpecKit (`<!-- SPECKIT START -->`) block, `ktb init` writes a Ktesio Build block that defers to it, the MCP instructions say the same, and `ktb doctor` shows a `rules conflict` row. `ktb-migrate` removes that block once the import is done, and the next `ktb init` writes the normal rules.

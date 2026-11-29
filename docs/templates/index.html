@@ -43,7 +43,7 @@ ktb doctor"><span class="p">$ </span>curl -fsSL https://build.ktesio.dev/install
       <figure class="term">
         <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span>your-repo</span><em>illustrative run</em></div>
         <div class="term-body">
-          <p class="t-cmd"><b>&gt;</b> /kb-build add per-key rate limits to the public API</p>
+          <p class="t-cmd"><b>&gt;</b> /ktb-build add per-key rate limits to the public API</p>
 
           <div class="stage plan">
             <b>plan</b>
@@ -93,7 +93,7 @@ ktb doctor"><span class="p">$ </span>curl -fsSL https://build.ktesio.dev/install
             <p class="v">4 commits · 1 assumption to settle<span class="caret" aria-hidden="true"></span></p>
           </div>
         </div>
-        <figcaption>A shortened <code>kb-build</code> run. Task names and ids are examples.</figcaption>
+        <figcaption>A shortened <code>ktb-build</code> run. Task names and ids are examples.</figcaption>
       </figure>
     </div>
   </div>
@@ -197,7 +197,7 @@ ktb doctor"><span class="p">$ </span>curl -fsSL https://build.ktesio.dev/install
     <div class="sec-head">
       <p class="eyebrow">How it works</p>
       <h2 id="h-flow">Plan, guard, run, settle.</h2>
-      <p>The <code>kb-build</code> skill walks your agent through four steps. Each step is also a command and an MCP tool, so you can drive it yourself.</p>
+      <p>The <code>ktb-build</code> skill walks your agent through four steps. Each step is also a command and an MCP tool, so you can drive it yourself.</p>
     </div>
     <ol class="flow" role="list">
       <li>
@@ -273,7 +273,7 @@ ktb doctor"><span class="p">$ </span>curl -fsSL https://build.ktesio.dev/install
     <div class="picks">
       <div class="card"><h3>Use Ktesio Build when</h3><p>features build on each other in a real codebase. On the 177k-line repo it was the cheapest flow, and it carried a decision from the first feature into the second.</p></div>
       <div class="card"><h3>Stay with a plain agent when</h3><p>the repo is small and the work is one-off. On the small fixtures, plain Claude Code finished in 167 s for $1.02. Ktesio Build took 408 s and $2.42.</p></div>
-      <div class="card"><h3>Coming from SpecKit or BMAD</h3><p><code>ktb import</code> brings an existing BMAD or SpecKit repo over. The <code>kb-migrate</code> skill walks your agent through it.</p></div>
+      <div class="card"><h3>Coming from SpecKit or BMAD</h3><p><code>ktb import</code> brings an existing BMAD or SpecKit repo over. The <code>ktb-migrate</code> skill walks your agent through it.</p></div>
     </div>
   </div>
 </section>
@@ -286,10 +286,10 @@ ktb doctor"><span class="p">$ </span>curl -fsSL https://build.ktesio.dev/install
       <p><code>ktb init</code> detects your hosts and writes the skills, tier agents and MCP entry each one needs. <code>ktb doctor</code> shows what each host can do in this repo.</p>
     </div>
     <div class="hosts">
-      <article class="card host"><h3>Claude Code</h3><dl><div><dt>Tier routing</dt><dd>.claude/agents/kb-*.md</dd></div><div><dt>MCP entry</dt><dd>.mcp.json</dd></div></dl></article>
-      <article class="card host"><h3>Codex</h3><dl><div><dt>Tier routing</dt><dd>codex exec --profile kb-fast</dd></div><div><dt>MCP entry</dt><dd>.codex/config.toml</dd></div></dl></article>
-      <article class="card host"><h3>GitHub Copilot CLI</h3><dl><div><dt>Tier routing</dt><dd>.github/agents/kb-*.agent.md</dd></div><div><dt>MCP entry</dt><dd>.mcp.json</dd></div></dl></article>
-      <article class="card host"><h3>ZCode</h3><dl><div><dt>Tier routing</dt><dd>.zcode/agents/kb-*.md</dd></div><div><dt>MCP entry</dt><dd>.agents/mcp.json</dd></div></dl></article>
+      <article class="card host"><h3>Claude Code</h3><dl><div><dt>Tier routing</dt><dd>.claude/agents/ktb-*.md</dd></div><div><dt>MCP entry</dt><dd>.mcp.json</dd></div></dl></article>
+      <article class="card host"><h3>Codex</h3><dl><div><dt>Tier routing</dt><dd>codex exec --profile ktb-fast</dd></div><div><dt>MCP entry</dt><dd>.codex/config.toml</dd></div></dl></article>
+      <article class="card host"><h3>GitHub Copilot CLI</h3><dl><div><dt>Tier routing</dt><dd>.github/agents/ktb-*.agent.md</dd></div><div><dt>MCP entry</dt><dd>.mcp.json</dd></div></dl></article>
+      <article class="card host"><h3>ZCode</h3><dl><div><dt>Tier routing</dt><dd>.zcode/agents/ktb-*.md</dd></div><div><dt>MCP entry</dt><dd>.agents/mcp.json</dd></div></dl></article>
     </div>
     <p class="hosts-note"><b>T3 Code</b> drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is.</p>
   </div>
@@ -325,9 +325,9 @@ ktb doctor</pre>
       </li>
       <li>
         <h3>Build something</h3>
-        <p>In your agent, start any change with the <code>kb-build</code> skill: <code>/kb-build</code> in Claude Code, <code>$kb-build</code> in Codex.</p>
-        <pre>/kb-build add rate limits to the API</pre>
-        <div class="chips" aria-label="All skills">{% for s in ["kb-build", "kb-shape", "kb-digest", "kb-check", "kb-sync", "kb-migrate", "kb-learn", "kb-help"] %}<span class="chip">{{ s }}</span>{% endfor %}</div>
+        <p>In your agent, start any change with the <code>ktb-build</code> skill: <code>/ktb-build</code> in Claude Code, <code>$ktb-build</code> in Codex.</p>
+        <pre>/ktb-build add rate limits to the API</pre>
+        <div class="chips" aria-label="All skills">{% for s in ["ktb-build", "ktb-shape", "ktb-digest", "ktb-check", "ktb-sync", "ktb-migrate", "ktb-learn", "ktb-help"] %}<span class="chip">{{ s }}</span>{% endfor %}</div>
         <div class="cta"><a class="btn" href="{{ get_url(path='@/docs/_index.md') | replace(from=config.base_url, to="") }}">Read the docs <span class="arr" aria-hidden="true">→</span></a></div>
       </li>
     </ol>

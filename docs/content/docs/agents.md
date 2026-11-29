@@ -34,7 +34,7 @@ No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more
 6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task.
 7. Finish with `digest`, with `peek: true`.
 
-The `kb-build` skill encodes this loop for each host.
+The `ktb-build` skill encodes this loop for each host.
 
 ## Plan input
 

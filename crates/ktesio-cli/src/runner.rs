@@ -120,7 +120,7 @@ pub fn runner(
     let r = match h.as_str() {
         "claude" => Runner::Claude,
         "codex" => Runner::Codex {
-            profile: home.is_some_and(|d| d.join(".codex/kb-balanced.config.toml").is_file()),
+            profile: home.is_some_and(|d| d.join(".codex/ktb-balanced.config.toml").is_file()),
         },
         "copilot" => Runner::Copilot,
         "zcode" => {

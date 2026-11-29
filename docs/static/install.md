@@ -70,7 +70,7 @@ In a few lines:
 - The version, where `ktb` was installed and by which method.
 - The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.
 - Restart the host session to load the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a trusted project.
-- Start any change with the `kb-build` skill (`/kb-build <change>` in Claude Code, `$kb-build <change>` in Codex); `kb-help` when unsure.
+- Start any change with the `ktb-build` skill (`/ktb-build <change>` in Claude Code, `$ktb-build <change>` in Codex); `ktb-help` when unsure.
 - Anything you skipped, and any PATH line they still need.
 - `ktb update` installs newer versions. Docs: https://build.ktesio.dev/docs/getting-started/
 

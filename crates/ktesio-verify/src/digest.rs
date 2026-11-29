@@ -323,7 +323,7 @@ fn render(d: &DigestOut) -> String {
         }
     }
     if !d.learn.is_empty() {
-        s.push_str("To learn from (kb-learn):\n");
+        s.push_str("To learn from (ktb-learn):\n");
         for l in &d.learn {
             s.push_str(&format!(
                 "  {} at {}, {}x: {}\n",

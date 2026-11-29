@@ -216,9 +216,9 @@ pub fn kind_of(goal: &str) -> String {
 /// How a tier lands on a host.
 pub fn run_for(host: Option<&str>, tier: &str, codex_profiles: bool) -> (String, String) {
     match host {
-        Some("claude") => ("subagent".into(), format!("kb-{tier}")),
+        Some("claude") => ("subagent".into(), format!("ktb-{tier}")),
         Some("codex") if codex_profiles => {
-            ("exec".into(), format!("codex exec --profile kb-{tier}"))
+            ("exec".into(), format!("codex exec --profile ktb-{tier}"))
         }
         _ => ("inline".into(), String::new()),
     }
@@ -369,7 +369,7 @@ pub fn plan(
         && std::env::var_os("HOME")
             .map(|h| {
                 std::path::Path::new(&h)
-                    .join(".codex/kb-balanced.config.toml")
+                    .join(".codex/ktb-balanced.config.toml")
                     .is_file()
             })
             .unwrap_or(false);

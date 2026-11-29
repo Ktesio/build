@@ -764,7 +764,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         why.push(format!("{done_n}/{total} intents done"));
         Next {
             action: format!("build: {}", clip(&s.rec.meta.title)),
-            cmd: format!("{} {id}", skill("kb-build")),
+            cmd: format!("{} {id}", skill("ktb-build")),
             why: why.join("; ") + unknown,
         }
     } else if !empty && done_n < total {
@@ -797,8 +797,8 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
     } else if !empty {
         Next {
             action: "shape the next goal".into(),
-            cmd: skill("kb-shape"),
-            why: format!("all {total} intents done; give kb-shape the next goal"),
+            cmd: skill("ktb-shape"),
+            why: format!("all {total} intents done; give ktb-shape the next goal"),
         }
     } else if let Some(src) = import {
         Next {
@@ -820,7 +820,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             .collect();
         Next {
             action: "find what's left and shape it into intents".into(),
-            cmd: format!("{} \"what's left\"", skill("kb-shape")),
+            cmd: format!("{} \"what's left\"", skill("ktb-shape")),
             why: if found.is_empty() {
                 "no intents yet".into()
             } else {
