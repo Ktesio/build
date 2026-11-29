@@ -288,8 +288,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     if !view.git_ok {
         return Err(Error::env("git did not run, so progress is unknown"));
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let (runner, host) = crate::runner::runner(cfg, a.host.as_deref(), home.as_deref())?;
+    let (runner, host) = crate::runner::runner(cfg, a.host.as_deref())?;
     if !ktesio_guard::TIERS.contains(&cfg.run.goal_tier.as_str()) {
         return Err(Error::usage(format!(
             "[run] goal_tier = {:?}: use one of {}",

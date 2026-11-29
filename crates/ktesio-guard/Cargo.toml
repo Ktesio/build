@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ktesio-hosts.workspace = true
 ktesio-model.workspace = true
 ktesio-store.workspace = true
 serde.workspace = true

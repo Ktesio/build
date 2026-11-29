@@ -518,8 +518,8 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
             }
         }
     }
-    if let Some(home) = &env.home
-        && let Ok(t) = fs::read_to_string(home.join(".claude/settings.json"))
+    if let Some(home) = env.host_home(Host::Claude)
+        && let Ok(t) = fs::read_to_string(home.join("settings.json"))
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
         && let Some(p) = v.get("enabledPlugins").and_then(|p| p.as_object())
     {
