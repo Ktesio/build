@@ -4,7 +4,7 @@ description: "The MCP tools, their JSON replies and the plan input."
 weight: 60
 ---
 
-Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools, and their schemas cost about 1,450 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktb <tool> --json`. `plan` reads its input on stdin.
+Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools, and their schemas cost under 1,500 tokens in total (`crates/ktesio-cli/tests/budgets.rs`). Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktb <tool> --json`. `plan` reads its input on stdin.
 
 To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md): it is written for agents and ends with `ktb init` and `ktb doctor`.
 
@@ -22,7 +22,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | `check` | drift between records and code |
 | `digest` | the one screen since the last digest. Given `accept` or `reject` and an assumption id, it settles that assumption |
 
-No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more, for example with `full` or `limit`.
+No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more, for example with `full` or `limit`. A reply that holds only part of what matched is a page: it has `total`, `more` (what comes after it) and a `page` note such as `1-20 of 45, next skip 20`. Call again with `skip` for the next page. `recall` with ids or `from` returns every record asked for unless `limit` or the budget cuts it; `recall` by kind and `status` `left` list 20 at a time. A `text` search has no fixed total: its page says `1-10 of more matches, next skip 10` while more matched, and it pages through the best 1,000 matches.
 
 ## The loop
 

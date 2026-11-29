@@ -23,7 +23,7 @@ pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
-    record, status,
+    record, search_window, status,
 };
 pub use progress::{
     CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, ac_bare, acs_of, goal_view,
