@@ -59,56 +59,6 @@ def report(name, ranks, ms, misses, floors):
         print(f"  FLOOR {name} {x}")
     return not low
 
-# TEMPORARY diagnostic (removed before merge): the vector side of each recall query.
-MINE = ["int-e4tm0h", "dec-y07kd5", "dec-93k6fe", "dec-pzx8yv", "dec-54sp4c"]
-TARGET = "does building context refresh the index before it runs"
-
-def diag(ktb, clone, data):
-    import re, sqlite3, struct
-    def fake(i, kind, title):
-        rid = f"dec-{kind}{i:05d}"
-        open(os.path.join(clone, ".ktesio", "decisions", rid + ".md"), "w", encoding="utf-8").write(
-            f'+++\nid = "{rid}"\nkind = "decision"\ntitle = {json.dumps(title)}\ncreated = "2026-11-29"\n+++\n\n\n')
-        return rid
-    words = {}
-    for m in MINE:
-        f = glob.glob(os.path.join(clone, ".ktesio", "*", m + ".md"))[0]
-        txt = open(f, encoding="utf-8").read()
-        title = re.search(r'^title = "(.*)"$', txt, re.M).group(1)
-        body = txt.split("+++\n", 2)[2].strip()[:600]
-        for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", title + " " + body):
-            words.setdefault(w.lower(), set()).add(m[4:7])
-    con = sqlite3.connect(os.path.join(clone, ".ktesio", "cache", "index.db"))
-    def vecs():
-        out = {}
-        for rid, v in con.execute("SELECT r.id, e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.active=1"):
-            out[rid] = (struct.unpack("<f", v[:4])[0], struct.unpack(f"{len(v)-4}b", v[4:]))
-        return out
-    real = vecs()
-    qid = {q: fake(i, "q", q) for i, (q, _) in enumerate(data["recall"])}
-    wid = {w: fake(i, "w", w) for i, w in enumerate(sorted(words))}
-    call([ktb, "sync", "--json"], clone)
-    allv = vecs()
-    dot = lambda a, b: sum(x * y for x, y in zip(a[1], b[1])) * a[0] * b[0]
-    print("DIAG vector lists (top 20, > 0.25, within 0.12 of the best)")
-    for q, ids in data["recall"]:
-        qv = allv.get(qid[q])
-        if not qv:
-            print(f"  DIAG {q!r}: no query vector"); continue
-        sc = sorted(((dot(qv, v), r) for r, v in real.items()), reverse=True)
-        top = sc[0][0]
-        lst = [(s, r) for s, r in sc[:20] if s > 0.25 and s >= top - 0.12]
-        pos = {r: i + 1 for i, (_, r) in enumerate(lst)}
-        allpos = {r: (i + 1, s) for i, (s, r) in enumerate(sc)}
-        exp = [f"{r}@{pos.get(r, 'out')}(all {allpos[r][0]}, {allpos[r][1]:.3f})" for r in ids if r in allpos]
-        mine = [f"{r}@{pos.get(r, 'out')}({allpos[r][1]:.3f})" for r in MINE if r in allpos]
-        print(f"  DIAG {q!r}: n={len(lst)} top={top:.3f} cut={max(0.25, top - 0.12):.3f} expected {exp} mine {mine}")
-        print("    list " + " ".join(f"{r}:{s:.3f}" for s, r in lst))
-        if q == TARGET:
-            print("    all30 " + " ".join(f"{r}:{s:.3f}" for s, r in sc[:30]))
-            ws = sorted(((dot(qv, allv[i]), w) for w, i in wid.items() if i in allv), reverse=True)
-            print("    words " + " ".join(f"{w}[{','.join(sorted(words[w]))}]:{s:.2f}" for s, w in ws))
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ktb")
@@ -163,10 +113,6 @@ def main():
         ok = report("pack", pranks, pms, pmiss, floors.get("pack")) and ok
         if a.model:
             print(f"floors skipped (--model {a.model})")
-        try:
-            diag(ktb, clone, data)
-        except Exception as e:
-            print("DIAG failed:", repr(e))
         return 0 if ok else 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
