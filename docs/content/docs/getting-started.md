@@ -78,12 +78,24 @@ In your other repos, `ktb` says when the installed files are behind. `status` ca
 | --- | --- | --- |
 | a Homebrew `Cellar` | brew | `brew upgrade ktb` |
 | `$CARGO_HOME/bin` (default `~/.cargo/bin`) | cargo | `cargo install --locked ktesio-build@X.Y.Z` |
+| a mise `installs` folder | mise | nothing; it exits 3 and says to change the pin (see [Pinning a version](#pinning-a-version-for-a-repo)) |
 | a cargo `target/` folder | source | nothing; it exits 3 with the command to rebuild |
 | anywhere else, such as `~/.local/bin` | binary | replaces `ktb` in place |
 
 For a binary it downloads `ktb-vX.Y.Z-<target>` from the GitHub release, checks it against the release's `SHA256SUMS`, runs it once to confirm the version, and swaps it in with one rename, so a failed download never leaves a broken `ktb`. The folder must be writable by you. Downloads are https only. After brew or cargo it checks that the new version is installed, since the Homebrew formula can lag a release by a few minutes. It never prompts, so it is safe in scripts.
 
 On a terminal, `ktb` also tells you once a day when a newer version is out. It checks at most once a day, in the background, so no command waits on the network. Runs that agents make (output piped, inside Claude Code or Codex, or `ktb mcp`) never check. `KTESIO_NO_UPDATE_CHECK=1` (any value but empty or `0`) turns the check off, and it is off when `CI` is set. The latest version comes from the crates.io index, which every release reaches after its binaries; yanked versions and pre-releases are skipped (pre-releases count if you run one).
+
+### Pinning a version for a repo
+
+`ktb` has no version setting of its own: by the time it runs, the binary is already chosen. To have every machine and CI job in a repo run the same `ktb`, pin it with a tool manager. With [mise](https://mise.jdx.dev), in the repo's `mise.toml`:
+
+```toml
+[tools]
+"github:Ktesio/build" = "0.0.5"
+```
+
+`mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet.
 
 ## Supported hosts
 

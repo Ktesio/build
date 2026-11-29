@@ -37,7 +37,7 @@ cargo install ktesio-build      # from crates.io, builds from source
 
 Or download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build this checkout: `cargo install --path crates/ktesio-cli`.
 
-`ktb update` installs a newer version the same way and, run inside a repo, refreshes that repo's skills and agents. In a repo it hasn't refreshed, `ktb` says so until you run `ktb init` there. On a terminal `ktb` tells you once a day when a newer version is out. Agent runs never check; `KTESIO_NO_UPDATE_CHECK=1` turns it off. See [Updating](https://build.ktesio.dev/docs/getting-started/#updating).
+`ktb update` installs a newer version the same way and, run inside a repo, refreshes that repo's skills and agents. In a repo it hasn't refreshed, `ktb` says so until you run `ktb init` there. On a terminal `ktb` tells you once a day when a newer version is out. Agent runs never check; `KTESIO_NO_UPDATE_CHECK=1` turns it off. See [Updating](https://build.ktesio.dev/docs/getting-started/#updating). To hold a repo at one version, [pin it with mise](https://build.ktesio.dev/docs/getting-started/#pinning-a-version-for-a-repo).
 
 The command was called `ktesio` before 0.1. To upgrade a repo, run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
 

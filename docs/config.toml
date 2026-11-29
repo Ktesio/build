@@ -37,9 +37,3 @@ paths_keep_dates = true
 [extra]
 repo = "https://github.com/Ktesio/build"
 version = "0.0.5"
-# Ktesio's developer home, the brand behind this site, as on hekma.ktesio.dev and
-# bite.ktesio.dev. Its company details and privacy statement cover this site too,
-# so the footer links there instead of carrying pages of its own.
-dev_home_url = "https://ktesio.dev"
-legal_url = "https://ktesio.dev/legal/"
-privacy_url = "https://ktesio.dev/privacy/"

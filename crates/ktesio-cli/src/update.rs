@@ -1,6 +1,7 @@
 //! Self-update. `ktb update --dry-run` says what is newer and how it would
 //! install; `ktb update` installs it the way `ktb` was installed: brew,
-//! cargo, or by replacing a release binary in place.
+//! cargo, or by replacing a release binary in place. A `ktb` that mise
+//! installed is left to mise: its version is a pin in a config file.
 //!
 //! The automatic check costs agents nothing: it runs only when stdout and
 //! stderr are both terminals and no host is driving `ktb`, at most once a
@@ -182,6 +183,13 @@ fn interactive(cmd: &str) -> bool {
         && ktesio_hosts::Env::from_process().active().is_none()
 }
 
+/// The once-a-day line. Nothing for a ktb that mise installed: its version
+/// is a pin someone chose, and `ktb update` would not move it.
+fn out_line(latest: &str, m: Option<Method>) -> Option<String> {
+    (m != Some(Method::Mise))
+        .then(|| format!("ktb {latest} is out (you have {VERSION}). Run `ktb update`."))
+}
+
 /// Called after every command. For a person at a terminal: tell them, once
 /// a day, that a newer `ktb` is out, and refresh a stale cache in the
 /// background. Never waits, never fails the command.
@@ -194,11 +202,13 @@ pub fn notice(cmd: &str) {
     let t = now();
     let mut dirty = false;
     if newer(&c.latest, VERSION) && t.saturating_sub(c.noted) >= DAY {
-        let _ = writeln!(
-            std::io::stderr(),
-            "ktb {} is out (you have {VERSION}). Run `ktb update`.",
-            c.latest
-        );
+        let m = std::env::current_exe().ok().map(|e| {
+            let e = e.canonicalize().unwrap_or(e);
+            method(&e, cargo_bin().as_deref(), mise_installs().as_deref())
+        });
+        if let Some(line) = out_line(&c.latest, m) {
+            let _ = writeln!(std::io::stderr(), "{line}");
+        }
         c.noted = t;
         dirty = true;
     }
@@ -238,6 +248,7 @@ fn spawn_check() {
 pub enum Method {
     Brew,
     Cargo,
+    Mise,
     Source,
     Binary,
 }
@@ -246,11 +257,18 @@ fn file_name(p: Option<&Path>) -> Option<&str> {
     p?.file_name()?.to_str()
 }
 
-fn method(exe: &Path, cargo_bin: Option<&Path>) -> Method {
+fn method(exe: &Path, cargo_bin: Option<&Path>, mise: Option<&Path>) -> Method {
     let name = file_name;
     let parent = exe.parent();
+    // mise keeps each tool in `<data dir>/installs/<tool>/<version>/`.
+    let in_mise = mise.is_some_and(|d| exe.starts_with(d))
+        || exe
+            .ancestors()
+            .any(|d| name(Some(d)) == Some("installs") && name(d.parent()) == Some("mise"));
     if exe.components().any(|c| c.as_os_str() == "Cellar") {
         Method::Brew
+    } else if in_mise {
+        Method::Mise
     } else if cargo_bin.is_some_and(|b| parent == Some(b)) {
         Method::Cargo
     } else if matches!(name(parent), Some("debug" | "release"))
@@ -261,6 +279,14 @@ fn method(exe: &Path, cargo_bin: Option<&Path>) -> Method {
     } else {
         Method::Binary
     }
+}
+
+/// `$MISE_DATA_DIR/installs`, when mise's data folder was moved; the
+/// default folders are found by their names.
+fn mise_installs() -> Option<PathBuf> {
+    let dir = std::env::var_os("MISE_DATA_DIR").filter(|v| !v.is_empty())?;
+    let dir = PathBuf::from(dir).join("installs");
+    Some(dir.canonicalize().unwrap_or(dir))
 }
 
 fn cargo_bin() -> Option<PathBuf> {
@@ -439,6 +465,10 @@ fn command_for(m: Method, latest: &str, exe: &Path) -> String {
     match m {
         Method::Brew | Method::Cargo => argv(m, latest).join(" "),
         Method::Source => "git pull && cargo install --path crates/ktesio-cli".into(),
+        // The tool's key depends on the mise backend that installed it.
+        Method::Mise => format!(
+            "set its version to {latest} in the mise config that pins it (in mise.toml: \"github:Ktesio/build\" = \"{latest}\"), then run `mise install`"
+        ),
         Method::Binary => format!(
             "replace {} with the v{latest} release binary",
             exe.display()
@@ -450,7 +480,7 @@ fn command_for(m: Method, latest: &str, exe: &Path) -> String {
 pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
-    let m = method(&exe, cargo_bin().as_deref());
+    let m = method(&exe, cargo_bin().as_deref(), mise_installs().as_deref());
     #[cfg(windows)]
     if !dry && m == Method::Binary {
         // Left behind by the last update, which can't delete a running exe.
@@ -526,6 +556,15 @@ pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
             return Err(Error::env(format!(
                 "this ktb was built from source; update with `{}`",
                 out.command
+            )));
+        }
+        // Replacing the file would leave mise's `<version>` folder holding
+        // another version, and the repo's pin saying one thing while `ktb`
+        // is another.
+        Method::Mise => {
+            return Err(Error::env(format!(
+                "this ktb ({VERSION}) is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to {}: {}",
+                out.latest, out.command
             )));
         }
         Method::Binary => replace(&exe, &out.latest)?,
@@ -659,6 +698,11 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         format!("ktb {} -> {} ({})\n", o.current, o.latest, o.method_name())
     } else if !o.update {
         format!("ktb {} is the latest\n", o.current)
+    } else if dry && o.method == Method::Mise {
+        format!(
+            "ktb {} is out (you have {}, pinned by mise). To move the pin: {}\n",
+            o.latest, o.current, o.command
+        )
     } else if dry {
         format!(
             "ktb {} is out (you have {}). `ktb update` would run: {}\n",
@@ -702,6 +746,7 @@ impl UpdateOut {
         match self.method {
             Method::Brew => "brew",
             Method::Cargo => "cargo",
+            Method::Mise => "mise",
             Method::Source => "source",
             Method::Binary => "binary",
         }
@@ -855,7 +900,7 @@ not json
     #[test]
     fn method_comes_from_the_binary_path() {
         let cargo = Path::new("/home/u/.cargo/bin");
-        let m = |p: &str| method(Path::new(p), Some(cargo));
+        let m = |p: &str| method(Path::new(p), Some(cargo), None);
         assert_eq!(m("/opt/homebrew/Cellar/ktb/0.1.0/bin/ktb"), Method::Brew);
         assert_eq!(m("/usr/local/Cellar/ktb/0.1.0/bin/ktb"), Method::Brew);
         assert_eq!(m("/home/u/.cargo/bin/ktb"), Method::Cargo);
@@ -867,5 +912,31 @@ not json
         assert_eq!(m("/home/u/.local/bin/ktb"), Method::Binary);
         assert_eq!(m("/usr/local/bin/ktb"), Method::Binary);
         assert_eq!(m("/home/u/release/ktb"), Method::Binary);
+        // int-4ekwpx#ac1: mise's folders, by name or by $MISE_DATA_DIR.
+        for p in [
+            "/home/u/.local/share/mise/installs/github-ktesio-build/0.0.5/ktb",
+            "/Users/u/.local/share/mise/installs/cargo-ktesio-build/0.0.5/bin/ktb",
+            "/home/u/.local/share/mise/installs/ubi-ktesio-build/latest/ktb",
+        ] {
+            assert_eq!(m(p), Method::Mise, "{p}");
+        }
+        assert_eq!(m("/home/u/mise/ktb"), Method::Binary);
+        assert_eq!(m("/home/u/installs/mise/ktb"), Method::Binary);
+        // The daily line stays quiet for a pin.
+        assert_eq!(out_line("9.9.9", Some(Method::Mise)), None);
+        assert!(
+            out_line("9.9.9", Some(Method::Binary))
+                .unwrap()
+                .ends_with("Run `ktb update`.")
+        );
+        let moved = Path::new("/data/tools/installs");
+        assert_eq!(
+            method(
+                Path::new("/data/tools/installs/github-ktesio-build/0.0.5/ktb"),
+                Some(cargo),
+                Some(moved)
+            ),
+            Method::Mise
+        );
     }
 }
