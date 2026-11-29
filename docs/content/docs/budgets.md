@@ -44,7 +44,7 @@ These numbers come from headless runs. In a live session, a host doesn't report 
 | `deep` | 30,000 tokens | the context pack for a task on the deep tier |
 | `reply` | 2,000 tokens | one tool reply |
 
-`ktb pack` cuts each pack to its tier's budget. [Context packs](@/docs/context.md#context-packs) says what goes in first. No tool reply is longer than `reply` tokens unless you ask for more, for example with `full` or `limit`.
+`ktb pack` cuts each pack to its tier's budget. [Context packs](@/docs/context.md#what-a-pack-contains) says what goes in first. `recall` cuts its reply to `reply` tokens and counts the records it left out in `more`.
 
 Ktesio Build's own prompt cost has ceilings too, checked in CI by `crates/ktesio-cli/tests/budgets.rs`: each skill and agent file stays under 1,200 tokens, and the MCP tool schemas together stay under 1,500.
 
@@ -135,6 +135,8 @@ A plain `ktb run SLICE` has no cap. Its reply still totals `tokens` and `usd`, w
 - **Its cost:** every attempt it took, including the failed ones.
 - **Releases:** git tags merged into `HEAD`, in creation order. Commits after the last tag are listed as `unreleased`.
 - **Unmerged work:** planned tasks whose work never reached `HEAD` (stopped, rejected or on another branch) are counted separately, as `unmerged_tasks` and `unmerged_usd`.
+
+The report reads this clone's own outcomes and finds a task by its commit id. A squash or rebase merge gives the work a new commit id, so that task moves to "unmerged". Read the report on the branch the tasks were committed on, or merge with a merge commit.
 - **Trend:** `falling`, `flat` or `rising`, comparing the last two rows. It compares USD per change when both rows have a price, and tokens per change otherwise. A change of less than 3% either way is `flat`.
 
 An example:
