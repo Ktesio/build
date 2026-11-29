@@ -1,23 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Page not found · {{ config.title }}{% endblock title %}
 {% block main %}
-<section class="hero nf">
-  <div class="wrap">
-    <p class="eyebrow">404 · page not found</p>
-    <h1><span class="dim">Nothing is built</span><br> at this address.</h1>
-    <div class="hero-grid">
-      <div>
-        <p class="lead">The link may be old, or the page has moved. The docs are short, so what you were after is probably one click from here.</p>
-        <div class="cta">
-          <a class="btn btn-primary" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}">Go to the home page</a>
-          <a class="btn" href="{{ get_url(path='@/docs/_index.md') | replace(from=config.base_url, to="") }}">Open the docs <span class="arr" aria-hidden="true">→</span></a>
-        </div>
-        <p class="hero-hosts">Or jump to <a class="more" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">How it works</a>, <a class="more" href="{{ get_url(path='@/docs/configuration.md') | replace(from=config.base_url, to="") }}">Configuration</a> or <a class="more" href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Benchmarks</a>.</p>
+<section class="nf">
+  <div class="wrap nf-in">
+    <div>
+      <p class="label">404 · page not found</p>
+      <h1>There's no entry at this address.</h1>
+      <p class="nf-lead">The link may be old, or the page has moved. Start from one of these.</p>
+      <div class="nf-cta">
+        <a class="btn btn-primary" href="{{ get_url(path='@/docs/_index.md') | replace(from=config.base_url, to="") }}">Open the docs <span class="arr" aria-hidden="true">→</span></a>
+        <a class="btn" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}">Go to the home page</a>
       </div>
-      <svg class="nf-wall" viewBox="0 0 46 27" role="img" aria-label="A brick wall with one brick missing">
-        <g fill="currentColor"><rect x="0" y="0" width="13" height="5" rx="1"/><rect x="14.5" y="0" width="17" height="5" rx="1"/><rect x="33" y="0" width="13" height="5" rx="1"/><rect x="0" y="7" width="8" height="5" rx="1"/><rect x="29" y="7" width="17" height="5" rx="1"/><rect x="0" y="14" width="13" height="5" rx="1"/><rect x="14.5" y="14" width="17" height="5" rx="1"/><rect x="33" y="14" width="13" height="5" rx="1"/><rect x="0" y="21" width="8" height="5" rx="1"/><rect x="9.5" y="21" width="18" height="5" rx="1"/><rect x="29" y="21" width="17" height="5" rx="1"/></g>
-        <rect x="9.9" y="7.4" width="17.2" height="4.2" rx=".8" fill="none" stroke="var(--accent)" stroke-width=".5" stroke-dasharray="1.4 1"/>
-      </svg>
+    </div>
+    <div class="receipt" role="img" aria-label="A receipt with no entries: nothing found at this address.">
+      <div class="receipt-h"><span>This address</span><span>404</span></div>
+      <div class="receipt-b">
+        <div class="r-row"><span>pages found</span><span>0</span></div>
+        <div class="r-row"><span class="dim">nearest</span><span><a class="link" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">How it works</a></span></div>
+        <div class="r-row"><span class="dim">or</span><span><a class="link" href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Getting started</a></span></div>
+        <div class="r-row"><span class="dim">or</span><span><a class="link" href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Benchmarks</a></span></div>
+        <div class="r-total"><span>total</span><span>0</span></div>
+      </div>
     </div>
   </div>
 </section>
