@@ -541,6 +541,62 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Top-level paragraphs that open with bold text, such as `**N2 — the
+/// handler glue.** It is ...` (or `~~**...**~~` when struck out): a ledger
+/// entry written without a list marker. Not entries: a bold line alone, a
+/// `**Label:** short value` line, a paragraph that holds a list or ends
+/// with `:` before one (`**MEDIUM — follow-ups:**` then `- ...`; the list
+/// items are entries of their own), rules (`***`) and fenced text.
+/// `(text, body index)`.
+fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let mut fence = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+        }
+        let bold = t.strip_prefix("~~").unwrap_or(t);
+        let starts = !fence
+            && !lines[i].starts_with([' ', '\t'])
+            && bold
+                .strip_prefix("**")
+                .is_some_and(|r| r.chars().next().is_some_and(|c| c != '*' && c != ' '))
+            && (i == 0 || lines[i - 1].trim().is_empty());
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let end = lines[i..]
+            .iter()
+            .position(|l| l.trim().is_empty())
+            .map_or(lines.len(), |n| i + n);
+        let block = &lines[i..end];
+        let text: Vec<&str> = block.iter().map(|l| l.trim()).collect();
+        let text = clean(&text.join(" "));
+        let next = lines[end..].iter().find(|l| !l.trim().is_empty());
+        // A column-0 list in it, or a `:` that opens the list after it.
+        let heads_list = block[1..].iter().any(|l| marker(l).is_some())
+            || text.ends_with(':') && next.is_some_and(|l| marker(l).is_some());
+        let alone = block.len() == 1 && pseudo(t).is_some();
+        // `**Last updated:** 2026-11-29`: a label and its value.
+        let value = bold
+            .strip_prefix("**")
+            .and_then(|r| r.split_once("**"))
+            .is_some_and(|(label, rest)| {
+                block.len() == 1
+                    && label.trim_end().ends_with(':')
+                    && rest.split_whitespace().count() <= 3
+            });
+        if !heads_list && !alone && !value && !text.is_empty() {
+            out.push((text, i));
+        }
+        i = end;
+    }
+    out
+}
+
 /// Blank-line separated paragraphs (list markers stripped), skipping quotes,
 /// tables, fences, HTML and pseudo-headings: `(text, body index)`.
 fn paragraphs(lines: &[String]) -> Vec<(String, usize)> {
@@ -1939,7 +1995,22 @@ impl<'a> Ctx<'a> {
         let src = self.rel(p);
         let doc = Doc::parse(&text);
         for s in &doc.secs {
-            for (it, _) in items(&s.body) {
+            // List entries and bold-led paragraphs, in document order.
+            // Paragraphs are keyed apart from list entries, so a new one never
+            // shifts an entry's `~n`; the preamble's bold lines are notes.
+            let mut entries: Vec<(String, usize, bool)> = items(&s.body)
+                .into_iter()
+                .map(|(t, i)| (t, i, false))
+                .collect();
+            if s.level >= 2 {
+                entries.extend(
+                    bold_paragraphs(&s.body)
+                        .into_iter()
+                        .map(|(t, i)| (t, i, true)),
+                );
+            }
+            entries.sort_by_key(|e| e.1);
+            for (it, _, para) in entries {
                 let closed = it.starts_with("~~")
                     || ["CLOSED", "RESOLVED", "LANDED", "✅"]
                         .iter()
@@ -1965,7 +2036,11 @@ impl<'a> Ctx<'a> {
                     clip(&format!("Deferred: {}", sentence(lead)), 110),
                     format!("{}\n{from}\nStatus: {word}\nSource: {src}", clip(&it, 600)),
                     &src,
-                    &clip(&it, 40),
+                    &if para {
+                        format!("p/{}", clip(&it, 40))
+                    } else {
+                        clip(&it, 40)
+                    },
                     vec!["bmad".into(), "deferred".into(), status.into()],
                 );
             }
