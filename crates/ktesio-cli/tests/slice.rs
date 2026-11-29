@@ -177,3 +177,26 @@ fn untracked_files_stop_an_unplanned_commit() {
     assert!(v["flags"].to_string().contains("notes.md"), "{v}");
     assert!(r.git(&["status", "--porcelain"]).contains("?? notes.md"));
 }
+
+/// int-e4tm0h#ac2: the failure line from the middle of a long run is in the
+/// reply, and the reply names the file that holds the whole output.
+#[test]
+fn failure_names_the_failing_line_and_the_full_log() {
+    let r = Repo::new("failure");
+    let noise = r#"i=0; while [ $i -lt 120 ]; do echo "test t$i ... ok"; i=$((i+1)); done"#;
+    let check = format!("{noise}; echo 'test mid ... FAILED'; {noise}; exit 1");
+    let p = r.plan(json!({"tasks": [{"goal": "Add b", "files": ["src/b.txt"], "check": check}]}));
+    let t = &ids(&p)[0];
+    r.put("src/b.txt", "two\n");
+    let v = r.out(&["verify", t, "--json"], "");
+    assert_eq!(v["pass"], false, "{v}");
+    let f = v["failure"].as_str().unwrap();
+    assert!(f.contains("test mid ... FAILED"), "{f}");
+    assert!(f.lines().count() <= 43, "{f}");
+    let log = format!(".ktesio/cache/logs/{t}.log");
+    assert!(f.contains(&format!("full log: {log}")), "{f}");
+    let saved = std::fs::read_to_string(r.root().join(&log)).unwrap();
+    assert_eq!(saved.lines().count(), 242, "command line + every output line");
+    // The log is cache, never part of a change.
+    assert!(!r.git(&["status", "--porcelain"]).contains("logs/"));
+}

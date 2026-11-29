@@ -7,6 +7,7 @@
 
 mod check;
 mod digest;
+mod log;
 mod run;
 
 use std::collections::BTreeSet;
@@ -22,8 +23,6 @@ use xxhash_rust::xxh3::xxh3_64;
 pub use check::{CheckArgs, CheckOut, Finding, check};
 pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollback_list};
 pub use run::{Ran, detect_commands, run_cmd};
-
-const FAIL_LINES: usize = 40;
 
 /// Never committed by verify, even in a repo without a .gitignore for them.
 const JUNK: &[&str] = &[
@@ -77,7 +76,8 @@ pub struct VerifyOut {
     pub pass: bool,
     /// Commands run, with their result: (command, ok, ms, cached).
     pub ran: Vec<Ran>,
-    /// The failure, cut to 40 lines.
+    /// The failure: a failed command's failure lines (at most 40) and,
+    /// when lines were left out, the path of its full log.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub failure: String,
     /// Things a person or reviewer should look at; not failures.
@@ -203,32 +203,6 @@ fn tree_key(repo: &Repo, files: &[String]) -> u64 {
         }
     }
     xxh3_64(s.as_bytes())
-}
-
-fn cut(out: &str) -> String {
-    if out.trim().is_empty() {
-        // Still a reason to show and to learn from.
-        return "it failed and printed nothing".into();
-    }
-    let lines: Vec<&str> = out.lines().collect();
-    let key: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|l| {
-            let x = l.to_ascii_lowercase();
-            x.contains("error")
-                || x.contains("fail")
-                || x.contains("panic")
-                || x.contains("assert")
-                || x.contains("expected")
-        })
-        .collect();
-    let pick: Vec<&str> = if key.len() >= 3 {
-        key.into_iter().take(FAIL_LINES).collect()
-    } else {
-        lines.iter().rev().take(FAIL_LINES).rev().copied().collect()
-    };
-    pick.join("\n")
 }
 
 /// Why this task must wait: an assumption it builds on has used its leash
@@ -642,6 +616,7 @@ pub fn verify(
         }
     }
     let key_base = tree_key(repo, &all);
+    let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
         if cmds.is_empty() {
             out.flags.push(
@@ -681,7 +656,7 @@ pub fn verify(
                     )
                     .map_err(st)?;
             } else {
-                failure = format!("$ {c}\n{}", cut(&text));
+                failure = log::report(&repo.root, log_name, c, &text);
                 hopeless = run::cannot_pass(c, &text);
                 break;
             }
@@ -804,11 +779,10 @@ pub fn verify(
             } else {
                 hopeless = run::cannot_pass(&c.meta.check, &text);
                 failure = format!(
-                    "control {} ({}) failed\n$ {}\n{}",
+                    "control {} ({}) failed\n{}",
                     c.meta.id,
                     c.meta.title,
-                    c.meta.check,
-                    cut(&text)
+                    log::report(&repo.root, log_name, &c.meta.check, &text)
                 );
                 break;
             }
@@ -1030,20 +1004,6 @@ mod tests {
         assert_eq!(r.when, "task");
         let r = lenses(&["Cargo.toml".into()], &BTreeSet::new());
         assert!(r.lenses.contains(&"security"));
-    }
-
-    #[test]
-    fn cuts_failures() {
-        let mut s = String::new();
-        for i in 0..100 {
-            s.push_str(&format!("line {i}\n"));
-        }
-        assert_eq!(cut(&s).lines().count(), FAIL_LINES);
-        assert!(cut(&s).ends_with("line 99"));
-        let e = "ok\nerror[E1]: bad\nmore\nerror: x\nthread panicked at y\n";
-        assert_eq!(cut(e), "error[E1]: bad\nerror: x\nthread panicked at y");
-        // int-3naq4k#ac2: a silent failure still has a reason.
-        assert_eq!(cut(" \n"), "it failed and printed nothing");
     }
 
     /// int-3naq4k#ac3
