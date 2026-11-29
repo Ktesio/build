@@ -2,6 +2,34 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.3] - 2026-11-29
+
+### Added
+
+- When a goal run (`ktb run --intent`) reaches its cap mid-session, it asks whether to `keep` the session going, `pause` it to inspect the tree (then `continue`, `redo` or `kill`), or `kill` it, stashing its uncommitted work. Answer with `ktb run --answer WORD [RUN]` or in the run's terminal; `ktb status` puts the question first in `next`. No answer within `[run] cap_wait_s` (default 1800) pauses it. (#33)
+- `ktb run --intent G --reset-spend` stops counting earlier runs of the goal against its cap. (#31)
+- A goal run's reply lists the stashes that stopped tasks left. (#32)
+- `ktb <command> --help` prints that command's help instead of the global help. (#32)
+
+### Fixed
+
+- Unattended sessions can't change the machine: Claude and Copilot sessions are denied `sudo`, system package managers, global installs and global toolchain changes, and every host is told to stop and name a missing tool. (#29)
+- `ktb init` in a clone nested inside another repo writes to the clone: the repo root is the first folder holding `.git`. (#29)
+- A goal's shaping session only shapes, and `ktb plan` refuses tasks for a goal with unfinished parts and names the next part, so commits name the part. (#29)
+- A goal run passes over a blocked part and still builds the parts that don't depend on it, then lists each blocked part with its session's last line. The cap counts every run of the goal, so a rerun can't start it over. (#31)
+- Verify stops paying for attempts that can't pass: a check that fails because a tool isn't installed, or because it needs a clean tree, answers `stop` with the reason instead of retrying and escalating. (#30, #31)
+- Acceptance ids are stored bare whatever form `plan` gets, and ids the intent doesn't list are refused, so verify no longer asks for `int-x#int-x#ac1`. (#30)
+- pytest is detected only when the repo configures it or a test imports it, not from a `tests/` folder next to `pyproject.toml`. (#30)
+- `docs` and `chore` tasks no longer need an acceptance test; their commit's `Ktesio-Checks:` trailer counts as cited. (#30)
+- Markers and skipped tests are counted in code only, not in docs, changelogs or READMEs, and `Iterator::skip` no longer counts as a skipped test. (#32)
+- A failed check that printed nothing, or a host run with no reply, is stored with a reason. (#32)
+- Commit subjects are cut at a word, and a subject that repeats a recent one names the task's first file. (#32)
+- `ktb check` no longer reports decisions that extend each other through `depends_on` as contradictions. (#32)
+
+### Changed
+
+- `ktb status` greps only the files changed since the last status, using a per-file cache in `.ktesio/cache/scan`, so it stays fast on large trees. (#32, #34)
+
 ## [0.0.2] - 2026-11-28
 
 ### Added
@@ -27,5 +55,6 @@ All notable changes to Ktesio Build. The format follows [Keep a Changelog](https
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.3]: https://github.com/Ktesio/build/releases/tag/v0.0.3
 [0.0.2]: https://github.com/Ktesio/build/releases/tag/v0.0.2
 [0.0.1]: https://crates.io/crates/ktesio-build/0.0.1
