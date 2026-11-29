@@ -101,6 +101,9 @@ pub struct ImportOut {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Mention>,
     pub removed: bool,
+    /// HEAD is behind its upstream: the documents may be old.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<crate::upstream::Behind>,
 }
 
 #[derive(Debug, Serialize)]
@@ -3863,6 +3866,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         rules_open,
         references,
         removed,
+        behind: None,
     })
 }
 

@@ -97,7 +97,7 @@ ktb check [--all]
 ktb digest [--since D] [--peek]
 ktb accept ASM [--note T]
 ktb reject ASM [--note T] [--revert]
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force]
 ktb report
 ktb share
 ktb update [--dry-run]
