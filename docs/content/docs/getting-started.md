@@ -94,7 +94,7 @@ On a terminal, `ktb` also tells you once a day when a newer version is out. It c
 
 ```toml
 [tools]
-"github:Ktesio/build" = "0.0.5"
+"github:Ktesio/build" = "0.0.6"
 ```
 
 `mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet.
