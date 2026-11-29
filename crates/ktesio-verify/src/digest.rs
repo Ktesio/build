@@ -59,6 +59,11 @@ pub struct TierCost {
     pub tasks: i64,
     pub first_try: i64,
     pub tokens: i64,
+    /// Tasks whose host reported no count, so `tokens` holds the tier's
+    /// estimate for them.
+    pub estimated_tasks: i64,
+    /// The part of `tokens` that is estimates.
+    pub estimated_tokens: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -218,25 +223,26 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
         let mut q = store
             .conn
             .prepare_cached(
-                "SELECT tier, count(*), sum(first_try), sum(tokens), max(estimated) FROM outcomes WHERE at>=?1 GROUP BY tier",
+                "SELECT tier, count(*), sum(first_try), sum(tokens), sum(estimated),
+                        sum(CASE WHEN estimated THEN tokens ELSE 0 END)
+                 FROM outcomes WHERE at>=?1 GROUP BY tier",
             )
             .map_err(st)?;
         let rows = q
             .query_map([since], |r| {
-                Ok((
-                    TierCost {
-                        tier: r.get(0)?,
-                        tasks: r.get(1)?,
-                        first_try: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                        tokens: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                    },
-                    r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
-                ))
+                Ok(TierCost {
+                    tier: r.get(0)?,
+                    tasks: r.get(1)?,
+                    first_try: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    tokens: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    estimated_tasks: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                    estimated_tokens: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                })
             })
             .map_err(st)?;
         for row in rows {
-            let (c, est) = row.map_err(st)?;
-            out.estimated |= est;
+            let c = row.map_err(st)?;
+            out.estimated |= c.estimated_tasks > 0;
             out.cost.push(c);
         }
         out.cost.sort_by_key(|c| ktesio_guard::rank(&c.tier));
@@ -337,11 +343,18 @@ fn render(d: &DigestOut) -> String {
         }
     }
     if !d.cost.is_empty() {
-        let est = if d.estimated { " (estimates)" } else { "" };
-        s.push_str(&format!("Cost by tier{est}:\n"));
+        s.push_str("Cost by tier:\n");
         for c in &d.cost {
+            let est = match c.estimated_tasks {
+                0 => String::new(),
+                n if n == c.tasks => " (all estimated: no count reported)".into(),
+                n => format!(
+                    " ({} estimated for {n} task(s) with no count reported)",
+                    c.estimated_tokens
+                ),
+            };
             s.push_str(&format!(
-                "  {:<9} {} task(s), {} first try, {} tokens\n",
+                "  {:<9} {} task(s), {} first try, {} tokens{est}\n",
                 c.tier, c.tasks, c.first_try, c.tokens
             ));
         }

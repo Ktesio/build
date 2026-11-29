@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::record::{Kind, Record};
 use crate::util::git;
 
-/// Unfinished intents listed in a `left` reply; the rest are counted.
+/// Unfinished intents listed in a `left` reply; `skip` pages to the rest.
 const LEFT_MAX: usize = 20;
 /// Locations shown per tree signal.
 const TOP: usize = 5;
@@ -86,9 +86,15 @@ pub struct Signal {
 pub struct Left {
     /// Unfinished intents in build order.
     pub intents: Vec<IntentLeft>,
-    /// Unfinished intents not listed.
+    /// Unfinished intents after this page.
     #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
+    /// Unfinished intents in all, held ones included.
+    pub total: usize,
+    /// Says `intents` is a page: which of how many, and the `skip` of the
+    /// next page.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub page: String,
     pub done: usize,
     /// Unfinished intents on hold; they are listed after the others.
     #[serde(skip_serializing_if = "is_zero")]
@@ -548,6 +554,8 @@ fn order<'a>(intents: &[&'a Record], next: &HashMap<&'a str, &'a str>) -> Vec<&'
 pub struct ProgressArgs<'a> {
     pub host: Option<&'a str>,
     pub left: bool,
+    /// Unfinished intents `left` leaves out before its page.
+    pub skip: usize,
     pub slice: Option<OpenSlice>,
     pub ask: Option<CapAsk>,
     pub findings: usize,
@@ -948,8 +956,9 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         // Build order, the ones on hold last: they are not next.
         let mut unfinished: Vec<&State> = st.iter().filter(|s| !s.done && !s.held).collect();
         unfinished.extend(st.iter().filter(|s| s.held));
-        let intents = unfinished
+        let intents: Vec<IntentLeft> = unfinished
             .iter()
+            .skip(a.skip)
             .take(LEFT_MAX)
             .map(|s| IntentLeft {
                 id: s.rec.meta.id.clone(),
@@ -986,9 +995,13 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
                     .collect(),
             })
             .collect();
+        let total = unfinished.len();
+        let shown = intents.len();
         Left {
             intents,
-            more: unfinished.len().saturating_sub(LEFT_MAX),
+            more: total.saturating_sub(a.skip + shown),
+            total,
+            page: crate::ops::page_note(a.skip, shown, total),
             done: done_n,
             held: held_n,
             slice,
