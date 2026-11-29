@@ -200,3 +200,24 @@ fn failure_names_the_failing_line_and_the_full_log() {
     // The log is cache, never part of a change.
     assert!(!r.git(&["status", "--porcelain"]).contains("logs/"));
 }
+
+/// int-e4tm0h#ac3: `[verify]` settings give the checks their environment
+/// and switch the detected commands off.
+#[test]
+fn settings_set_env_and_drop_detected_commands() {
+    let r = Repo::new("settings");
+    // Detected, this would run `npm run --silent test` and fail.
+    r.put("package.json", r#"{"scripts":{"test":"exit 1"}}"#);
+    let mut cfg = std::fs::read_to_string(r.root().join("ktesio.toml")).unwrap();
+    cfg.push_str("\n[verify]\ndetect = false\ndetach = false\nenv = { KTB_LANE = \"ci\" }\n");
+    r.put("ktesio.toml", &cfg);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "settings"]);
+    let p = r.plan(json!({"tasks": [
+        {"goal": "Add b", "files": ["src/b.txt"], "check": "test \"$KTB_LANE\" = ci"}
+    ]}));
+    r.put("src/b.txt", "two\n");
+    let v = r.ok(&["verify", &ids(&p)[0], "--json"], "");
+    assert_eq!(v["ran"].as_array().unwrap().len(), 1, "only the task check: {v}");
+    assert!(v.get("flags").is_none(), "{v}");
+}

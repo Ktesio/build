@@ -564,7 +564,11 @@ pub fn verify(
     if !t.check.trim().is_empty() {
         cmds.push(t.check.trim().to_string());
     }
-    let repo_cmds = if cfg.verify.commands.is_empty() {
+    let repo_cmds = if !cfg.verify.commands.is_empty() {
+        cfg.verify.commands.clone()
+    } else if !cfg.verify.detect {
+        Vec::new()
+    } else {
         // A detected workspace-wide cargo test runs only for the crates the
         // change touches and their dependents.
         let mut v = detect_commands(&repo.root);
@@ -583,8 +587,6 @@ pub fn verify(
             }
         }
         v
-    } else {
-        cfg.verify.commands.clone()
     };
     for c in repo_cmds {
         if !cmds.contains(&c) {
@@ -618,7 +620,7 @@ pub fn verify(
     let key_base = tree_key(repo, &all);
     let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
-        if cmds.is_empty() {
+        if cmds.is_empty() && cfg.verify.detect {
             out.flags.push(
                 "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
             );
@@ -640,7 +642,7 @@ pub fn verify(
                 });
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, c, cfg.verify.timeout_s)?;
+            let (ok, ms, text) = run_cmd(&repo.root, c, &cfg.verify)?;
             out.ran.push(Ran {
                 cmd: c.clone(),
                 ok,
@@ -675,7 +677,7 @@ pub fn verify(
             {
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, &rule.coverage_cmd, cfg.verify.timeout_s)?;
+            let (ok, ms, text) = run_cmd(&repo.root, &rule.coverage_cmd, &cfg.verify)?;
             out.ran.push(Ran {
                 cmd: rule.coverage_cmd.clone(),
                 ok,
@@ -756,7 +758,7 @@ pub fn verify(
                 });
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, &c.meta.check, cfg.verify.timeout_s)?;
+            let (ok, ms, text) = run_cmd(&repo.root, &c.meta.check, &cfg.verify)?;
             out.ran.push(Ran {
                 cmd: c.meta.check.clone(),
                 ok,
