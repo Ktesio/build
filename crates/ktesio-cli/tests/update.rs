@@ -188,6 +188,88 @@ fn install_copy(dir: &Path) -> PathBuf {
     to
 }
 
+/// int-4ekwpx#ac1, int-4ekwpx#ac2: a ktb that mise installed is pinned by a
+/// config file. `update` names the way to move the pin and leaves the binary
+/// alone, where it used to replace the file inside mise's version folder.
+#[test]
+fn a_mise_install_is_left_to_mise() {
+    let s = Sandbox::new("mise");
+    s.index(&["9.9.9"]);
+    let exe = install_copy(&s.0.join("home/.local/share/mise/installs/github-ktesio-build/0.0.5"));
+    let before = std::fs::read(&exe).unwrap();
+    let v = s.json(&exe, &["update", "--dry-run", "--json"]);
+    assert_eq!(v["method"], "mise", "{v}");
+    let how = "set its version to 9.9.9 in the mise config that pins it (in mise.toml: \"github:Ktesio/build\" = \"9.9.9\"), then run `mise install`";
+    assert_eq!(v["command"], how, "{v}");
+    let o = s.run(&exe, &["update", "--json"]);
+    assert_eq!(o.status.code(), Some(3), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains(&format!(
+            "is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to 9.9.9: {how}"
+        )),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read(&exe).unwrap(),
+        before,
+        "the binary is untouched"
+    );
+    let left: Vec<_> = std::fs::read_dir(exe.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left, [exe.file_name().unwrap()], "nothing was downloaded");
+
+    // At the pinned version nothing is said about the pin, and a stale repo
+    // is refreshed as with any other install.
+    s.index(&[env!("CARGO_PKG_VERSION")]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &exe, &["init", "--host", "claude", "--json"]);
+    std::fs::write(repo.join(".ktesio/installed"), "0.0.1 00000000\n").unwrap();
+    let v = s.json_in(&repo, &exe, &["update", "--json"]);
+    assert_eq!(v["update"], false, "{v}");
+    assert_eq!(v["method"], "mise", "{v}");
+    assert_eq!(v["repo"]["changed"], 1, "{v}");
+
+    // A mise data folder that was moved is named by MISE_DATA_DIR.
+    let data = s.0.join("tools");
+    let exe = install_copy(&data.join("installs/github-ktesio-build/0.0.5"));
+    let o = s
+        .cmd(&s.0, &exe, &["update", "--dry-run", "--json"])
+        .env("MISE_DATA_DIR", &data)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["method"], "mise", "{v}");
+    let v = s.json(&exe, &["update", "--dry-run", "--json"]);
+    assert_eq!(
+        v["method"], "binary",
+        "without it the path says nothing: {v}"
+    );
+}
+
+/// int-4ekwpx#ac3: the Updating page names the mise method, shows the pin
+/// and says where the version that wrote the skills is recorded.
+#[test]
+fn the_docs_show_the_mise_pin() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/content/docs/getting-started.md"
+    );
+    let page = std::fs::read_to_string(path).expect("docs/content/docs/getting-started.md");
+    for want in [
+        "| a mise `installs` folder | mise |",
+        "### Pinning a version for a repo",
+        "\"github:Ktesio/build\" = \"",
+        "`.ktesio/installed`, which names the `ktb` that wrote them",
+    ] {
+        assert!(page.contains(want), "getting-started.md lost {want:?}");
+    }
+}
+
 #[test]
 fn cargo_installs_update_with_cargo() {
     let s = Sandbox::new("cargo");

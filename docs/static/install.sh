@@ -112,7 +112,8 @@ target() {
   esac
 }
 
-# How the ktb on PATH was installed, from its resolved path. `ktb update` uses the same rules.
+# How the ktb on PATH was installed, from its resolved path. `ktb update` uses the same rules,
+# and also leaves a ktb that mise installed to mise.
 current() {
   [ -n "$have" ] || return 0
   r=$(readlink -f "$have" 2>/dev/null || readlink "$have" 2>/dev/null || echo "$have")
