@@ -27,11 +27,14 @@ const VALUED: &[&str] = &[
     "tier",
     "check",
     "severity",
+    "state",
     "ref",
+    "source",
     "from",
     "since",
     "scope",
     "tokens",
+    "message",
     "edge",
     "depth",
     "note",
@@ -55,6 +58,10 @@ impl Args {
             let Some(name) = a.strip_prefix("--") else {
                 if a == "-h" {
                     opts.push(("help".into(), None));
+                } else if a == "-m" {
+                    // As in `git commit -m`.
+                    let v = it.next().ok_or_else(|| Error::usage("-m needs a value"))?;
+                    opts.push(("message".into(), Some(v)));
                 } else {
                     pos.push(a);
                 }
@@ -72,6 +79,11 @@ impl Args {
             }
         }
         Ok(Args { opts, pos })
+    }
+
+    /// Whether `--name` was given, without taking it.
+    pub fn has(&self, name: &str) -> bool {
+        self.opts.iter().any(|(k, _)| k == name)
     }
 
     pub fn flag(&mut self, name: &str) -> bool {

@@ -94,11 +94,7 @@ fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
 
 /// The runner for this repo: `[run] cmd`, else the host given, configured
 /// or in use, else the first configured host.
-pub fn runner(
-    cfg: &Config,
-    host: Option<&str>,
-    home: Option<&std::path::Path>,
-) -> Result<(Runner, String)> {
+pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
     if !cfg.run.cmd.is_empty() && host.is_none_or(|h| h == "cmd") {
         let h = if cfg.run.host.is_empty() {
             cfg.tiers.keys().next().cloned().unwrap_or_default()
@@ -119,8 +115,12 @@ pub fn runner(
         .ok_or_else(|| Error::env("no host configured; run `ktb init`"))?;
     let r = match h.as_str() {
         "claude" => Runner::Claude,
+        // `ktb init` writes the tier profiles to Codex's home, which
+        // `$CODEX_HOME` moves.
         "codex" => Runner::Codex {
-            profile: home.is_some_and(|d| d.join(".codex/ktb-balanced.config.toml").is_file()),
+            profile: ktesio_hosts::Env::from_process()
+                .host_home(ktesio_hosts::Host::Codex)
+                .is_some_and(|d| d.join("ktb-balanced.config.toml").is_file()),
         },
         "copilot" => Runner::Copilot,
         "zcode" => {
@@ -214,8 +214,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             "ktb run takes a slice id (slc-...) or a task id (tsk-...)",
         ));
     };
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let (runner, host) = runner(cfg, a.host.as_deref(), home.as_deref())?;
+    let (runner, host) = runner(cfg, a.host.as_deref())?;
     let all = rows(store, &slice)?;
     if all.is_empty() {
         return Err(Error::usage(format!("slice {slice} has no tasks")));
@@ -385,6 +384,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     ms: Some(ex.ms),
                     model: Some(usage.model.clone()),
                     stuck: ex.stuck,
+                    message: String::new(),
                 },
             )?;
             out.tokens += tokens;
@@ -474,10 +474,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
 pub fn human(o: &RunOut) -> String {
     let mut s = String::new();
     for t in &o.tasks {
+        // A dry run's attempt never ran: its tier, with no pass or fail.
+        let ran = t.status != "planned";
         let tiers: Vec<String> = t
             .attempts
             .iter()
-            .map(|a| format!("{}{}", a.tier, if a.ok { "" } else { "✗" }))
+            .map(|a| format!("{}{}", a.tier, if a.ok || !ran { "" } else { "✗" }))
             .collect();
         let sha = if t.sha.is_empty() {
             String::new()

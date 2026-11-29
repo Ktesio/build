@@ -6,6 +6,7 @@
 //! derivable (superseded state, open counts) is computed, never stored.
 
 mod config;
+mod drift;
 mod error;
 mod ops;
 mod progress;
@@ -18,6 +19,7 @@ pub use config::{
     Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Guard, Index, Run, Team, Tier, Tiers, Trackers,
     Verify, VerifyRule,
 };
+pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
@@ -25,7 +27,7 @@ pub use ops::{
 };
 pub use progress::{
     CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, ac_bare, acs_of, goal_view,
-    goal_view_skipping, import_source, missing_release_files,
+    goal_view_skipping, import_source, live_intent, missing_release_files,
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
 pub use util::{

@@ -66,11 +66,13 @@ ktb update            # install the latest ktb the way this one was installed
 ktb update --dry-run  # say what's newer and what update would run
 ```
 
-Skills, agents and the `AGENTS.md` rules are files in each repo, so a new `ktb` doesn't change them by itself. Run inside a repo, `ktb update` refreshes that repo too: it runs the new binary's `ktb init` for the hosts in `ktesio.toml` and reports what changed (`repo` in the JSON reply). It also does this when `ktb` is already the latest and the repo is behind. User-level files, such as Codex tier profiles, still need `ktb init --yes`, and under `sudo` it leaves the repo alone.
+Skills, agents and the `AGENTS.md` rules are files in each repo, so a new `ktb` doesn't change them by itself. Run inside a repo, `ktb update` refreshes that repo too: it runs the new binary's `ktb init` for the hosts in `ktesio.toml` and reports what changed (`repo` in the JSON reply, with the files in `repo.files`). It also does this when `ktb` is already the latest and the repo is behind. `ktb update --dry-run` writes nothing: it asks this `ktb`'s `init` what it would change and lists the files the same way. When a newer `ktb` would be installed first, that one's `init` does the refresh and may change more. User-level files, such as Codex tier profiles, still need `ktb init --yes`, and under `sudo` it leaves the repo alone.
 
-In your other repos, `ktb` says when the installed files are behind. `status` carries a `skills` line, so your agent sees it; `ktb doctor` shows an `installed files` row; and on a terminal, other commands print one line on stderr. Run `ktb init` there. Piped output and `ktb mcp` are unchanged.
+In your other repos, `ktb` says when the installed files are behind. `status` carries a `skills` line, so your agent sees it; `ktb doctor` shows an `installed files` row, which names the files `ktb init` would change (the first four and a count of the rest); and on a terminal, other commands print one line on stderr. Run `ktb init` there; `ktb init --dry-run` lists what it changes first. Piped output and `ktb mcp` are unchanged.
 
 `init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
+
+After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` server it started, and the instructions that server sent, until it ends. When a repo's files are from a newer `ktb` than a session's server, `status` in that session says to update if the `ktb` on PATH is older too, then to restart.
 
 `ktb update` finds how `ktb` was installed from where the running binary lives:
 
@@ -78,12 +80,24 @@ In your other repos, `ktb` says when the installed files are behind. `status` ca
 | --- | --- | --- |
 | a Homebrew `Cellar` | brew | `brew upgrade ktb` |
 | `$CARGO_HOME/bin` (default `~/.cargo/bin`) | cargo | `cargo install --locked ktesio-build@X.Y.Z` |
+| a mise `installs` folder | mise | nothing; it exits 3 and says to change the pin (see [Pinning a version](#pinning-a-version-for-a-repo)) |
 | a cargo `target/` folder | source | nothing; it exits 3 with the command to rebuild |
 | anywhere else, such as `~/.local/bin` | binary | replaces `ktb` in place |
 
 For a binary it downloads `ktb-vX.Y.Z-<target>` from the GitHub release, checks it against the release's `SHA256SUMS`, runs it once to confirm the version, and swaps it in with one rename, so a failed download never leaves a broken `ktb`. The folder must be writable by you. Downloads are https only. After brew or cargo it checks that the new version is installed, since the Homebrew formula can lag a release by a few minutes. It never prompts, so it is safe in scripts.
 
 On a terminal, `ktb` also tells you once a day when a newer version is out. It checks at most once a day, in the background, so no command waits on the network. Runs that agents make (output piped, inside Claude Code or Codex, or `ktb mcp`) never check. `KTESIO_NO_UPDATE_CHECK=1` (any value but empty or `0`) turns the check off, and it is off when `CI` is set. The latest version comes from the crates.io index, which every release reaches after its binaries; yanked versions and pre-releases are skipped (pre-releases count if you run one).
+
+### Pinning a version for a repo
+
+`ktb` has no version setting of its own: by the time it runs, the binary is already chosen. To have every machine and CI job in a repo run the same `ktb`, pin it with a tool manager. With [mise](https://mise.jdx.dev), in the repo's `mise.toml`:
+
+```toml
+[tools]
+"github:Ktesio/build" = "0.0.5"
+```
+
+`mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet.
 
 ## Supported hosts
 
@@ -103,13 +117,14 @@ ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
 ktb doctor
 ktb status [--left]
 ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
-ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--path P].. [--tag T].. [--subject S] [--ref R]
+ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh] [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
            [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
+ktb record intent --supersedes ID --state open|in-progress|on-hold|done
 ktb sync [--full]
 ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ktb plan [--file F] < plan.json
 ktb plan --close SLICE
-ktb verify TASK [--commit [--tracked]] [--tokens N]
+ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
 ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
 ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
 ktb run --answer keep|pause|kill|continue|redo [RUN]
