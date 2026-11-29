@@ -64,7 +64,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "update" => {
             let dry = a.flag("dry-run");
             a.done()?;
-            let out = update::run(dry)?;
+            let out = update::run(dry, &cwd)?;
             emit(json, &out, || update::human(&out, dry))?;
             0
         }

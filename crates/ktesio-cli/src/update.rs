@@ -7,6 +7,9 @@
 //! day, in a detached child, so no command waits on the network. The
 //! latest version comes from the crates.io sparse index, a static file on
 //! a CDN that every release reaches after its GitHub release.
+//!
+//! Inside a Ktesio Build repo, `ktb update` also runs the current binary's
+//! `init` for the repo's hosts, so installed skills and agents match it.
 
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -14,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ktesio_model::{Error, Result, VERSION, newer, ver};
+use ktesio_model::{Config, Error, Repo, Result, VERSION, newer, ver};
 use serde::Serialize;
 
 const DAY: u64 = 86_400;
@@ -305,6 +308,87 @@ pub struct UpdateOut {
     pub command: String,
     /// This run installed it.
     pub updated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoOut>,
+}
+
+/// What `ktb update` did to the repo it ran in.
+#[derive(Serialize)]
+pub struct RepoOut {
+    pub root: String,
+    /// The installed skills and agents didn't match this ktb before the run.
+    pub stale: bool,
+    /// Files `init` created, updated or removed.
+    pub changed: usize,
+    /// User-level files left alone; `ktb init --yes` writes them.
+    pub skipped: usize,
+    /// Why the refresh didn't run; the update itself still counts.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// The binary an upgrade leaves behind. Brew removes the old
+/// `Cellar/ktb/<version>/bin/ktb`; `<prefix>/bin/ktb` is the stable link.
+fn installed_exe(exe: &Path, m: Method) -> PathBuf {
+    if m == Method::Brew {
+        let mut prefix = PathBuf::new();
+        for c in exe.components() {
+            if c.as_os_str() == "Cellar" {
+                return prefix.join("bin").join(exe.file_name().unwrap_or_default());
+            }
+            prefix.push(c);
+        }
+    }
+    exe.to_path_buf()
+}
+
+/// Run `<exe> init --host <hosts> --json` in `root` and count its steps.
+fn refresh(root: &Path, exe: &Path, r: &mut RepoOut) {
+    if let Err(e) = try_refresh(root, exe, r) {
+        r.error = e;
+    }
+}
+
+fn try_refresh(root: &Path, exe: &Path, r: &mut RepoOut) -> std::result::Result<(), String> {
+    let cfg = Config::load(root).map_err(|e| e.to_string())?;
+    let hosts: Vec<&str> = cfg
+        .tiers
+        .keys()
+        .map(String::as_str)
+        .filter(|h| ktesio_hosts::Host::parse(h).is_some())
+        .collect();
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    let o = Command::new(exe)
+        .args(["init", "--host", &hosts.join(","), "--json"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("{}: {e}", exe.display()))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        let line = err.lines().rev().find(|l| !l.trim().is_empty());
+        return Err(line.map_or_else(
+            || format!("`ktb init` exited with {}", o.status),
+            |l| l.trim().to_string(),
+        ));
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&o.stdout).map_err(|_| "`ktb init` printed no JSON".to_string())?;
+    let steps = v["steps"]
+        .as_array()
+        .ok_or_else(|| "`ktb init` printed no steps".to_string())?;
+    for st in steps {
+        match st["state"].as_str() {
+            Some("created" | "updated" | "removed") => r.changed += 1,
+            Some("skipped") => r.skipped += 1,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The package manager command for brew and cargo installs, as argv.
@@ -333,7 +417,7 @@ fn command_for(m: Method, latest: &str, exe: &Path) -> String {
 }
 
 /// `ktb update [--dry-run]`. Never prompts: typing it is the consent.
-pub fn run(dry: bool) -> Result<UpdateOut> {
+pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let m = method(&exe, cargo_bin().as_deref());
@@ -351,8 +435,23 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
         command: command_for(m, &latest, &exe),
         latest,
         updated: false,
+        repo: None,
     };
+    let mut repo = Repo::discover(cwd).ok().map(|r| {
+        let root = r.root;
+        RepoOut {
+            stale: ktesio_hosts::stale(&root).is_some(),
+            root: root.display().to_string(),
+            changed: 0,
+            skipped: 0,
+            error: String::new(),
+        }
+    });
     if dry || !out.update {
+        if let Some(r) = repo.as_mut().filter(|r| !dry && r.stale) {
+            refresh(&PathBuf::from(&r.root), &exe, r);
+        }
+        out.repo = repo;
         return Ok(out);
     }
     match m {
@@ -402,6 +501,10 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
         Method::Binary => replace(&exe, &out.latest)?,
     }
     out.updated = true;
+    if let Some(r) = repo.as_mut() {
+        refresh(&PathBuf::from(&r.root), &installed_exe(&exe, m), r);
+    }
+    out.repo = repo;
     Ok(out)
 }
 
@@ -521,7 +624,7 @@ fn swap(new: &Path, exe: &Path) -> Result<()> {
 }
 
 pub fn human(o: &UpdateOut, dry: bool) -> String {
-    if o.updated {
+    let mut s = if o.updated {
         format!("ktb {} -> {} ({})\n", o.current, o.latest, o.method_name())
     } else if !o.update {
         format!("ktb {} is the latest\n", o.current)
@@ -532,7 +635,35 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         )
     } else {
         String::new()
+    };
+    if let Some(r) = &o.repo {
+        if dry && r.stale {
+            s.push_str(&format!(
+                "`ktb update` would also refresh the skills and agents in {}\n",
+                r.root
+            ));
+        }
+        if !r.error.is_empty() {
+            s.push_str(&format!(
+                "could not refresh the skills and agents in {}: {}. Run `ktb init`.\n",
+                r.root, r.error
+            ));
+        } else if r.changed > 0 {
+            s.push_str(&format!(
+                "refreshed {} installed files in {}\n",
+                r.changed, r.root
+            ));
+        } else if !dry {
+            s.push_str(&format!("skills and agents in {} are current\n", r.root));
+        }
+        if r.skipped > 0 {
+            s.push_str(&format!(
+                "{} user-level files skipped; run `ktb init --yes`\n",
+                r.skipped
+            ));
+        }
     }
+    s
 }
 
 impl UpdateOut {
@@ -669,6 +800,24 @@ not json
         assert_eq!(
             v(&vec![b'a'; 1_000_000]),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    #[test]
+    fn brew_refreshes_with_the_prefix_binary() {
+        let p = |s: &str, m| installed_exe(Path::new(s), m);
+        assert_eq!(
+            p("/opt/homebrew/Cellar/ktb/0.1.0/bin/ktb", Method::Brew),
+            Path::new("/opt/homebrew/bin/ktb")
+        );
+        assert_eq!(
+            p("/usr/local/Cellar/ktb/0.1.0/bin/ktb", Method::Brew),
+            Path::new("/usr/local/bin/ktb")
+        );
+        assert_eq!(p("/x/ktb", Method::Brew), Path::new("/x/ktb"));
+        assert_eq!(
+            p("/home/u/.cargo/bin/ktb", Method::Cargo),
+            Path::new("/home/u/.cargo/bin/ktb")
         );
     }
 
