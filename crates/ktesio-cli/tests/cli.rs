@@ -24,9 +24,12 @@ impl Sandbox {
     fn run(&self, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
         let bin = env!("CARGO_BIN_EXE_ktb");
         let mut c = Command::new(bin);
+        // int-1kneyg#ac1: the profile path survives env_clear, so `cargo llvm-cov`
+        // counts this ktb and writes no profile into the test repo.
         c.args(args)
             .current_dir(self.repo())
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", Path::new(bin).parent().unwrap())
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
@@ -1214,6 +1217,7 @@ fn nested_clone_is_its_own_repo() {
             .args(args)
             .current_dir(&clone)
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", s.dir.join("home"))
             .env("PATH", Path::new(bin).parent().unwrap())
             .env("KTESIO_APPS_DIR", s.dir.join("apps"))

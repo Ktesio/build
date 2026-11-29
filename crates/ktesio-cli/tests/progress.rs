@@ -61,6 +61,7 @@ impl Repo {
             .arg("--json")
             .current_dir(dir)
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", path)
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
