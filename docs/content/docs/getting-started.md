@@ -44,18 +44,20 @@ Then, in your agent:
 
 | Skill (Claude Code `/name`, Codex `$name`) | Use it to |
 | --- | --- |
-| `kb-build` | build any unit of work: plan it into tasks, run each on its tier, verify and commit |
-| `kb-shape` | turn a new product or big feature into intents with acceptance checks |
-| `kb-digest` | see what was built, which assumptions to settle, and cost by tier |
-| `kb-check` | find records that drifted from the code |
-| `kb-sync` | refresh the index after edits, a pull or a branch switch |
-| `kb-migrate` | import an existing BMAD or SpecKit repo |
-| `kb-learn` | turn repeated procedures into skills |
-| `kb-help` | ask what to run next |
+| `ktb-build` | build any unit of work: plan it into tasks, run each on its tier, verify and commit |
+| `ktb-shape` | turn a new product or big feature into intents with acceptance checks |
+| `ktb-digest` | see what was built, which assumptions to settle, and cost by tier |
+| `ktb-check` | find records that drifted from the code |
+| `ktb-sync` | refresh the index after edits, a pull or a branch switch |
+| `ktb-migrate` | import an existing BMAD or SpecKit repo |
+| `ktb-learn` | turn repeated procedures into skills |
+| `ktb-help` | ask what to run next |
 
-`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `kb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, the Ktesio Build block defers to it until `kb-migrate` finishes. Only the text between the markers is managed; the rest of the file is yours.
+`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, the Ktesio Build block defers to it until `ktb-migrate` finishes. Only the text between the markers is managed; the rest of the file is yours.
 
 Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root, so a clone inside another Ktesio Build repo is its own repo. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
+
+Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skills, links, agents and Codex profiles it wrote earlier; a skill folder loses only its `SKILL.md`, so files you added stay. `ktb doctor` lists any still there as `old names`.
 
 ## Updating
 
@@ -63,6 +65,8 @@ Commands find the repo by walking up to the nearest `ktesio.toml`, but never pas
 ktb update            # install the latest ktb the way this one was installed
 ktb update --dry-run  # say what's newer and what update would run
 ```
+
+After an update, run `ktb init` in each repo so its skills and agents match the new version.
 
 `ktb update` finds how `ktb` was installed from where the running binary lives:
 
@@ -81,10 +85,10 @@ On a terminal, `ktb` also tells you once a day when a newer version is out. It c
 
 | Host | Skills | Tier routing | MCP entry |
 | --- | --- | --- | --- |
-| Claude Code | `.claude/skills/<name>`, symlinked to `.agents/skills/<name>` | `.claude/agents/kb-{fast,balanced,deep,triage,review}.md`, with `model` and `effort` | `.mcp.json` |
-| Codex | `.agents/skills/<name>` | `~/.codex/kb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile kb-fast` | `.codex/config.toml` (loaded for trusted projects) |
-| GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/kb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
-| ZCode | `.agents/skills/<name>` | `.zcode/agents/kb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
+| Claude Code | `.claude/skills/<name>`, symlinked to `.agents/skills/<name>` | `.claude/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `model` and `effort` | `.mcp.json` |
+| Codex | `.agents/skills/<name>` | `~/.codex/ktb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile ktb-fast` | `.codex/config.toml` (loaded for trusted projects) |
+| GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/ktb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
+| ZCode | `.agents/skills/<name>` | `.zcode/agents/ktb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
 
 T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is.
 

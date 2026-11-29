@@ -240,7 +240,7 @@ fn goal_run_needs_and_keeps_a_cap() {
         "{out}"
     );
     let st = r.ktb(&["status"], &[]);
-    assert_eq!(st["next"]["cmd"], format!("/kb-build {b}"), "{st}");
+    assert_eq!(st["next"]["cmd"], format!("/ktb-build {b}"), "{st}");
 }
 
 fn json(o: Output) -> Value {
@@ -520,7 +520,7 @@ fn killed_session_ends_its_agents() {
     assert!(!alive, "agent {pid} outlived its session");
 }
 
-/// int-0kt6cz#ac3: a goal is planned part by part, and kb-shape only
+/// int-0kt6cz#ac3: a goal is planned part by part, and ktb-shape only
 /// shapes.
 #[test]
 fn planning_a_goal_names_its_next_part() {
@@ -543,7 +543,7 @@ fn planning_a_goal_names_its_next_part() {
     assert_eq!(o.status.code(), Some(2));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("is a goal") && err.contains(&a), "{err}");
-    let shape = include_str!("../../ktesio-hosts/packages/skills/kb-shape/SKILL.md");
+    let shape = include_str!("../../ktesio-hosts/packages/skills/ktb-shape/SKILL.md");
     assert!(shape.contains("Shape only: never build, plan or run tasks here"));
 }
 
@@ -705,7 +705,7 @@ fn goal_cap_spans_reruns() {
         (reset["spent"]["usd"].as_f64().unwrap() - 1.0).abs() < 1e-9,
         "{reset}"
     );
-    let shape = include_str!("../../ktesio-hosts/packages/skills/kb-shape/SKILL.md");
+    let shape = include_str!("../../ktesio-hosts/packages/skills/ktb-shape/SKILL.md");
     assert!(shape.contains("on an uncommitted tree, with tools the repo already has"));
 }
 

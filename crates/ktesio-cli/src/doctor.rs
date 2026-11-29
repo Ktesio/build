@@ -145,7 +145,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 None => row(
                     "rules",
                     State::No,
-                    "no Ktesio Build block in AGENTS.md, so hosts may skip the kb skills",
+                    "no Ktesio Build block in AGENTS.md, so hosts may skip the ktb skills",
                     REINIT,
                 ),
             },
@@ -157,10 +157,33 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 format!(
                     "{file} also has a {fw} workflow block; the Ktesio Build block defers to it until the move"
                 ),
-                "run /kb-migrate; it removes that block and reruns ktb init",
+                "run /ktb-migrate; it removes that block and reruns ktb init",
             ));
         }
         k.push(other_workflows(&r.root, &env));
+        let left: Vec<String> = hosts::legacy(&r.root, &env)
+            .into_iter()
+            .filter_map(|o| match o {
+                hosts::Op::Remove { rel, .. } => Some(rel),
+                _ => None,
+            })
+            .collect();
+        if !left.is_empty() {
+            let user = left.iter().any(|p| p.starts_with('~'));
+            k.push(row(
+                "old names",
+                State::Partial,
+                format!(
+                    "{} from before skills and agents were renamed to ktb-*",
+                    left.join(", ")
+                ),
+                if user {
+                    "run `ktb init --yes`; it removes them (user-level too)"
+                } else {
+                    "run `ktb init`; it removes them"
+                },
+            ));
+        }
     }
     k.push(match env.which(hosts::MCP_CMD) {
         Some(p) => row("on PATH", State::Yes, p.display().to_string(), ""),
@@ -374,14 +397,14 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                 .iter()
                 .filter(|t| {
                     home.as_ref()
-                        .is_some_and(|d| d.join(format!("kb-{t}.config.toml")).is_file())
+                        .is_some_and(|d| d.join(format!("ktb-{t}.config.toml")).is_file())
                 })
                 .count();
             extra.push(if n == 3 {
                 row(
                     "tier profiles",
                     State::Yes,
-                    "kb-fast, kb-balanced, kb-deep in Codex home",
+                    "ktb-fast, ktb-balanced, ktb-deep in Codex home",
                     "",
                 )
             } else {
@@ -412,7 +435,7 @@ fn mcp_entry(cmd: Option<String>, file: &str) -> std::result::Result<(), String>
     }
 }
 
-/// Other workflow frameworks a session could pick instead of the kb skills:
+/// Other workflow frameworks a session could pick instead of the ktb skills:
 /// their folders in the repo, their skills or commands, or a Claude Code
 /// plugin enabled for the user.
 fn other_workflows(root: &Path, env: &Env) -> Cap {
@@ -460,7 +483,7 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
         return row("other workflows", State::Yes, "none found", "");
     }
     found.truncate(3);
-    let mut detail = format!("{} compete with the kb skills", found.join(", "));
+    let mut detail = format!("{} compete with the ktb skills", found.join(", "));
     if bmad {
         // Where import will read BMAD documents, so a wrong guess shows first.
         let f = crate::import::bmad_folders(root);
@@ -479,7 +502,7 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
         "other workflows",
         State::Partial,
         detail,
-        "run /kb-migrate, then remove or disable them",
+        "run /ktb-migrate, then remove or disable them",
     )
 }
 

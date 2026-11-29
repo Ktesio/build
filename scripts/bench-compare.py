@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare workflows on the same fixtures, the same host (Claude Code) and
-the same goal text: Ktesio (/kb-build), SpecKit (specify -> plan -> tasks ->
+the same goal text: Ktesio (/ktb-build), SpecKit (specify -> plan -> tasks ->
 implement), BMAD (spec -> build) and plain Claude Code as a baseline.
 Each run starts from a fresh git repo; hidden acceptance tests score it.
 
@@ -422,7 +422,7 @@ def notes(spec):
 
 
 FLOWS = {
-    "ktesio": (setup_ktesio, lambda g, s: [f"/kb-build {g}{UNATTENDED}"]),
+    "ktesio": (setup_ktesio, lambda g, s: [f"/ktb-build {g}{UNATTENDED}"]),
     "speckit": (setup_speckit, lambda g, s: [
         f"/speckit-specify {g}{notes(s)}{UNATTENDED}",
         f"/speckit-plan Python standard library only; unittest tests under tests/.{UNATTENDED}",

@@ -125,7 +125,7 @@ fn brownfield_without_records() {
 
     let st = r.ktb(&["status"], "");
     let (cmd, why) = next(&st);
-    assert!(cmd.starts_with("/kb-shape"), "{st}");
+    assert!(cmd.starts_with("/ktb-shape"), "{st}");
     assert!(
         why.contains("2 markers") && why.contains("1 skipped test,"),
         "{why}"
@@ -177,7 +177,7 @@ fn brownfield_without_records() {
         "Why.",
     );
     let st = r.ktb(&["status"], "");
-    assert!(next(&st).0.starts_with("/kb-shape"), "{st}");
+    assert!(next(&st).0.starts_with("/ktb-shape"), "{st}");
 }
 
 /// A self-link is ignored; a real cycle names the intents to untangle.
@@ -195,7 +195,7 @@ fn links_that_loop() {
     let st = r.ktb(&["status"], "");
     assert_eq!(
         next(&st).0,
-        format!("/kb-build {a}"),
+        format!("/ktb-build {a}"),
         "self-link ignored: {st}"
     );
     let b = r.intent("B", &[&format!("depends_on:{a}")], "ac1: x\n");
@@ -238,7 +238,7 @@ fn goal_progress_is_derived() {
 
     let st = r.ktb(&["status"], "");
     let (cmd, why) = next(&st);
-    assert_eq!(cmd, format!("$kb-build {a}"), "codex skill syntax: {st}");
+    assert_eq!(cmd, format!("$ktb-build {a}"), "codex skill syntax: {st}");
     assert!(why.contains(&format!("part of {goal} (0/3 done)")), "{why}");
     assert!(why.contains("missing ac1 ac2"), "{why}");
 
@@ -259,7 +259,7 @@ fn goal_progress_is_derived() {
     );
     assert_eq!(ls[0]["missing"], serde_json::json!(["ac2"]));
     assert_eq!(ls[3]["parts"], "0/3");
-    assert_eq!(next(&left).0, format!("$kb-build {a}"));
+    assert_eq!(next(&left).0, format!("$ktb-build {a}"));
 
     r.write(
         "tests/export.rs",
@@ -267,7 +267,7 @@ fn goal_progress_is_derived() {
     );
     r.commit("export and import");
     let st = r.ktb(&["status"], "");
-    assert_eq!(next(&st).0, format!("$kb-build {c}"), "{st}");
+    assert_eq!(next(&st).0, format!("$ktb-build {c}"), "{st}");
 
     // An intent without checks is done once a commit carries it.
     r.write("docs/csv.md", "CSV.\n");
@@ -275,7 +275,7 @@ fn goal_progress_is_derived() {
     let st = r.ktb(&["status", "--left"], "");
     assert_eq!(st["left"]["done"], 4, "{st}");
     assert_eq!(st["left"]["intents"], serde_json::json!([]), "{st}");
-    assert_eq!(next(&st).0, "$kb-shape", "{st}");
+    assert_eq!(next(&st).0, "$ktb-shape", "{st}");
 
     // A fresh clone has no run state and says the same.
     let clone = r.dir.join("clone");
@@ -381,8 +381,8 @@ fn left_fits_the_reply_budget() {
     assert!(t < budget, "left reply ~{t} tokens, budget {budget}");
 }
 
-/// int-8ma5jp#ac1, int-8ma5jp#ac2: kb-shape finds gaps with `left` and
-/// writes a goal intent; kb-help shows `next` instead of its own rules.
+/// int-8ma5jp#ac1, int-8ma5jp#ac2: ktb-shape finds gaps with `left` and
+/// writes a goal intent; ktb-help shows `next` instead of its own rules.
 #[test]
 fn skills_use_left_and_next() {
     let skill = |n: &str| {
@@ -392,13 +392,13 @@ fn skills_use_left_and_next() {
             .map(|(_, b)| *b)
             .unwrap()
     };
-    let shape = skill("kb-shape");
+    let shape = skill("ktb-shape");
     assert!(shape.contains("`left: true`") && shape.contains("`scope: \"all\"`"));
     assert!(shape.contains("**goal** intent") && shape.contains("`depends_on:<id>`"));
-    let help = skill("kb-help");
+    let help = skill("ktb-help");
     assert!(help.contains("Its `next` is the one action"));
     assert!(
         !help.contains("first match wins"),
-        "kb-help keeps no rules of its own"
+        "ktb-help keeps no rules of its own"
     );
 }

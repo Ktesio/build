@@ -105,7 +105,7 @@ fn init_is_idempotent_and_merges() {
     let st = states(&first);
     assert!(
         st.iter()
-            .any(|(p, st)| p.ends_with("kb-fast.config.toml") && st == "skipped"),
+            .any(|(p, st)| p.ends_with("ktb-fast.config.toml") && st == "skipped"),
         "user-level needs --yes"
     );
     let mcp: Value =
@@ -121,11 +121,11 @@ fn init_is_idempotent_and_merges() {
         agents.starts_with("# Team notes\n\nUse tabs.\n\n<!-- ktesio-build:begin"),
         "user text kept, block appended: {agents}"
     );
-    assert!(agents.contains("`kb-build` skill"));
+    assert!(agents.contains("`ktb-build` skill"));
     let claude_md = std::fs::read_to_string(s.repo().join("CLAUDE.md")).unwrap();
     assert!(claude_md.contains("\n@AGENTS.md\n"), "{claude_md}");
-    assert!(std::fs::read_link(s.repo().join(".claude/skills/kb-help")).is_ok());
-    assert!(s.repo().join(".claude/skills/kb-help/SKILL.md").is_file());
+    assert!(std::fs::read_link(s.repo().join(".claude/skills/ktb-help")).is_ok());
+    assert!(s.repo().join(".claude/skills/ktb-help/SKILL.md").is_file());
     let codex = std::fs::read_to_string(s.repo().join(".codex/config.toml")).unwrap();
     assert!(
         codex.contains("default_tools_approval_mode = \"approve\""),
@@ -153,7 +153,7 @@ fn init_is_idempotent_and_merges() {
     std::fs::write(&cfg, &edited).unwrap();
     s.json(&["init", "--host", "claude"], "");
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), edited);
-    let agent = std::fs::read_to_string(s.repo().join(".claude/agents/kb-fast.md")).unwrap();
+    let agent = std::fs::read_to_string(s.repo().join(".claude/agents/ktb-fast.md")).unwrap();
     assert!(
         agent.contains("\nmodel: sonnet\n"),
         "agents follow ktesio.toml"
@@ -171,9 +171,9 @@ fn init_copilot_and_zcode() {
         "one .mcp.json step for Claude and Copilot"
     );
     let r = s.repo();
-    let agent = std::fs::read_to_string(r.join(".github/agents/kb-fast.agent.md")).unwrap();
+    let agent = std::fs::read_to_string(r.join(".github/agents/ktb-fast.agent.md")).unwrap();
     assert!(agent.contains("\neffort: low\n") && !agent.contains("model:"));
-    assert!(r.join(".zcode/agents/kb-deep.md").is_file());
+    assert!(r.join(".zcode/agents/ktb-deep.md").is_file());
     let mcp: Value =
         serde_json::from_str(&std::fs::read_to_string(r.join(".agents/mcp.json")).unwrap())
             .unwrap();
@@ -237,6 +237,89 @@ fn outside_a_repo_is_env_error() {
     assert_eq!(v["ok"], false);
 }
 
+/// A repo set up before skills and agents moved from `kb-` to `ktb-`:
+/// doctor names what is left, init removes only what it wrote.
+#[cfg(unix)]
+#[test]
+fn init_removes_old_kb_names() {
+    let s = Sandbox::new("oldnames");
+    let r = s.repo();
+    s.json(&["init", "--host", "claude,codex"], "");
+    let skill = |name: &str| format!("---\nname: {name}\ndescription: x\n---\n");
+    for (dir, body) in [
+        ("kb-help", skill("kb-help")),
+        ("kb-build", skill("kb-build")),
+        ("kb-mine", skill("kb-mine")),
+    ] {
+        std::fs::create_dir_all(r.join(".agents/skills").join(dir)).unwrap();
+        std::fs::write(r.join(".agents/skills").join(dir).join("SKILL.md"), body).unwrap();
+    }
+    std::fs::write(r.join(".agents/skills/kb-build/notes.md"), "mine\n").unwrap();
+    std::fs::create_dir_all(r.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../.agents/skills/kb-help",
+        r.join(".claude/skills/kb-help"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(r.join(".claude/agents")).unwrap();
+    std::fs::write(r.join(".claude/agents/kb-fast.md"), skill("kb-fast")).unwrap();
+    std::fs::write(r.join(".claude/agents/kb-other.md"), skill("kb-other")).unwrap();
+    let profile = s.dir.join("home/.codex/kb-fast.config.toml");
+    std::fs::write(
+        &profile,
+        "# Ktesio Build fast tier. Written by `ktb init`.\n",
+    )
+    .unwrap();
+
+    let v: Value = serde_json::from_slice(&s.run(&["doctor", "--json"], "", &[]).stdout).unwrap();
+    let old = v["ktesio"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "old names")
+        .expect("old names row")
+        .clone();
+    assert_eq!(old["state"], "partial", "{old}");
+    let how = old["how"].as_str().unwrap();
+    assert!(how.contains(".claude/agents/kb-fast.md"), "{how}");
+    assert!(
+        !how.contains("kb-mine") && !how.contains("kb-other"),
+        "{how}"
+    );
+
+    let first = s.json(&["init", "--host", "claude,codex"], "");
+    let st = states(&first);
+    assert!(
+        st.iter()
+            .any(|(p, st)| p.ends_with("kb-fast.config.toml") && st == "skipped"),
+        "user-level needs --yes: {st:?}"
+    );
+    assert!(profile.is_file());
+    assert!(!r.join(".agents/skills/kb-help").exists());
+    assert!(std::fs::symlink_metadata(r.join(".claude/skills/kb-help")).is_err());
+    assert!(!r.join(".claude/agents/kb-fast.md").exists());
+    assert!(
+        r.join(".agents/skills/kb-build/notes.md").is_file()
+            && !r.join(".agents/skills/kb-build/SKILL.md").exists(),
+        "a folder keeps files init did not write"
+    );
+    assert!(r.join(".agents/skills/kb-mine/SKILL.md").is_file());
+    assert!(r.join(".claude/agents/kb-other.md").is_file());
+    assert!(r.join(".agents/skills/ktb-help/SKILL.md").is_file());
+
+    s.json(&["init", "--host", "claude,codex", "--yes"], "");
+    assert!(!profile.exists());
+    let v: Value = serde_json::from_slice(&s.run(&["doctor", "--json"], "", &[]).stdout).unwrap();
+    assert!(
+        !v["ktesio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "old names"),
+        "{v}"
+    );
+}
+
 #[test]
 fn doctor_reports_inside_host() {
     let s = Sandbox::new("doctor");
@@ -284,7 +367,7 @@ fn doctor_reports_inside_host() {
     let agents = s.repo().join("AGENTS.md");
     let t = std::fs::read_to_string(&agents)
         .unwrap()
-        .replace("`kb-build` skill", "old text");
+        .replace("`ktb-build` skill", "old text");
     std::fs::write(&agents, t).unwrap();
     std::fs::create_dir_all(s.repo().join(".claude/skills/bmad-build")).unwrap();
     let o = s.run(&["doctor", "--json"], "", &[("CLAUDECODE", "1")]);
@@ -439,7 +522,7 @@ fn mcp_over_stdio() {
         lines[0]["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("kb-build")
+            .contains("ktb-build")
     );
     let status: Value =
         serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1162,9 +1245,9 @@ fn command_help_is_its_own() {
         h.starts_with("  ktb run ") && h.contains("--reset-spend"),
         "{h}"
     );
-    assert!(!h.contains("kb-help") && !h.contains("ktb init"), "{h}");
+    assert!(!h.contains("ktb-help") && !h.contains("ktb init"), "{h}");
     let o = s.run(&["frobnicate", "--help"], "", &[]);
-    assert!(String::from_utf8_lossy(&o.stdout).contains("kb-help"));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("ktb-help"));
 }
 
 /// int-3naq4k#ac5: decisions on one subject that extend each other through

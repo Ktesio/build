@@ -16,7 +16,7 @@ body:
       description: The smallest set of commands or skill calls that shows the problem.
       placeholder: |
         1. ktb init --host claude
-        2. /kb-build add a --json flag to export
+        2. /ktb-build add a --json flag to export
         3. ...
     validations:
       required: true

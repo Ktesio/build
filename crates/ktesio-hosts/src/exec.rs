@@ -215,7 +215,7 @@ impl Runner {
                     s("workspace-write"),
                 ];
                 if *profile {
-                    v.extend([s("--profile"), format!("kb-{tier_name}")]);
+                    v.extend([s("--profile"), format!("ktb-{tier_name}")]);
                 } else {
                     if !t.model.is_empty() && t.model != "default" {
                         v.extend([s("-m"), t.model.clone()]);
@@ -1192,7 +1192,7 @@ mod tests {
         let a = Runner::Codex { profile: true }.argv("deep", &t).join(" ");
         assert_eq!(
             a,
-            "codex exec --json --sandbox workspace-write --profile kb-deep -"
+            "codex exec --json --sandbox workspace-write --profile ktb-deep -"
         );
     }
 

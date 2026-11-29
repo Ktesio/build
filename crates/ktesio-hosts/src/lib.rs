@@ -16,8 +16,8 @@ pub use exec::{
 };
 pub use install::{
     AGENTS, MCP_ARGS, MCP_CMD, OLD_CMD, Op, RULES, RULES_PENDING, SKILLS, Step, StepState, apply,
-    block_current, claude_md_ok, codex_has_mcp, codex_mcp_cmd, mcp_json_cmd, plan, rules_for,
-    with_block,
+    block_current, claude_md_ok, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, plan,
+    rules_for, with_block,
 };
 
 use std::fmt;
