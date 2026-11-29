@@ -46,6 +46,7 @@ impl Repo {
         );
         c.current_dir(self.dir.join("repo"))
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", path)
             .env("TERM", "dumb")

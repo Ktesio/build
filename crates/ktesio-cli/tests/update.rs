@@ -43,6 +43,7 @@ impl Sandbox {
         c.args(args)
             .current_dir(dir)
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.0.join("home"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("KTESIO_HOME", self.0.join("kh"))

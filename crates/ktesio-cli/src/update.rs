@@ -238,6 +238,14 @@ fn spawn_check() {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    // Its own process group, so closing the terminal (SIGHUP to the
+    // foreground group on Linux) or Ctrl-C right after the command doesn't
+    // kill the check before it writes the cache.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
     // Not waited on: the child outlives this process and writes the cache.
     let _ = c.spawn();
 }

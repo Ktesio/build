@@ -96,6 +96,7 @@ impl Repo {
             .arg("--json")
             .current_dir(self.root())
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", &self.path)
             .env("FAKE_TMP", self.dir.join("tmp"))
