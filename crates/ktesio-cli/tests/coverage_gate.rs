@@ -28,3 +28,42 @@ fn ci_fails_under_ninety_percent_line_coverage() {
         "the job installs the llvm tools"
     );
 }
+
+/// int-1kneyg#ac1: every test that clears the environment before starting a
+/// process passes `LLVM_PROFILE_FILE` on, so `cargo llvm-cov` counts that
+/// `ktb` and it writes no `default.profraw` into the test's repo.
+#[test]
+fn every_env_clear_passes_the_profile_path_on() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut missing = Vec::new();
+    for krate in std::fs::read_dir(&crates).unwrap().flatten() {
+        let Ok(tests) = std::fs::read_dir(krate.path().join("tests")) else {
+            continue;
+        };
+        for f in tests.flatten() {
+            let p = f.path();
+            if p.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            // Each `.env_clear()` call, then the rest of its builder chain.
+            for (at, _) in text.match_indices(".env_clear()") {
+                let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                let before = &text[line_start..at];
+                if before.contains("//") || before.ends_with('"') {
+                    continue; // a comment or a string, like this file's own
+                }
+                let chain = &text[at..];
+                let chain = &chain[..chain.find(';').unwrap_or(chain.len())];
+                if !chain.contains("LLVM_PROFILE_FILE") {
+                    let line = text[..at].lines().count();
+                    missing.push(format!("{}:{line}", p.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "env_clear() without LLVM_PROFILE_FILE passed on: {missing:?}"
+    );
+}

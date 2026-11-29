@@ -78,6 +78,7 @@ impl Sandbox {
         script
             .current_dir(self.repo())
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .envs(base.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
