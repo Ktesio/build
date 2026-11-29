@@ -157,7 +157,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 format!(
                     "{file} also has a {fw} workflow block; the Ktesio Build block defers to it until the move"
                 ),
-                "run /ktb-migrate; it removes that block and reruns ktb init",
+                "run /ktb-migrate; its cleanup removes that block and rewrites ours",
             ));
         }
         k.push(other_workflows(&r.root, &env));

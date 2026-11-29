@@ -19,7 +19,14 @@ pub const INSTRUCTIONS: &str = "This repo runs on Ktesio Build. Use the ktb-buil
 
 /// Sent instead while the repo's AGENTS.md still has a BMAD or SpecKit
 /// workflow block, matching the deferring rules block init writes then.
-pub const INSTRUCTIONS_PENDING: &str = "Ktesio Build is installed, but this repo's {framework} workflow block in {file} stays in charge until ktb-migrate finishes. The status, pack and recall tools work alongside it.";
+/// Worded to stay true after the block goes: a host keeps these for the
+/// whole session.
+pub const INSTRUCTIONS_PENDING: &str = "Ktesio Build is installed. While {file} holds this repo's {framework} workflow block, that block is in charge and the status, pack and recall tools work alongside it. Once ktb-migrate removes the block, use the ktb-build skill for any code change; a tool reply will say so.";
+
+/// Added to a tool reply once the block a session started under is gone:
+/// instructions are sent only at `initialize`, so this is how the session
+/// learns the rules changed.
+pub const SWITCHED: &str = "Rules changed: the {framework} block in {file} is gone, so this repo now runs on Ktesio Build. Use the ktb-build skill for any code change and start from the status and pack tools. The earlier instruction to follow the {framework} block no longer applies.";
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -43,6 +50,10 @@ pub struct Server {
     client: Option<String>,
     repo: Option<(Repo, Config)>,
     store: Option<Store>,
+    /// The framework block (framework, file) the session started under.
+    deferred: Option<(&'static str, &'static str)>,
+    /// That block is gone and a reply has said so.
+    switched: bool,
 }
 
 impl Server {
@@ -52,6 +63,8 @@ impl Server {
             client: None,
             repo: None,
             store: None,
+            deferred: None,
+            switched: false,
         }
     }
 
@@ -96,14 +109,37 @@ impl Server {
         })
     }
 
-    fn instructions(&self) -> String {
-        let root = Repo::discover(&self.cwd).map_or_else(|_| self.cwd.clone(), |r| r.root);
-        match model::framework_block(&root) {
+    fn root(&self) -> PathBuf {
+        match &self.repo {
+            Some((r, _)) => r.root.clone(),
+            None => Repo::discover(&self.cwd).map_or_else(|_| self.cwd.clone(), |r| r.root),
+        }
+    }
+
+    fn instructions(&mut self) -> String {
+        self.deferred = model::framework_block(&self.root());
+        match self.deferred {
             Some((fw, file)) => INSTRUCTIONS_PENDING
                 .replace("{framework}", fw)
                 .replace("{file}", file),
             None => INSTRUCTIONS.to_string(),
         }
+    }
+
+    /// [`SWITCHED`] for the first reply after the framework block went, and
+    /// for every `status` after that. Costs nothing in a session that did
+    /// not start under such a block.
+    fn rules_note(&mut self, tool: &str) -> Option<String> {
+        let (fw, file) = self.deferred?;
+        let first = !self.switched;
+        if first {
+            if model::framework_block(&self.root()).is_some() {
+                return None;
+            }
+            self.switched = true;
+        }
+        (first || tool == "status")
+            .then(|| SWITCHED.replace("{framework}", fw).replace("{file}", file))
     }
 
     fn initialize(&mut self, p: &Value) -> Value {
@@ -134,10 +170,16 @@ impl Server {
             Some(a) => a.clone(),
         };
         let out = self.run(name, args);
-        match out {
+        let mut reply = match out {
             Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
             Err(e) => json!({ "content": [{ "type": "text", "text": e.msg() }], "isError": true }),
+        };
+        if let (Some(note), Some(content)) =
+            (self.rules_note(name), reply["content"].as_array_mut())
+        {
+            content.push(json!({ "type": "text", "text": note }));
         }
+        reply
     }
 
     /// Dispatch a tool by name. Shared with tests and doctor's self-test.
@@ -335,6 +377,63 @@ mod tests {
                 "status", "recall", "record", "sync", "pack", "plan", "verify", "check", "digest"
             ]
         );
+    }
+
+    /// int-0sv1ab#ac6: a session that started under a BMAD block is told
+    /// when the block goes, and its instructions hold before and after.
+    #[test]
+    fn rules_switch_reaches_a_running_session() {
+        let d = std::env::temp_dir().join(format!("ktesio-mcp-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".ktesio")).unwrap();
+        std::fs::write(d.join("ktesio.toml"), "").unwrap();
+        let agents = d.join("AGENTS.md");
+        std::fs::write(
+            &agents,
+            "<!-- bmad:context -->\nBMAD only.\n<!-- /bmad:context -->\n",
+        )
+        .unwrap();
+        let mut s = Server::new(d.clone());
+        let init = s
+            .handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}))
+            .unwrap();
+        let ins = init["result"]["instructions"].as_str().unwrap();
+        assert!(
+            ins.starts_with(
+                "Ktesio Build is installed. While AGENTS.md holds this repo's BMAD workflow block"
+            ),
+            "{ins}"
+        );
+        assert!(ins.contains("Once ktb-migrate removes the block"), "{ins}");
+        let call = |s: &mut Server, tool: &str| {
+            let r = s
+                .handle(
+                    &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool}}),
+                )
+                .unwrap();
+            r["result"]["content"].as_array().unwrap().clone()
+        };
+        assert_eq!(call(&mut s, "status").len(), 1, "the block is still there");
+        std::fs::write(&agents, "# Repo\n").unwrap();
+        let c = call(&mut s, "recall");
+        assert_eq!(c.len(), 2, "{c:?}");
+        let note = c[1]["text"].as_str().unwrap();
+        assert!(
+            note.starts_with("Rules changed: the BMAD block in AGENTS.md is gone"),
+            "{note}"
+        );
+        // The first content item is still the tool's JSON.
+        assert!(serde_json::from_str::<Value>(c[0]["text"].as_str().unwrap()).is_ok());
+        assert_eq!(call(&mut s, "recall").len(), 1, "said once");
+        assert_eq!(call(&mut s, "status").len(), 2, "and with every status");
+        // A session that starts after the move gets the plain rules.
+        let mut fresh = Server::new(d.clone());
+        let init = fresh
+            .handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+            .unwrap();
+        assert_eq!(init["result"]["instructions"], INSTRUCTIONS);
+        assert_eq!(call(&mut fresh, "status").len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

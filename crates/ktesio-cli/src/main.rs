@@ -360,7 +360,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 }
                 if !out.stale.is_empty() {
                     s.push_str(&format!(
-                        "stale (from files now skipped): {}\n",
+                        "stale (their file is skipped or their section is gone): {}\n",
                         out.stale.join(" ")
                     ));
                 }
@@ -374,6 +374,32 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         "scaffolding (remove with --cleanup)"
                     };
                     s.push_str(&format!("{verb}: {}\n", out.scaffolding.join(" ")));
+                }
+                for m in &out.references {
+                    let more = if m.more > 0 {
+                        format!(" and {} more", m.more)
+                    } else {
+                        String::new()
+                    };
+                    s.push_str(&format!(
+                        "still mentioned: {} in {}{more}\n",
+                        m.path,
+                        m.files.join(", ")
+                    ));
+                }
+                if !out.rules_block.is_empty() {
+                    let files = out.rules_block.join(", ");
+                    s.push_str(&if out.removed {
+                        format!("rules block: removed from {files}\n")
+                    } else {
+                        format!("rules block in {files} (--cleanup removes it)\n")
+                    });
+                }
+                if !out.rules_open.is_empty() {
+                    s.push_str(&format!(
+                        "rules block without an end marker in {}: delete it by hand, then run `ktb init`\n",
+                        out.rules_open.join(", ")
+                    ));
                 }
                 s
             })?;

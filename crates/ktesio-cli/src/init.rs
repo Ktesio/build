@@ -60,16 +60,33 @@ fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     Ok(v)
 }
 
-/// One-line suggestions for layouts Ktesio Build can migrate from.
+/// One-line suggestions for layouts Ktesio Build can migrate from. A layout
+/// is named only until it is imported: the specs and notes an import keeps
+/// (`.specify/memory`, `_bmad/custom`) would otherwise hint forever.
 fn hints(root: &Path) -> Vec<String> {
     let mut h = Vec::new();
-    if root.join(".specify").is_dir() {
+    let speckit = root.join(".specify").is_dir();
+    let bmad = ["_bmad", ".bmad-core", "bmad"]
+        .iter()
+        .any(|d| root.join(d).is_dir());
+    // Imported records carry a `source` and the framework's tag.
+    let recs = if speckit || bmad {
+        Repo::new(root)
+            .load(&ktesio_model::Kind::ALL)
+            .map(|x| x.0)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let imported = |tags: &[&str]| {
+        recs.iter().any(|r| {
+            !r.meta.source.is_empty() && r.meta.tags.iter().any(|t| tags.contains(&t.as_str()))
+        })
+    };
+    if speckit && !imported(&["speckit", "constitution"]) {
         h.push("SpecKit layout found: /ktb-migrate will import it".into());
     }
-    if ["_bmad", ".bmad-core", "bmad"]
-        .iter()
-        .any(|d| root.join(d).is_dir())
-    {
+    if bmad && !imported(&["bmad"]) {
         h.push("BMAD layout found: /ktb-migrate will import it".into());
     }
     if let Some((fw, file)) = ktesio_model::framework_block(root) {

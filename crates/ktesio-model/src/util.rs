@@ -89,6 +89,28 @@ pub fn framework_block(root: &std::path::Path) -> Option<(&'static str, &'static
     None
 }
 
+/// Whether a framework's status word means the document was given up:
+/// superseded, cancelled, rejected, deprecated and the like. Import turns
+/// those into history; `check` flags a record still active under one.
+pub fn status_dropped(word: &str) -> bool {
+    let w = word.trim().to_ascii_lowercase();
+    [
+        "superseded",
+        "cancel",
+        "withdrawn",
+        "rejected",
+        "obsolete",
+        "retired",
+        "dropped",
+        "abandoned",
+        "deprecated",
+        "won't",
+        "wont",
+    ]
+    .iter()
+    .any(|k| w.starts_with(k))
+}
+
 /// Token estimate used for budgets: bytes / 3.5, rounded up. Conservative
 /// for English Markdown and JSON on current tokenizers; always labelled
 /// "estimated" wherever it is shown.

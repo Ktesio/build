@@ -7,6 +7,7 @@
 
 mod check;
 mod digest;
+mod rules;
 mod run;
 
 use std::collections::BTreeSet;
@@ -475,6 +476,11 @@ pub fn verify(
     let mut failure = String::new();
     // Why no attempt can make a failed check pass (a missing tool, say).
     let mut hopeless: Option<String> = None;
+    // A task that cut the managed rules block out of AGENTS.md fails here,
+    // before any command runs.
+    if let Some(why) = rules::lost_block(repo, &files) {
+        failure = why;
+    }
 
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
