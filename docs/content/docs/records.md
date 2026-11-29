@@ -45,12 +45,12 @@ Ids are random, so records made on different branches never collide. A record is
 | `title` | yes | One line, 1 to 120 bytes. `record` cuts a longer title at a word and ends it with `...`; the rest opens the body, and `moved` in the reply counts those bytes. |
 | `created` | no | Date the record was written, `YYYY-MM-DD`. `record` sets it to today. |
 | `links` | no | Edges to other records as `rel:id`. See [Links](#links). Each target must exist. |
-| `supersedes` | no | Ids of the records this one replaces. Each must exist and must not be this record. |
+| `supersedes` | no | Ids of the records this one replaces. Each must exist and must not be this record. `record` fills `source`, `ref` and `paths` from them when it is not given one: see [Superseding](#superseding). |
 | `paths` | no | Files, folder prefixes or `*` globs, relative to the repo, `/` separators, no `..`. Packs for tasks that touch them include the record, and `check` flags it when they change. |
 | `tags` | no | Lowercase letters, digits and `-`. Risk tags change routing, the guard and review (see below). |
 | `subject` | no | A short key for what a decision or contract settles. Two active ones must not share a subject, unless one `depends_on` the other: it extends it. A call whose subject matches an active decision is settled by it. |
 | `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`. Verify adds it to commits when `[trackers]` is set. |
-| `source` | no | Where an imported record came from, as `path[@key[~n]]#hash`: the file, the section key when one file gives several records, and a content hash. Import uses it to skip unchanged files and supersede changed ones. |
+| `source` | no | Where an imported record came from, as `path[@key[~n]]#hash`: the file, the section key when one file gives several records, and a content hash. Import uses it to skip unchanged files and supersede changed ones. `record` takes it from `--source` or, on a superseding record, from the records it replaces: see [Superseding](#superseding). |
 | `check` | controls only | The command `verify` runs to enforce the control. |
 | `severity` | controls only | `error` fails verify; `warn` only reports. |
 | `confidence` | assumptions only | 0 to 1. Required on assumptions. |
@@ -59,6 +59,19 @@ Ids are random, so records made on different branches never collide. A record is
 Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record.
 
 `ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them.
+
+### Superseding
+
+A record written with `supersedes` keeps what ties the old one to the repo. For each of `source`, `ref` and `paths` that the call does not set, `record` takes the value from the superseded records of the same kind:
+
+- `paths` are merged, in the order the records are named.
+- `source` and `ref` carry when those records hold one value between them. Two different sources leave the field empty.
+- `source` goes to one live record only: a second record that supersedes the same one (a split) is written without it.
+- A record of another kind is not read: a decision that supersedes an intent does not take the intent's source.
+
+`--fresh` (`fresh: true` in a tool call) writes only what was given; it only matters with `supersedes`. Title, body, tags, links and subject are never copied.
+
+So the record that replaces an imported one is still found by its `source`, and the next `ktb import` reads it as that document's record: unchanged while the file is, superseded when the file changes.
 
 ### Links
 

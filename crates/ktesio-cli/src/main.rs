@@ -164,6 +164,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let a_check = a.value("check")?.unwrap_or_default();
             let a_sev = a.value("severity")?.unwrap_or_default();
             let a_ref = a.value("ref")?.unwrap_or_default();
+            let source = a.value("source")?.unwrap_or_default();
+            let fresh = a.flag("fresh");
             let confidence = a
                 .value("confidence")?
                 .map(|v| {
@@ -204,7 +206,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     check: a_check,
                     severity: a_sev,
                     tracker: a_ref,
-                    ..Default::default()
+                    source,
+                    fresh,
                 },
             )?;
             emit(json, &out, || {
