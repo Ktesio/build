@@ -893,9 +893,9 @@ pub fn exec_watched(
         let home = env
             .iter()
             .find(|(k, _)| *k == "CODEX_HOME")
+            .filter(|(_, v)| !v.is_empty())
             .map(|(_, v)| std::path::PathBuf::from(v))
-            .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into))
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")));
+            .or_else(|| crate::Env::from_process().host_home(crate::Host::Codex));
         if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
             if usage.total() == 0 {
                 usage = Usage {

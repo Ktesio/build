@@ -337,4 +337,15 @@ mod tests {
         assert!(!codex_trusted(&d.join("repo"), &env));
         let _ = fs::remove_dir_all(&d);
     }
+
+    #[test]
+    fn every_host_has_a_home() {
+        let env = Env {
+            home: Some(PathBuf::from("/h")),
+            ..Env::default()
+        };
+        for h in Host::ALL {
+            assert!(env.host_home(h).is_some(), "{h:?}");
+        }
+    }
 }

@@ -459,13 +459,9 @@ pub fn plan(
         .or_else(|| cfg.tiers.values().next())
         .cloned();
     let codex_profiles = host == Some("codex")
-        && std::env::var_os("HOME")
-            .map(|h| {
-                std::path::Path::new(&h)
-                    .join(".codex/ktb-balanced.config.toml")
-                    .is_file()
-            })
-            .unwrap_or(false);
+        && ktesio_hosts::Env::from_process()
+            .host_home(ktesio_hosts::Host::Codex)
+            .is_some_and(|d| d.join("ktb-balanced.config.toml").is_file());
 
     // --- Calls: cost of being wrong, then ask / probe / assume.
     let mut calls = Vec::new();

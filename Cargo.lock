@@ -165,6 +165,7 @@ dependencies = [
 name = "ktesio-guard"
 version = "0.0.5"
 dependencies = [
+ "ktesio-hosts",
  "ktesio-model",
  "ktesio-store",
  "serde",
