@@ -1,7 +1,7 @@
 //! Drift between records and code: invalid files, broken links,
-//! contradictions, records marked dropped at their source, paths that no
-//! longer exist, records whose code changed after they were written, and
-//! spent leashes.
+//! contradictions, records marked dropped at their source, imported records
+//! whose document changed, paths that no longer exist, records whose code
+//! changed after they were written, and spent leashes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -172,6 +172,39 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 ),
             ));
         }
+    }
+    // Imported, then the document was edited: the record holds the old
+    // text until the next import supersedes it.
+    for d in ktesio_model::source_drift(repo, &records) {
+        let Some(first) = d.ids.first() else {
+            continue;
+        };
+        let (which, verb, it) = match d.ids.len() {
+            1 => {
+                let title = act
+                    .iter()
+                    .find(|r| &r.meta.id == first)
+                    .map(|r| r.meta.title.as_str())
+                    .unwrap_or("");
+                (format!("{first} ({title})"), "matches", "it")
+            }
+            n if n <= 3 => (d.ids.join(", "), "match", "them"),
+            n => (
+                format!("{} and {} more", d.ids[..3].join(", "), n - 3),
+                "match",
+                "them",
+            ),
+        };
+        out.findings.push(f(
+            "source-changed",
+            "warn",
+            first,
+            format!(
+                "{which} no longer {verb} {}, the document {it} came from; `ktb import --from {}` supersedes {it} (`--dry-run` first to see what changes)",
+                d.path,
+                d.from.join("` or `--from "),
+            ),
+        ));
     }
     for (id, used, leash) in leashes(store, &act)? {
         if used >= leash {
