@@ -48,6 +48,10 @@ pub struct Item {
     /// Ids of history records this one ends: its document is live again.
     #[serde(skip)]
     revives: Vec<String>,
+    /// Source locations whose record this one takes over when it is new:
+    /// a story's section in an epics file, once the story has a file.
+    #[serde(skip)]
+    was: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1108,6 +1112,30 @@ struct Ctx<'a> {
     folders: Vec<String>,
     /// ADRs that say they are superseded: (path, by number).
     superseded_by: Vec<(String, u32)>,
+    /// Epics read from an epics file, written once the story files are read.
+    epics: Vec<Epic>,
+}
+
+/// An epic section and the stories written inside it.
+struct Epic {
+    doc: Doc,
+    title: String,
+    src: String,
+    key: String,
+    status: Option<String>,
+    tags: Vec<String>,
+    stories: Vec<StorySec>,
+}
+
+/// A `### Story N.M: title` section of an epics file.
+struct StorySec {
+    /// `1-2-`: the number its tracker key and story file start with.
+    num: String,
+    head: String,
+    /// File line of the heading.
+    line: usize,
+    /// The body with its sub-sections, one entry per file line after the heading.
+    lines: Vec<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1128,6 +1156,7 @@ impl<'a> Ctx<'a> {
             kept: Vec::new(),
             folders: Vec::new(),
             superseded_by: Vec::new(),
+            epics: Vec::new(),
         }
     }
 
@@ -1274,6 +1303,7 @@ impl<'a> Ctx<'a> {
             replaces: Vec::new(),
             parts: Vec::new(),
             revives: Vec::new(),
+            was: Vec::new(),
         });
     }
 
@@ -1287,6 +1317,22 @@ impl<'a> Ctx<'a> {
         key: &str,
         status: Option<&str>,
         tags: Vec<String>,
+    ) {
+        self.intent_on(doc, title, src, key, status, tags, &[]);
+    }
+
+    /// [`Self::intent`] that also depends on the items at `deps` (source
+    /// locations): an epic on its stories. The set of them joins the hash.
+    #[allow(clippy::too_many_arguments)]
+    fn intent_on(
+        &mut self,
+        doc: &Doc,
+        title: String,
+        src: &str,
+        key: &str,
+        status: Option<&str>,
+        tags: Vec<String>,
+        deps: &[String],
     ) {
         let (body, parts) = intent_body(doc, &title, src, status);
         let mut locs = Vec::new();
@@ -1305,10 +1351,15 @@ impl<'a> Ctx<'a> {
             );
             locs.extend(self.out[n..].iter().map(|i| i.source.clone()));
         }
+        let mut salt = locs.join("\n");
+        if !deps.is_empty() {
+            salt.push_str(&format!("\n{}", deps.join("\n")));
+        }
         let n = self.out.len();
-        self.push_salted(Kind::Intent, title, body, src, key, tags, &locs.join("\n"));
+        self.push_salted(Kind::Intent, title, body, src, key, tags, &salt);
         if let Some(it) = self.out[n..].first_mut() {
             it.parts = locs.iter().map(|s| loc(s).to_string()).collect();
+            it.parts.extend(deps.iter().cloned());
         }
     }
 
@@ -1324,14 +1375,14 @@ impl<'a> Ctx<'a> {
     fn spec_doc(&mut self, p: &Path, text: &str, tags: &[&str], status: Option<String>) {
         let start = self.out.len();
         if let Some((title, st)) = self.spec_text(p, text, tags, status, true) {
-            self.history(start, &self.rel(p), &title, &st);
+            self.history(start, &self.rel(p), "dropped", &title, &st);
         }
     }
 
     /// A dropped document's records arrive superseded: one decision tagged
     /// `history` replaces everything pushed since `start`, so recall, packs
     /// and `status` treat them as the past.
-    fn history(&mut self, start: usize, src: &str, title: &str, status: &str) {
+    fn history(&mut self, start: usize, src: &str, key: &str, title: &str, status: &str) {
         let locs: Vec<String> = self.out[start..]
             .iter()
             .map(|i| loc(&i.source).to_string())
@@ -1350,7 +1401,7 @@ impl<'a> Ctx<'a> {
                 locs.len()
             ),
             src,
-            "dropped",
+            key,
             vec![tag, "history".into()],
             &locs.join("\n"),
         );
@@ -1841,8 +1892,9 @@ impl<'a> Ctx<'a> {
         );
     }
 
-    /// `## Epic N: title` sections in one file, one intent each. Story
-    /// sections inside an epic are left to the story files.
+    /// `## Epic N: title` sections in one file, one intent each, written by
+    /// [`Self::epic_stories`] with the `### Story N.M` sections inside them.
+    /// Returns how many epics the file has.
     fn epics_file(&mut self, p: &Path) -> usize {
         let Some(text) = self.read(p) else {
             return 0;
@@ -1850,7 +1902,7 @@ impl<'a> Ctx<'a> {
         let src = self.rel(p);
         let doc = Doc::parse(&text);
         let secs = &doc.secs;
-        let before = self.out.len();
+        let mut found = 0;
         for (i, s) in secs.iter().enumerate() {
             // `## Epic 3: …` is an epic; `## Epic List` and the like are not.
             let head = s.head.to_ascii_lowercase();
@@ -1867,17 +1919,34 @@ impl<'a> Ctx<'a> {
                 body: x.body.clone(),
                 line: x.line,
             };
+            // Story sections, and what is under them, leave the epic's text.
+            let mut kept = vec![copy(s, 1)];
+            let mut stories: Vec<StorySec> = Vec::new();
+            let mut under: Option<usize> = None;
+            for x in secs[i + 1..].iter().take_while(|x| x.level > 2) {
+                if under.is_some_and(|l| x.level > l) {
+                    if let Some(st) = stories.last_mut() {
+                        st.lines.push(format!("{} {}", "#".repeat(x.level), x.head));
+                        st.lines.extend(x.body.iter().cloned());
+                    }
+                    continue;
+                }
+                under = None;
+                if let Some(num) = story_head(&x.head) {
+                    under = Some(x.level);
+                    stories.push(StorySec {
+                        num,
+                        head: x.head.clone(),
+                        line: x.line,
+                        lines: x.body.clone(),
+                    });
+                } else if !x.head.to_ascii_lowercase().starts_with("story") {
+                    kept.push(copy(x, x.level));
+                }
+            }
             let sub = Doc {
                 fm: BTreeMap::new(),
-                secs: std::iter::once(copy(s, 1))
-                    .chain(
-                        secs[i + 1..]
-                            .iter()
-                            .take_while(|x| x.level > 2)
-                            .filter(|x| !x.head.to_ascii_lowercase().starts_with("story"))
-                            .map(|x| copy(x, x.level)),
-                    )
-                    .collect(),
+                secs: kept,
             };
             let n: String = head["epic".len()..]
                 .trim_start()
@@ -1891,16 +1960,228 @@ impl<'a> Ctx<'a> {
                 self.used_keys.insert(key);
                 tags.push(format!("status-{st}"));
             }
-            self.intent(
-                &sub,
-                title_of(&sub, &s.head),
-                &src,
-                &s.head,
-                status.as_deref(),
+            found += 1;
+            self.epics.push(Epic {
+                title: title_of(&sub, &s.head),
+                doc: sub,
+                src: src.clone(),
+                key: s.head.clone(),
+                status,
                 tags,
+                stories,
+            });
+        }
+        found
+    }
+
+    /// Write the epics `epics_file` read, once every story file is read:
+    /// each depends on its stories. A story with a file of its own (or a
+    /// quick-flow spec, `spec-N-M-...`) is that file's intent; any other
+    /// becomes an intent from its section. A dropped story arrives as
+    /// history and its epic does not wait on it.
+    fn epic_stories(&mut self) {
+        for e in std::mem::take(&mut self.epics) {
+            let mut deps = Vec::new();
+            for st in &e.stories {
+                let stem = |i: &Item| -> String {
+                    Path::new(loc(&i.source))
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                let files: Vec<usize> = (0..self.out.len())
+                    .filter(|&n| {
+                        let i = &self.out[n];
+                        i.kind == Kind::Intent
+                            && !loc(&i.source).contains('@')
+                            && !i.tags.iter().any(|t| t == "part" || t == "history")
+                            && file_number(&stem(i)).is_some_and(|n| n == st.num)
+                    })
+                    .collect();
+                if files.is_empty() {
+                    deps.extend(self.story_section(&e, st));
+                    continue;
+                }
+                // The story's file was found by its number: its key has a
+                // file, and it takes over the record its section had. Of
+                // several (a story and its review), the ones named after
+                // the key.
+                let key = self.section_key(st);
+                let named: Vec<usize> = files
+                    .iter()
+                    .copied()
+                    .filter(|&n| {
+                        let s = stem(&self.out[n]);
+                        let s = s.strip_prefix("spec-").unwrap_or(&s);
+                        key.as_ref().is_some_and(|k| {
+                            s == k || k.len() >= KEY_CUT && s.starts_with(k.as_str())
+                        })
+                    })
+                    .collect();
+                let files = if named.is_empty() { files } else { named };
+                // A file with no status of its own takes the key's, and
+                // its hash with it, so a later change reaches the record.
+                let status = key.as_ref().and_then(|k| self.tracker.get(k)).cloned();
+                let found = key.is_some();
+                if let Some(k) = key {
+                    self.used_keys.insert(k);
+                }
+                let section = format!("{}@{}", e.src, clip(&st.head, 60));
+                for n in files {
+                    let it = &mut self.out[n];
+                    if !it.was.contains(&section) {
+                        it.was.push(section.clone());
+                    }
+                    if let Some(v) = &status
+                        && let Some(t) = norm_status(v)
+                        && !it.tags.iter().any(|x| x.starts_with("status-"))
+                    {
+                        it.tags.push(format!("status-{t}"));
+                        it.body.push_str(&format!("\nStatus: {v}"));
+                        let (l, h) = it.source.rsplit_once('#').unwrap_or((&it.source, ""));
+                        let h = xxh3_64(format!("{h}\0{v}").as_bytes()) as u32;
+                        it.source = format!("{l}#{h:08x}");
+                    }
+                    let l = loc(&it.source).to_string();
+                    if found {
+                        self.untracked.retain(|f| *f != l);
+                    }
+                    // A story its own file drops is not waited on.
+                    if !it.tags.iter().any(|t| t == "status-dropped") {
+                        deps.push(l);
+                    }
+                }
+            }
+            self.intent_on(
+                &e.doc,
+                e.title.clone(),
+                &e.src,
+                &e.key,
+                e.status.as_deref(),
+                e.tags.clone(),
+                &deps,
             );
         }
-        self.out.len() - before
+    }
+
+    /// The tracker key of a story section: by its number and the slug of
+    /// its title (`Story 1.2: Sign out` -> `1-2-sign-out`).
+    fn section_key(&self, st: &StorySec) -> Option<String> {
+        let title = st
+            .head
+            .split_once(|c: char| c.is_ascii_digit())
+            .map_or("", |x| x.1)
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .trim_start_matches([':', ' ', '—', '–', '-']);
+        let mut slug = String::new();
+        for c in title.to_ascii_lowercase().chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+            } else if !slug.ends_with('-') && !slug.is_empty() {
+                slug.push('-');
+            }
+        }
+        self.tracker_key(&format!("{}{}", st.num, slug.trim_end_matches('-')), true)
+    }
+
+    /// The intent for a story written only in an epics file, split into
+    /// parts like any intent past [`SPLIT_AT`]; its location, unless it is
+    /// dropped.
+    fn story_section(&mut self, e: &Epic, st: &StorySec) -> Option<String> {
+        let key = self.section_key(st);
+        let status = key.as_ref().and_then(|k| self.tracker.get(k)).cloned();
+        if let Some(k) = key {
+            self.used_keys.insert(k);
+        }
+        let title = clip(strip_prefix_ci(&st.head, &["Story"]), 110);
+        let mut tags = vec!["bmad".to_string(), "story".to_string()];
+        let norm = status.as_deref().and_then(norm_status);
+        if let Some(n) = norm {
+            tags.push(format!("status-{n}"));
+        }
+        let summary = paragraphs(&st.lines)
+            .into_iter()
+            .map(|p| p.0)
+            .find(|p| !p.starts_with("Given ") && !p.starts_with('#'))
+            .map(|p| clip(&p, 600))
+            .unwrap_or_default();
+        let tail = |b: &mut String, line: usize| {
+            if let Some(s) = &status {
+                b.push_str(&format!("\nStatus: {s}"));
+            }
+            b.push_str(&format!("\nFull text: {} (line {line})", e.src));
+        };
+        // Checks in chunks that fit a record, numbered from ac1 in each.
+        let mut chunks: Vec<(Vec<String>, usize)> = Vec::new();
+        let mut size = 0;
+        for (t, i) in story_checks(&st.lines) {
+            let c = format!("{} (line {})", clip(&t, AC_MAX), st.line + 1 + i);
+            match chunks.last_mut() {
+                Some(last) if size + c.len() <= SPLIT_AT - 1_000 => {
+                    size += c.len() + 8;
+                    last.0.push(c);
+                }
+                _ => {
+                    size = c.len() + 8;
+                    chunks.push((vec![c], st.line + 1 + i));
+                }
+            }
+        }
+        let checks = |cs: &[String]| -> String {
+            cs.iter()
+                .enumerate()
+                .map(|(n, c)| format!("ac{}: {c}\n", n + 1))
+                .collect()
+        };
+        let start = self.out.len();
+        let mut b = format!("{summary}\n\nPart of: {}\n", e.key);
+        let mut parts = Vec::new();
+        if chunks.len() > 1 {
+            let total: usize = chunks.iter().map(|c| c.0.len()).sum();
+            for (k, (cs, line)) in chunks.iter().enumerate() {
+                let mut body = format!("Part of: {title}\n\nAcceptance checks:\n{}", checks(cs));
+                tail(&mut body, *line);
+                let mut t = tags.clone();
+                t.push("part".into());
+                self.push_tags(
+                    Kind::Intent,
+                    clip(&format!("{title}: checks {}", k + 1), 110),
+                    body,
+                    &e.src,
+                    &format!("checks {}/{}", k + 1, clip(&st.head, 40)),
+                    t,
+                );
+                parts.extend(self.out[start..].last().map(|i| i.source.clone()));
+            }
+            b.push_str(&format!(
+                "\nSplit into {} parts with {total} acceptance checks; each part is an intent this one depends on.\n",
+                parts.len()
+            ));
+        } else if let Some((cs, _)) = chunks.first() {
+            b.push_str(&format!("\nAcceptance checks:\n{}", checks(cs)));
+        }
+        tail(&mut b, st.line);
+        let n = self.out.len();
+        self.push_salted(
+            Kind::Intent,
+            title.clone(),
+            b,
+            &e.src,
+            &st.head,
+            tags,
+            &parts.join("\n"),
+        );
+        let l = self.out.get(n).map(|i| loc(&i.source).to_string());
+        if let Some(it) = self.out.get_mut(n) {
+            it.parts = parts.iter().map(|s| loc(s).to_string()).collect();
+        }
+        if norm == Some("dropped") {
+            let k = format!("dropped/{}", st.head);
+            self.history(start, &e.src, &k, &title, status.as_deref().unwrap_or(""));
+            return None;
+        }
+        l
     }
 }
 
@@ -2015,7 +2296,7 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
         }
         // A dropped feature takes its plan, research and contracts with it.
         if let Some((title, st)) = dropped {
-            c.history(start, &c.rel(&spec), &title, &st);
+            c.history(start, &c.rel(&spec), "dropped", &title, &st);
         }
     }
     for p in adr_files(&root) {
@@ -2217,6 +2498,141 @@ fn story_number(stem: &str) -> Option<&str> {
         end += d + 1;
     }
     Some(&stem[..end])
+}
+
+/// `1-2-` for a `Story 1.2: title` heading.
+fn story_head(h: &str) -> Option<String> {
+    let l = h.to_ascii_lowercase();
+    let rest = l.strip_prefix("story")?.trim_start();
+    let (a, rest) = rest.split_once('.')?;
+    let d = rest.chars().take_while(char::is_ascii_digit).count();
+    let (a, b) = (a.parse::<u32>().ok()?, rest[..d].parse::<u32>().ok()?);
+    Some(format!("{a}-{b}-"))
+}
+
+/// `1-2-` for a story file's stem: `1-2-logout`, `spec-1-2-logout`,
+/// `story-1.2`, `1.2.story`.
+fn file_number(stem: &str) -> Option<String> {
+    let s = stem.to_ascii_lowercase();
+    let s = s
+        .strip_prefix("spec-")
+        .or_else(|| s.strip_prefix("story-"))
+        .or_else(|| s.strip_prefix("story"))
+        .unwrap_or(&s);
+    let a = s.chars().take_while(char::is_ascii_digit).count();
+    let rest = s[a..].strip_prefix(['-', '.', '_'])?;
+    let b = rest.chars().take_while(char::is_ascii_digit).count();
+    if a == 0 || b == 0 || rest[b..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let (a, b) = (s[..a].parse::<u32>().ok()?, rest[..b].parse::<u32>().ok()?);
+    Some(format!("{a}-{b}-"))
+}
+
+/// The checks of a story written in an epics file, from its acceptance
+/// block (an acceptance label or heading, to the next label or heading)
+/// when it has one, else from its own text before any sub-heading, in the
+/// form they are written in: one per `**Given**` block (its When/Then/And
+/// lines joined on); else one per top-level or numbered bullet (sub-bullets
+/// joined on); else one per paragraph. `(text, line index)`.
+fn story_checks(lines: &[String]) -> Vec<(String, usize)> {
+    let head = |t: &str| t.starts_with('#');
+    // A label that starts notes ends the acceptance block; a scenario
+    // label (`**Happy path:**`) does not.
+    let label = |t: &str| {
+        head(t)
+            || pseudo(t).is_some_and(|l| {
+                let l = l.to_ascii_lowercase();
+                [
+                    "note",
+                    "technical",
+                    "prerequisite",
+                    "depend",
+                    "dev ",
+                    "implementation",
+                    "design",
+                    "reference",
+                    "scope",
+                    "definition of done",
+                    "context",
+                    "task",
+                    "risk",
+                    "question",
+                ]
+                .iter()
+                .any(|k| l.contains(k))
+            })
+    };
+    let start = lines.iter().position(|l| {
+        let t = l.trim();
+        pseudo(t).is_some_and(ac_like) || head(t) && ac_like(t)
+    });
+    let (a, b) = match start {
+        Some(a) => (
+            a + 1,
+            lines[a + 1..]
+                .iter()
+                .position(|l| label(l.trim()))
+                .map_or(lines.len(), |e| a + 1 + e),
+        ),
+        None => (
+            0,
+            lines
+                .iter()
+                .position(|l| head(l.trim()))
+                .unwrap_or(lines.len()),
+        ),
+    };
+    // Lines outside the scope are blanked, so indices stay file lines.
+    let scope: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if (a..b).contains(&i) {
+                l.clone()
+            } else {
+                String::new()
+            }
+        })
+        .collect();
+    let mut given: Vec<(String, usize)> = Vec::new();
+    let (mut open, mut gap, mut fence) = (false, false, false);
+    for (i, l) in scope.iter().enumerate() {
+        let t = l.trim();
+        if t.starts_with("```") {
+            fence = !fence;
+            open = false;
+            continue;
+        }
+        if fence {
+            continue;
+        }
+        let c = clean(t);
+        // When/Then/And after a blank line still belong to the Given.
+        let step = ["When ", "Then ", "And ", "But "]
+            .iter()
+            .any(|k| c.starts_with(k));
+        if marker(t).is_none() && c.starts_with("Given ") {
+            given.push((c, i));
+            (open, gap) = (true, false);
+        } else if t.is_empty() {
+            gap = true;
+        } else if t.starts_with(['|', '>']) || pseudo(t).is_some() || gap && !step {
+            open = false;
+        } else if open && let Some((g, _)) = given.last_mut() {
+            g.push(' ');
+            g.push_str(&c);
+            gap = false;
+        }
+    }
+    if !given.is_empty() {
+        return given;
+    }
+    let it = items(&scope);
+    if !it.is_empty() {
+        return it;
+    }
+    paragraphs(&scope)
 }
 
 /// `development_status:` from BMAD's sprint-status.yaml: key -> status.
@@ -2520,6 +2936,7 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
             }
         }
     }
+    c.epic_stories();
     for p in adr_files(&root) {
         c.whole_decision(&p, "adr");
     }
@@ -2927,6 +3344,39 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
             }
         }
     }
+    // A story that has a file now takes over the record its section had.
+    // Its parts go with it; a section that was dropped is revived by the
+    // file, so its history record ends too (the revive loop below).
+    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+    for it in items.iter_mut().filter(|i| i.state == "new") {
+        let live = it
+            .was
+            .iter()
+            .filter_map(|l| by_loc.get(l.as_str()))
+            .find(|r| !taken.contains(&r.meta.id));
+        let r = live.or_else(|| it.was.iter().find_map(|l| was_dropped.get(l.as_str())));
+        let Some(r) = r else {
+            continue;
+        };
+        taken.insert(r.meta.id.clone());
+        it.state = "changed";
+        it.old = r.meta.id.clone();
+        for id in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+        {
+            if by_id
+                .get(id)
+                .is_some_and(|p| p.meta.tags.iter().any(|t| t == "part"))
+                && !gone.contains(id)
+                && taken.insert(id.to_string())
+            {
+                it.revives.push(id.to_string());
+            }
+        }
+    }
     // A file that moved (a renamed output folder, a removed symlink) keeps
     // its records: match an old source whose path is gone, or is the same
     // file, by file name and section key, nearest path first. A match on
@@ -3006,9 +3456,18 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
             && !taken.contains(&r.meta.id)
             && l != path
             && !items.iter().any(|i| loc(&i.source) == l)
-            && let Some(it) = items
-                .iter_mut()
-                .find(|i| loc(&i.source) == path && i.state != "same")
+            && let Some(it) = {
+                let hit = |i: &Item| {
+                    i.state != "same"
+                        && (loc(&i.source) == path || r.meta.supersedes.contains(&i.old))
+                };
+                let part = |i: &Item| i.tags.iter().any(|t| t == "part");
+                let at = items
+                    .iter()
+                    .position(|i| hit(i) && !part(i))
+                    .or_else(|| items.iter().position(hit));
+                at.map(|n| &mut items[n])
+            }
         {
             it.revives.push(r.meta.id.clone());
             taken.insert(r.meta.id.clone());
