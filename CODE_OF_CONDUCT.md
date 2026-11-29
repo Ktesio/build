@@ -59,10 +59,11 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement through a
+reported to the community leaders responsible for enforcement at
+[coc@ktesio.dev](mailto:coc@ktesio.dev), or through a
 [private report](https://github.com/Ktesio/build/security/advisories/new) on
-this repository, with "Code of conduct" in the title. Only the maintainers can
-read it.
+this repository with "Code of conduct" in the title. Only the maintainers can
+read either.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
