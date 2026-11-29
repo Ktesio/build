@@ -394,6 +394,23 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         t.keys_without_file.len(),
                         t.files_without_key.len()
                     ));
+                    if !t.merged.is_empty() {
+                        let n = t.merged.len();
+                        s.push_str(&format!(
+                            "tracker may be behind: a merge names {n} {} it has open: {}\n",
+                            if n == 1 { "story" } else { "stories" },
+                            t.merged
+                                .iter()
+                                .map(|m| format!(
+                                    "{} ({}) at {}",
+                                    m.key,
+                                    m.status,
+                                    m.commit.split(' ').next().unwrap_or("")
+                                ))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
                 }
                 if !out.skipped.is_empty() {
                     s.push_str(&format!(
