@@ -8,6 +8,7 @@
 mod guard;
 mod route;
 pub mod team;
+mod vet;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -197,6 +198,9 @@ pub struct PlanOut {
     /// Questions moved to the ledger (not load-bearing now).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ledger: Vec<String>,
+    /// Checks that look broken; fix them with `amend` before running.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warn: Vec<String>,
 }
 
 /// Tags a set of files carries: from `[guard.risk]` and from active records
@@ -356,6 +360,19 @@ pub fn plan(
     let (tasks, keep) = merge(&slice, &old, std::mem::take(&mut a.tasks), a.amend)?;
     a.tasks = tasks;
     let deps = resolve(&a.tasks, &keep, &old)?;
+    // A broken check is cheaper to catch now than at verify. Done tasks are history.
+    let (mut refused, mut warn) = (Vec::new(), Vec::new());
+    for (i, t) in a.tasks.iter().enumerate() {
+        if t.check.trim().is_empty() || keep[i].is_some_and(|k| old[k].status == "done") {
+            continue;
+        }
+        let v = vet::vet(&repo.root, &cfg.verify.env, &t.check);
+        refused.extend(v.refuse.map(|r| format!("task {i}: check {r}")));
+        warn.extend(v.warn.into_iter().map(|w| format!("task {i}: check {w}")));
+    }
+    if !refused.is_empty() {
+        return Err(Error::usage(refused.join("\n")));
+    }
     let at = |r: &TaskRef, what: &str| -> Result<usize> {
         position(&a.tasks, &keep, &old, r, a.tasks.len())
             .ok_or_else(|| Error::usage(format!("{what}: {} is not a task of this plan", show(r))))
@@ -810,6 +827,7 @@ pub fn plan(
         calls,
         card,
         ledger,
+        warn,
     })
 }
 
