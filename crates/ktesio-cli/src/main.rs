@@ -82,6 +82,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "status" => {
             let left = a.flag("left");
+            let skip = skip_arg(&mut a)?;
+            if skip.is_some() && !left {
+                return Err(Error::usage("--skip pages --left: add --left"));
+            }
             a.done()?;
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
@@ -90,6 +94,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let skills = ktesio_hosts::stale_note(&repo.root);
             let args = model::StatusArgs {
                 left,
+                skip,
                 slice,
                 ask,
                 skills,
@@ -107,6 +112,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         .map_err(|_| Error::usage("--limit takes a number"))
                 })
                 .transpose()?;
+            let skip = skip_arg(&mut a)?;
             let full = a.flag("full");
             let text = a.value("text")?;
             let from = a.value("from")?;
@@ -121,22 +127,22 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let mut ids = a.rest()?;
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
+            let (mut limit, searched) = (limit, text.is_some());
             if let Some(t) = &text {
+                let (page, fetch) = model::search_window(limit, skip);
+                limit = Some(page);
                 let mut store = ktesio_store::Store::open(&repo.root)?;
                 ktesio_index::sync(&repo, &cfg, &mut store, false)?;
                 let m = ktesio_index::model(&store, &cfg, false).ok();
-                ids.extend(ktesio_context::recall_text(
-                    &store,
-                    m.as_ref(),
-                    t,
-                    limit.unwrap_or(10),
-                )?);
+                ids.extend(ktesio_context::recall_text(&store, m.as_ref(), t, fetch)?);
             }
             let out = if text.is_some() && ids.is_empty() {
                 model::RecallOut {
                     records: vec![],
                     missing: vec![],
                     more: 0,
+                    total: 0,
+                    page: String::new(),
                 }
             } else {
                 model::recall(
@@ -146,7 +152,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         kind,
                         full,
                         limit,
+                        skip,
                         text: None,
+                        searched,
                         from,
                         edge,
                         depth,
@@ -401,6 +409,23 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         t.keys_without_file.len(),
                         t.files_without_key.len()
                     ));
+                    if !t.merged.is_empty() {
+                        let n = t.merged.len();
+                        s.push_str(&format!(
+                            "tracker may be behind: a merge names {n} {} it has open: {}\n",
+                            if n == 1 { "story" } else { "stories" },
+                            t.merged
+                                .iter()
+                                .map(|m| format!(
+                                    "{} ({}) at {}",
+                                    m.key,
+                                    m.status,
+                                    m.commit.split(' ').next().unwrap_or("")
+                                ))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
                 }
                 if !out.skipped.is_empty() {
                     s.push_str(&format!(
@@ -431,8 +456,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     } else {
                         String::new()
                     };
+                    let comments = if m.comments.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (only in comments: {})", m.comments.join(", "))
+                    };
                     s.push_str(&format!(
-                        "still mentioned: {} in {}{more}\n",
+                        "still mentioned: {} in {}{more}{comments}\n",
                         m.path,
                         m.files.join(", ")
                     ));
@@ -840,6 +870,13 @@ fn print_help() -> Result<u8> {
     Ok(0)
 }
 
+/// `--skip N`: the matches a paged reply leaves out before its page.
+fn skip_arg(a: &mut Args) -> Result<Option<usize>> {
+    a.value("skip")?
+        .map(|n| n.parse().map_err(|_| Error::usage("--skip takes a number")))
+        .transpose()
+}
+
 fn parse_kind(s: &str) -> Result<Kind> {
     Kind::parse(s).ok_or_else(|| {
         let all: Vec<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
@@ -901,7 +938,7 @@ fn human_status(s: &model::StatusOut) -> String {
     if let Some(l) = &s.left {
         o.push_str(&format!(
             "left      {} intent(s), {} done{}\n",
-            l.intents.len() + l.more,
+            l.total,
             l.done,
             if l.held > 0 {
                 format!(", {} on hold", l.held)
@@ -928,8 +965,11 @@ fn human_status(s: &model::StatusOut) -> String {
                 extra.join(", ")
             ));
         }
-        if l.more > 0 {
-            o.push_str(&format!("  +{} more\n", l.more));
+        if !l.page.is_empty() {
+            o.push_str(&format!(
+                "  {}\n",
+                page_line("intents", &l.page, "ktb status --left ")
+            ));
         }
         if let Some(sl) = &l.slice {
             o.push_str(&format!("  open slice {}: {} planned\n", sl.id, sl.planned));
@@ -980,8 +1020,17 @@ fn human_recall(r: &model::RecallOut) -> String {
     for m in &r.missing {
         o.push_str(&format!("missing {m}\n"));
     }
-    if r.more > 0 {
-        o.push_str(&format!("+{} more (raise --limit)\n", r.more));
+    if !r.page.is_empty() {
+        o.push_str(&page_line("records", &r.page, ""));
+        o.push('\n');
     }
     o
+}
+
+/// A reply's `page` note for a person: `records 1-20 of 45, next: --skip 20`.
+fn page_line(what: &str, page: &str, cmd: &str) -> String {
+    format!(
+        "{what} {}",
+        page.replace("next skip ", &format!("next: {cmd}--skip "))
+    )
 }

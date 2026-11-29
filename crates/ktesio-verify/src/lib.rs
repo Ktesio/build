@@ -51,7 +51,9 @@ pub struct VerifyArgs {
     /// Ktesio trailers are still added. Empty writes the usual message.
     #[serde(default)]
     pub message: String,
-    /// Tokens the task used, when the host reports them.
+    /// Tokens the task used, when the host reports them; 0 when no model
+    /// ran for it. Left out, a passing chore that changed only records
+    /// counts 0 and anything else the tier's estimate.
     #[serde(default)]
     pub tokens: Option<u64>,
     /// Cost in US dollars, when the host reports it.
@@ -1354,8 +1356,19 @@ pub fn verify(
 
     // Outcome, attempts and next step.
     let attempts = t.attempts + 1;
-    let tokens = a.tokens.unwrap_or_else(|| estimate_tokens(&t.tier));
-    let estimated = a.tokens.is_none();
+    // A chore that passed by changing records alone is bookkeeping done
+    // with ktb itself (counting a story done): no tier ran, so there is
+    // nothing to estimate. Other work with no count gets the tier's figure,
+    // since an agent may have written even a record.
+    let ran_none = a.tokens.is_none() && out.pass && t.kind == "chore" && records_only;
+    let tokens = a.tokens.unwrap_or_else(|| {
+        if ran_none {
+            0
+        } else {
+            estimate_tokens(&t.tier)
+        }
+    });
+    let estimated = a.tokens.is_none() && !ran_none;
     if out.pass {
         if a.commit && !files.is_empty() && cfg.team.share {
             // Teammates' routers learn from this clone's counts.

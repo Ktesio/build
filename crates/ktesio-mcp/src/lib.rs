@@ -39,8 +39,8 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 /// Tool definitions, kept terse: they sit in every host session's context.
 /// CI holds all tools under 1,500 tokens (estimated).
 pub const TOOLS: &str = r#"[
-{"name":"status","description":"Ktesio Build repo state: host, tiers, sync, open assumptions and questions, findings, and next (one action and its command). left: also list unfinished intents and tree signals.","inputSchema":{"type":"object","properties":{"left":{"type":"boolean"}}}},
-{"name":"recall","description":"Get Ktesio Build records by id, active records by kind, by text search, or by walking links from an id. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"text":{"type":"string"},"from":{"type":"string"},"edge":{"type":"string"},"depth":{"type":"integer"},"full":{"type":"boolean"},"limit":{"type":"integer","description":"default 20"}}}},
+{"name":"status","description":"Ktesio Build repo state: host, tiers, sync, open assumptions, questions, findings, next (one action, its command). left: also unfinished intents and tree signals.","inputSchema":{"type":"object","properties":{"left":{"type":"boolean"},"skip":{"type":"integer"}}}},
+{"name":"recall","description":"Ktesio Build records by id, active ones by kind, by text search, or walking links from an id. One line each unless full.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"text":{"type":"string"},"from":{"type":"string"},"edge":{"type":"string"},"depth":{"type":"integer"},"full":{"type":"boolean"},"limit":{"type":"integer"},"skip":{"type":"integer"}}}},
 {"name":"record","description":"Write a Ktesio Build record; returns id and path. Assumptions need confidence (0-1) and leash (tasks that may build on it).","inputSchema":{"type":"object","properties":{"kind":{"enum":["intent","decision","contract","assumption","question","lesson","control"]},"title":{"type":"string"},"body":{"type":"string"},"links":{"type":"array","items":{"type":"string"},"description":"rel:id, rel one of implements, depends_on, touches, verified_by"},"supersedes":{"type":"array","items":{"type":"string"}},"fresh":{"type":"boolean"},"paths":{"type":"array","items":{"type":"string"},"description":"repo paths it applies to"},"tags":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"ref":{"type":"string","description":"tracker id"},"source":{"type":"string"},"check":{"type":"string","description":"controls: command verify runs"},"severity":{"enum":["error","warn"]},"confidence":{"type":"number"},"leash":{"type":"integer"}},"required":["kind","title","body"]}},
 {"name":"sync","description":"Update the Ktesio Build index from changed files and records. Returns counts and affected record ids.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"}}}},
 {"name":"pack","description":"Context pack for a task: the records, signatures and neighbours it needs, cut to the tier budget. Call before reading code.","inputSchema":{"type":"object","properties":{"task":{"type":"string","description":"record id or task text"},"files":{"type":"array","items":{"type":"string"}},"ids":{"type":"array","items":{"type":"string"}},"tier":{"enum":["fast","balanced","deep"]}}}},
@@ -214,11 +214,12 @@ impl Server {
             "recall" => {
                 let mut a: model::RecallArgs = serde_json::from_value(args).map_err(bad)?;
                 if let Some(t) = a.text.take() {
+                    let (page, fetch) = model::search_window(a.limit, a.skip);
+                    (a.limit, a.searched) = (Some(page), true);
                     let store = open_store(&mut self.store, repo)?;
                     ktesio_index::sync(repo, cfg, store, false)?;
                     let m = ktesio_index::model(store, cfg, false).ok();
-                    let found =
-                        ktesio_context::recall_text(store, m.as_ref(), &t, a.limit.unwrap_or(10))?;
+                    let found = ktesio_context::recall_text(store, m.as_ref(), &t, fetch)?;
                     a.ids.extend(found);
                     if a.ids.is_empty() {
                         return Ok(serde_json::json!({ "records": [] }));

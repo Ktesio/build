@@ -221,7 +221,7 @@ fn help_version_and_command_help() {
     // the kinds line in their footer.
     let o = s.run(&["status", "-h"], "");
     let h = String::from_utf8_lossy(&o.stdout);
-    assert!(h.starts_with("  ktb status [--left]"), "{h}");
+    assert!(h.starts_with("  ktb status [--left [--skip N]]"), "{h}");
     assert!(
         h.contains("Output is JSON when piped") && !h.contains("Kinds:"),
         "{h}"
@@ -586,7 +586,7 @@ fn record_and_recall_at_a_terminal() {
         1,
         "{out}"
     );
-    assert!(out.contains("+2 more (raise --limit)"), "{out}");
+    assert!(out.contains("records 1-1 of 3, next: --skip 1"), "{out}");
     let (_, out) = s.tty(&["recall", "dec-zzzzzz"], "");
     assert!(out.contains("no records\nmissing dec-zzzzzz\n"), "{out}");
 

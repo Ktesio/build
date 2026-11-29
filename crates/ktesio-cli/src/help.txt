@@ -14,10 +14,11 @@ Commands
   ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
                            set up the repo and install skills for hosts
   ktb doctor               host capability matrix and fallbacks
-  ktb status [--left]      host, tiers, open assumptions/questions, findings,
-                           next step; --left lists what's left
+  ktb status [--left [--skip N]]
+                           host, tiers, open assumptions/questions, findings,
+                           next step; --left lists what's left, 20 at a time
   ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]]
-             [--full] [--limit N]
+             [--full] [--limit N] [--skip N]
   ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh]
              [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
              [--confidence 0-1 --leash N] [--check CMD --severity S]  < body

@@ -42,6 +42,9 @@ pub struct StatusArgs {
     /// Also list unfinished intents and tree signals.
     #[serde(default)]
     pub left: bool,
+    /// With `left`: leave out the first `skip` unfinished intents (the next page).
+    #[serde(default)]
+    pub skip: Option<usize>,
     /// Newest open slice from local run state; filled by the caller.
     #[serde(skip)]
     pub slice: Option<crate::progress::OpenSlice>,
@@ -99,6 +102,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
                     .flatten()
             }),
             left: a.left,
+            skip: a.skip.unwrap_or(0),
             slice: a.slice,
             ask: a.ask.map(|c| crate::progress::CapAsk {
                 wait_s: cfg.run.cap_wait_s,
@@ -137,10 +141,17 @@ pub struct RecallArgs {
     pub full: bool,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Leave out the first `skip` matches: the next page.
+    #[serde(default)]
+    pub skip: Option<usize>,
     /// Hybrid search over records; resolved to ids by the index before
     /// this function sees the args.
     #[serde(default)]
     pub text: Option<String>,
+    /// The ids are a search's best matches, one past the page fetched to
+    /// tell whether more exist; set by the caller with `limit`.
+    #[serde(skip)]
+    pub searched: bool,
     /// Walk the record graph from this id (links both ways).
     #[serde(default)]
     pub from: Option<String>,
@@ -216,9 +227,46 @@ pub struct RecallOut {
     pub records: Vec<RecallItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
-    /// Matching records left out by `limit` or the reply budget.
+    /// Matching records after this page, left out by `limit` or the reply budget.
     #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
+    /// Matching records in all, when the reply is one page of them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub total: usize,
+    /// Says the reply is a page: which records of how many, and the `skip`
+    /// of the next page.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub page: String,
+}
+
+/// A text search's page size (default 10) and how many matches to fetch
+/// for it: the pages before it, the page, and one more to tell whether
+/// more exist.
+pub fn search_window(limit: Option<usize>, skip: Option<usize>) -> (usize, usize) {
+    let page = limit.unwrap_or(10).clamp(1, SEARCH_MAX);
+    let fetch = page.saturating_add(skip.unwrap_or(0)).saturating_add(1);
+    (page, fetch.min(SEARCH_MAX))
+}
+
+/// Matches a text search ranks at most; its pages end there.
+const SEARCH_MAX: usize = 1_000;
+
+/// `"21-40 of 45, next skip 40"`, or empty when nothing was left out.
+pub fn page_note(skip: usize, shown: usize, total: usize) -> String {
+    if skip == 0 && shown >= total {
+        return String::new();
+    }
+    let end = skip + shown;
+    let span = if shown == 0 {
+        format!("none after {skip}")
+    } else {
+        format!("{}-{end}", skip + 1)
+    };
+    if end < total {
+        format!("{span} of {total}, next skip {end}")
+    } else {
+        format!("{span} of {total}, last page")
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -254,9 +302,16 @@ fn item(r: Record, full: bool, superseded: bool) -> RecallItem {
 }
 
 /// By ids (any state), or by kind / everything (active records only).
-/// The reply is cut to `reply_tokens` (estimated) and reports what it left out.
+/// The reply is cut to `reply_tokens` (estimated) and reports what it left
+/// out; `skip` pages through the rest. Ids asked for by name are all
+/// returned unless `limit` or the budget cuts them; a listing stops at 20.
 pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<RecallOut> {
-    let limit = args.limit.unwrap_or(20).max(1);
+    let by_name = !args.ids.is_empty() || args.from.is_some();
+    let limit = args
+        .limit
+        .unwrap_or(if by_name { usize::MAX } else { 20 })
+        .max(1);
+    let skip = args.skip.unwrap_or(0);
     let (all, _bad) = repo.load(&Kind::ALL)?;
     let gone: HashSet<String> = superseded(&all).into_iter().map(str::to_string).collect();
     let mut args = args;
@@ -292,7 +347,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
     let total = picked.len();
     let mut used = 64;
     let mut records = Vec::new();
-    for r in picked.into_iter().take(limit) {
+    for r in picked.into_iter().skip(skip).take(limit) {
         let sup = gone.contains(&r.meta.id);
         let it = item(r, args.full, sup);
         let len = serde_json::to_string(&it).map(|s| s.len()).unwrap_or(0) + 1;
@@ -302,11 +357,26 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
         used += len;
         records.push(it);
     }
-    let more = total - records.len();
+    let shown = records.len();
+    let more = total.saturating_sub(skip + shown);
+    if args.searched && more > 0 {
+        // A search has no fixed total: say only that more matched.
+        let end = skip + shown;
+        return Ok(RecallOut {
+            records,
+            missing,
+            more: 0,
+            total: 0,
+            page: format!("{}-{end} of more matches, next skip {end}", skip + 1),
+        });
+    }
+    let page = page_note(skip, shown, total);
     Ok(RecallOut {
         records,
         missing,
         more,
+        total: if page.is_empty() { 0 } else { total },
+        page,
     })
 }
 
