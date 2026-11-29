@@ -375,6 +375,18 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     };
                     s.push_str(&format!("{verb}: {}\n", out.scaffolding.join(" ")));
                 }
+                for m in &out.references {
+                    let more = if m.more > 0 {
+                        format!(" and {} more", m.more)
+                    } else {
+                        String::new()
+                    };
+                    s.push_str(&format!(
+                        "still mentioned: {} in {}{more}\n",
+                        m.path,
+                        m.files.join(", ")
+                    ));
+                }
                 if !out.rules_block.is_empty() {
                     let files = out.rules_block.join(", ");
                     s.push_str(&if out.removed {

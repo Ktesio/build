@@ -1315,6 +1315,96 @@ fn speckit_cleanup_removes_its_rules_block() {
     assert_eq!(again["rules_block"], Value::Null, "{again}");
 }
 
+/// int-0sv1ab#ac5: a dry run names the tracked files that still mention a
+/// path cleanup removes, so a script that runs a framework file is seen
+/// before it breaks.
+#[test]
+fn import_dry_run_lists_references_to_scaffolding() {
+    let s = Sandbox::new("refs");
+    let r = s.repo();
+    std::fs::remove_dir_all(r.join(".git")).unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t.t"])
+            .args(args)
+            .current_dir(&r)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+    };
+    let write = |rel: &str, text: &str| {
+        let p = r.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    git(&["init", "-q"]);
+    write("_bmad/core/config.yaml", "output_folder: _bmad-output\n");
+    write("_bmad/custom/review.toml", "[review]\nstrict = true\n");
+    write(
+        ".claude/skills/bmad-sprint-status/scripts/check.mjs",
+        "// reads _bmad-output\n",
+    );
+    write(".claude/skills/bmad-sprint/SKILL.md", "x\n");
+    write(
+        "_bmad-output/planning-artifacts/prd.md",
+        "# PRD: Ledger\n\n## Overview\n\nA ledger. Config in _bmad/core/config.yaml.\n",
+    );
+    write(
+        "package.json",
+        "{\"scripts\":{\"check:sprint-status\":\"node .claude/skills/bmad-sprint-status/scripts/check.mjs\"}}\n",
+    );
+    write(
+        ".github/workflows/ci.yml",
+        "run: cat _bmad/core/config.yaml\n",
+    );
+    write(
+        "README.md",
+        "See `_bmad/core` and the _bmad-output folder.\n",
+    );
+    write("notes.txt", "my_bmad/core is not it, nor _bmad-output/x\n");
+    s.json(&["init", "--host", "claude"], "");
+    git(&["add", "-A"]);
+    // The sandbox PATH holds only ktb; the search needs git.
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_ktb"))
+            .parent()
+            .unwrap()
+            .display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let json = |args: &[&str]| -> Value {
+        let o = s.run(args, "", &[("PATH", path.as_str())]);
+        assert!(o.status.success(), "{args:?}");
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let dry = json(&["import", "--dry-run", "--json"]);
+    let refs = dry["references"].as_array().unwrap();
+    let files = |path: &str| {
+        refs.iter()
+            .find(|m| m["path"] == path)
+            .map(|m| m["files"].clone())
+    };
+    assert_eq!(
+        files(".claude/skills/bmad-sprint-status"),
+        Some(serde_json::json!(["package.json"])),
+        "{dry}"
+    );
+    // Code and config first, Markdown last; the PRD and `_bmad/` itself are
+    // not counted, nor is a longer name.
+    assert_eq!(
+        files("_bmad/core"),
+        Some(serde_json::json!([".github/workflows/ci.yml", "README.md"])),
+        "{dry}"
+    );
+    assert_eq!(files(".claude/skills/bmad-sprint"), None, "{dry}");
+    // A plain import does not pay for the search.
+    let out = json(&["import", "--json"]);
+    assert_eq!(out["references"], Value::Null, "{out}");
+    let out = json(&["import", "--cleanup", "--json"]);
+    assert_eq!(out["references"].as_array().map(Vec::len), Some(2), "{out}");
+}
+
 /// int-0sv1ab#ac3: a record its source marks rejected or superseded, still
 /// active here, is a `dropped` finding; a history record is not.
 #[test]

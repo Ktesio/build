@@ -74,7 +74,25 @@ pub struct ImportOut {
     /// block stops deferring to it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules_block: Vec<String>,
+    /// Scaffolding paths that tracked files outside them still mention (a
+    /// package.json script, a CI step): cleanup breaks those. Listed on a
+    /// dry run and when cleanup runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Mention>,
     pub removed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Mention {
+    pub path: String,
+    /// Up to 8 files, code and config before Markdown.
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -2269,6 +2287,81 @@ pub fn ambiguous(root: &Path, found: &[&str]) -> String {
     )
 }
 
+/// Whether `text` names the path `p`: not as part of a longer name, and a
+/// top-level folder (`_bmad`) only with a slash after it.
+fn mentions(text: &str, p: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let top = !p.contains('/');
+    text.match_indices(p).any(|(i, _)| {
+        let after = text[i + p.len()..].chars().next();
+        !text[..i].chars().next_back().is_some_and(word)
+            && if top {
+                after == Some('/')
+            } else {
+                !after.is_some_and(word)
+            }
+    })
+}
+
+/// Tracked files that still mention a path cleanup removes, by path: one
+/// `git grep` for all of them, then an exact match per file. Files inside
+/// the scaffolding, the imported document folders, `.ktesio/` and Ktesio
+/// Build's own skills do not count.
+fn references(root: &Path, scaffolding: &[String], docs: &[String]) -> Vec<Mention> {
+    if scaffolding.is_empty() {
+        return Vec::new();
+    }
+    let mut args: Vec<String> = ["grep", "-l", "-z", "-I", "-F"].map(String::from).to_vec();
+    for p in scaffolding {
+        args.push("-e".into());
+        args.push(if p.contains('/') {
+            p.clone()
+        } else {
+            format!("{p}/")
+        });
+    }
+    args.extend(["--".into(), ".".into(), ":(exclude).ktesio".into()]);
+    args.extend(
+        scaffolding
+            .iter()
+            .chain(docs)
+            .map(|p| format!(":(exclude){p}")),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(out) = ktesio_model::git(root, &args) else {
+        return Vec::new();
+    };
+    let mut hits: Vec<Vec<String>> = vec![Vec::new(); scaffolding.len()];
+    for f in out.split('\0').filter(|f| !f.is_empty()) {
+        if f.split('/').any(|c| c.starts_with("ktb-")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(f)) else {
+            continue;
+        };
+        for (p, h) in scaffolding.iter().zip(&mut hits) {
+            if mentions(&text, p) {
+                h.push(f.to_string());
+            }
+        }
+    }
+    scaffolding
+        .iter()
+        .zip(hits)
+        .filter(|(_, files)| !files.is_empty())
+        .map(|(p, mut files)| {
+            files.sort_by_key(|f| (f.ends_with(".md"), f.clone()));
+            let more = files.len().saturating_sub(8);
+            files.truncate(8);
+            Mention {
+                path: p.clone(),
+                files,
+                more,
+            }
+        })
+        .collect()
+}
+
 /// `text` without the framework's own workflow block, start marker to end
 /// marker (`<!-- bmad:context -->`, `<!-- SPECKIT START -->`). `None` when
 /// it has none, or no end marker to stop at.
@@ -2586,6 +2679,16 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         })
         .map(|r| r.meta.id.clone())
         .collect();
+    // What cleanup breaks, before anything is removed.
+    let references = if dry_run || cleanup {
+        let mut docs = c.folders.clone();
+        if from == "speckit" {
+            docs.extend(["specs".to_string(), ".specify/memory".to_string()]);
+        }
+        references(&repo.root, &scaffolding, &docs)
+    } else {
+        Vec::new()
+    };
     let mut removed = false;
     if cleanup && !dry_run && !scaffolding.is_empty() {
         for s in &scaffolding {
@@ -2613,6 +2716,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         scaffolding,
         kept: std::mem::take(&mut c.kept),
         rules_block,
+        references,
         removed,
     })
 }
