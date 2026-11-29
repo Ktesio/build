@@ -799,3 +799,24 @@ fn merge_is_never_a_tasks_work() {
         ["done", "planned"]
     );
 }
+
+/// int-s55zrc#ac3: the ktb-build skill names the merge steps: merge without
+/// committing, resolve, then verify the merge, in that order.
+#[test]
+fn build_skill_names_the_merge_steps() {
+    let skill = ktesio_hosts::SKILLS
+        .iter()
+        .find(|(k, _)| *k == "ktb-build")
+        .map(|(_, b)| *b)
+        .unwrap();
+    let merge = skill.find("`git merge --no-commit BRANCH`");
+    let verify = skill.find("`verify {task: \"merge\", commit: true}`");
+    assert!(merge.is_some(), "skill lacks the git merge step");
+    assert!(verify.is_some(), "skill lacks the verify merge step");
+    let (merge, verify) = (merge.unwrap(), verify.unwrap());
+    assert!(merge < verify, "the merge step must come before verify");
+    assert!(
+        skill[merge..verify].contains("resolve conflicts"),
+        "skill lacks the resolve step between merge and verify"
+    );
+}

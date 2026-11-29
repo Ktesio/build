@@ -87,7 +87,11 @@ Cargo tests are scoped to the touched crates and their dependents. With `require
 
 Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout ends everything it started. If a check passes in your shell and fails here, set `detach = false`: the command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
 
-**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them, cut at a word to 72 bytes; when a recent commit has the same subject, it adds the task's first file. These trailers follow:
+**On a pass** with `--commit`, verify makes one commit per task. Its subject is the task's first line, with a Conventional Commits type when the repo's history uses them. A line longer than 72 bytes is cut where it still reads as a phrase: at its last clause break (a colon, a semicolon, a dash or an opening bracket) when it has one, else at a word, and never on a word that only leads into what was cut, such as `for` or `the`. The whole goal then opens the commit body. When a recent commit has the same subject, it adds the task's first file.
+
+A commit on a task that is already done, such as a review fix, says so and names the files it changed: `Follow-up fix in ledger.rs: Add transfer fees`, or `fix: follow-up in ledger.rs: add transfer fees` with a type. A second fix to the same files is numbered.
+
+These trailers follow:
 
 - `Ktesio-Task`
 - `Ktesio-Slice`
