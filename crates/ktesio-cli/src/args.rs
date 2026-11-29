@@ -13,6 +13,7 @@ const VALUED: &[&str] = &[
     "host",
     "kind",
     "limit",
+    "skip",
     "title",
     "supersedes",
     "link",

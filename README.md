@@ -80,8 +80,8 @@ T3 Code drives Claude Code or Codex underneath, so a repo set up for those works
 ```
 ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
 ktb doctor
-ktb status [--left]
-ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
+ktb status [--left [--skip N]]
+ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N] [--skip N]
 ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh] [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
            [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
 ktb record intent --supersedes ID --state open|in-progress|on-hold|done
