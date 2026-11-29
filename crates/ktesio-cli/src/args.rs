@@ -32,6 +32,7 @@ const VALUED: &[&str] = &[
     "since",
     "scope",
     "tokens",
+    "message",
     "edge",
     "depth",
     "note",
@@ -39,7 +40,6 @@ const VALUED: &[&str] = &[
     "max-usd",
     "max-tokens",
     "answer",
-    "message",
 ];
 
 impl Args {
