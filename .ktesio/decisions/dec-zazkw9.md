@@ -8,6 +8,6 @@ tags = ["unattended", "test"]
 subject = "coverage-metric"
 +++
 
-Coverage is line coverage from `cargo llvm-cov --workspace`, counting the `ktb` binaries the CLI tests spawn (their helpers pass `LLVM_PROFILE_FILE` through `env_clear`).
+Coverage is `cargo llvm-cov --workspace` line coverage, the instrumented `ktb` started by the CLI tests included.
 
-Why: most of the binary is reached only through those spawned processes; without them the workspace read 19.7%, with them 85.2%. Lines are what the 90% goal names and what `--fail-under-lines` checks. Taken as the recommended answer while the person had asked for work to continue unattended.
+Why: without it the workspace read 19.7%, with it 85.2%; `--fail-under-lines` checks lines. The recommended answer, taken unattended.

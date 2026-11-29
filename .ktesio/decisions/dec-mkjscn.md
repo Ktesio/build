@@ -8,6 +8,6 @@ tags = ["unattended", "test"]
 subject = "coverage-test-files"
 +++
 
-Tests written to raise coverage go in new test files, not into test files that open pull requests are editing.
+Tests added to raise coverage live in new `crates/*/tests/*.rs` targets, never in a test target an open pull request edits.
 
-Why: three fix sessions were changing `tests/cli.rs`, `tests/update.rs` and the crates they test at the same time; new files keep every branch mergeable in any order. Taken as the recommended answer while the person had asked for work to continue unattended.
+Why: three fix branches were changing `tests/cli.rs` and `tests/update.rs` at once; new targets merge in any order. The recommended answer, taken unattended.
