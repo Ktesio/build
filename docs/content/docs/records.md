@@ -42,7 +42,7 @@ Ids are random, so records made on different branches never collide. A record is
 | --- | --- | --- |
 | `id` | yes | `<prefix>-` and 6 characters from `0-9a-z` without `i`, `l`, `o`, `u`. It must match the kind and the file name. `record` assigns it. |
 | `kind` | yes | One of the kinds above. It must match the folder. |
-| `title` | yes | One line, 1 to 120 bytes. |
+| `title` | yes | One line, 1 to 120 bytes. `record` cuts a longer title at a word and ends it with `...`; the rest opens the body, and `moved` in the reply counts those bytes. |
 | `created` | no | Date the record was written, `YYYY-MM-DD`. `record` sets it to today. |
 | `links` | no | Edges to other records as `rel:id`. See [Links](#links). Each target must exist. |
 | `supersedes` | no | Ids of the records this one replaces. Each must exist and must not be this record. |
