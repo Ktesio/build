@@ -75,6 +75,9 @@ fn mcp_record_schema_takes_every_writable_field() {
     want.remove("id");
     want.remove("created");
     want.insert("body".into());
+    // An instruction to `record`, not a field: take nothing from the
+    // superseded records (int-98a8pj#ac2).
+    want.insert("fresh".into());
     assert_eq!(got, want, "record tool schema vs Meta");
     let kinds: Vec<&str> = schema["kind"]["enum"]
         .as_array()
