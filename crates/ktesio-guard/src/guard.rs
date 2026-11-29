@@ -35,6 +35,9 @@ pub struct CallScore {
     pub leash: u32,
     /// Orders asks when more than fit on the card.
     pub weight: u32,
+    /// An ask the repo's `always_ask` tags or the copy rule require: it is
+    /// on the card whatever the cap.
+    pub must: bool,
     pub why: Vec<String>,
 }
 
@@ -207,6 +210,7 @@ pub fn score_call(cfg: &Config, c: &CallIn, fan_out: usize, tags: &BTreeSet<Stri
         cost,
         leash,
         weight,
+        must: !always.is_empty() || copy,
         why,
     }
 }
@@ -251,8 +255,10 @@ mod tests {
             &none,
         );
         assert_eq!(s.policy, Policy::Ask);
+        assert!(!s.must, "a costly ask can wait in the ledger");
         let s = score_call(&cfg, &call("Button label says Export", 0.95), 1, &none);
         assert_eq!(s.policy, Policy::Ask, "copy is asked");
+        assert!(s.must, "and never left off the card");
         let s = score_call(&cfg, &call("Helper name", 0.9), 4, &none);
         assert_eq!(s.cost, Cost::Costly, "fan-out");
         let mut cfg2 = Config::default();
@@ -260,6 +266,7 @@ mod tests {
         let tags: BTreeSet<String> = ["money".to_string()].into();
         let s = score_call(&cfg2, &call("Round half up", 0.99), 1, &tags);
         assert_eq!(s.policy, Policy::Ask);
+        assert!(s.must);
         assert!(mentions("the tablet view", &["table"]).is_empty());
     }
 }

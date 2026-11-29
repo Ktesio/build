@@ -471,3 +471,63 @@ fn untracked_names_with_spaces_and_accents_are_matched() {
         0
     );
 }
+
+/// int-rjk94g#ac1: a call asked because more tasks build on it than its
+/// leash allows says so once, on the card and in its `why`.
+#[test]
+fn card_gives_each_reason_once() {
+    let r = Repo::new("card-once");
+    let tasks: Vec<Value> = (0..5)
+        .map(|i| json!({"goal": format!("Build part {i} of the importer"), "files": [format!("src/p{i}.rs")]}))
+        .collect();
+    let p = r.plan(json!({"tasks": tasks, "calls": [
+        {"text": "Keep rows in arrival order", "confidence": 0.9, "recommend": "yes", "options": ["no"]}
+    ]}));
+    let card = p["card"].as_str().unwrap();
+    assert_eq!(card.matches("tasks build on it").count(), 1, "{card}");
+    assert!(
+        card.contains("why it matters: 5 tasks build on it, more than its leash of 2\n"),
+        "{card}"
+    );
+    assert_eq!(p["calls"][0]["why"].as_array().unwrap().len(), 1, "{p}");
+}
+
+/// int-rjk94g#ac2: a copy question is on the card however many costlier
+/// asks there are, and the card names the questions it left out.
+#[test]
+fn card_keeps_required_asks_and_names_the_rest() {
+    let r = Repo::new("card-must");
+    let tasks = json!([
+        {"goal": "Store the audit rows", "files": ["src/audit.rs"]},
+        {"goal": "Show the audit rows", "files": ["src/view.rs"]}
+    ]);
+    let costly = |what: &str| json!({"text": format!("Which database table holds the {what} rows"), "confidence": 0.3, "recommend": "a new one"});
+    let p = r.plan(json!({"tasks": tasks, "calls": [
+        costly("audit"), costly("export"), costly("billing"), costly("session"),
+        {"text": "Button label says Export", "confidence": 0.95, "recommend": "Export", "depends": [1]}
+    ]}));
+    let card = p["card"].as_str().unwrap();
+    assert!(card.starts_with("Before I build ("), "{card}");
+    assert!(card.contains(", 3 questions:\n"), "{card}");
+    assert!(card.contains("Button label says Export"), "{card}");
+    let ledger = p["ledger"].as_array().unwrap();
+    assert_eq!(ledger.len(), 2, "{p}");
+    assert!(
+        card.contains("Not asked now, kept as open questions:\n"),
+        "{card}"
+    );
+    for id in ledger {
+        assert!(card.contains(id.as_str().unwrap()), "{card}");
+    }
+    assert!(p["calls"][4]["id"].is_null(), "no question record: {p}");
+
+    // Required asks alone may pass the cap: none of them is dropped.
+    let labels: Vec<Value> = ["Save", "Send", "Share", "Print"]
+        .iter()
+        .map(|l| json!({"text": format!("Button label says {l}"), "confidence": 0.9, "recommend": l}))
+        .collect();
+    let p = r.plan(json!({"tasks": [{"goal": "Add the toolbar buttons", "files": ["src/bar.rs"]}], "calls": labels}));
+    let card = p["card"].as_str().unwrap();
+    assert!(card.contains(", 4 questions:\n"), "{card}");
+    assert!(p["ledger"].is_null(), "{p}");
+}

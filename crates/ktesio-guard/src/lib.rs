@@ -499,6 +499,8 @@ pub fn plan(
         if sc.policy == Policy::Assume && sc.cost == Cost::Costly && gated.len() as u32 > sc.leash {
             sc.policy = Policy::Ask;
             out.policy = Policy::Ask;
+            // This reason says the fan-out too: once is enough.
+            sc.why.retain(|w| !w.ends_with(" tasks build on it"));
             sc.why.push(format!(
                 "{} tasks build on it, more than its leash of {}",
                 gated.len(),
@@ -547,11 +549,16 @@ pub fn plan(
         }
         calls.push(out);
     }
-    // Only the costliest asks reach the card; the rest wait in the ledger.
+    // Asks the repo or the copy rule requires always reach the card. The
+    // costliest of the rest fill it up to MAX_ASKS; the others wait in the
+    // ledger, and the card names them.
     asks.sort_by(|x, y| y.2.weight.cmp(&x.2.weight).then(x.0.cmp(&y.0)));
+    let mut room = MAX_ASKS.saturating_sub(asks.iter().filter(|x| x.2.must).count());
     let mut card_items = Vec::new();
-    for (n, (ci, c, sc)) in asks.iter().enumerate() {
-        if n < MAX_ASKS {
+    let mut later = Vec::new();
+    for (ci, c, sc) in &asks {
+        if sc.must || room > 0 {
+            room -= usize::from(!sc.must);
             card_items.push((*c, sc.clone()));
         } else {
             let r = ktesio_model::record(
@@ -566,10 +573,11 @@ pub fn plan(
                 },
             )?;
             calls[*ci].id = r.id.clone();
+            later.push((r.id.clone(), clip_title(&c.text)));
             ledger.push(r.id);
         }
     }
-    let card = render_card(&slice, &card_items);
+    let card = render_card(&slice, &card_items, &later);
 
     // --- Tasks: route, then how each tier runs on this host.
     let grp = groups(&a.tasks, &deps);
@@ -1116,7 +1124,12 @@ fn clip_title(s: &str) -> String {
 }
 
 /// The one question card, rendered by Rust so the model never formats it.
-pub fn render_card(slice: &str, items: &[(&CallIn, CallScore)]) -> String {
+/// `later` lists the questions left off it, as (record id, text).
+pub fn render_card(
+    slice: &str,
+    items: &[(&CallIn, CallScore)],
+    later: &[(String, String)],
+) -> String {
     if items.is_empty() {
         return String::new();
     }
@@ -1140,11 +1153,23 @@ pub fn render_card(slice: &str, items: &[(&CallIn, CallScore)]) -> String {
             };
             s.push_str(&format!("   {letter}) {o}{rec}\n"));
         }
-        if !sc.why.is_empty() {
-            s.push_str(&format!("   why it matters: {}\n", sc.why.join("; ")));
+        let mut why: Vec<&str> = Vec::with_capacity(sc.why.len());
+        for w in &sc.why {
+            if !why.contains(&w.as_str()) {
+                why.push(w);
+            }
+        }
+        if !why.is_empty() {
+            s.push_str(&format!("   why it matters: {}\n", why.join("; ")));
         }
     }
     s.push_str("Reply with letters (\"1a 2b\"), or \"ok\" for every recommended answer.\n");
+    if !later.is_empty() {
+        s.push_str("Not asked now, kept as open questions:\n");
+        for (id, text) in later {
+            s.push_str(&format!("   {id} {text}\n"));
+        }
+    }
     s
 }
 
