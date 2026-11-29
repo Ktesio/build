@@ -20,7 +20,7 @@ pub use guard::{CallScore, Cost, Policy, score_call};
 pub use route::{Route, Signals, TIERS, rank, route, signals, tier_up};
 
 /// The plan input rules that JSON errors most often break.
-pub const PLAN_SHAPE: &str = "depends lists earlier tasks by 0-based index or by id; direction is true or false; intent is a record id or empty; pass slice to re-plan an open slice (tasks keep their ids), and amend to change only the tasks given";
+pub const PLAN_SHAPE: &str = "depends lists earlier tasks by 0-based index or by id; direction is true or false; intent is a record id or empty; pass slice to re-plan an open slice (tasks keep their ids), and amend to change only the tasks given; match is literal text the files to change hold";
 
 /// A task of the plan, by 0-based position or by id: the `id` the input
 /// gave it, or the `tsk-` id an earlier plan of the slice returned.
