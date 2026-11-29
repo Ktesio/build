@@ -1407,10 +1407,10 @@ impl<'a> Ctx<'a> {
             return;
         };
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let key = stem.strip_prefix("spec-").unwrap_or(stem);
-        let status = self.tracker.get(key).cloned();
-        if status.is_some() {
-            self.used_keys.insert(key.to_string());
+        let key = self.file_key(p, stem.strip_prefix("spec-").unwrap_or(stem), false);
+        let status = key.as_ref().and_then(|k| self.tracker.get(k)).cloned();
+        if let Some(k) = key {
+            self.used_keys.insert(k);
         }
         self.spec_doc(p, &text, &["bmad"], status);
     }
@@ -1423,18 +1423,57 @@ impl<'a> Ctx<'a> {
             return;
         };
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let status = self.tracker.get(stem).cloned();
         let named = stem.to_ascii_lowercase().starts_with("story");
-        if status.is_none() && !named && !story_like(&Doc::parse(&text)) {
+        let like = named || story_like(&Doc::parse(&text));
+        let key = self.file_key(p, stem, like);
+        let status = key.as_ref().and_then(|k| self.tracker.get(k)).cloned();
+        if status.is_none() && !like {
             self.skipped.push(self.rel(p));
             return;
         }
-        if status.is_some() {
-            self.used_keys.insert(stem.to_string());
+        if let Some(k) = key {
+            self.used_keys.insert(k);
         } else if !self.tracker.is_empty() {
             self.untracked.push(self.rel(p));
         }
         self.spec_doc(p, &text, &["bmad", "story"], status);
+    }
+
+    /// The tracker key for a story named `stem`: the same name, else the
+    /// longest key BMAD cut at 64 characters that starts it, else the one
+    /// key that starts with `stem` (a quick-flow spec named by a shorter
+    /// slug), else, for a file that reads like a story, the one key with
+    /// its `N-M-` number (a slug spelled another way). A companion such as
+    /// `1-1-findings.md` or `1-2-logout-review.md` takes no key.
+    fn tracker_key(&self, stem: &str, story: bool) -> Option<String> {
+        if self.tracker.contains_key(stem) {
+            return Some(stem.to_string());
+        }
+        let n = story_number(stem)?;
+        let keys: Vec<&String> = self.tracker.keys().filter(|k| k.starts_with(n)).collect();
+        if let Some(k) = keys
+            .iter()
+            .filter(|k| k.len() >= KEY_CUT && stem.starts_with(k.as_str()))
+            .max_by_key(|k| k.len())
+        {
+            return Some(k.to_string());
+        }
+        let longer: Vec<&&String> = keys
+            .iter()
+            .filter(|k| k.starts_with(stem) && k[stem.len()..].starts_with('-'))
+            .collect();
+        match (&longer[..], &keys[..]) {
+            ([one], _) => Some(one.to_string()),
+            (_, [one]) if story => Some(one.to_string()),
+            _ => None,
+        }
+    }
+
+    /// [`Self::tracker_key`] for the file `p`, unless the key found is
+    /// another file's own name beside it.
+    fn file_key(&self, p: &Path, stem: &str, story: bool) -> Option<String> {
+        self.tracker_key(stem, story)
+            .filter(|k| k == stem || !p.with_file_name(format!("{k}.md")).exists())
     }
 
     fn clarifications(&mut self, secs: &[Section], text: &str, src: &str, tag: &str) {
@@ -2162,6 +2201,22 @@ fn known_folders(root: &Path) -> BmadFolders {
         }
     }
     f
+}
+
+/// The length BMAD cuts sprint-status.yaml keys to.
+const KEY_CUT: usize = 64;
+
+/// `1-2-` of a story name such as `1-2-logout`: its epic and story numbers.
+fn story_number(stem: &str) -> Option<&str> {
+    let mut end = 0;
+    for _ in 0..2 {
+        let d = stem[end..].chars().take_while(char::is_ascii_digit).count();
+        if d == 0 || !stem[end + d..].starts_with('-') {
+            return None;
+        }
+        end += d + 1;
+    }
+    Some(&stem[..end])
 }
 
 /// `development_status:` from BMAD's sprint-status.yaml: key -> status.
