@@ -70,6 +70,10 @@ pub struct TaskIn {
     /// Acceptance check ids of the intent this task must satisfy, e.g. ac1.
     #[serde(default)]
     pub acs: Vec<String>,
+    /// Literal text the files to change contain. With it, `files` may be
+    /// folders: the task is sized by the files under them that hold it.
+    #[serde(default, rename = "match")]
+    pub matching: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -699,7 +703,7 @@ pub fn plan(
         } else {
             kind_of(&t.goal)
         };
-        let sig = signals(store, t, &kind, &tags)?;
+        let sig = signals(&repo.root, store, t, &kind, &tags)?;
         let mut r = route(cfg, &sig, store, &kind)?;
         let mut verdict = false;
         if let Some(tr) = triage.get(&i) {
@@ -752,12 +756,12 @@ pub fn plan(
         let (model, effort) = tier_of(&r.tier, r.effort.clone());
         let (run, with) = run_for(host, &r.tier, codex_profiles);
         tx.execute(
-            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts, mat)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET idx=excluded.idx, goal=excluded.goal, files=excluded.files,
                chk=excluded.chk, depends=excluded.depends, kind=excluded.kind, tier=excluded.tier,
                asms=excluded.asms, acs=excluded.acs, grp=excluded.grp, status=excluded.status,
-               attempts=excluded.attempts",
+               attempts=excluded.attempts, mat=excluded.mat",
             params![
                 id,
                 slice,
@@ -772,7 +776,8 @@ pub fn plan(
                 json(&t.acs),
                 grp[i] as i64,
                 status,
-                attempts
+                attempts,
+                t.matching
             ],
         )
         .map_err(st)?;
@@ -822,13 +827,14 @@ struct Old {
     acs: Vec<String>,
     attempts: i64,
     status: String,
+    matching: String,
 }
 
 fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
     let mut q = store
         .conn
         .prepare(
-            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status
+            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status, mat
              FROM tasks WHERE slice=?1 ORDER BY idx, id",
         )
         .map_err(st)?;
@@ -847,6 +853,7 @@ fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
             acs: v(r.get(9)?),
             attempts: r.get(10)?,
             status: r.get(11)?,
+            matching: r.get(12)?,
         })
     })
     .map_err(st)?
@@ -912,6 +919,7 @@ fn merge(
                 .collect(),
             kind: o.kind.clone(),
             acs: o.acs.clone(),
+            matching: o.matching.clone(),
         })
         .collect();
     let mut keep: Vec<Option<usize>> = (0..old.len()).map(Some).collect();
@@ -951,6 +959,9 @@ fn merge(
         }
         if !p.acs.is_empty() {
             t.acs = p.acs;
+        }
+        if !p.matching.is_empty() {
+            t.matching = p.matching;
         }
     }
     Ok((tasks, keep))

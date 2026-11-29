@@ -531,3 +531,46 @@ fn card_keeps_required_asks_and_names_the_rest() {
     assert!(card.contains(", 4 questions:\n"), "{card}");
     assert!(p["ledger"].is_null(), "{p}");
 }
+
+/// int-rjk94g#ac3: a sweep over a folder is sized by the files that hold
+/// its `match` text, an amend keeps that, and a folder without it is not
+/// counted file by file.
+#[test]
+fn sizing_counts_the_files_that_hold_the_match() {
+    let r = Repo::new("sizing");
+    for i in 0..8 {
+        let cite = if i < 2 { "// see HACR-6.7\n" } else { "" };
+        r.put(
+            &format!("src/m{i}.rs"),
+            &format!("{cite}pub fn f{i}() {{}}\n"),
+        );
+    }
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "modules"]);
+    let why = |p: &Value| p["tasks"][0]["why"].to_string();
+    let sweep = json!({"goal": "Rewrite the HACR citations in comments to the new form",
+        "files": ["src"], "match": "HACR-", "kind": "docs"});
+    let p = r.plan(json!({"tasks": [sweep]}));
+    assert!(
+        why(&p).contains("sized by match: 2 of 8 files in scope hold it"),
+        "{p}"
+    );
+    assert!(!why(&p).contains("large"), "{p}");
+    assert_eq!(p["tasks"][0]["tier"], "fast", "{p}");
+
+    let id = ids(&p)[0].clone();
+    let p = r.plan(json!({"slice": p["slice"], "amend": true,
+        "tasks": [{"id": id, "check": "true"}]}));
+    assert!(why(&p).contains("sized by match: 2 of 8"), "{p}");
+
+    let p = r.plan(
+        json!({"tasks": [{"goal": "Tidy the modules under src one by one",
+        "files": ["src"], "kind": "refactor"}]}),
+    );
+    assert!(
+        why(&p).contains("8 files in the listed folders are not sized"),
+        "{p}"
+    );
+    assert!(!why(&p).contains("large"), "{p}");
+    assert_eq!(p["tasks"][0]["needs_triage"], true, "{p}");
+}
