@@ -99,7 +99,9 @@ fn head_blobs(repo: &Repo, paths: &[&String]) -> Option<Vec<Option<Vec<u8>>>> {
 /// it misses only raises the lenses as before, while text taken for a
 /// comment would hide a change. So a marker counts at the start of a line,
 /// or after code punctuation on a line with no markup text and no open
-/// quote; template literals are kept as they are.
+/// quote; template literals are kept as they are, and a `"` left open at
+/// the end of a line gives up on the file. Known limit: markup text that
+/// itself holds a marker at the start of a line or after punctuation.
 fn strip(text: &str, path: &str) -> Option<String> {
     let ext = |list: &[&str]| list.iter().any(|e| path.ends_with(e));
     let html = ext(&[".html", ".vue", ".svelte"]);
@@ -151,6 +153,9 @@ fn strip(text: &str, path: &str) -> Option<String> {
             }
             if tick && c == '`' {
                 tick = false;
+            } else if quote == Some('"') && c == '\n' {
+                // A value or an attribute that spans lines.
+                return None;
             } else if quote == Some(c) || c == '\n' {
                 quote = None;
             }
@@ -165,14 +170,16 @@ fn strip(text: &str, path: &str) -> Option<String> {
             continue;
         }
         let pre = s[line_at..].trim_end();
-        // `a > b` and `<p>text` both leave a `>` behind; `=>` and `->` don't.
-        let markup = pre
-            .char_indices()
-            .any(|(k, ch)| ch == '>' && !pre[..k].ends_with(['=', '-']));
+        // A tag earlier on the line (`<p>`, `</p>`, `<>`): what follows may
+        // be text. `a < b` is not one; `Array<T>` is taken for one.
+        let markup = pre.char_indices().any(|(k, ch)| {
+            ch == '<'
+                && pre[k + 1..]
+                    .starts_with(|n: char| n.is_ascii_alphabetic() || n == '/' || n == '>')
+        });
         let start = pre.is_empty();
-        let after_code = prev.is_whitespace()
-            && pre.ends_with([';', ',', '{', '}', '(', ')', '[', ']'])
-            && !markup;
+        let after_code =
+            prev.is_whitespace() && pre.ends_with([';', ',', '{', '}', ')', ']']) && !markup;
         if html && (start || prev.is_whitespace() || prev == '>') && at(i, "<!--") {
             if let Some(j) = find(i + 4, "-->") {
                 (prev, i) = (' ', j + 3);
@@ -187,14 +194,9 @@ fn strip(text: &str, path: &str) -> Option<String> {
             continue;
         }
         if block && (start || after_code || prev == '{') && at(i, "/*") {
+            // `{/* note */}` leaves its `{}`: in a call they are an argument.
             if let Some(j) = find(i + 2, "*/") {
-                i = j + 2;
-                // `{/* note */}` goes whole; any other `{` is code.
-                if prev == '{' && t.get(i) == Some(&'}') {
-                    s.pop();
-                    i += 1;
-                }
-                prev = ' ';
+                (prev, i) = (' ', j + 2);
                 continue;
             }
         }
@@ -230,7 +232,7 @@ mod tests {
         assert!(same("f(x) // why\nb", "f(x)\nb", p));
         assert!(same("a\n/* one\n two */\nb", "a\nb", p));
         assert!(same("  /** doc\n   * more\n   */\n  f();", "  f();", p));
-        assert!(same("<p>{/* note */}</p>", "<p></p>", p));
+        assert!(same("<p>{/* old */}</p>", "<p>{/* new\n */}</p>", p));
         assert!(same("a = {/* c */ b: 1}", "a = { b: 1}", p));
         assert!(same("<!-- x\ny -->\n<b>", "<b>", "a.html"));
         assert!(same(
@@ -250,6 +252,11 @@ mod tests {
         ));
         assert!(same("a;  \n\nb;\n", "a;\nb;", p));
         assert!(same("a\n// note", "a\n// other note", p));
+        assert!(same(
+            "x = a > 1 ? b : c; // old",
+            "x = a > 1 ? b : c; // new",
+            p
+        ));
         assert!(same(
             "\"k\" = \"v\"; // old",
             "\"k\" = \"v\"; // new",
@@ -297,6 +304,14 @@ mod tests {
         ));
         assert!(!same("#, fuzzy\nmsgid \"a\"", "msgid \"a\"", "a.po"));
         assert!(!same("#~ msgid \"a\"", "", "a.po"));
+        assert!(!same("f({/* c */})", "f()", p));
+        assert!(!same(
+            "a { b: url( //x.com/a ) }",
+            "a { b: url( //y.com/b ) }",
+            "a.scss"
+        ));
+        assert!(strip("\"k\" = \"a\n// old\nb\";", "a.strings").is_none());
+        assert!(strip("<input placeholder=\"Enter\n// old\" />", p).is_none());
         assert!(strip("{\"a\": 1}", "locales/en.json").is_none());
         assert!(strip("a:\n  b: 1", "locales/en.yml").is_none());
     }
@@ -321,7 +336,8 @@ mod tests {
             (q, l.contains(&"ux") && l.contains(&"copy"))
         };
         g(&["init", "-q"]);
-        std::fs::write(d.join(&app), "export const A = () => <p>Hi</p>;\n").unwrap();
+        let code = "const hi = t(\"hi\");\nexport const A = () => <p>{hi}</p>;\n";
+        std::fs::write(d.join(&app), code).unwrap();
         std::fs::write(d.join("src/b.rs"), "fn b() {}\n").unwrap();
         std::fs::write(d.join("src/Gone.tsx"), "<p>x</p>\n").unwrap();
         std::fs::write(d.join("src/My App.tsx"), "<p>y</p>\n").unwrap();
@@ -332,7 +348,7 @@ mod tests {
         // Comments and whitespace only: quiet.
         std::fs::write(
             d.join(&app),
-            "// the greeting\nexport const A = () => <p>Hi</p>; {/* why */}\n\n",
+            code.replace(";\ne", "; // why\n\n/** The greeting. */\ne"),
         )
         .unwrap();
         let (q, flag) = ux(std::slice::from_ref(&app));

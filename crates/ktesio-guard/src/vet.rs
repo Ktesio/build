@@ -439,6 +439,17 @@ fn outside_file(root: &Path, w: &str, moved: bool) -> Option<PathBuf> {
     (!inside).then_some(p)
 }
 
+/// Under a dot folder of the home folder, such as `~/.nvm`.
+fn dotted(p: &Path) -> bool {
+    std::env::var_os("HOME").is_some_and(|h| {
+        p.strip_prefix(h).is_ok_and(|r| {
+            r.components()
+                .next()
+                .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+        })
+    })
+}
+
 /// A script kept in scratch space, or one by its extension.
 fn scratch_script(p: &Path) -> bool {
     let tmp = std::env::var_os("TMPDIR").filter(|t| !t.is_empty());
@@ -557,11 +568,19 @@ fn scan(root: &Path, env: &BTreeMap<String, String>, check: &str, toks: &[Tok], 
                         "names {c} by its absolute path: write it relative to the repo root ({rel})"
                     ),
                 );
+            } else if ["~/.", "$HOME/.", "${HOME}/."]
+                .iter()
+                .any(|h| c.starts_with(h))
+            {
+                // Where tools keep their own files (`~/.cargo/env`), the
+                // same for everyone.
             } else if let Some(p) = outside_file(root, c, moved) {
                 // Refused only when sure: it is run, it is a script, and
-                // the check does not make the file itself (named once).
+                // the check does not fill its folder itself (named once).
                 let run = runs && c == text;
-                if run && check.matches(c).count() == 1 && (script || scratch_script(&p)) {
+                let dir = c.rsplit_once('/').map_or(c, |(d, _)| d);
+                let once = check.matches(dir).count() == 1;
+                if run && once && !dotted(&p) && (script || scratch_script(&p)) {
                     v.refuse.get_or_insert(format!("runs {c}, a file outside the repo that others who run verify won't have: move it into the repo"));
                 } else if to_redirect != Some(true) {
                     let verb = if run { "runs" } else { "reads" };
@@ -681,6 +700,13 @@ mod tests {
         assert!(v.refuse.is_none() && has(&v, "runs"), "{v:?}");
         let v = run(&d.root, &format!("printf true > {o} && sh {o}"));
         assert!(v.refuse.is_none() && has(&v, "runs"), "{v:?}");
+        let out = d.outside.display();
+        let v = run(
+            &d.root,
+            &format!("tar xf a.tgz -C {out} && sh {out}/tool.sh"),
+        );
+        assert!(v.refuse.is_none() && has(&v, "runs"), "{v:?}");
+        clean(&d.root, ". \"$HOME/.cargo/env\" && cargo --version");
         let v = run(&d.root, &format!("sh {}/scripts/a.sh", d.root.display()));
         assert!(has(&v, "(scripts/a.sh)"), "{v:?}");
         let v = run(&d.root, "cat ../sibling/file");
