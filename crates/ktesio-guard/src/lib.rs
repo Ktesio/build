@@ -433,9 +433,34 @@ pub fn plan(
             .find(|r| r.meta.id == a.intent)
             .map(|r| ktesio_model::acs_of(&r.body))
             .unwrap_or_default();
+        let live = ktesio_model::live_intent(&records, &a.intent);
         for (i, t) in a.tasks.iter_mut().enumerate() {
             let mut bare: Vec<String> = Vec::with_capacity(t.acs.len());
             for ac in &t.acs {
+                // Kept bare, another intent's id would claim this one's
+                // check. The id before `acN` is the intent it belongs to.
+                if let Some(other) = ac
+                    .rsplit('#')
+                    .nth(1)
+                    .map(str::trim)
+                    .filter(|o| !o.is_empty() && ktesio_model::live_intent(&records, o) != live)
+                {
+                    let now = ktesio_model::live_intent(&records, other);
+                    let intent = records
+                        .iter()
+                        .any(|r| r.meta.id == now && r.meta.kind == Kind::Intent);
+                    return Err(Error::usage(if intent {
+                        format!(
+                            "task {i}: {ac} names {now}, not {}: plan it under {now}, or if that work is already done, `ktb record intent --supersedes {now} --state done`",
+                            a.intent
+                        )
+                    } else {
+                        format!(
+                            "task {i}: {ac} names {other}, which is not an intent in this repo: cite {}'s checks as acN",
+                            a.intent
+                        )
+                    }));
+                }
                 let b = ktesio_model::ac_bare(ac);
                 if !known.iter().any(|k| k == b) {
                     return Err(Error::usage(format!(
