@@ -4,7 +4,7 @@ description: "The MCP tools, their JSON replies and the plan input."
 weight: 60
 ---
 
-Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools, and their schemas cost about 1,250 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktb <tool> --json`. `plan` reads its input on stdin.
+Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools, and their schemas cost about 1,450 tokens in total. Each tool has a CLI command with the same name, which takes the same JSON and prints the same JSON. So an agent with only a shell can call `ktb <tool> --json`. `plan` reads its input on stdin.
 
 To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md): it is written for agents and ends with `ktb init` and `ktb doctor`.
 
@@ -31,7 +31,7 @@ No reply is longer than `[budgets] reply` tokens (2,000) unless you ask for more
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
 5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/how-it-works.md#run-a-goal)).
-6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task.
+6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task. Records written after the last task (decisions, lessons) are committed the same way.
 7. Finish with `digest`, with `peek: true`.
 
 The `ktb-build` skill encodes this loop for each host.
@@ -43,8 +43,10 @@ The `ktb-build` skill encodes this loop for each host.
   "intent": "int-0ke8et",
   "slice": "",
   "tasks": [
-    {"goal": "Add transfer fees", "files": ["src/pay/ledger.rs"], "check": "cargo test fees",
-     "depends": [], "kind": "feature", "acs": ["ac1"]}
+    {"id": "fees", "goal": "Add transfer fees", "files": ["src/pay/ledger.rs"],
+     "check": "cargo test fees", "kind": "feature", "acs": ["ac1"]},
+    {"goal": "Show the fee on the receipt", "files": ["src/pay/receipt.rs"],
+     "check": "cargo test receipt", "depends": ["fees"]}
   ],
   "calls": [
     {"text": "Who pays the fee: sender or receiver?", "confidence": 0.4, "direction": true,
@@ -55,9 +57,11 @@ The `ktb-build` skill encodes this loop for each host.
 }
 ```
 
-- **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet.
-- **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it.
-- **`depends`:** 0-based indexes of earlier tasks. In a call, `depends` lists the tasks that build on that call; empty means all of them.
+- **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. On a re-plan it defaults to the slice's intent.
+- **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/how-it-works.md#plan).
+- **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check.
+- **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
+- **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call; empty means all of them. `triage[].task` takes a position or an id too.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.
 - **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty.
 - **`tokens`:** the tokens spent planning so far, when the host reports them.
@@ -67,7 +71,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 ## Plan output
 
 - **`slice`:** the slice id.
-- **`tasks[]`:** each with `id`, `goal`, `kind`, `tier`, `model`, `effort`, `run` (`subagent`, `exec` or `inline`), `with` (the agent name or command), `group`, `needs_triage`, `assumptions`, `decisions`, `tags` and `why`.
+- **`tasks[]`:** each with `id`, `goal`, `kind`, `tier`, `model`, `effort`, `run` (`subagent`, `exec` or `inline`), `with` (the agent name or command), `group`, `status` (on a re-plan, when the task isn't waiting to run: `done` or `failed`), `needs_triage`, `assumptions`, `decisions`, `tags` and `why`.
 - **`calls[]`:** each with `text`, `policy` (`assume`, `probe`, `ask` or `settled`), `cost`, `leash`, `id` (the record written for it, or the decision that settles it), `subject` (on asks) and `why`.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
 - **`ledger`:** questions that didn't fit on the card.
@@ -76,8 +80,8 @@ Unknown fields are rejected, and the error names the rule that was broken.
 
 - `pass`
 - `ran[]`: each with `cmd`, `ok` and `ms`
-- `failure`: the failing output, trimmed
-- `flags`
+- `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
+- `flags`: things to look at that aren't failures, such as untracked files left out of the commit
 - `sha`: the commit
 - `outcome`: the row id, 0 when nothing was counted
 - `review`: `lenses` and `when` (`task` or `slice`)

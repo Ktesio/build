@@ -92,19 +92,19 @@ pub(crate) fn cut(out: &str) -> (String, usize) {
         take(&mut keep, i);
     }
     let trimmed: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
-    let hit: Vec<bool> = trimmed.iter().map(|t| !passing(t) && strong(t)).collect();
-    for i in (0..n).filter(|i| hit[*i]) {
-        for j in i..(i + 1 + AFTER).min(n) {
-            if j == i || !passing(trimmed[j]) {
-                take(&mut keep, j);
-            }
+    let pass: Vec<bool> = trimmed.iter().map(|t| passing(t)).collect();
+    let hits: Vec<usize> = (0..n)
+        .filter(|i| !pass[*i] && strong(trimmed[*i]))
+        .collect();
+    for &i in &hits {
+        take(&mut keep, i);
+        for j in (i + 1..n).take(AFTER).filter(|j| !pass[*j]) {
+            take(&mut keep, j);
         }
     }
-    let found = hit.contains(&true);
-    for i in 0..n {
-        if !passing(trimmed[i]) && weak(trimmed[i]) {
-            take(&mut keep, i);
-        }
+    let found = !hits.is_empty();
+    for i in (0..n).filter(|i| !pass[*i] && weak(trimmed[*i])) {
+        take(&mut keep, i);
     }
     if !found {
         // Nothing reads as a failure: the end of the output is the best guess.
