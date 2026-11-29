@@ -154,13 +154,19 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
             None => row(
                 "installed files",
                 State::Yes,
-                format!("match ktb {VERSION}"),
+                format!("what ktb {VERSION} installs"),
                 "",
             ),
             Some(hosts::Stale::Older(v)) if v.is_empty() => row(
                 "installed files",
                 State::Partial,
                 "no .ktesio/installed stamp",
+                REINIT,
+            ),
+            Some(hosts::Stale::Older(v)) if v == VERSION => row(
+                "installed files",
+                State::Partial,
+                format!("not what ktb {VERSION} installs"),
                 REINIT,
             ),
             Some(hosts::Stale::Older(v)) => row(

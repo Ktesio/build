@@ -153,11 +153,20 @@ pub enum Stale {
     Newer(String),
 }
 
-/// `None` when the stamp in `root` holds this ktb's [`REV`].
+/// `None` when the stamp in `root` holds this ktb's [`REV`]. One stat and
+/// one short read; anything but a small regular file counts as no stamp, so
+/// a pipe or an endless file a repo ships can't hold a command up.
 pub fn stale(root: &Path) -> Option<Stale> {
-    let text = fs::read_to_string(root.join(STAMP_FILE)).unwrap_or_default();
+    let path = root.join(STAMP_FILE);
+    let text = match fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= 64 => fs::read_to_string(&path).unwrap_or_default(),
+        _ => String::new(),
+    };
     let (v, rev) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
-    if u32::from_str_radix(rev, 16) == Ok(REV) {
+    if rev.len() == 8
+        && rev.bytes().all(|b| b.is_ascii_hexdigit())
+        && u32::from_str_radix(rev, 16) == Ok(REV)
+    {
         return None;
     }
     // The version reaches the terminal: a junk value becomes "".
@@ -179,6 +188,10 @@ pub fn stale_note(root: &Path) -> Option<String> {
     Some(match stale(root)? {
         Stale::Older(v) if v.is_empty() => format!(
             "skills and agents here are from an older ktb; this is ktb {VERSION}. Run `ktb init`."
+        ),
+        // A build between releases: same version, other files.
+        Stale::Older(v) if v == VERSION => format!(
+            "skills and agents here differ from the ones this ktb ({VERSION}) installs. Run `ktb init`."
         ),
         Stale::Older(v) => format!(
             "skills and agents here are from ktb {v}; this is ktb {VERSION}. Run `ktb init`."
@@ -627,6 +640,31 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
     Ok((cfg, ops))
 }
 
+/// Whether a repo file resolves outside the repo, through a symlink in its
+/// path. init never writes through one: a cloned repo could aim it at any
+/// file of yours.
+fn leaves_repo(abs: &Path, rel: &str) -> bool {
+    let root = abs
+        .to_str()
+        .and_then(|a| a.strip_suffix(rel))
+        .map(Path::new);
+    let Some(Ok(root)) = root.map(fs::canonicalize) else {
+        return false;
+    };
+    let mut p = abs;
+    loop {
+        match p.canonicalize() {
+            Ok(c) => return !c.starts_with(&root),
+            // A link to nowhere would be created at its target.
+            Err(_) if fs::symlink_metadata(p).is_ok() => return true,
+            Err(_) => match p.parent() {
+                Some(up) => p = up,
+                None => return false,
+            },
+        }
+    }
+}
+
 fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
     let state = match fs::read(abs) {
         Ok(cur) if cur == content.as_bytes() => return Ok(StepState::Unchanged),
@@ -753,6 +791,8 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                         ""
                     };
                     (rel, s, note)
+                } else if !*user && leaves_repo(abs, rel) {
+                    (rel, StepState::Skipped, "resolves outside the repo")
                 } else {
                     (rel, write_if_changed(abs, c, dry)?, "")
                 }
@@ -816,6 +856,38 @@ pub fn codex_has_mcp(root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stamp_shapes() {
+        let d = std::env::temp_dir().join(format!("ktesio-stamp-{}", std::process::id()));
+        fs::create_dir_all(d.join(KTESIO_DIR)).unwrap();
+        let with = |s: &str| {
+            fs::write(d.join(STAMP_FILE), s).unwrap();
+            stale(&d)
+        };
+        let rev = format!("{REV:08x}");
+        assert_eq!(with(&format!("{VERSION} {rev}\n")), None);
+        assert_eq!(with(&format!("0.0.1 {rev}\r\n")), None, "same files");
+        let older = |v: &str| Some(Stale::Older(v.into()));
+        // Not exactly 8 hex digits, or more than one space: not a stamp.
+        for bad in [
+            format!("0.0.1 +{}", &rev[1..]),
+            format!("0.0.1 {rev}0"),
+            format!("0.0.1  {rev}"),
+        ] {
+            assert_eq!(with(&bad), older("0.0.1"), "{bad:?}");
+        }
+        assert_eq!(with(""), older(""));
+        assert_eq!(with(&rev), older(""), "no version");
+        assert_eq!(with("\x1b[31m 00000000"), older(""), "junk version");
+        assert_eq!(with(&"9".repeat(200)), older(""), "too long to be one");
+        assert_eq!(with("99.0.0 00000000"), Some(Stale::Newer("99.0.0".into())));
+        assert_eq!(with(&format!("{VERSION} 00000000")), older(VERSION));
+        assert!(stale_note(&d).unwrap().contains("differ from"));
+        fs::remove_file(d.join(STAMP_FILE)).unwrap();
+        assert_eq!(stale(&d), older(""), "no file");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn block_is_appended_replaced_and_stable() {

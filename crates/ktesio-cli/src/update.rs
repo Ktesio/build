@@ -316,13 +316,14 @@ pub struct UpdateOut {
 #[derive(Serialize)]
 pub struct RepoOut {
     pub root: String,
-    /// The installed skills and agents didn't match this ktb before the run.
+    /// The installed skills and agents didn't match the ktb that started
+    /// this run.
     pub stale: bool,
     /// Files `init` created, updated or removed.
     pub changed: usize,
     /// User-level files left alone; `ktb init --yes` writes them.
     pub skipped: usize,
-    /// Why the refresh didn't run; the update itself still counts.
+    /// Why the repo was not refreshed; the update itself still counts.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
@@ -343,13 +344,42 @@ fn installed_exe(exe: &Path, m: Method) -> PathBuf {
 }
 
 /// Run `<exe> init --host <hosts> --json` in `root` and count its steps.
-fn refresh(root: &Path, exe: &Path, r: &mut RepoOut) {
-    if let Err(e) = try_refresh(root, exe, r) {
-        r.error = e;
+fn refresh(exe: &Path, latest: &str, r: &mut RepoOut) {
+    let root = PathBuf::from(&r.root);
+    if let Err(e) = try_refresh(&root, exe, latest, r) {
+        r.error = one_line(&e);
     }
 }
 
-fn try_refresh(root: &Path, exe: &Path, r: &mut RepoOut) -> std::result::Result<(), String> {
+/// One printable line: the text may quote a file of the repo.
+fn one_line(s: &str) -> String {
+    let l = s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+    l.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+fn try_refresh(
+    root: &Path,
+    exe: &Path,
+    latest: &str,
+    r: &mut RepoOut,
+) -> std::result::Result<(), String> {
+    // Under sudo the files would be root's, and a repo's links could aim
+    // root's writes anywhere.
+    if set("SUDO_UID") {
+        return Err("ktb is running under sudo; run `ktb init` as yourself".into());
+    }
+    // No release to move to: init would only refuse and name `ktb update`.
+    if let Some(ktesio_hosts::Stale::Newer(v)) = ktesio_hosts::stale(root)
+        && newer(&v, latest)
+    {
+        return Err(format!(
+            "they are from ktb {v}, newer than the latest release ({latest})"
+        ));
+    }
     let cfg = Config::load(root).map_err(|e| e.to_string())?;
     let hosts: Vec<&str> = cfg
         .tiers
@@ -358,7 +388,7 @@ fn try_refresh(root: &Path, exe: &Path, r: &mut RepoOut) -> std::result::Result<
         .filter(|h| ktesio_hosts::Host::parse(h).is_some())
         .collect();
     if hosts.is_empty() {
-        return Ok(());
+        return Err("ktesio.toml names no host; run `ktb init --host <host>`".into());
     }
     let o = Command::new(exe)
         .args(["init", "--host", &hosts.join(","), "--json"])
@@ -369,12 +399,12 @@ fn try_refresh(root: &Path, exe: &Path, r: &mut RepoOut) -> std::result::Result<
         .output()
         .map_err(|e| format!("{}: {e}", exe.display()))?;
     if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr);
-        let line = err.lines().rev().find(|l| !l.trim().is_empty());
-        return Err(line.map_or_else(
-            || format!("`ktb init` exited with {}", o.status),
-            |l| l.trim().to_string(),
-        ));
+        let err = one_line(&String::from_utf8_lossy(&o.stderr));
+        return Err(if err.is_empty() {
+            format!("`ktb init` exited with {}", o.status)
+        } else {
+            err
+        });
     }
     let v: serde_json::Value =
         serde_json::from_slice(&o.stdout).map_err(|_| "`ktb init` printed no JSON".to_string())?;
@@ -449,7 +479,7 @@ pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     });
     if dry || !out.update {
         if let Some(r) = repo.as_mut().filter(|r| !dry && r.stale) {
-            refresh(&PathBuf::from(&r.root), &exe, r);
+            refresh(&exe, &out.latest, r);
         }
         out.repo = repo;
         return Ok(out);
@@ -502,7 +532,8 @@ pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     }
     out.updated = true;
     if let Some(r) = repo.as_mut() {
-        refresh(&PathBuf::from(&r.root), &installed_exe(&exe, m), r);
+        let new = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
+        refresh(new.as_deref().unwrap_or(&exe), &out.latest, r);
     }
     out.repo = repo;
     Ok(out)
@@ -637,7 +668,7 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         String::new()
     };
     if let Some(r) = &o.repo {
-        if dry && r.stale {
+        if dry && (r.stale || o.update) {
             s.push_str(&format!(
                 "`ktb update` would also refresh the skills and agents in {}\n",
                 r.root
@@ -645,12 +676,12 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         }
         if !r.error.is_empty() {
             s.push_str(&format!(
-                "could not refresh the skills and agents in {}: {}. Run `ktb init`.\n",
+                "skills and agents in {} were not refreshed: {}\n",
                 r.root, r.error
             ));
         } else if r.changed > 0 {
             s.push_str(&format!(
-                "refreshed {} installed files in {}\n",
+                "refreshed {} installed file(s) in {}\n",
                 r.changed, r.root
             ));
         } else if !dry {
@@ -658,7 +689,7 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         }
         if r.skipped > 0 {
             s.push_str(&format!(
-                "{} user-level files skipped; run `ktb init --yes`\n",
+                "{} user-level file(s) skipped; run `ktb init --yes`\n",
                 r.skipped
             ));
         }

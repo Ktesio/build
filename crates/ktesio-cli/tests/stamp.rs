@@ -225,3 +225,22 @@ fn stale_stamp_stays_out_of_pipes() {
         serde_json::from_slice::<Value>(&o.stdout).unwrap();
     }
 }
+
+/// A link a repo ships must not aim init's writes at a file outside it.
+#[cfg(unix)]
+#[test]
+fn stamp_is_not_written_through_a_link_out_of_the_repo() {
+    let r = Repo::new("link");
+    r.ok(&["init", "--host", "claude", "--json"]);
+    let outside = r.dir.join("home/mine.txt");
+    std::fs::write(&outside, "mine\n").unwrap();
+    let stamp = r.root().join(".ktesio/installed");
+    for target in [outside.clone(), r.dir.join("home/not-there.txt")] {
+        std::fs::remove_file(&stamp).unwrap();
+        std::os::unix::fs::symlink(&target, &stamp).unwrap();
+        let out = r.ok(&["init", "--host", "claude", "--json"]);
+        assert_eq!(Repo::stamp_state(&out), "skipped", "{out}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+        assert!(!r.dir.join("home/not-there.txt").exists());
+    }
+}

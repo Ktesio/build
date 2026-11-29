@@ -66,11 +66,11 @@ ktb update            # install the latest ktb the way this one was installed
 ktb update --dry-run  # say what's newer and what update would run
 ```
 
-Skills, agents and the `AGENTS.md` rules are files in each repo, so a new `ktb` doesn't change them by itself. Run inside a repo, `ktb update` refreshes that repo too: it runs the new binary's `ktb init` for the hosts in `ktesio.toml` and reports what changed (`repo` in the JSON reply). It does this even when `ktb` is already the latest. User-level files, such as Codex tier profiles, still need `ktb init --yes`.
+Skills, agents and the `AGENTS.md` rules are files in each repo, so a new `ktb` doesn't change them by itself. Run inside a repo, `ktb update` refreshes that repo too: it runs the new binary's `ktb init` for the hosts in `ktesio.toml` and reports what changed (`repo` in the JSON reply). It also does this when `ktb` is already the latest and the repo is behind. User-level files, such as Codex tier profiles, still need `ktb init --yes`, and under `sudo` it leaves the repo alone.
 
 In your other repos, `ktb` says when the installed files are behind. `status` carries a `skills` line, so your agent sees it; `ktb doctor` shows an `installed files` row; and on a terminal, other commands print one line on stderr. Run `ktb init` there. Piped output and `ktb mcp` are unchanged.
 
-`init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them.
+`init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
 
 `ktb update` finds how `ktb` was installed from where the running binary lives:
 

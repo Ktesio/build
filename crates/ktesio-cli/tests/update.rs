@@ -131,6 +131,37 @@ fn a_source_build_is_told_how_to_update() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("cargo install --path"));
 }
 
+/// int-q33ghc#ac2: when the repo can't be refreshed, the reply says why and
+/// nothing is written.
+#[test]
+fn update_says_why_a_repo_was_left_alone() {
+    let s = Sandbox::new("left");
+    s.index(&[env!("CARGO_PKG_VERSION")]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &ktb(), &["init", "--host", "claude", "--json"]);
+    let stamp = repo.join(".ktesio/installed");
+    let why = |stamp_text: &str, sudo: bool| {
+        std::fs::write(&stamp, stamp_text).unwrap();
+        let mut c = s.cmd(&repo, &ktb(), &["update", "--json"]);
+        if sudo {
+            c.env("SUDO_UID", "501");
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["repo"]["changed"], 0, "{v}");
+        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), stamp_text);
+        v["repo"]["error"].as_str().unwrap_or_default().to_string()
+    };
+    // Written by a ktb no release matches: init would only refuse.
+    assert!(why("99.0.0 00000000\n", false).contains("newer than the latest release"));
+    assert!(why("0.0.1 00000000\n", true).contains("sudo"));
+    // No host to refresh for.
+    std::fs::write(repo.join("ktesio.toml"), "").unwrap();
+    assert!(why("0.0.1 00000000\n", false).contains("names no host"));
+}
+
 /// Copy the built ktb to `dir` and return its path.
 fn install_copy(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();

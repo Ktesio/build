@@ -137,7 +137,8 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     let root = root_for(cwd);
     if let Some(Stale::Newer(v)) = hosts::stale(&root) {
         return Err(Error::env(format!(
-            "the skills and agents here were written by ktb {v}, newer than this ktb ({VERSION}); run `ktb update` first"
+            "the skills and agents here were written by ktb {v}, newer than this ktb ({VERSION}); run `ktb update` first, or delete {} to install this ktb's",
+            hosts::STAMP_FILE
         )));
     }
     let env = Env::from_process();
