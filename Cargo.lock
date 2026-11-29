@@ -211,6 +211,7 @@ version = "0.0.4"
 dependencies = [
  "ktesio-context",
  "ktesio-guard",
+ "ktesio-hosts",
  "ktesio-index",
  "ktesio-model",
  "ktesio-store",

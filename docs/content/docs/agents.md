@@ -12,7 +12,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 
 | Tool | Does |
 | --- | --- |
-| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. With `left: true`, also what's left (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)) |
+| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`; `skills` when the installed skills are behind this `ktb`. With `left: true`, also what's left (see [What's left](@/docs/how-it-works.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
 | `record` | writes a record and returns its id and path. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |

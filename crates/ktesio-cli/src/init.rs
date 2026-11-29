@@ -1,8 +1,8 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use ktesio_hosts::{self as hosts, Detected, Env, Host, Op, Step, StepState};
-use ktesio_model::{Error, Repo, Result};
+use ktesio_hosts::{self as hosts, Detected, Env, Host, Op, Stale, Step, StepState};
+use ktesio_model::{Config, Error, Repo, Result, VERSION};
 use serde::Serialize;
 
 use crate::args::Args;
@@ -36,9 +36,17 @@ fn root_for(cwd: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn pick_hosts(arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
+fn pick_hosts(root: &Path, arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     if arg == "auto" {
-        let v: Vec<Host> = found.iter().filter(|d| d.found()).map(|d| d.host).collect();
+        // Hosts already configured in ktesio.toml, then the detected ones.
+        let mut v: Vec<Host> = Config::load(root)
+            .map(|c| c.tiers.keys().filter_map(|k| Host::parse(k)).collect())
+            .unwrap_or_default();
+        for d in found.iter().filter(|d| d.found()) {
+            if !v.contains(&d.host) {
+                v.push(d.host);
+            }
+        }
         if v.is_empty() {
             return Err(Error::env(
                 "no supported host found (Claude Code, Codex, Copilot CLI, ZCode); pass --host claude, codex, copilot or zcode",
@@ -127,9 +135,15 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     a.done()?;
 
     let root = root_for(cwd);
+    if let Some(Stale::Newer(v)) = hosts::stale(&root) {
+        return Err(Error::env(format!(
+            "the skills and agents here were written by ktb {v}, newer than this ktb ({VERSION}); run `ktb update` first, or delete {} to install this ktb's",
+            hosts::STAMP_FILE
+        )));
+    }
     let env = Env::from_process();
     let found = hosts::detect(&root, &env);
-    let picked = pick_hosts(&host_arg, &found)?;
+    let picked = pick_hosts(&root, &host_arg, &found)?;
     let (_cfg, ops) = hosts::plan(&root, &picked, &env)?;
     // Never prompt inside an agent host: hosts run commands in a PTY, so a
     // prompt would look interactive and hang the agent.
@@ -201,4 +215,35 @@ fn human(o: &Out) -> String {
     }
     s.push_str("next: ktb doctor\n");
     s
+}
+
+/// Called after commands that don't show it themselves. For a person at a
+/// terminal: say on stderr when the repo's installed skills and agents don't
+/// match this `ktb`. A piped run pays one isatty call and reads nothing.
+pub fn stale_notice(cmd: &str) {
+    const SKIP: [&str; 11] = [
+        "mcp",
+        "update",
+        "init",
+        "doctor",
+        "status",
+        "help",
+        "--help",
+        "-h",
+        "version",
+        "--version",
+        "-V",
+    ];
+    if SKIP.contains(&cmd) || !std::io::stderr().is_terminal() {
+        return;
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let Ok(repo) = Repo::discover(&cwd) else {
+        return;
+    };
+    if let Some(n) = hosts::stale_note(&repo.root) {
+        let _ = writeln!(std::io::stderr(), "ktb: {n}");
+    }
 }

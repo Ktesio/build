@@ -12,6 +12,7 @@ mod progress;
 mod record;
 mod scan;
 mod util;
+mod version;
 
 pub use config::{
     Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Guard, Index, Run, Team, Tier, Tiers, Trackers,
@@ -30,6 +31,7 @@ pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, vali
 pub use util::{
     date, est_tokens, framework_block, git, new_id, path_matches, status_dropped, today, untracked,
 };
+pub use version::{Ver, newer, ver};
 
 /// Version of this build, shared by every crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

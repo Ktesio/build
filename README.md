@@ -37,7 +37,7 @@ cargo install ktesio-build      # from crates.io, builds from source
 
 Or download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build this checkout: `cargo install --path crates/ktesio-cli`.
 
-`ktb update` installs a newer version the same way, and on a terminal `ktb` tells you once a day when one is out. Agent runs never check; `KTESIO_NO_UPDATE_CHECK=1` turns it off. See [Updating](https://build.ktesio.dev/docs/getting-started/#updating).
+`ktb update` installs a newer version the same way and, run inside a repo, refreshes that repo's skills and agents. In a repo it hasn't refreshed, `ktb` says so until you run `ktb init` there. On a terminal `ktb` tells you once a day when a newer version is out. Agent runs never check; `KTESIO_NO_UPDATE_CHECK=1` turns it off. See [Updating](https://build.ktesio.dev/docs/getting-started/#updating).
 
 The command was called `ktesio` before 0.1. To upgrade a repo, run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
 
@@ -62,7 +62,7 @@ Then, in your agent:
 
 `init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, the Ktesio Build block defers to it until `ktb-migrate` finishes. Only the text between the markers is managed; the rest of the file is yours, and `ktb verify` fails a task that removed the block.
 
-Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
+Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. With no `--host`, it covers the hosts already in `ktesio.toml` and any it detects. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
 
 ## Supported hosts
 

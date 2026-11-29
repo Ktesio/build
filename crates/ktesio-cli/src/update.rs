@@ -7,6 +7,9 @@
 //! day, in a detached child, so no command waits on the network. The
 //! latest version comes from the crates.io sparse index, a static file on
 //! a CDN that every release reaches after its GitHub release.
+//!
+//! Inside a Ktesio Build repo, `ktb update` also runs the current binary's
+//! `init` for the repo's hosts, so installed skills and agents match it.
 
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -14,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ktesio_model::{Error, Result, VERSION};
+use ktesio_model::{Config, Error, Repo, Result, VERSION, newer, ver};
 use serde::Serialize;
 
 const DAY: u64 = 86_400;
@@ -100,79 +103,6 @@ impl Cache {
         }
         ok
     }
-}
-
-/// A version as `major.minor.patch[-pre]`, ordered by semver precedence.
-#[derive(Debug, PartialEq, Eq)]
-struct Ver<'a> {
-    num: [u64; 3],
-    pre: Option<&'a str>,
-}
-
-fn ver(s: &str) -> Option<Ver<'_>> {
-    // Strict: the version reaches URLs, paths, a cargo argument and the
-    // terminal, so only `X.Y.Z` or `X.Y.Z-pre` with [0-9A-Za-z.-] passes.
-    let (core, pre) = match s.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (s, None),
-    };
-    if pre.is_some_and(|p| {
-        p.is_empty()
-            || !p
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
-    }) {
-        return None;
-    }
-    let mut it = core.split('.').map(|n| n.parse::<u64>().ok());
-    let num = [it.next()??, it.next()??, it.next()??];
-    if it.next().is_some() {
-        return None;
-    }
-    Some(Ver { num, pre })
-}
-
-impl Ord for Ver<'_> {
-    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        use std::cmp::Ordering::*;
-        self.num.cmp(&o.num).then_with(|| match (self.pre, o.pre) {
-            (None, None) => Equal,
-            (None, Some(_)) => Greater,
-            (Some(_), None) => Less,
-            (Some(a), Some(b)) => {
-                let (mut x, mut y) = (a.split('.'), b.split('.'));
-                loop {
-                    match (x.next(), y.next()) {
-                        (None, None) => return Equal,
-                        (None, Some(_)) => return Less,
-                        (Some(_), None) => return Greater,
-                        (Some(p), Some(q)) => {
-                            let c = match (p.parse::<u64>(), q.parse::<u64>()) {
-                                (Ok(m), Ok(n)) => m.cmp(&n),
-                                (Ok(_), Err(_)) => Less,
-                                (Err(_), Ok(_)) => Greater,
-                                _ => p.cmp(q),
-                            };
-                            if c != Equal {
-                                return c;
-                            }
-                        }
-                    }
-                }
-            }
-        })
-    }
-}
-
-impl PartialOrd for Ver<'_> {
-    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(o))
-    }
-}
-
-/// True when `latest` is newer than `current`.
-fn newer(latest: &str, current: &str) -> bool {
-    matches!((ver(latest), ver(current)), (Some(l), Some(c)) if l > c)
 }
 
 /// The newest version in a sparse index file that isn't yanked. Pre-releases
@@ -378,6 +308,117 @@ pub struct UpdateOut {
     pub command: String,
     /// This run installed it.
     pub updated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoOut>,
+}
+
+/// What `ktb update` did to the repo it ran in.
+#[derive(Serialize)]
+pub struct RepoOut {
+    pub root: String,
+    /// The installed skills and agents didn't match the ktb that started
+    /// this run.
+    pub stale: bool,
+    /// Files `init` created, updated or removed.
+    pub changed: usize,
+    /// User-level files left alone; `ktb init --yes` writes them.
+    pub skipped: usize,
+    /// Why the repo was not refreshed; the update itself still counts.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// The binary an upgrade leaves behind. Brew removes the old
+/// `Cellar/ktb/<version>/bin/ktb`; `<prefix>/bin/ktb` is the stable link.
+fn installed_exe(exe: &Path, m: Method) -> PathBuf {
+    if m == Method::Brew {
+        let mut prefix = PathBuf::new();
+        for c in exe.components() {
+            if c.as_os_str() == "Cellar" {
+                return prefix.join("bin").join(exe.file_name().unwrap_or_default());
+            }
+            prefix.push(c);
+        }
+    }
+    exe.to_path_buf()
+}
+
+/// Run `<exe> init --host <hosts> --json` in `root` and count its steps.
+fn refresh(exe: &Path, latest: &str, r: &mut RepoOut) {
+    let root = PathBuf::from(&r.root);
+    if let Err(e) = try_refresh(&root, exe, latest, r) {
+        r.error = one_line(&e);
+    }
+}
+
+/// One printable line: the text may quote a file of the repo.
+fn one_line(s: &str) -> String {
+    let l = s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+    l.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+fn try_refresh(
+    root: &Path,
+    exe: &Path,
+    latest: &str,
+    r: &mut RepoOut,
+) -> std::result::Result<(), String> {
+    // Under sudo the files would be root's, and a repo's links could aim
+    // root's writes anywhere.
+    if set("SUDO_UID") {
+        return Err("ktb is running under sudo; run `ktb init` as yourself".into());
+    }
+    // No release to move to: init would only refuse and name `ktb update`.
+    if let Some(ktesio_hosts::Stale::Newer(v)) = ktesio_hosts::stale(root)
+        && newer(&v, latest)
+    {
+        return Err(format!(
+            "they are from ktb {v}, newer than the latest release ({latest})"
+        ));
+    }
+    let cfg = Config::load(root).map_err(|e| e.to_string())?;
+    let hosts: Vec<&str> = cfg
+        .tiers
+        .keys()
+        .map(String::as_str)
+        .filter(|h| ktesio_hosts::Host::parse(h).is_some())
+        .collect();
+    if hosts.is_empty() {
+        return Err("ktesio.toml names no host; run `ktb init --host <host>`".into());
+    }
+    let o = Command::new(exe)
+        .args(["init", "--host", &hosts.join(","), "--json"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("{}: {e}", exe.display()))?;
+    if !o.status.success() {
+        let err = one_line(&String::from_utf8_lossy(&o.stderr));
+        return Err(if err.is_empty() {
+            format!("`ktb init` exited with {}", o.status)
+        } else {
+            err
+        });
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&o.stdout).map_err(|_| "`ktb init` printed no JSON".to_string())?;
+    let steps = v["steps"]
+        .as_array()
+        .ok_or_else(|| "`ktb init` printed no steps".to_string())?;
+    for st in steps {
+        match st["state"].as_str() {
+            Some("created" | "updated" | "removed") => r.changed += 1,
+            Some("skipped") => r.skipped += 1,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The package manager command for brew and cargo installs, as argv.
@@ -406,7 +447,7 @@ fn command_for(m: Method, latest: &str, exe: &Path) -> String {
 }
 
 /// `ktb update [--dry-run]`. Never prompts: typing it is the consent.
-pub fn run(dry: bool) -> Result<UpdateOut> {
+pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let m = method(&exe, cargo_bin().as_deref());
@@ -424,8 +465,23 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
         command: command_for(m, &latest, &exe),
         latest,
         updated: false,
+        repo: None,
     };
+    let mut repo = Repo::discover(cwd).ok().map(|r| {
+        let root = r.root;
+        RepoOut {
+            stale: ktesio_hosts::stale(&root).is_some(),
+            root: root.display().to_string(),
+            changed: 0,
+            skipped: 0,
+            error: String::new(),
+        }
+    });
     if dry || !out.update {
+        if let Some(r) = repo.as_mut().filter(|r| !dry && r.stale) {
+            refresh(&exe, &out.latest, r);
+        }
+        out.repo = repo;
         return Ok(out);
     }
     match m {
@@ -475,6 +531,11 @@ pub fn run(dry: bool) -> Result<UpdateOut> {
         Method::Binary => replace(&exe, &out.latest)?,
     }
     out.updated = true;
+    if let Some(r) = repo.as_mut() {
+        let new = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
+        refresh(new.as_deref().unwrap_or(&exe), &out.latest, r);
+    }
+    out.repo = repo;
     Ok(out)
 }
 
@@ -594,7 +655,7 @@ fn swap(new: &Path, exe: &Path) -> Result<()> {
 }
 
 pub fn human(o: &UpdateOut, dry: bool) -> String {
-    if o.updated {
+    let mut s = if o.updated {
         format!("ktb {} -> {} ({})\n", o.current, o.latest, o.method_name())
     } else if !o.update {
         format!("ktb {} is the latest\n", o.current)
@@ -605,7 +666,35 @@ pub fn human(o: &UpdateOut, dry: bool) -> String {
         )
     } else {
         String::new()
+    };
+    if let Some(r) = &o.repo {
+        if dry && (r.stale || o.update) {
+            s.push_str(&format!(
+                "`ktb update` would also refresh the skills and agents in {}\n",
+                r.root
+            ));
+        }
+        if !r.error.is_empty() {
+            s.push_str(&format!(
+                "skills and agents in {} were not refreshed: {}\n",
+                r.root, r.error
+            ));
+        } else if r.changed > 0 {
+            s.push_str(&format!(
+                "refreshed {} installed file(s) in {}\n",
+                r.changed, r.root
+            ));
+        } else if !dry {
+            s.push_str(&format!("skills and agents in {} are current\n", r.root));
+        }
+        if r.skipped > 0 {
+            s.push_str(&format!(
+                "{} user-level file(s) skipped; run `ktb init --yes`\n",
+                r.skipped
+            ));
+        }
     }
+    s
 }
 
 impl UpdateOut {
@@ -697,32 +786,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn versions_order_by_semver() {
-        assert!(newer("0.1.0", "0.0.1"));
-        assert!(newer("0.10.0", "0.9.9"));
-        assert!(newer("1.0.0", "1.0.0-rc.2"));
-        assert!(newer("1.0.0-rc.10", "1.0.0-rc.2"));
-        assert!(newer("1.0.0-rc.1", "1.0.0-beta"));
-        assert!(!newer("0.0.1", "0.0.1"));
-        assert!(!newer("0.0.1", "0.1.0"));
-        assert!(!newer("", "0.0.1"));
-        assert!(!newer("junk", "0.0.1"));
-        assert!(!newer("1.2", "0.0.1"));
-        assert_eq!(ver("1.2.3-rc.1").unwrap().num, [1, 2, 3]);
-        for bad in [
-            "1.2.3+b",
-            "1.2.3+ --git x",
-            "1.2.3-",
-            "1.2.3-a/b",
-            "1.2.3-\x1b[31m",
-            " 1.2.3",
-            "v1.2.3",
-        ] {
-            assert_eq!(ver(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
     fn latest_skips_yanked_and_prereleases() {
         let idx = r#"{"name":"ktesio-build","vers":"0.0.1","yanked":false}
 {"name":"ktesio-build","vers":"0.2.0","yanked":true}
@@ -768,6 +831,24 @@ not json
         assert_eq!(
             v(&vec![b'a'; 1_000_000]),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    #[test]
+    fn brew_refreshes_with_the_prefix_binary() {
+        let p = |s: &str, m| installed_exe(Path::new(s), m);
+        assert_eq!(
+            p("/opt/homebrew/Cellar/ktb/0.1.0/bin/ktb", Method::Brew),
+            Path::new("/opt/homebrew/bin/ktb")
+        );
+        assert_eq!(
+            p("/usr/local/Cellar/ktb/0.1.0/bin/ktb", Method::Brew),
+            Path::new("/usr/local/bin/ktb")
+        );
+        assert_eq!(p("/x/ktb", Method::Brew), Path::new("/x/ktb"));
+        assert_eq!(
+            p("/home/u/.cargo/bin/ktb", Method::Cargo),
+            Path::new("/home/u/.cargo/bin/ktb")
         );
     }
 

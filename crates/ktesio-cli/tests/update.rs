@@ -23,22 +23,25 @@ impl Sandbox {
         std::fs::write(self.0.join("index/kt/es/ktesio-build"), body).unwrap();
     }
     fn run(&self, exe: &Path, args: &[&str]) -> Output {
+        self.run_in(&self.0, exe, args)
+    }
+    fn run_in(&self, dir: &Path, exe: &Path, args: &[&str]) -> Output {
         // A freshly copied binary can fail to exec with ETXTBSY while another
         // test thread forks; retry briefly.
         for _ in 0..50 {
-            match self.cmd(exe, args).output() {
+            match self.cmd(dir, exe, args).output() {
                 Err(e) if e.raw_os_error() == Some(26) => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 r => return r.unwrap(),
             }
         }
-        self.cmd(exe, args).output().unwrap()
+        self.cmd(dir, exe, args).output().unwrap()
     }
-    fn cmd(&self, exe: &Path, args: &[&str]) -> Command {
+    fn cmd(&self, dir: &Path, exe: &Path, args: &[&str]) -> Command {
         let mut c = Command::new(exe);
         c.args(args)
-            .current_dir(&self.0)
+            .current_dir(dir)
             .env_clear()
             .env("HOME", self.0.join("home"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -57,7 +60,10 @@ impl Sandbox {
         c
     }
     fn json(&self, exe: &Path, args: &[&str]) -> Value {
-        let o = self.run(exe, args);
+        self.json_in(&self.0, exe, args)
+    }
+    fn json_in(&self, dir: &Path, exe: &Path, args: &[&str]) -> Value {
+        let o = self.run_in(dir, exe, args);
         assert!(
             o.status.success(),
             "{args:?}: {}",
@@ -125,6 +131,37 @@ fn a_source_build_is_told_how_to_update() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("cargo install --path"));
 }
 
+/// int-q33ghc#ac2: when the repo can't be refreshed, the reply says why and
+/// nothing is written.
+#[test]
+fn update_says_why_a_repo_was_left_alone() {
+    let s = Sandbox::new("left");
+    s.index(&[env!("CARGO_PKG_VERSION")]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &ktb(), &["init", "--host", "claude", "--json"]);
+    let stamp = repo.join(".ktesio/installed");
+    let why = |stamp_text: &str, sudo: bool| {
+        std::fs::write(&stamp, stamp_text).unwrap();
+        let mut c = s.cmd(&repo, &ktb(), &["update", "--json"]);
+        if sudo {
+            c.env("SUDO_UID", "501");
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["repo"]["changed"], 0, "{v}");
+        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), stamp_text);
+        v["repo"]["error"].as_str().unwrap_or_default().to_string()
+    };
+    // Written by a ktb no release matches: init would only refuse.
+    assert!(why("99.0.0 00000000\n", false).contains("newer than the latest release"));
+    assert!(why("0.0.1 00000000\n", true).contains("sudo"));
+    // No host to refresh for.
+    std::fs::write(repo.join("ktesio.toml"), "").unwrap();
+    assert!(why("0.0.1 00000000\n", false).contains("names no host"));
+}
+
 /// Copy the built ktb to `dir` and return its path.
 fn install_copy(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -146,6 +183,45 @@ fn cargo_installs_update_with_cargo() {
     );
 }
 
+/// A repo set up for claude, with its skills and stamp made out of date.
+/// `update` reports and refreshes it. int-q33ghc#ac2
+#[test]
+fn update_refreshes_the_repo_it_runs_in() {
+    let s = Sandbox::new("repo");
+    s.index(&[env!("CARGO_PKG_VERSION")]);
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    s.json_in(&repo, &ktb(), &["init", "--host", "claude", "--json"]);
+    let skill = repo.join(".agents/skills/ktb-help/SKILL.md");
+    let stamp = repo.join(".ktesio/installed");
+    std::fs::write(&skill, "old\n").unwrap();
+    std::fs::write(&stamp, "0.0.1 00000000\n").unwrap();
+
+    let v = s.json_in(&repo, &ktb(), &["update", "--dry-run", "--json"]);
+    assert_eq!(v["repo"]["stale"], true, "{v}");
+    assert_eq!(v["repo"]["changed"], 0, "{v}");
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), "old\n");
+    assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "0.0.1 00000000\n");
+
+    let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
+    assert_eq!(v["repo"]["stale"], true, "{v}");
+    assert!(v["repo"]["changed"].as_u64().unwrap() >= 2, "{v}");
+    assert!(v["repo"].get("error").is_none(), "{v}");
+    assert!(!std::fs::read_to_string(&skill).unwrap().contains("old"));
+    assert!(
+        std::fs::read_to_string(&stamp)
+            .unwrap()
+            .starts_with(env!("CARGO_PKG_VERSION"))
+    );
+
+    let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
+    assert_eq!(v["repo"]["stale"], false, "{v}");
+    assert_eq!(v["repo"]["changed"], 0, "{v}");
+
+    let v = s.json(&ktb(), &["update", "--json"]);
+    assert!(v.get("repo").is_none(), "{v}");
+}
+
 #[cfg(unix)]
 mod binary {
     use super::*;
@@ -161,11 +237,22 @@ mod binary {
 
     /// A v9.9.9 release whose `ktb` is a script that prints its version.
     fn release(s: &Sandbox, good_sum: bool) {
+        release_with(s, good_sum, INIT_OK)
+    }
+
+    /// The fake binary's `init` branch: record the call, print three steps.
+    const INIT_OK: &str = "echo \"$PWD $*\" > \"$HOME/init-args\"\n  echo '{\"steps\":[{\"path\":\"a\",\"state\":\"updated\"},{\"path\":\"b\",\"state\":\"unchanged\"},{\"path\":\"c\",\"state\":\"skipped\"}]}'";
+    const INIT_FAIL: &str = "echo 'warming up' >&2\n  echo 'init broke' >&2\n  exit 1";
+
+    fn release_with(s: &Sandbox, good_sum: bool, init: &str) {
         let name = format!("ktb-v9.9.9-{}", target());
         let rel = s.0.join("rel/v9.9.9");
         std::fs::create_dir_all(rel.join(&name)).unwrap();
         let bin = rel.join(&name).join("ktb");
-        std::fs::write(&bin, "#!/bin/sh\necho 'ktb 9.9.9'\n").unwrap();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = init ]; then\n  {init}\n  exit 0\nfi\necho 'ktb 9.9.9'\n"
+        );
+        std::fs::write(&bin, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let archive = format!("{name}.tar.gz");
@@ -226,5 +313,47 @@ mod binary {
         let want = format!("ktb {}", env!("CARGO_PKG_VERSION"));
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want);
         assert_eq!(std::fs::read_dir(s.0.join("bin")).unwrap().count(), 1);
+    }
+
+    /// The new binary's `init` refreshes the repo; its steps are counted.
+    /// int-q33ghc#ac2
+    #[test]
+    fn the_new_binary_refreshes_the_repo() {
+        let s = Sandbox::new("newrepo");
+        s.index(&["9.9.9"]);
+        release(&s, true);
+        let exe = install_copy(&s.0.join("bin"));
+        let repo = s.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        s.json_in(&repo, &exe, &["init", "--host", "claude", "--json"]);
+        let v = s.json_in(&repo, &exe, &["update", "--json"]);
+        assert_eq!(v["updated"], true, "{v}");
+        assert_eq!(v["repo"]["changed"], 1, "{v}");
+        assert_eq!(v["repo"]["skipped"], 1, "{v}");
+        assert!(v["repo"].get("error").is_none(), "{v}");
+        let args = std::fs::read_to_string(s.0.join("home/init-args")).unwrap();
+        let args = args.trim();
+        assert!(args.ends_with("init --host claude --json"), "{args}");
+        let want = repo.canonicalize().unwrap();
+        let got = args.split(' ').next().unwrap();
+        assert_eq!(Path::new(got).canonicalize().unwrap(), want, "{args}");
+    }
+
+    /// A failing refresh is reported, not fatal. int-q33ghc#ac2
+    #[test]
+    fn a_failed_refresh_does_not_fail_the_update() {
+        let s = Sandbox::new("initfail");
+        s.index(&["9.9.9"]);
+        release_with(&s, true, INIT_FAIL);
+        let exe = install_copy(&s.0.join("bin"));
+        let repo = s.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        s.json_in(&repo, &exe, &["init", "--host", "claude", "--json"]);
+        let o = s.run_in(&repo, &exe, &["update", "--json"]);
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        assert_eq!(v["repo"]["error"], "init broke", "{v}");
+        assert_eq!(v["repo"]["changed"], 0, "{v}");
     }
 }
