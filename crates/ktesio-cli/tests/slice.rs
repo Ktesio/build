@@ -672,3 +672,111 @@ fn long_title_moves_into_the_body() {
     );
     assert!(v.get("moved").is_none(), "{v}");
 }
+
+/// A branch `side` that changes `src/a.txt` and adds `src/s.txt`, and a
+/// main line that changes `src/a.txt` its own way: merging `side` conflicts.
+fn diverged(name: &str) -> Repo {
+    let r = Repo::new(name);
+    r.git(&["checkout", "-qb", "side"]);
+    r.put("src/a.txt", "side\n");
+    r.put("src/s.txt", "new\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "side work"]);
+    r.git(&["checkout", "-q", "-"]);
+    r.put("src/a.txt", "main\n");
+    r.git(&["commit", "-qam", "main work"]);
+    let _ = Command::new("git")
+        .args(["merge", "-q", "--no-commit", "side"])
+        .current_dir(r.root())
+        .output()
+        .unwrap();
+    r
+}
+
+/// int-s55zrc#ac2: verify concludes a merge in progress as a merge, once
+/// its conflicts are resolved and the merged tree passes.
+#[test]
+fn merge_in_progress_is_concluded_by_verify() {
+    let r = diverged("merge");
+    r.put("draft.txt", "mine\n");
+    // Markers still in a conflicted file: nothing is committed.
+    let v = r.out(&["verify", "merge side", "--commit", "--json"], "");
+    assert_eq!((&v["pass"], &v["next"]), (&json!(false), &json!("retry")));
+    assert!(v["failure"].as_str().unwrap().contains("src/a.txt"), "{v}");
+    assert!(r.root().join(".git/MERGE_HEAD").exists());
+
+    r.put("src/a.txt", "main and side\n");
+    // Without commit it only checks.
+    let v = r.ok(&["verify", "merge side", "--json"], "");
+    assert!(v["flags"].to_string().contains("merge in progress"), "{v}");
+    let v = r.ok(&["verify", "merge side", "--commit", "--json"], "");
+    assert_eq!(
+        (&v["pass"], &v["outcome"]),
+        (&json!(true), &json!(0)),
+        "{v}"
+    );
+    assert!(v["flags"].to_string().contains("merge concluded"), "{v}");
+    let show = r.git(&["log", "-1", "--format=%P%n%B"]);
+    let (parents, msg) = show.split_once('\n').unwrap();
+    assert_eq!(parents.split(' ').count(), 2, "{show}");
+    assert!(msg.starts_with("Merge branch 'side'"), "{show}");
+    assert!(!msg.contains("Ktesio-") && !msg.contains('#'), "{show}");
+    // The resolution and the other branch's file are in; the draft is not.
+    assert_eq!(r.git(&["show", "HEAD:src/a.txt"]), "main and side\n");
+    assert_eq!(r.git(&["status", "--porcelain"]), "?? draft.txt\n");
+    assert!(!r.root().join(".git/MERGE_HEAD").exists());
+
+    // A merge with nothing to resolve brings nothing to review.
+    r.git(&["checkout", "-qb", "more"]);
+    r.put("src/m.txt", "more\n");
+    r.git(&["add", "src/m.txt"]);
+    r.git(&["commit", "-qm", "more work"]);
+    r.git(&["checkout", "-q", "-"]);
+    r.git(&["merge", "-q", "--no-ff", "--no-commit", "more"]);
+    let v = r.ok(&["verify", "merge more", "--commit", "--json"], "");
+    assert!(v["review"]["lenses"].as_array().unwrap().is_empty(), "{v}");
+    assert!(
+        r.git(&["log", "-1", "--format=%s"])
+            .starts_with("Merge branch 'more'")
+    );
+}
+
+/// int-s55zrc#ac2: a merge is nobody's task. On a done task it is not
+/// counted; an unfinished task waits until the merge is concluded.
+#[test]
+fn merge_is_never_a_tasks_work() {
+    let r = diverged("mergetask");
+    r.git(&["merge", "--abort"]);
+    let p = r.plan(json!({"tasks": [
+        {"id": "b", "goal": "Add b", "files": ["src/b.txt"]},
+        {"id": "c", "goal": "Add c", "files": ["src/c.txt"]},
+    ]}));
+    let t = ids(&p);
+    r.put("src/b.txt", "two\n");
+    r.ok(&["verify", &t[0], "--commit", "--json"], "");
+    let _ = Command::new("git")
+        .args(["merge", "-q", "--no-commit", "side"])
+        .current_dir(r.root())
+        .output()
+        .unwrap();
+    r.put("src/a.txt", "both\n");
+
+    let o = r.run(&["verify", &t[1], "--commit", "--json"], "");
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("merge is in progress"), "{err}");
+
+    let v = r.ok(&["verify", &t[0], "--commit", "--json"], "");
+    assert_eq!(v["outcome"], 0, "{v}");
+    // The file resolved here is up for review.
+    assert!(!v["review"]["lenses"].as_array().unwrap().is_empty(), "{v}");
+    let show = r.git(&["log", "-1", "--format=%P%n%B"]);
+    assert!(show.contains("Merge branch 'side'") && !show.contains("Ktesio-Task"));
+    assert_eq!(
+        statuses(&r, p["slice"].as_str().unwrap())
+            .iter()
+            .map(|(_, s)| s.as_str())
+            .collect::<Vec<_>>(),
+        ["done", "planned"]
+    );
+}

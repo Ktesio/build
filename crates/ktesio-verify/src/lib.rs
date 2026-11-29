@@ -490,12 +490,37 @@ pub fn estimate_tokens(tier: &str) -> u64 {
     }
 }
 
+/// NUL-separated `git` output as a list of names.
+fn names(repo: &Repo, args: &[&str]) -> Vec<String> {
+    git(&repo.root, args)
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Files of a merge in progress that still hold conflict markers. Only
+/// paths git lists as unmerged are read: `git add` settles a file.
+fn conflicted(repo: &Repo) -> Vec<String> {
+    names(repo, &["diff", "--name-only", "--diff-filter=U", "-z"])
+        .into_iter()
+        .filter(|p| {
+            std::fs::read(repo.root.join(p)).is_ok_and(|b| {
+                let text = String::from_utf8_lossy(&b);
+                text.lines().any(|l| l.starts_with("<<<<<<< "))
+                    && text.lines().any(|l| l.starts_with(">>>>>>> "))
+            })
+        })
+        .collect()
+}
+
 pub fn verify(
     repo: &Repo,
     cfg: &Config,
     store: &mut Store,
     host: Option<&str>,
-    a: VerifyArgs,
+    mut a: VerifyArgs,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -519,6 +544,21 @@ pub fn verify(
         next: "done".into(),
         ..Default::default()
     };
+    // A merge in progress is concluded here as a merge and as nobody's
+    // work: checked like any change, then committed under the message git
+    // prepared, with no trailers and no attempt counted.
+    let merging = git(&repo.root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some();
+    if merging {
+        if planned.is_some() && t.status != "done" {
+            return Err(Error::usage(format!(
+                "a merge is in progress and {} is not done: conclude the merge first (`ktb verify merge --commit`) or drop it (`git merge --abort`)",
+                t.id
+            )));
+        }
+        // The merge holds what git staged plus the tracked files resolved
+        // or fixed since; untracked files are never part of it.
+        a.tracked = true;
+    }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
     let all = changed_files(repo);
@@ -534,7 +574,7 @@ pub fn verify(
     // A done task verified again with nothing new to check (a host that
     // calls verify after `ktb run` did): no second outcome, no attempt.
     // Records written since are committed when asked.
-    if t.status == "done" && (files.is_empty() || (records_only && !a.commit)) {
+    if t.status == "done" && !merging && (files.is_empty() || (records_only && !a.commit)) {
         out.pass = true;
         out.flags.push("already verified and committed".into());
         out.sha = git(&repo.root, &["rev-parse", "HEAD"])
@@ -547,7 +587,7 @@ pub fn verify(
     // New changes on a done task are follow-up fixes (a slice review, say):
     // checked and committed like any attempt, but not counted as one, so
     // they never skew the task's first-try record.
-    let follow_up = t.status == "done";
+    let follow_up = t.status == "done" || merging;
     let (records, _) = repo.load(&Kind::ALL)?;
     let gone: BTreeSet<&str> = records
         .iter()
@@ -561,10 +601,27 @@ pub fn verify(
         .iter()
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
-    let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, &files);
-    tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
-    let quiet = quiet::comment_only(repo, &files);
-    out.review = lenses(&files, &tags, &quiet);
+    // What there is to review. In a merge that is what differs from both
+    // sides (resolved conflicts, fixes), not all the other branch brought.
+    let own: Vec<String> = if merging {
+        let theirs = names(repo, &["diff", "--name-only", "-z", "MERGE_HEAD"]);
+        files
+            .iter()
+            .filter(|f| theirs.contains(f))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let seen: &[String] = if merging { &own } else { &files };
+    let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, seen);
+    if !merging {
+        tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
+    }
+    let quiet = quiet::comment_only(repo, seen);
+    if !(merging && seen.is_empty()) {
+        out.review = lenses(seen, &tags, &quiet);
+    }
 
     // Leash: a spent assumption pauses this branch until it is settled.
     // A pause is not an attempt: nothing runs and no outcome is stored.
@@ -582,6 +639,15 @@ pub fn verify(
     // before any command runs.
     if let Some(why) = rules::lost_block(repo, &files) {
         failure = why;
+    }
+    if merging {
+        let left = conflicted(repo);
+        if !left.is_empty() {
+            failure = format!(
+                "conflict markers left in {}: resolve them, then verify again",
+                left.join(", ")
+            );
+        }
     }
 
     // Commands: the task's own check first, then the repo's.
@@ -819,7 +885,7 @@ pub fn verify(
     }
     // Flags: contracts and copy touched.
     for r in active.iter().filter(|r| r.meta.kind == Kind::Contract) {
-        if files
+        if seen
             .iter()
             .any(|f| r.meta.paths.iter().any(|p| path_matches(p, f)))
         {
@@ -871,7 +937,7 @@ pub fn verify(
             // Teammates' routers learn from this clone's counts.
             ktesio_guard::team::share(&repo.root, store)?;
         }
-        if a.commit && !files.is_empty() {
+        if a.commit && (merging || !files.is_empty()) {
             let intent_ref = if t.intent.is_empty() {
                 String::new()
             } else {
@@ -879,7 +945,9 @@ pub fn verify(
                     .map(|r| r.meta.tracker)
                     .unwrap_or_default()
             };
-            let msg = if records_only && follow_up {
+            let msg = if merging {
+                String::new()
+            } else if records_only && follow_up {
                 // Not the task's work again: say what this commit holds.
                 let about = Task {
                     goal: format!("Update records for {}", t.goal.trim()),
@@ -893,10 +961,16 @@ pub fn verify(
                 commit_message(repo, cfg, &t, &intent_ref)
             };
             stage(repo, &stray)?;
+            // A merge keeps git's own message, minus its comment lines.
+            let how: &[&str] = if merging {
+                &["commit", "-q", "--no-edit", "--cleanup=strip"]
+            } else {
+                &["commit", "-q", "-F", "-"]
+            };
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
-                .args(["commit", "-q", "-F", "-"])
+                .args(how)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -964,8 +1038,14 @@ pub fn verify(
     }
     if follow_up {
         if out.pass {
-            out.flags
-                .push("follow-up fix on a done task: committed, not counted".into());
+            out.flags.push(
+                match (merging, out.sha.is_empty()) {
+                    (false, _) => "follow-up fix on a done task: committed, not counted",
+                    (true, false) => "merge concluded: not counted as an attempt",
+                    (true, true) => "merge in progress: verify with commit to conclude it",
+                }
+                .into(),
+            );
             if !out.sha.is_empty() {
                 ktesio_index::sync(repo, cfg, store, false)?;
             }
