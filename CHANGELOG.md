@@ -2,6 +2,40 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.6] - 2026-11-29
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills and agents; the `ktb-build` skill and the tier agents changed. A session that started before the update keeps its old `ktb mcp` until it restarts, and `status` now says so.
+
+### Added
+
+- `ktb verify TASK --commit --message TEXT` (`-m TEXT`, or `--message -` to read stdin; MCP `message`) commits under your own message. The Ktesio trailers are still added. (#52)
+- `ktb plan --close SLICE` (MCP `plan` with `close: true`) drops a slice's unfinished tasks, keeps the done ones and marks it closed. (#49)
+- `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with a new status. (#59)
+- `ktb check` warns when an imported record's document has changed since the import, and says how to re-import it. `digest` lists the warning with its other drift. (#58)
+- `ktb doctor`'s `installed files` row names the files `ktb init` would change. `ktb update --dry-run` lists the files the repo refresh would change in a new `repo.files` field. (#54, #55)
+- mise is the documented way to pin a repo's ktb (`"github:Ktesio/build" = "0.0.6"` in `mise.toml`). `ktb update` leaves a mise-installed ktb to mise and says how to move the pin. (#60)
+- `verify`'s reply has a `left_out` field listing the changes it kept out of a task's commit. (#62)
+
+### Changed
+
+- `verify --commit` on a planned task commits only that task's work: the changes under its `files`, any path already staged, and the records its slice wrote. Everything else, tracked or new, stays out and is listed in `left_out`; `git add` a file to include it. Tasks running side by side, or two sessions in one checkout, no longer commit each other's work. A task with no `files`, free-text verify and merges commit as before. (#62)
+- Commit subjects end on a whole phrase. When the goal doesn't fit, all of it opens the body. A follow-up commit on a done task says it is a follow-up fix and names the files it changed. (#51)
+- `status` reads an intent's own `status-done`, `status-on-hold` and `status-in-progress` tags. `next` passes over done and held work, and `left` lists held intents. Import maps hold, blocked, paused and parked to `status-on-hold`. (#59)
+- `verify` ends a slice with its last task. `status` no longer offers to resume a slice whose work is done, or tasks copied by a re-plan from ktb 0.0.4 or earlier. (#49)
+- `ktb init --host` for some of the repo's hosts leaves the other hosts' old `kb-*` files in place. A run that covers every host in `ktesio.toml` removes them. (#50)
+- At a terminal, `ktb init` asks about user-level tier profiles only when one would change. (#65)
+- A record that supersedes others keeps their `source`, `ref` and `paths` unless given new ones; `--fresh` writes only what was given. (#56)
+- `ktb import` records each document under its real path, symlinks resolved. After `--cleanup` it still finds the folders its records came from. (#57)
+- A `ktb mcp` server older than the repo's skills says to restart the session. (#53)
+
+### Fixed
+
+- Host folders follow `COPILOT_HOME`, `ZCODE_HOME`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` everywhere. `init` finds a host from its variable alone, and `run` uses the Codex tier profiles in `CODEX_HOME`. (#63)
+- `ktb digest --since 0`, or any early date, keeps every built commit. (#64)
+- Two `ktb` processes starting on a new cache no longer fail with "database is locked". (#66)
+- On Linux, closing the terminal right after a command no longer kills the background update check before it records the latest version. (#61)
+- A dry run's terminal screen shows each planned tier without a fail mark. (#67)
+
 ## [0.0.5] - 2026-11-29
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there: either one refreshes the repo's skills and agents and writes its `.ktesio/installed` stamp. Commit the stamp with them.
@@ -95,6 +129,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.6]: https://github.com/Ktesio/build/releases/tag/v0.0.6
 [0.0.5]: https://github.com/Ktesio/build/releases/tag/v0.0.5
 [0.0.4]: https://github.com/Ktesio/build/releases/tag/v0.0.4
 [0.0.3]: https://github.com/Ktesio/build/releases/tag/v0.0.3
