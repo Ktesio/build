@@ -2,6 +2,12 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.4] - 2026-11-29
+
+### Changed
+
+- Skills and agents are named after the command: `ktb-build`, `ktb-shape`, `ktb-sync`, `ktb-check`, `ktb-digest`, `ktb-help`, `ktb-learn`, `ktb-migrate`, and the tier agents `ktb-fast`, `ktb-balanced`, `ktb-deep`, `ktb-triage` and `ktb-review`. Codex profiles are `~/.codex/ktb-<tier>.config.toml` (`codex exec --profile ktb-fast`). Run `ktb init` in each repo after updating: it removes the `kb-*` skills, links, agents and Codex profiles it wrote before (Codex profiles with `--yes`), keeping any files you added, and `ktb doctor` lists what is left as `old names`. (#36)
+
 ## [0.0.3] - 2026-11-29
 
 ### Added
@@ -55,6 +61,7 @@ All notable changes to Ktesio Build. The format follows [Keep a Changelog](https
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.4]: https://github.com/Ktesio/build/releases/tag/v0.0.4
 [0.0.3]: https://github.com/Ktesio/build/releases/tag/v0.0.3
 [0.0.2]: https://github.com/Ktesio/build/releases/tag/v0.0.2
 [0.0.1]: https://crates.io/crates/ktesio-build/0.0.1
