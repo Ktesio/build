@@ -1,9 +1,9 @@
 +++
-id = "dec-10yw25"
+id = "dec-hyny2d"
 kind = "decision"
 title = "Migrate BMAD and SpecKit repos as configured and tracked, keyed by source"
 created = "2026-11-29"
-supersedes = ["dec-twfvaf", "asm-571knq", "asm-xepm65", "asm-4ehcda"]
+supersedes = ["dec-twfvaf"]
 paths = ["crates/ktesio-cli/src/import.rs"]
 tags = ["migrate"]
 subject = "import"
