@@ -873,6 +873,7 @@ pub fn verify(
                     goal: format!("Update records for {}", t.goal.trim()),
                     kind: "docs".into(),
                     acs: Vec::new(),
+                    files: Vec::new(),
                     ..t.clone()
                 };
                 commit_message(repo, cfg, &about, &intent_ref)
