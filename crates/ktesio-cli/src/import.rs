@@ -401,6 +401,50 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Top-level paragraphs that open with bold text, such as `**N2 — the
+/// handler glue.** It is ...`: a ledger entry written without a list
+/// marker. A bold line on its own, or a paragraph that heads a list
+/// (`**MEDIUM — follow-ups:**` then `- ...`, in it or right after it), is
+/// a label, not an entry; its list items are entries of their own. `(text, body index)`.
+fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let mut fence = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t.starts_with("```") {
+            fence = !fence;
+        }
+        let starts = !fence
+            && !lines[i].starts_with([' ', '\t'])
+            && t.starts_with("**")
+            && (i == 0 || lines[i - 1].trim().is_empty());
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let end = lines[i..]
+            .iter()
+            .position(|l| l.trim().is_empty())
+            .map_or(lines.len(), |n| i + n);
+        let block = &lines[i..end];
+        // A list inside it or right after it is what it introduces.
+        let next = lines[end..].iter().find(|l| !l.trim().is_empty());
+        let heads_list = block[1..].iter().any(|l| marker(l.trim()).is_some())
+            || next.is_some_and(|l| marker(l).is_some());
+        let alone = block.len() == 1 && pseudo(t).is_some();
+        if !heads_list && !alone {
+            let text: Vec<&str> = block.iter().map(|l| l.trim()).collect();
+            let text = clean(&text.join(" "));
+            if !text.is_empty() {
+                out.push((text, i));
+            }
+        }
+        i = end;
+    }
+    out
+}
+
 /// Blank-line separated paragraphs (list markers stripped), skipping quotes,
 /// tables, fences, HTML and pseudo-headings: `(text, body index)`.
 fn paragraphs(lines: &[String]) -> Vec<(String, usize)> {
@@ -1566,7 +1610,11 @@ impl<'a> Ctx<'a> {
         let src = self.rel(p);
         let doc = Doc::parse(&text);
         for s in &doc.secs {
-            for (it, _) in items(&s.body) {
+            // List entries and bold-led paragraphs, in document order.
+            let mut entries = items(&s.body);
+            entries.extend(bold_paragraphs(&s.body));
+            entries.sort_by_key(|e| e.1);
+            for (it, _) in entries {
                 let closed = it.starts_with("~~")
                     || ["CLOSED", "RESOLVED", "LANDED", "✅"]
                         .iter()
