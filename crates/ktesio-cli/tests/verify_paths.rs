@@ -351,7 +351,11 @@ fn failures_retry_escalate_and_stop_and_the_digest_learns_from_them() {
     let text = d["text"].as_str().unwrap();
     assert!(text.contains("To learn from (ktb-learn):\n"), "{text}");
     assert!(text.contains("boom-line"), "{text}");
-    assert!(text.contains("Cost by tier (estimates):\n"), "{text}");
+    assert!(text.contains("Cost by tier:\n"), "{text}");
+    assert!(
+        text.contains(" tokens (all estimated: no count reported)\n"),
+        "{text}"
+    );
     assert!(text.contains("planning "), "{text}");
 }
 

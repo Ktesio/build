@@ -165,7 +165,7 @@ The reply has `pass`, `stopped` (why it ended early), `stashes` (work of stopped
 
 ## Settle and check
 
-- **`digest`** is the one screen to read after a build. It shows the commits built since the last digest, assumptions to settle, drift, open questions, and tokens by tier, with the planning and rolled-back shares.
+- **`digest`** is the one screen to read after a build. It shows the commits built since the last digest, assumptions to settle, drift, open questions, and tokens by tier, with the planning and rolled-back shares. Tokens are what the host reported to `verify` (`tokens`). A task verified without a count gets its tier's estimate (8,000 fast, 25,000 balanced, 60,000 deep), unless it is a passing `chore` whose change is records only (bookkeeping such as counting a story done, written with `ktb` itself), which counts 0. Each tier's row says how many of its tokens are estimates (`estimated_tasks`, `estimated_tokens`). Pass `tokens: 0` (`--tokens 0`) for any other task that needed no model.
 - **`accept ASM`** turns an assumption into a decision.
 - **`reject ASM`** writes a "Rejected:" decision with the reason, and lists the commits built on the assumption (`git log --grep "Ktesio-Assumption: <id>"`). With `--revert`, it reverts their code in one commit and keeps every record.
 - **`check`** finds drift: invalid files, broken links, two active decisions on one `subject` where neither `depends_on` the other, active records their source marks dropped, imported records whose document changed since (`source-changed`), `paths` that match no file, records whose code changed after they were written, and spent leashes.

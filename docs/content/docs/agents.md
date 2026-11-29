@@ -85,6 +85,8 @@ Unknown fields are rejected, and the error names the rule that was broken.
 
 ## Verify output
 
+Pass `tokens` with what the host reported for the task, or 0 when it needed no model; left out, the task gets its tier's default figure (see [Settle and check](@/docs/how-it-works.md#settle-and-check)).
+
 - `pass`
 - `ran[]`: each with `cmd`, `ok` and `ms`
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
