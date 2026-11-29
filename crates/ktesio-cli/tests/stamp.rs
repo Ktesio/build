@@ -1,5 +1,5 @@
 //! The install stamp: written once per packaged-file hash, never over a
-//! newer ktb, and only when every configured host is current.
+//! newer ktb, and only by an init that covers the whole repo.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -30,7 +30,7 @@ impl Repo {
     fn put(&self, rel: &str, text: &str) {
         std::fs::write(self.root().join(rel), text).unwrap();
     }
-    fn run(&self, args: &[&str]) -> Output {
+    fn ktb(&self, args: &[&str]) -> Output {
         let bin = env!("CARGO_BIN_EXE_ktb");
         // Only the test binary's folder and the system dirs: no host CLI.
         let path = format!(
@@ -47,7 +47,7 @@ impl Repo {
             .unwrap()
     }
     fn ok(&self, args: &[&str]) -> Value {
-        let o = self.run(args);
+        let o = self.ktb(args);
         assert!(
             o.status.success(),
             "{args:?}: {}{}",
@@ -131,7 +131,7 @@ fn stamp_from_a_newer_ktb_stops_init() {
     for extra in [&[][..], &["--dry-run"][..]] {
         let mut args = vec!["init", "--host", "claude", "--json"];
         args.extend_from_slice(extra);
-        let o = r.run(&args);
+        let o = r.ktb(&args);
         assert_eq!(o.status.code(), Some(3), "{args:?}");
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(err.contains("ktb update"), "{err}");
@@ -141,10 +141,10 @@ fn stamp_from_a_newer_ktb_stops_init() {
     }
 }
 
-/// int-q33ghc#ac4: a run for some configured hosts leaves the stamp; a run
-/// for all of them (auto takes the configured hosts) rewrites it.
+/// int-q33ghc#ac4: a partial init leaves the stamp; a full one (auto covers
+/// what ktesio.toml lists) rewrites it.
 #[test]
-fn stamp_waits_for_every_configured_host() {
+fn stamp_waits_for_the_whole_repo() {
     let r = Repo::new("hosts");
     r.ok(&["init", "--host", "claude,codex", "--json"]);
     let want = r.read(STAMP);
@@ -166,8 +166,8 @@ fn stamp_waits_for_every_configured_host() {
     assert_eq!(r.read(STAMP), want);
 }
 
-fn doctor_row(r: &Repo) -> Value {
-    let d = r.run(&["doctor", "--json"]);
+fn installed_row(r: &Repo) -> Value {
+    let d = r.ktb(&["doctor", "--json"]);
     let v: Value = serde_json::from_slice(&d.stdout).unwrap();
     v["ktesio"]
         .as_array()
@@ -184,42 +184,42 @@ fn skills_of(r: &Repo) -> Option<String> {
         .map(str::to_string)
 }
 
-/// int-q33ghc#ac3: status and doctor name a stale stamp and the command to run.
+/// int-q33ghc#ac3: status and doctor name a stale stamp and its fix.
 #[test]
 fn stale_stamp_shows_in_status_and_doctor() {
     let r = Repo::new("stale-show");
     r.ok(&["init", "--host", "claude", "--json"]);
     assert_eq!(r.ok(&["status", "--json"]).get("skills"), None);
-    assert_eq!(doctor_row(&r)["state"], "yes");
+    assert_eq!(installed_row(&r)["state"], "yes");
 
     r.put(STAMP, "0.0.1 00000000\n");
     let n = skills_of(&r).expect("skills");
     assert!(n.contains("0.0.1") && n.contains("ktb init"), "{n}");
-    let row = doctor_row(&r);
+    let row = installed_row(&r);
     assert_eq!(row["state"], "partial");
     assert!(row["fallback"].as_str().unwrap().contains("ktb init"));
 
     r.put(STAMP, "99.0.0 00000000\n");
     let n = skills_of(&r).expect("skills");
     assert!(n.contains("99.0.0") && n.contains("ktb update"), "{n}");
-    let row = doctor_row(&r);
+    let row = installed_row(&r);
     assert_eq!(row["state"], "partial");
     assert!(row["fallback"].as_str().unwrap().contains("ktb update"));
 
     std::fs::remove_file(r.root().join(STAMP)).unwrap();
     let n = skills_of(&r).expect("skills");
     assert!(n.contains("ktb init"), "{n}");
-    assert_eq!(doctor_row(&r)["state"], "partial");
+    assert_eq!(installed_row(&r)["state"], "partial");
 }
 
-/// int-q33ghc#ac3: a piped run leaves stderr empty and stdout one JSON value.
+/// int-q33ghc#ac3: piped, stderr stays empty and stdout is one JSON value.
 #[test]
-fn stale_stamp_stays_out_of_piped_output() {
+fn stale_stamp_stays_out_of_pipes() {
     let r = Repo::new("stale-piped");
     r.ok(&["init", "--host", "claude", "--json"]);
     r.put(STAMP, "0.0.1 00000000\n");
     for args in [&["recall", "--json"][..], &["status", "--json"][..]] {
-        let o = r.run(args);
+        let o = r.ktb(args);
         assert!(o.status.success(), "{args:?}");
         assert!(o.stderr.is_empty(), "{args:?}: {:?}", o.stderr);
         serde_json::from_slice::<Value>(&o.stdout).unwrap();
