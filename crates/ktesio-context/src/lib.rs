@@ -133,18 +133,19 @@ fn fts(store: &Store, table: &str, q: &str, k: usize) -> Result<Vec<i64>> {
     rows.collect::<std::result::Result<_, _>>().map_err(st_err)
 }
 
-/// Text search over active records only: a superseded record is history,
-/// not an answer, and would crowd out the one that replaced it.
-fn fts_records(store: &Store, q: &str, k: usize) -> Result<Vec<i64>> {
+/// Text hits over all records, best first, with whether each is active. A
+/// superseded record keeps its place in the text ranking, so the order of
+/// the others stays what it was, but it is never an answer.
+fn fts_records(store: &Store, q: &str, k: usize) -> Result<Vec<(i64, bool)>> {
     let mut st = store
         .conn
         .prepare_cached(
-            "SELECT rec_fts.rowid FROM rec_fts JOIN recs ON recs.rid = rec_fts.rowid
-             WHERE rec_fts MATCH ?1 AND recs.active = 1 ORDER BY bm25(rec_fts) LIMIT ?2",
+            "SELECT rec_fts.rowid, recs.active FROM rec_fts JOIN recs ON recs.rid = rec_fts.rowid
+             WHERE rec_fts MATCH ?1 ORDER BY bm25(rec_fts) LIMIT ?2",
         )
         .map_err(st_err)?;
     let rows = st
-        .query_map(params![q, k as i64], |r| r.get(0))
+        .query_map(params![q, k as i64], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(st_err)?;
     rows.collect::<std::result::Result<_, _>>().map_err(st_err)
 }
@@ -182,8 +183,11 @@ pub fn search_records(
     k: usize,
 ) -> Result<Vec<i64>> {
     let mut lists = Vec::new();
+    let mut past = Vec::new();
     if let Some(q) = fts_query(text, 16) {
-        lists.push(fts_records(store, &q, k * 2)?);
+        let hits = fts_records(store, &q, k * 2)?;
+        past.extend(hits.iter().filter(|h| !h.1).map(|h| h.0));
+        lists.push(hits.into_iter().map(|h| h.0).collect());
     }
     if let Some(v) = model.and_then(|m| m.embed(text)) {
         let qv = Vector::quantize(&v);
@@ -195,7 +199,12 @@ pub fn search_records(
             0.12,
         )?);
     }
-    Ok(rrf(&lists).into_iter().take(k).map(|(id, _)| id).collect())
+    Ok(rrf(&lists)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !past.contains(id))
+        .take(k)
+        .collect())
 }
 
 /// Ids of active records matching `text`, best first.
