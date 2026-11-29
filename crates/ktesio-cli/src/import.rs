@@ -469,6 +469,9 @@ const AC_MAX: usize = 240;
 fn ac_like(h: &str) -> bool {
     let h = h.to_ascii_lowercase();
     AC_HEADS.iter().any(|k| h.contains(k))
+        // `Cross-Cutting NFRs`, `NFR`: a word, so `infrared` is not one.
+        || h.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "nfr" || w == "nfrs")
 }
 
 /// `AC1 — text`, `AC 2: text`, `AC-3 text`: the number and the text after
@@ -503,11 +506,114 @@ fn req_like(h: &str) -> bool {
         })
 }
 
+/// The id a requirement heading opens with: `FR-1` of `FR-1: Login`,
+/// `FR-1.2` of `FR-1.2: Partial refunds`.
+fn req_id(h: &str) -> &str {
+    let start = h
+        .char_indices()
+        .skip_while(|(_, c)| c.is_ascii_alphabetic())
+        .find(|(_, c)| !matches!(c, ' ' | '-' | '#'))
+        .map_or(h.len(), |(i, _)| i);
+    let run = h[start..]
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map_or(h.len(), |i| start + i);
+    h[..run].trim_end_matches('.').trim()
+}
+
+/// A bold label under a requirement whose bullets are its own rules, not
+/// notes about it (`**Consequences (testable):**`, `**Behaviour:**`).
+fn req_label(l: &str) -> bool {
+    let l = l.to_ascii_lowercase();
+    [
+        "consequence",
+        "testable",
+        "behavio",
+        "rule",
+        "must",
+        "require",
+        "constraint",
+        "guarantee",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+/// A quoted note that amends the requirement: `*(Amended 2026-10-30.)*`,
+/// `*Amended 2026-10-30.*`, `Amendment: ...`.
+fn amendment(t: &str) -> bool {
+    let w: String = t
+        .trim_start_matches(['*', '_', '(', ' '])
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    w == "amended" || w == "amendment"
+}
+
+/// A requirement body's top-level bullets (sub-bullets joined on) and its
+/// quoted amendment notes (`> *(Amended 2026-10-30.)* ...`), in document
+/// order, outside code fences: `(text, body index)`.
+fn req_items(lines: &[String]) -> Vec<(String, usize)> {
+    // Fenced lines and quote lines are blanked for the bullets: a quote
+    // ends a bullet, so a note right under one is not joined on.
+    let mut plain: Vec<String> = Vec::with_capacity(lines.len());
+    let mut quotes: Vec<(String, usize)> = Vec::new();
+    let (mut fence, mut open) = (false, false);
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if t.starts_with("```") {
+            fence = !fence;
+        }
+        let q = (!fence && !t.starts_with("```"))
+            .then(|| t.strip_prefix('>'))
+            .flatten()
+            .map(str::trim);
+        plain.push(if fence || t.starts_with("```") || q.is_some() {
+            String::new()
+        } else {
+            l.clone()
+        });
+        let Some(q) = q else {
+            open = false;
+            continue;
+        };
+        // A new dated note starts its own check.
+        match quotes.last_mut() {
+            Some((t, _)) if open && !amendment(q) => {
+                t.push(' ');
+                t.push_str(q);
+            }
+            _ => quotes.push((q.to_string(), i)),
+        }
+        open = true;
+    }
+    let mut v: Vec<(String, usize)> = quotes
+        .into_iter()
+        .filter(|(t, _)| amendment(t))
+        .map(|(t, i)| {
+            // `*(Amended X.)*` and `*Amended X.*` lose their emphasis.
+            let mut t = t.trim().to_string();
+            if let Some(m) = t.chars().next().filter(|c| matches!(c, '*' | '_'))
+                && let Some(end) = t[1..].find(m)
+            {
+                t.replace_range(end + 1..end + 2, "");
+                t.remove(0);
+            }
+            (format!("Amendment: {}", clean(&t)), i)
+        })
+        .collect();
+    v.extend(items(&plain));
+    v.sort_by_key(|x| x.1);
+    v
+}
+
 /// One acceptance check found in a document.
 struct Check {
     text: String,
     /// File line it starts on.
     line: usize,
+    /// Its line is named in the check (a requirement's bullet or note).
+    cite: bool,
     /// The number of a source `AC<n>` id, kept as `ac<n>`.
     num: Option<u32>,
     /// Index of the section it is grouped under when the document is split:
@@ -565,6 +671,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
             out.push(Check {
                 text,
                 line: s.line,
+                cite: false,
                 num: Some(n),
                 unit,
             });
@@ -572,7 +679,18 @@ fn checks(secs: &[Section]) -> Vec<Check> {
         }
         if req_like(&s.head) {
             req = Some((si, s.level));
-            let p = first();
+            // Its statement: the first paragraph before its bullets, which
+            // are checks of their own.
+            let cut = s
+                .body
+                .iter()
+                .position(|l| marker(l).is_some())
+                .unwrap_or(s.body.len());
+            let p = paragraphs(&s.body[..cut])
+                .into_iter()
+                .next()
+                .map(|p| p.0)
+                .unwrap_or_default();
             out.push(Check {
                 text: if p.is_empty() {
                     s.head.clone()
@@ -580,6 +698,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
                     format!("{} — {p}", s.head)
                 },
                 line: s.line,
+                cite: false,
                 num: None,
                 unit: si,
             });
@@ -598,9 +717,34 @@ fn checks(secs: &[Section]) -> Vec<Check> {
             .filter(|b| b.0.is_some_and(ac_like))
             .map(|b| (b.1, b.2))
             .collect();
+        // A requirement's own bullets and amendment notes, outside its
+        // acceptance blocks: each a check that names the requirement.
+        let mut own = false;
+        if req.is_some_and(|r| r.0 == si) {
+            let id = req_id(&s.head);
+            let mine = |b: &&(Option<&str>, usize, usize)| match b.0 {
+                None => true,
+                Some(l) => !ac_like(l) && req_label(l),
+            };
+            for b in blocks.iter().filter(mine) {
+                let n = out.len();
+                out.extend(
+                    req_items(&s.body[b.1..b.2])
+                        .into_iter()
+                        .map(|(t, i)| Check {
+                            text: format!("{id}: {t}"),
+                            line: at(b.1 + i),
+                            cite: true,
+                            num: None,
+                            unit,
+                        }),
+                );
+                own |= out.len() > n;
+            }
+        }
         let picked = if !picked.is_empty() {
             picked
-        } else if ac_like(&s.head) {
+        } else if ac_like(&s.head) && !own {
             vec![(0, s.body.len())]
         } else {
             continue;
@@ -625,6 +769,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
             out.extend(found.into_iter().map(|(text, i, num)| Check {
                 text,
                 line: at(a + i),
+                cite: false,
                 num,
                 unit,
             }));
@@ -686,6 +831,8 @@ fn check_lines(cs: &[&Check]) -> Vec<String> {
         .map(|(c, id)| {
             let a = if c.text.len() > AC_MAX {
                 format!("{} (line {})", clip(&c.text, AC_MAX), c.line)
+            } else if c.cite {
+                format!("{} (line {})", c.text, c.line)
             } else {
                 c.text.clone()
             };
