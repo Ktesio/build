@@ -1171,6 +1171,10 @@ pub fn verify(
                 params![t.id, attempts as i64, status, new_tier, tokens as i64],
             )
             .map_err(st)?;
+        if out.pass {
+            // The slice's last task: it stops being open.
+            ktesio_guard::task_done(store, &t.slice)?;
+        }
     }
     if out.pass && !out.sha.is_empty() {
         ktesio_index::sync(repo, cfg, store, false)?;

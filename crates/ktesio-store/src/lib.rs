@@ -174,6 +174,7 @@ impl Store {
                     .execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {decl};"))?;
             }
         }
+        self.tidy_slices()?;
         let v: Option<i64> = self
             .meta("schema")
             .unwrap_or(None)
@@ -192,6 +193,36 @@ impl Store {
             [SCHEMA.to_string()],
         )?;
         tx.execute("DELETE FROM meta WHERE k IN ('gen', 'synced')", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Once per cache: tidy what earlier builds left in the run state.
+    /// Their re-plans gave a task a new row at the same position instead
+    /// of continuing it, and no slice stopped being open when its tasks
+    /// were done. Of the copies of one task, the done one stays, else the
+    /// one tried most; a slice whose tasks are all done is done.
+    fn tidy_slices(&mut self) -> Result<()> {
+        const KEY: &str = "tidy_slices";
+        if self.meta(KEY).unwrap_or(None).is_some() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM tasks WHERE status!='done' AND EXISTS (
+                 SELECT 1 FROM tasks d
+                 WHERE d.slice=tasks.slice AND d.idx=tasks.idx AND d.id!=tasks.id
+                   AND trim(d.goal)=trim(tasks.goal)
+                   AND (d.status='done' OR d.attempts>tasks.attempts
+                        OR (d.attempts=tasks.attempts AND d.id<tasks.id)));
+             UPDATE slices SET status='done' WHERE status='open'
+                 AND EXISTS (SELECT 1 FROM tasks WHERE slice=slices.id)
+                 AND NOT EXISTS (SELECT 1 FROM tasks WHERE slice=slices.id AND status!='done');",
+        )?;
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES(?1, '1') ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            [KEY],
+        )?;
         tx.commit()?;
         Ok(())
     }
