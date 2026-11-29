@@ -1250,6 +1250,50 @@ fn command_help_is_its_own() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("ktb-help"));
 }
 
+/// int-0sv1ab#ac3: a record its source marks rejected or superseded, still
+/// active here, is a `dropped` finding; a history record is not.
+#[test]
+fn check_flags_active_records_marked_dropped() {
+    let s = Sandbox::new("dropped");
+    s.json(&["init", "--host", "claude"], "");
+    let rec = |title: &str, tag: &str| {
+        s.json(
+            &["record", "decision", "--title", title, "--tag", tag],
+            "Why.",
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let rejected = rec("ADR 3: Use Kafka", "status-rejected");
+    rec("ADR 4: Use Postgres", "status-accepted");
+    rec("Dropped: Old sync", "history");
+    let v = s.json(&["check", "--all", "--json"], "");
+    let found: Vec<&Value> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "dropped")
+        .collect();
+    assert_eq!(found.len(), 1, "{v}");
+    assert_eq!(found[0]["id"], rejected.as_str());
+    assert_eq!(found[0]["severity"], "warn");
+    assert_eq!(v["ok"], true, "a warning does not fail the check");
+    s.json(
+        &[
+            "record",
+            "decision",
+            "--title",
+            "No Kafka",
+            "--supersedes",
+            &rejected,
+        ],
+        "Rejected in ADR 3.",
+    );
+    let v = s.json(&["check", "--all", "--json"], "");
+    assert!(!v["findings"].to_string().contains("dropped"), "{v}");
+}
+
 /// int-3naq4k#ac5: decisions on one subject that extend each other through
 /// depends_on are fine; an independent one is a contradiction.
 #[test]

@@ -1,6 +1,7 @@
 //! Drift between records and code: invalid files, broken links,
-//! contradictions, paths that no longer exist, records whose code changed
-//! after they were written, and spent leashes.
+//! contradictions, records marked dropped at their source, paths that no
+//! longer exist, records whose code changed after they were written, and
+//! spent leashes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -147,6 +148,30 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 v.join(", ")
             ),
         ));
+    }
+    // Marked superseded, rejected or dropped where it came from, yet active
+    // here: nothing replaced it on import, so a person has to.
+    for r in act
+        .iter()
+        .filter(|r| !r.meta.tags.iter().any(|t| t == "history"))
+    {
+        if let Some(w) = r
+            .meta
+            .tags
+            .iter()
+            .filter_map(|t| t.strip_prefix("status-"))
+            .find(|w| ktesio_model::status_dropped(w))
+        {
+            out.findings.push(f(
+                "dropped",
+                "warn",
+                &r.meta.id,
+                format!(
+                    "{} ({}) is marked {w} at its source but is still active; supersede it with what replaced it, or run `ktb import` again",
+                    r.meta.id, r.meta.title
+                ),
+            ));
+        }
     }
     for (id, used, leash) in leashes(store, &act)? {
         if used >= leash {

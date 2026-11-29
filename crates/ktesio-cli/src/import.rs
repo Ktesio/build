@@ -739,19 +739,7 @@ fn norm_status(raw: &str) -> Option<&'static str> {
         .trim_matches(['`', '*', '\'', '"', '_'])
         .to_ascii_lowercase();
     let any = |ks: &[&str]| ks.iter().any(|k| s.starts_with(k));
-    if any(&[
-        "superseded",
-        "cancel",
-        "withdrawn",
-        "rejected",
-        "obsolete",
-        "retired",
-        "dropped",
-        "abandoned",
-        "deprecated",
-        "won't",
-        "wont",
-    ]) {
+    if ktesio_model::status_dropped(&s) {
         Some("dropped")
     } else if any(&[
         "done",
@@ -1080,12 +1068,53 @@ impl<'a> Ctx<'a> {
     /// One intent for a spec, PRD or story.
     fn spec_like(&mut self, p: &Path, tag: &str) {
         if let Some(text) = self.read(p) {
-            self.spec_text(p, &text, &[tag], None, true);
+            self.spec_doc(p, &text, &[tag], None);
+        }
+    }
+
+    /// A spec-like document on its own: its records, and the history
+    /// record over them when it is marked dropped.
+    fn spec_doc(&mut self, p: &Path, text: &str, tags: &[&str], status: Option<String>) {
+        let start = self.out.len();
+        if let Some((title, st)) = self.spec_text(p, text, tags, status, true) {
+            self.history(start, &self.rel(p), &title, &st);
+        }
+    }
+
+    /// A dropped document's records arrive superseded: one decision tagged
+    /// `history` replaces everything pushed since `start`, so recall, packs
+    /// and `status` treat them as the past.
+    fn history(&mut self, start: usize, src: &str, title: &str, status: &str) {
+        let locs: Vec<String> = self.out[start..]
+            .iter()
+            .map(|i| loc(&i.source).to_string())
+            .collect();
+        if locs.is_empty() {
+            return;
+        }
+        let tag = self.out[start].tags.first().cloned().unwrap_or_default();
+        let n = self.out.len();
+        self.push_salted(
+            Kind::Decision,
+            clip(&format!("Dropped: {title}"), 110),
+            format!(
+                "{title} is marked {} in {src}. Its {} imported records (the intent, its decisions, contracts and questions) are history: this record supersedes them.\n\nSource: {src}",
+                clip(status, 80),
+                locs.len()
+            ),
+            src,
+            "dropped",
+            vec![tag, "history".into()],
+            &locs.join("\n"),
+        );
+        if let Some(it) = self.out[n..].first_mut() {
+            it.replaces = locs;
         }
     }
 
     /// `status` is the tracker's; with `own_wins` the file's own (front
-    /// matter, a Status: line) wins over it.
+    /// matter, a Status: line) wins over it. Returns the title and status
+    /// of a document marked dropped.
     fn spec_text(
         &mut self,
         p: &Path,
@@ -1093,7 +1122,7 @@ impl<'a> Ctx<'a> {
         tags: &[&str],
         status: Option<String>,
         own_wins: bool,
-    ) {
+    ) -> Option<(String, String)> {
         let src = self.rel(p);
         let doc = Doc::parse(text);
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("spec");
@@ -1116,15 +1145,12 @@ impl<'a> Ctx<'a> {
         if let Some(n) = status.as_deref().and_then(norm_status) {
             tags.push(format!("status-{n}"));
         }
-        self.intent(
-            &doc,
-            title_of(&doc, fallback),
-            &src,
-            "",
-            status.as_deref(),
-            tags,
-        );
+        let title = title_of(&doc, fallback);
+        self.intent(&doc, title.clone(), &src, "", status.as_deref(), tags);
         self.clarifications(&doc.secs, text, &src, &first);
+        status
+            .filter(|s| norm_status(s) == Some("dropped"))
+            .map(|s| (title, s))
     }
 
     /// A BMAD spec or PRD; quick-flow specs (`spec-11-1-…`) can be tracked
@@ -1139,7 +1165,7 @@ impl<'a> Ctx<'a> {
         if status.is_some() {
             self.used_keys.insert(key.to_string());
         }
-        self.spec_text(p, &text, &["bmad"], status, true);
+        self.spec_doc(p, &text, &["bmad"], status);
     }
 
     /// A BMAD story file. With a tracker, its key gives the status; a file
@@ -1161,7 +1187,7 @@ impl<'a> Ctx<'a> {
         } else if !self.tracker.is_empty() {
             self.untracked.push(self.rel(p));
         }
-        self.spec_text(p, &text, &["bmad", "story"], status, true);
+        self.spec_doc(p, &text, &["bmad", "story"], status);
     }
 
     fn clarifications(&mut self, secs: &[Section], text: &str, src: &str, tag: &str) {
@@ -1661,6 +1687,8 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
     }
     for f in dirs(&root.join("specs")) {
         let spec = f.join("spec.md");
+        let start = c.out.len();
+        let mut dropped = None;
         if let Some(text) = c.read(&spec) {
             // A superseded or finished spec says so; otherwise tasks.md
             // tells how far the build got (the template's `Draft` stays).
@@ -1672,7 +1700,7 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
                 Some("done" | "dropped") => own,
                 _ => tasks.or(own),
             };
-            c.spec_text(&spec, &text, &["speckit"], status, false);
+            dropped = c.spec_text(&spec, &text, &["speckit"], status, false);
         }
         let plan = f.join("plan.md");
         if plan.is_file() {
@@ -1698,6 +1726,10 @@ fn speckit(c: &mut Ctx) -> Vec<String> {
             .filter(|p| p.is_file())
         {
             c.contract(&p, "speckit");
+        }
+        // A dropped feature takes its plan, research and contracts with it.
+        if let Some((title, st)) = dropped {
+            c.history(start, &c.rel(&spec), &title, &st);
         }
     }
     for p in adr_files(&root) {
@@ -2286,6 +2318,18 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         .collect();
     let mut seen = std::collections::BTreeSet::new();
     items.retain(|i| seen.insert(i.source.clone()));
+    // Unless it was only dropped (a history record superseded it) and the
+    // document is live again: then it is imported anew.
+    let was_dropped: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let dropped_now: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.tags.iter().any(|t| t == "history"))
+        .flat_map(|i| i.replaces.iter().cloned())
+        .collect();
     let mut taken = std::collections::BTreeSet::new();
     for it in &mut items {
         if let Some(r) = by_loc.get(loc(&it.source)) {
@@ -2298,8 +2342,13 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
                 it.old = r.meta.id.clone();
             }
         } else if let Some(r) = settled.get(loc(&it.source)) {
-            it.state = "same";
-            it.id = r.meta.id.clone();
+            if was_dropped.contains(r.meta.id.as_str()) && !dropped_now.contains(loc(&it.source)) {
+                it.state = "changed";
+                it.old = r.meta.id.clone();
+            } else {
+                it.state = "same";
+                it.id = r.meta.id.clone();
+            }
         }
     }
     // A file that moved (a renamed output folder, a removed symlink) keeps
@@ -2638,6 +2687,84 @@ mod tests {
         assert_eq!(third.counts["intent:same"], 31, "{:?}", third.counts);
         // The part whose heading changed is no longer in the document.
         assert_eq!(third.stale.len(), 1, "{:?}", third.stale);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// int-0sv1ab#ac3: a dropped spec's intent, plan, clarifications and
+    /// contracts arrive superseded by one history decision.
+    #[test]
+    fn dropped_spec_arrives_as_history() {
+        let root = tmp("dropped");
+        std::fs::create_dir_all(root.join(".ktesio")).unwrap();
+        let old = "# Feature Specification: Old sync\n\n**Status**: Superseded\n\n## Summary\n\nPoll every minute.\n\n## Clarifications\n\n- Q: Which store? → A: Mongo\n";
+        write(&root, "specs/001-old/spec.md", old);
+        write(
+            &root,
+            "specs/001-old/plan.md",
+            "# Implementation Plan: Old sync\n\n## Summary\n\nUse Mongo.\nPoll it.\n\n## Technical Context\n\nLanguage: Go\nStorage: Mongo\n",
+        );
+        write(
+            &root,
+            "specs/001-old/contracts/api.yaml",
+            "openapi: 3.0.0\n",
+        );
+        write(
+            &root,
+            "specs/002-new/spec.md",
+            "# Feature Specification: New sync\n\n**Status**: Draft\n\n## Summary\n\nPush on change.\n\n## Clarifications\n\n- Q: Which store? → A: Postgres\n",
+        );
+        let repo = Repo::new(root.clone());
+        let out = import(&repo, "speckit", false, false).unwrap();
+        assert_eq!(out.by_type["history"], 1, "{:?}", out.by_type);
+        let (recs, _) = repo.load(&Kind::ALL).unwrap();
+        let gone: std::collections::BTreeSet<&str> = recs
+            .iter()
+            .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+            .collect();
+        let mut active: Vec<&str> = recs
+            .iter()
+            .filter(|r| !gone.contains(r.meta.id.as_str()))
+            .map(|r| r.meta.title.as_str())
+            .collect();
+        active.sort();
+        assert_eq!(
+            active,
+            ["Dropped: Old sync", "New sync", "Which store? Postgres"]
+        );
+        let h = recs
+            .iter()
+            .find(|r| r.meta.title == "Dropped: Old sync")
+            .unwrap();
+        assert_eq!(h.meta.kind, Kind::Decision);
+        assert_eq!(h.meta.tags, ["speckit", "history"]);
+        // The intent, the clarification, two plan sections and the contract.
+        assert_eq!(h.meta.supersedes.len(), 5, "{:?}", h.meta.supersedes);
+        assert!(
+            h.body
+                .contains("is marked Superseded in specs/001-old/spec.md")
+        );
+        // A second run leaves it all settled.
+        let again = import(&repo, "speckit", false, false).unwrap();
+        assert!(
+            again.items.iter().all(|i| i.state == "same"),
+            "{:?}",
+            again.counts
+        );
+        assert!(again.stale.is_empty(), "{:?}", again.stale);
+        // Picked up again, the spec is imported anew.
+        write(
+            &root,
+            "specs/001-old/spec.md",
+            &old.replace("Superseded", "Draft"),
+        );
+        let third = import(&repo, "speckit", false, false).unwrap();
+        assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
+        assert_eq!(third.counts["decision:changed"], 3, "{:?}", third.counts);
+        assert_eq!(
+            third.stale,
+            [h.meta.id.clone()],
+            "the history record is left to the person"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
