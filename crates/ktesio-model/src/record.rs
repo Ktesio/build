@@ -193,6 +193,38 @@ pub fn valid_id(id: &str) -> bool {
         && id.as_bytes()[4..].iter().copied().all(is_id_char)
 }
 
+/// A title made to fit: its first line, cut at a word to [`MAX_TITLE`]
+/// bytes and ended with `...` when it was longer. The second value is what
+/// was left over (the cut-off part, led by `...`, then any further lines),
+/// for the caller to open the body with.
+pub fn fit_title(title: &str) -> (String, String) {
+    let t = title.trim();
+    let (line, more) = match t.split_once('\n') {
+        Some((l, m)) => (l.trim_end(), m.trim()),
+        None => (t, ""),
+    };
+    if line.len() <= MAX_TITLE {
+        return (line.to_string(), more.to_string());
+    }
+    let mut e = MAX_TITLE - 3;
+    while !line.is_char_boundary(e) {
+        e -= 1;
+    }
+    // A word boundary, unless that would throw away most of the line.
+    if let Some(i) = line[..e]
+        .rfind(char::is_whitespace)
+        .filter(|&i| i > MAX_TITLE / 2)
+    {
+        e = i;
+    }
+    let mut rest = format!("...{}", line[e..].trim_start());
+    if !more.is_empty() {
+        rest.push('\n');
+        rest.push_str(more);
+    }
+    (format!("{}...", line[..e].trim_end()), rest)
+}
+
 /// Format rules, independent of other records.
 pub fn validate(meta: &Meta, body: &str) -> Result<()> {
     let bad = |m: String| Err(Error::usage(format!("{}: {m}", meta.id)));
@@ -203,7 +235,14 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
         ));
     }
     let t = meta.title.trim();
-    if t.is_empty() || t.contains('\n') || t.len() > MAX_TITLE {
+    if t.len() > MAX_TITLE {
+        return bad(format!(
+            "title is {} bytes, {} over the {MAX_TITLE} allowed",
+            t.len(),
+            t.len() - MAX_TITLE
+        ));
+    }
+    if t.is_empty() || t.contains('\n') {
         return bad(format!("title must be one line of 1..={MAX_TITLE} bytes"));
     }
     if body.len() > MAX_BODY {
@@ -436,6 +475,32 @@ mod tests {
         assert_eq!(body, "Because it is embedded.");
         let (m3, _) = parse(&text.replace('\n', "\r\n")).unwrap();
         assert_eq!(m, m3);
+    }
+
+    #[test]
+    fn long_titles_are_cut_at_a_word() {
+        let short = "Use SQLite";
+        assert_eq!(fit_title(short), (short.into(), String::new()));
+        // Further lines move whole, with nothing cut.
+        assert_eq!(
+            fit_title(" Use SQLite \n\nNo server. \n"),
+            (short.into(), "No server.".into())
+        );
+        let long = format!("{} and then some more words", "word ".repeat(23).trim_end());
+        let (t, rest) = fit_title(&long);
+        assert_eq!(t, format!("{}...", "word ".repeat(23).trim_end()));
+        assert_eq!(rest, "...and then some more words");
+        assert!(t.len() <= MAX_TITLE);
+        // No space to cut at: the last whole character that fits.
+        let (t, rest) = fit_title(&"é".repeat(70));
+        assert_eq!((t.len(), rest.len()), (58 * 2 + 3, 3 + 12 * 2));
+        let mut m = meta(Kind::Decision);
+        m.title = t;
+        validate(&m, "").unwrap();
+        // A file written by hand is told how far over it is.
+        m.title = "x".repeat(131);
+        let e = validate(&m, "").unwrap_err();
+        assert!(e.msg().contains("131 bytes, 11 over"), "{}", e.msg());
     }
 
     #[test]

@@ -635,3 +635,40 @@ fn vet_warns_without_blocking() {
     ]}));
     assert!(q.get("warn").is_none(), "{q}");
 }
+
+/// int-s55zrc#ac1: a title too long to fit is cut at a word instead of
+/// refused, and what was cut opens the body.
+#[test]
+fn long_title_moves_into_the_body() {
+    let r = Repo::new("title");
+    let title = "Checks read each file once and keep what they found by content hash so a second look at the same tree costs nothing at all, even after a branch switch";
+    let v = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
+    let text = std::fs::read_to_string(r.root().join(v["path"].as_str().unwrap())).unwrap();
+    let (front, body) = text.split_once("+++\n\n").unwrap();
+    let head = front.split("title = \"").nth(1).unwrap();
+    let head = &head[..head.find('"').unwrap()];
+    let (rest, why) = body.split_once("\n\n").unwrap();
+    assert!(head.len() <= 120 && head.len() > 100, "{text}");
+    assert_eq!(
+        format!(
+            "{} {}",
+            head.strip_suffix("...").unwrap(),
+            rest.strip_prefix("...").unwrap()
+        ),
+        title,
+        "{text}"
+    );
+    assert_eq!(
+        (v["moved"].as_u64().unwrap() as usize, why),
+        (rest.len(), "Why.\n")
+    );
+    // The same long title again is still the same record.
+    let again = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
+    assert_eq!((&again["id"], &again["existing"]), (&v["id"], &json!(true)));
+    // A title that fits says nothing about moving.
+    let v = r.ok(
+        &["record", "decision", "--title", "Short", "--json"],
+        "Why.",
+    );
+    assert!(v.get("moved").is_none(), "{v}");
+}

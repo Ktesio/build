@@ -349,6 +349,9 @@ pub struct RecordOut {
     /// returned and nothing is written.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub existing: bool,
+    /// Bytes of a title too long to fit that now open the body.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub moved: usize,
 }
 
 fn norm_title(t: &str) -> String {
@@ -363,10 +366,18 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
         return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
+    // A title too long to fit is cut, never refused: the rest opens the body.
+    let (title, rest) = crate::record::fit_title(&a.title);
+    let moved = rest.len();
+    let body = if rest.is_empty() {
+        a.body
+    } else {
+        format!("{rest}\n\n{}", a.body.trim())
+    };
     let meta = Meta {
         id: String::new(),
         kind: a.kind,
-        title: a.title.trim().to_string(),
+        title,
         created: String::new(),
         links: a.links,
         supersedes: a.supersedes,
@@ -398,14 +409,16 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
                 id: r.meta.id.clone(),
                 path: r.path.clone(),
                 existing: true,
+                moved: 0,
             });
         }
     }
-    let r = repo.create(meta, &a.body)?;
+    let r = repo.create(meta, &body)?;
     Ok(RecordOut {
         id: r.meta.id,
         path: r.path,
         existing: false,
+        moved,
     })
 }
 
