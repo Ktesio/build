@@ -5,13 +5,14 @@ description: "The default for every code change in a Ktesio Build repo: features
 
 # ktb-build
 
-Rust decides tiers, models, asks and parallel groups; you describe the work. Without MCP, every tool below is `ktb <tool> --json` (plan reads its JSON on stdin).
+Rust decides tiers, models, asks and parallel groups; you describe the work. Without MCP, every tool below is `ktb <tool> --json` (plan reads its JSON on stdin; pass it from a file so the shell leaves each check as written).
 
 1. **Context.** `pack` with the goal (or intent id) and `tier: "balanced"`. Read what it points to, not the whole repo.
 2. **Describe.** Split into small tasks, a walking skeleton first: `{id, goal, files, check, depends, kind, acs}`, e.g. `{"id":"api","goal":"Add the API","files":["src/api.rs"],"check":"cargo test api","depends":["model"]}`. `id` is a name you pick; `depends` lists earlier tasks by that name or 0-based position. `check` is a command that proves the task done; `acs` are the intent's acceptance ids it satisfies (`ac1`); a task with nothing to test (changelog, version bump) gets `kind` `docs` or `chore`, and its commit claims them. A sweep over many files: give `files` the folders and `match` the literal text the files to change hold, so only those are sized; comments or docs only is `kind` `docs`. List every choice you would make without asking as a call: `{text, confidence, depends, direction, tags, recommend, options}`; `depends` lists the tasks that build on it (empty means all, which raises its cost). Be honest about confidence.
 3. **Plan.** Call `plan` with `{intent, tasks, calls}`.
    - `card` not empty: show it exactly as given and stop until the person answers. Record each answer as a decision with that call's `subject` from `calls`, then call `plan` again with the same `slice`.
      Unattended (print mode, or told nobody will answer): do not stop; take each recommended option, record it as a decision tagged `unattended`, and re-plan.
+   - `warn` not empty: those checks look broken. Fix them with `amend` before running.
    - A task with `needs_triage`: dispatch the `ktb-triage` agent with the task and its `why`; pass its verdicts back as `plan` `triage` with the same `slice`.
    - Calls marked `settled` cite a decision: follow it. `assume` calls were recorded with a leash.
    - To change a task later: `plan` with `{slice, amend: true, tasks: [{id: "tsk-…", check: "…"}]}`. Ids stay; done tasks stay done.

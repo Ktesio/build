@@ -574,3 +574,64 @@ fn sizing_counts_the_files_that_hold_the_match() {
     assert!(!why(&p).contains("large"), "{p}");
     assert_eq!(p["tasks"][0]["needs_triage"], true, "{p}");
 }
+
+/// int-czntxr#ac3: a check that does not parse is refused at plan time and
+/// nothing is written.
+#[test]
+fn vet_refuses_a_check_that_does_not_parse() {
+    let r = Repo::new("vet-parse");
+    let o = r.run(
+        &["plan", "--json"],
+        &json!({"tasks": [{"goal": "Add b", "files": ["src/b.txt"], "check": "grep -q \"a src/a.txt"}]})
+            .to_string(),
+    );
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("task 0") && err.contains("does not parse"),
+        "{err}"
+    );
+    let s = r.out(&["status", "--json"], "");
+    assert!(!s.to_string().contains("slc-"), "{s}");
+}
+
+/// int-czntxr#ac2: a check that runs a script from outside the repo is refused.
+#[test]
+fn vet_refuses_a_script_outside_the_repo() {
+    let r = Repo::new("vet-outside");
+    let script = r.dir.join("home").join("check.sh");
+    std::fs::write(&script, "true\n").unwrap();
+    let o = r.run(
+        &["plan", "--json"],
+        &json!({"tasks": [{"goal": "Add b", "files": ["src/b.txt"], "check": format!("sh {}", script.display())}]})
+            .to_string(),
+    );
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("task 0") && err.contains("outside the repo"),
+        "{err}"
+    );
+}
+
+/// int-czntxr#ac3: a lost value only warns, once: a re-plan that leaves the
+/// check alone says nothing, and a clean plan carries no `warn`.
+#[test]
+fn vet_warns_without_blocking() {
+    let r = Repo::new("vet-warn");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "Add b", "files": ["src/b.txt"], "check": "grep -rn foo . --exclude-dir="}
+    ]}));
+    assert_eq!(p["warn"].as_array().map(Vec::len), Some(1), "{p}");
+    assert!(p["warn"][0].as_str().unwrap().starts_with("task 0:"), "{p}");
+    let (slice, id) = (p["slice"].clone(), p["tasks"][0]["id"].clone());
+    let again =
+        r.plan(json!({"slice": slice, "amend": true, "tasks": [{"id": id, "goal": "Add b now"}]}));
+    assert!(again.get("warn").is_none(), "{again}");
+    let again = r.plan(json!({"slice": slice, "amend": true, "tasks": [{"id": id, "check": "grep -v \"\" src/b.txt"}]}));
+    assert_eq!(again["warn"].as_array().map(Vec::len), Some(1), "{again}");
+    let q = r.plan(json!({"tasks": [
+        {"goal": "Add c", "files": ["src/c.txt"], "check": "test -f src/c.txt"}
+    ]}));
+    assert!(q.get("warn").is_none(), "{q}");
+}
