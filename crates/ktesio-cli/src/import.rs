@@ -385,6 +385,50 @@ fn scalar(v: &str) -> String {
     }
 }
 
+/// Where a line sits against a code fence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fenced {
+    Out,
+    /// The line that opens or closes a fence.
+    Edge,
+    In,
+}
+
+/// An open code fence, as CommonMark has it: three or more backticks or
+/// tildes, closed only by a line of the same character at least as long
+/// with nothing after it. A backtick line inside a `~~~` block, or the
+/// other way round, is content.
+#[derive(Default)]
+struct Fence(Option<(char, usize)>);
+
+impl Fence {
+    fn line(&mut self, l: &str) -> Fenced {
+        let t = l.trim_start();
+        let run = |c: char| t.chars().take_while(|&x| x == c).count();
+        match self.0 {
+            Some((c, n)) => {
+                let k = run(c);
+                if k >= n && t[k..].trim().is_empty() {
+                    self.0 = None;
+                    Fenced::Edge
+                } else {
+                    Fenced::In
+                }
+            }
+            None => {
+                for c in ['`', '~'] {
+                    let k = run(c);
+                    if k >= 3 && !(c == '`' && t[k..].contains('`')) {
+                        self.0 = Some((c, k));
+                        return Fenced::Edge;
+                    }
+                }
+                Fenced::Out
+            }
+        }
+    }
+}
+
 fn sections(text: &str, skip: usize) -> Vec<Section> {
     let mut v = vec![Section {
         level: 0,
@@ -392,13 +436,11 @@ fn sections(text: &str, skip: usize) -> Vec<Section> {
         body: vec![],
         line: skip,
     }];
-    let mut fence = false;
+    let mut fence = Fence::default();
     for (i, l) in text.lines().enumerate() {
-        if l.trim_start().starts_with("```") {
-            fence = !fence;
-        }
+        let out = fence.line(l) == Fenced::Out;
         let hashes = l.chars().take_while(|c| *c == '#').count();
-        if !fence && (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
+        if out && (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
             v.push(Section {
                 level: hashes,
                 head: heading(&l[hashes..]),
@@ -526,7 +568,12 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
         if !open {
             continue;
         }
-        if t.is_empty() || t.starts_with("```") || t.starts_with('|') || pseudo(t).is_some() {
+        if t.is_empty()
+            || t.starts_with("```")
+            || t.starts_with("~~~")
+            || t.starts_with('|')
+            || pseudo(t).is_some()
+        {
             open = false;
         } else if let Some((last, _)) = v.last_mut() {
             last.push(' ');
@@ -550,15 +597,13 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
 /// `(text, body index)`.
 fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     let mut out = Vec::new();
-    let mut fence = false;
+    let mut fence = Fence::default();
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
-        }
+        let unfenced = fence.line(t) == Fenced::Out;
         let bold = t.strip_prefix("~~").unwrap_or(t);
-        let starts = !fence
+        let starts = unfenced
             && !lines[i].starts_with([' ', '\t'])
             && bold
                 .strip_prefix("**")
@@ -602,14 +647,15 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
 fn paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     let mut v: Vec<(String, usize)> = Vec::new();
     let mut cur: Option<(String, usize)> = None;
-    let mut fence = false;
+    let mut fence = Fence::default();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        if t.starts_with("```") {
-            fence = !fence;
+        let f = fence.line(t);
+        if f == Fenced::Edge {
             continue;
         }
-        let skip = fence || t.starts_with(['>', '|', '<']) || pseudo(t).is_some() || t == "---";
+        let skip =
+            f == Fenced::In || t.starts_with(['>', '|', '<']) || pseudo(t).is_some() || t == "---";
         if t.is_empty() || skip {
             v.extend(cur.take());
             continue;
@@ -754,17 +800,15 @@ fn req_items(lines: &[String]) -> Vec<(String, usize)> {
     // ends a bullet, so a note right under one is not joined on.
     let mut plain: Vec<String> = Vec::with_capacity(lines.len());
     let mut quotes: Vec<(String, usize)> = Vec::new();
-    let (mut fence, mut open) = (false, false);
+    let (mut fence, mut open) = (Fence::default(), false);
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        if t.starts_with("```") {
-            fence = !fence;
-        }
-        let q = (!fence && !t.starts_with("```"))
+        let fenced = fence.line(t) != Fenced::Out;
+        let q = (!fenced)
             .then(|| t.strip_prefix('>'))
             .flatten()
             .map(str::trim);
-        plain.push(if fence || t.starts_with("```") || q.is_some() {
+        plain.push(if fenced || q.is_some() {
             String::new()
         } else {
             l.clone()
@@ -2499,17 +2543,10 @@ fn story_mark(head: &str, lines: &[String]) -> Option<String> {
             rest = &after[b + 1..];
         }
     }
-    let mut fence: Option<&str> = None;
+    let mut fence = Fence::default();
     for l in lines {
         let t = l.trim();
-        if let Some(m) = fence {
-            if t.starts_with(m) {
-                fence = None;
-            }
-            continue;
-        }
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = Some(&t[..3]);
+        if fence.line(t) != Fenced::Out {
             continue;
         }
         if t.starts_with('#') {
@@ -2946,25 +2983,27 @@ fn story_checks(lines: &[String]) -> Vec<(String, usize)> {
                 .any(|k| l.contains(k))
             })
     };
-    let start = lines.iter().position(|l| {
-        let t = l.trim();
-        pseudo(t).is_some_and(ac_like) || head(t) && ac_like(t)
-    });
+    // Headings and labels count only outside fences.
+    let mut fence = Fence::default();
+    let shown: Vec<&str> = lines
+        .iter()
+        .map(|l| match fence.line(l) {
+            Fenced::Out => l.trim(),
+            _ => "",
+        })
+        .collect();
+    let start = shown
+        .iter()
+        .position(|t| pseudo(t).is_some_and(ac_like) || head(t) && ac_like(t));
     let (a, b) = match start {
         Some(a) => (
             a + 1,
-            lines[a + 1..]
+            shown[a + 1..]
                 .iter()
-                .position(|l| label(l.trim()))
+                .position(|t| label(t))
                 .map_or(lines.len(), |e| a + 1 + e),
         ),
-        None => (
-            0,
-            lines
-                .iter()
-                .position(|l| head(l.trim()))
-                .unwrap_or(lines.len()),
-        ),
+        None => (0, shown.iter().position(|t| head(t)).unwrap_or(lines.len())),
     };
     // Lines outside the scope are blanked, so indices stay file lines.
     let scope: Vec<String> = lines
@@ -2979,16 +3018,16 @@ fn story_checks(lines: &[String]) -> Vec<(String, usize)> {
         })
         .collect();
     let mut given: Vec<(String, usize)> = Vec::new();
-    let (mut open, mut gap, mut fence) = (false, false, false);
+    let (mut open, mut gap, mut fence) = (false, false, Fence::default());
     for (i, l) in scope.iter().enumerate() {
         let t = l.trim();
-        if t.starts_with("```") {
-            fence = !fence;
-            open = false;
-            continue;
-        }
-        if fence {
-            continue;
+        match fence.line(t) {
+            Fenced::Edge => {
+                open = false;
+                continue;
+            }
+            Fenced::In => continue,
+            Fenced::Out => {}
         }
         let c = clean(t);
         // When/Then/And after a blank line still belong to the Given.
