@@ -50,6 +50,10 @@ pub struct Item {
     /// Ids of history records this one ends: its document is live again.
     #[serde(skip)]
     revives: Vec<String>,
+    /// Ids of part intents the old record depended on that the document no
+    /// longer has: this rewrite supersedes them.
+    #[serde(skip)]
+    retires: Vec<String>,
     /// Source locations whose record this one takes over when it is new:
     /// a story's section in an epics file, once the story has a file.
     #[serde(skip)]
@@ -74,6 +78,10 @@ pub struct Changes {
     /// Only line numbers moved: the document shifted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lines: bool,
+    /// Only `acN` numbers (and maybe lines) moved: the same checks in the
+    /// same order, as when an older import numbered each part from `ac1`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub numbers: bool,
     /// The old record's `path@key`, when the document moved.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub moved: String,
@@ -87,6 +95,9 @@ pub struct Changes {
     /// History records this rewrite ends: the document is live again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub revives: Vec<String>,
+    /// Part intents the document no longer has: this rewrite supersedes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub retires: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks_added: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -144,6 +155,12 @@ impl Changes {
                 list("revives", "", &self.revives).join(" ")
             ));
         }
+        if !self.retires.is_empty() {
+            v.push(format!(
+                "retires {}",
+                list("retires", "", &self.retires).join(" ")
+            ));
+        }
         if !self.checks_added.is_empty() || !self.checks_removed.is_empty() {
             v.push(format!(
                 "checks +{} -{}",
@@ -167,6 +184,8 @@ impl Changes {
         }
         if self.body {
             v.push("text".into());
+        } else if self.numbers {
+            v.push("check numbers".into());
         } else if self.lines {
             v.push("line numbers".into());
         }
@@ -983,7 +1002,8 @@ fn ac_like(h: &str) -> bool {
 }
 
 /// `AC1 — text`, `AC 2: text`, `AC-3 text`: the number and the text after
-/// the id.
+/// the id. `AC4's owners` and `AC1 is buildable` (a verb such as `is`,
+/// `has`, `must` or `wants` after the id) are text that names one.
 fn ac_id(h: &str) -> Option<(u32, &str)> {
     if h.len() < 3 || !h.is_char_boundary(2) || !h[..2].eq_ignore_ascii_case("ac") {
         return None;
@@ -992,7 +1012,17 @@ fn ac_id(h: &str) -> Option<(u32, &str)> {
     let d = rest.chars().take_while(char::is_ascii_digit).count();
     let n = rest[..d].parse().ok()?;
     let rest = &rest[d..];
-    (!rest.starts_with(|c: char| c.is_ascii_alphanumeric())).then(|| {
+    // A verb after the id makes a sentence about the AC.
+    let verb = rest.starts_with(' ')
+        && rest.split_whitespace().next().is_some_and(|w| {
+            [
+                "is", "are", "was", "were", "has", "have", "had", "must", "should", "will", "can",
+                "wants", "needs",
+            ]
+            .contains(&w)
+        });
+    let prose = rest.starts_with(['\'', '’']) || verb;
+    (!prose && !rest.starts_with(|c: char| c.is_ascii_alphanumeric())).then(|| {
         (
             n,
             rest.trim_start_matches([' ', ':', '-', '—', '–', '.', ')'])
@@ -1127,11 +1157,53 @@ struct Check {
     unit: usize,
 }
 
+/// A story file's acceptance heading or label: `Acceptance Criteria`, alone
+/// or with a note after a dash, colon, comma or bracket, or `Acceptance`
+/// alone. Not `Tasks & Acceptance`, `Acceptance Criteria Review` or
+/// `Acceptance — read before starting`.
+fn story_ac(h: &str) -> bool {
+    let h = h
+        .trim_start_matches(|c: char| !c.is_alphabetic())
+        .trim_end_matches([':', '.', ' '])
+        .to_lowercase();
+    let rest = ["acceptance criteria", "acceptance criterion"]
+        .iter()
+        .find_map(|p| h.strip_prefix(p));
+    h == "acceptance"
+        || rest.is_some_and(|r| {
+            r.is_empty()
+                || r.trim_start()
+                    .starts_with(['—', '–', '-', ':', ',', '(', '['])
+        })
+}
+
 /// Acceptance checks in document order: `AC1 …` sub-headings (heading plus
 /// its Given/When/Then), `FR-1 …` requirement headings (heading plus its
 /// first paragraph), and list items (or `Given …` paragraphs) under
 /// acceptance-like headings or bold labels such as `**Acceptance Scenarios**:`.
-fn checks(secs: &[Section]) -> Vec<Check> {
+/// In a `story` file that has a [`story_ac`] heading or label, only those
+/// count, with the `AC1 …` and `FR-1 …` headings under such a heading.
+fn checks(secs: &[Section], story: bool) -> Vec<Check> {
+    let story = story
+        && secs
+            .iter()
+            .any(|s| story_ac(&s.head) || s.body.iter().any(|l| pseudo(l).is_some_and(story_ac)));
+    let acceptance = |h: &str| if story { story_ac(h) } else { ac_like(h) };
+    // Under a story's acceptance heading: the section or a parent.
+    let under: Vec<bool> = (0..secs.len())
+        .map(|si| {
+            let mut level = secs[si].level;
+            story_ac(&secs[si].head)
+                || (0..si).rev().any(|j| {
+                    let parent = secs[j].level < level;
+                    if parent {
+                        level = secs[j].level;
+                    }
+                    parent && story_ac(&secs[j].head)
+                })
+        })
+        .collect();
+    let counts = |si: usize| !story || under[si];
     // An `Acceptance Criteria` sub-section groups under the feature it
     // belongs to, so parts are named after features, not after the list.
     let group = |mut u: usize| {
@@ -1158,7 +1230,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
                 .map(|p| p.0)
                 .unwrap_or_default()
         };
-        if let Some((n, rest)) = ac_id(&s.head) {
+        if let Some((n, rest)) = ac_id(&s.head).filter(|_| counts(si)) {
             let p = first();
             let text = match (rest.is_empty(), p.is_empty()) {
                 (_, true) => s.head.clone(),
@@ -1183,7 +1255,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
             });
             continue;
         }
-        if req_like(&s.head) {
+        if req_like(&s.head) && counts(si) {
             req = Some((si, s.level));
             // Its statement: the first paragraph before its bullets, which
             // are checks of their own.
@@ -1220,7 +1292,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
         }
         let picked: Vec<(usize, usize)> = blocks
             .iter()
-            .filter(|b| b.0.is_some_and(ac_like))
+            .filter(|b| b.0.is_some_and(acceptance))
             .map(|b| (b.1, b.2))
             .collect();
         // A requirement's own bullets and amendment notes, outside its
@@ -1250,7 +1322,7 @@ fn checks(secs: &[Section]) -> Vec<Check> {
         }
         let picked = if !picked.is_empty() {
             picked
-        } else if ac_like(&s.head) && !own {
+        } else if acceptance(&s.head) && !own {
             vec![(0, s.body.len())]
         } else {
             continue;
@@ -1347,15 +1419,17 @@ fn check_lines(cs: &[&Check]) -> Vec<String> {
         .collect()
 }
 
-/// An intent from a spec-like document: summary plus every `acN:` check.
-/// When that passes [`SPLIT_AT`] the checks move to parts, one per section
-/// that holds them (`(section heading, body)`, a long section in several),
-/// and the returned body keeps the summary.
+/// An intent from a spec-like document (a BMAD story file when `story`):
+/// summary plus every `acN:` check. When that passes [`SPLIT_AT`] the
+/// checks move to parts, one per section that holds them (`(section
+/// heading, body)`, a long section in several), numbered as one list, and
+/// the returned body keeps the summary.
 fn intent_body(
     doc: &Doc,
     title: &str,
     src: &str,
     status: Option<&str>,
+    story: bool,
 ) -> (String, Vec<(String, String)>) {
     let secs = &doc.secs;
     let summary = secs
@@ -1381,7 +1455,9 @@ fn intent_body(
         .filter(|p| !p.is_empty())
         .or_else(|| secs.iter().map(|s| para(&s.body)).find(|p| !p.is_empty()))
         .unwrap_or_default();
-    let acs = checks(secs);
+    let acs = checks(secs, story);
+    // One numbering for the document, so no two parts share an `acN`.
+    let lines = check_lines(&acs.iter().collect::<Vec<_>>());
     let tail = |b: &mut String, src: &str| {
         if let Some(st) = status {
             b.push_str(&format!("\nStatus: {st}"));
@@ -1391,18 +1467,18 @@ fn intent_body(
     let mut b = summary.clone();
     if !acs.is_empty() {
         b.push_str("\n\nAcceptance checks:\n");
-        b.extend(check_lines(&acs.iter().collect::<Vec<_>>()));
+        b.extend(lines.iter().cloned());
     }
     tail(&mut b, src);
     if b.len() <= SPLIT_AT {
         return (b, Vec::new());
     }
     // Checks by section, in document order.
-    let mut units: Vec<(usize, Vec<&Check>)> = Vec::new();
-    for c in &acs {
+    let mut units: Vec<(usize, Vec<(&String, &Check)>)> = Vec::new();
+    for (l, c) in lines.iter().zip(&acs) {
         match units.iter_mut().find(|u| u.0 == c.unit) {
-            Some(u) => u.1.push(c),
-            None => units.push((c.unit, vec![c])),
+            Some(u) => u.1.push((l, c)),
+            None => units.push((c.unit, vec![(l, c)])),
         }
     }
     let mut parts = Vec::new();
@@ -1410,7 +1486,7 @@ fn intent_body(
         let head = &secs[unit].head;
         // (lines, file line of the first check)
         let mut chunks: Vec<(String, usize)> = Vec::new();
-        for (l, c) in check_lines(&cs).iter().zip(&cs) {
+        for (l, c) in cs {
             match chunks.last_mut() {
                 Some(last) if last.0.len() + l.len() <= SPLIT_AT - 400 => last.0.push_str(l),
                 _ => chunks.push((l.clone(), c.line)),
@@ -1865,6 +1941,7 @@ impl<'a> Ctx<'a> {
             replaces: Vec::new(),
             parts: Vec::new(),
             revives: Vec::new(),
+            retires: Vec::new(),
             was: Vec::new(),
             changes: None,
         });
@@ -1897,7 +1974,9 @@ impl<'a> Ctx<'a> {
         tags: Vec<String>,
         deps: &[String],
     ) {
-        let (body, parts) = intent_body(doc, &title, src, status);
+        // A story file (an epics file's stories are read apart).
+        let story = tags.iter().any(|t| t == "story");
+        let (body, parts) = intent_body(doc, &title, src, status, story);
         let mut locs = Vec::new();
         for (head, part) in parts {
             let mut t = tags.clone();
@@ -4393,6 +4472,7 @@ fn same_record(
         || r.meta.title != title
         || r.body.trim() != body.trim()
         || !it.revives.is_empty()
+        || !it.retires.is_empty()
         || !it.replaces.is_empty()
         || r.meta.tags.iter().collect::<BTreeSet<_>>() != it.tags.iter().collect()
     {
@@ -4535,6 +4615,7 @@ fn describe_changes(
             .filter(|id| rewritten.contains(id))
             .collect();
         c.revives = it.revives.clone();
+        c.retires = it.retires.clone();
         if loc(&r.meta.source) != loc(&it.source) {
             c.moved = loc(&r.meta.source).to_string();
         }
@@ -4564,11 +4645,19 @@ fn describe_changes(
         c.tags_added = nt.difference(&ot).map(|t| t.to_string()).collect();
         c.tags_removed = ot.difference(&nt).map(|t| t.to_string()).collect();
         // A difference the lists can't show (check order, a repeated
-        // check) is the text's; else only line numbers moved.
+        // check) is the text's; else only check or line numbers moved.
         if !c.body && nc == oc && body.trim() != r.body.trim() {
             let unlined = |b: &str| b.lines().map(unline).collect::<Vec<_>>().join("\n");
+            let unnumbered = |b: &str| {
+                b.lines()
+                    .map(|l| check_text(l).unwrap_or_else(|| unline(l)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             if unlined(&body).trim() == unlined(&r.body).trim() {
                 c.lines = true;
+            } else if unnumbered(&body).trim() == unnumbered(&r.body).trim() {
+                c.numbers = true;
             } else {
                 c.body = true;
             }
@@ -4578,6 +4667,7 @@ fn describe_changes(
             ("links_removed", &mut c.links_removed),
             ("relinked", &mut c.relinked),
             ("revives", &mut c.revives),
+            ("retires", &mut c.retires),
             ("checks_added", &mut c.checks_added),
             ("checks_removed", &mut c.checks_removed),
             ("tags_added", &mut c.tags_added),
@@ -4920,6 +5010,51 @@ pub fn import(
             taken.insert(r.meta.id.clone());
         }
     }
+    // A rewrite supersedes the parts its old record depended on that the
+    // document no longer has, as when its checks now fit one record.
+    // A part another live record (with a source or not) depends on is
+    // left to `stale`.
+    let produced: std::collections::BTreeSet<String> =
+        items.iter().map(|i| loc(&i.source).to_string()).collect();
+    let mut needed_by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in records
+        .iter()
+        .filter(|r| !gone.contains(r.meta.id.as_str()))
+    {
+        for id in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+        {
+            needed_by.entry(id).or_default().push(r.meta.id.as_str());
+        }
+    }
+    for it in items.iter_mut().filter(|i| i.state == "changed") {
+        let Some(r) = by_id.get(it.old.as_str()) else {
+            continue;
+        };
+        let path = loc(&r.meta.source).split('@').next().unwrap_or("");
+        for id in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+        {
+            if let Some(p) = by_id.get(id)
+                && p.meta.tags.iter().any(|t| t == "part")
+                && loc(&p.meta.source).split('@').next() == Some(path)
+                && !produced.contains(loc(&p.meta.source))
+                && !gone.contains(id)
+                && needed_by
+                    .get(id)
+                    .is_none_or(|v| v.iter().all(|d| *d == r.meta.id))
+                && taken.insert(id.to_string())
+            {
+                it.retires.push(id.to_string());
+            }
+        }
+    }
     // A record whose rewrite would differ from the live one only in its
     // hash (a copy kept by hand after its links were changed) stays: it is
     // `same`.
@@ -4957,6 +5092,7 @@ pub fn import(
                     .or_else(|| by_loc.get(l.as_str()).map(|r| r.meta.id.clone()))
             };
             let mut supersedes: Vec<String> = it.revives.clone();
+            supersedes.extend(it.retires.iter().cloned());
             if !it.old.is_empty() {
                 supersedes.push(it.old.clone());
             }
@@ -5257,7 +5393,7 @@ mod tests {
         for i in 0..30 {
             prd.push_str(&format!("- SC-{i:03}: outcome {i}\n"));
         }
-        let b = intent_body(&Doc::parse(&prd), "T", "prd.md", None).0;
+        let b = intent_body(&Doc::parse(&prd), "T", "prd.md", None, false).0;
         let a = acs(&b);
         assert_eq!(a.len(), 34, "{b}");
         assert_eq!(
@@ -5273,7 +5409,7 @@ mod tests {
         assert!(!b.contains("more in"), "{b}");
 
         let story = "# Story 1.1: X\n\n## Acceptance Criteria\n\n### AC0 — Setup\n\nGiven nothing.\n\n### AC1 — Run\n\nGiven setup.\n\n### AC3 — Later\n\nGiven a gap.\n";
-        let b = intent_body(&Doc::parse(story), "T", "s.md", None).0;
+        let b = intent_body(&Doc::parse(story), "T", "s.md", None, false).0;
         assert!(b.contains("ac0: Setup — Given nothing.\n"), "{b}");
         assert!(b.contains("ac1: Run — Given setup.\n"), "{b}");
         assert!(b.contains("ac3: Later — Given a gap.\n"), "{b}");
@@ -5282,7 +5418,7 @@ mod tests {
         // A tight list of `AC<n>` items is one check each; unnumbered ones
         // take the free numbers.
         let list = "# S\n\n## Acceptance Criteria\n\n- AC7: seven\n- first\n- AC1: one\n- AC5: five\n- AC5: five again\n- last\n";
-        let b = intent_body(&Doc::parse(list), "T", "s.md", None).0;
+        let b = intent_body(&Doc::parse(list), "T", "s.md", None, false).0;
         assert!(
             b.contains("ac7: seven\nac2: first\nac1: one\nac5: five\nac3: five again\nac4: last\n"),
             "{b}"
@@ -5324,7 +5460,9 @@ mod tests {
             "{}",
             parts[0].body
         );
-        assert!(parts[0].body.contains("ac1: FR-1: Rule 1 — the system"));
+        // int-nt921w#ac3: numbered once for the document, after the 40
+        // source numbers the success criteria hold.
+        assert!(parts[0].body.contains("ac40: FR-1: Rule 1 — the system"));
         assert_eq!(parts[30].title, "Ledger: Success Criteria (1)");
         assert_eq!(parts[31].title, "Ledger: Success Criteria (2)");
         // Source numbers survive the split.
@@ -5363,8 +5501,11 @@ mod tests {
         assert_eq!(third.counts["intent:new"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["intent:same"], 31, "{:?}", third.counts);
-        // The part whose heading changed is no longer in the document.
-        assert_eq!(third.stale.len(), 1, "{:?}", third.stale);
+        // The part whose heading changed is no longer in the document:
+        // int-nt921w#ac6, the rewritten intent supersedes it.
+        assert!(third.stale.is_empty(), "{:?}", third.stale);
+        let head = third.items.iter().find(|i| i.state == "changed").unwrap();
+        assert_eq!(head.changes.as_ref().unwrap().retires.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5526,7 +5667,7 @@ mod tests {
             prd.push('\n');
         }
         prd.push_str("## Success Criteria\n\n### Measurable Outcomes\n\n- SC-001: fast\n");
-        let (_, parts) = intent_body(&Doc::parse(&prd), "Shop", "prd.md", None);
+        let (_, parts) = intent_body(&Doc::parse(&prd), "Shop", "prd.md", None, false);
         let heads: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
         assert_eq!(heads, ["Cart", "Checkout", "Refunds", "Success Criteria"]);
     }
@@ -5599,7 +5740,7 @@ mod tests {
         let spec = "# Feature Specification: CSV export\n\n**Feature Branch**: `001-csv`\n\n## User Scenarios & Testing\n\nUsers export their ledger rows as CSV.\n\n### Acceptance Scenarios\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n2. **Given** no rows, **When** export, **Then** an empty file with headers\n\n## Clarifications\n\n- Q: Which delimiter? → A: Comma\n\nDates use [NEEDS CLARIFICATION: which timezone?]\n";
         let doc = Doc::parse(spec);
         assert_eq!(title_of(&doc, "x"), "CSV export");
-        let b = intent_body(&doc, "T", "specs/001-csv/spec.md", None).0;
+        let b = intent_body(&doc, "T", "specs/001-csv/spec.md", None, false).0;
         assert!(
             b.starts_with("Users export their ledger rows as CSV."),
             "{b}"
@@ -5630,7 +5771,7 @@ mod tests {
         let spec = "# Feature Specification: Ledger export\n\n**Feature Branch**: `002-export`\n**Created**: 2026-05-25\n**Status**: Draft\n**Input**: User description: \"Export the ledger\"\n\n## Clarifications\n\n### Session 2026-05-25\n\n- Q: Which format? → A: CSV only\n\n## User Scenarios & Testing *(mandatory)*\n\n### User Story 1 - Export rows (Priority: P1)\n\nA user exports rows.\n\n**Why this priority**: core value\n\n**Acceptance Scenarios**:\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n\n---\n\n### Edge Cases\n\n- What happens with no rows?\n\n## Requirements *(mandatory)*\n\n### Functional Requirements\n\n- **FR-001**: System MUST export CSV\n\n## Success Criteria *(mandatory)*\n\n### Measurable Outcomes\n\n- **SC-001**: Export takes under 2 s\n";
         let doc = Doc::parse(spec);
         assert_eq!(doc.status().as_deref(), Some("Draft"));
-        let b = intent_body(&doc, "T", "s.md", None).0;
+        let b = intent_body(&doc, "T", "s.md", None, false).0;
         assert!(b.starts_with("Export the ledger"), "{b}");
         assert_eq!(
             acs(&b),
@@ -5660,7 +5801,7 @@ mod tests {
     fn ac_sub_headings_become_checks() {
         let story = "# Story X-6.19: Reclaim\n\n## Story\n\nAs an operator I want slots freed.\n\n## Acceptance Criteria\n\n> All ACs marked (BUILD) run offline.\n\n### AC1 — Reclaim frees the slot (BUILD)\n\n**Given** a completed container\n**When** the run reaches terminal\n**Then** the DO **disposes** it\n\n### AC2: The diagnosis is authored\n\n**Given** an open question, **When** staged, **Then** a runbook exists\n\n## Tasks / Subtasks\n\n- [ ] T1 not a check\n";
         let doc = Doc::parse(story);
-        let b = intent_body(&doc, "T", "s.md", None).0;
+        let b = intent_body(&doc, "T", "s.md", None, false).0;
         assert_eq!(
             acs(&b),
             [
@@ -5678,7 +5819,7 @@ mod tests {
     fn wrapped_list_items_are_joined() {
         let story = "# Story\n\n## Acceptance Criteria\n\n1. **Given** the tree,\n   **When** reviewed,\n   **Then** three packages are present at exact\n   pins *(AC1)*\n- Given a body, when inspected, then every element\nis enumerated in the one schema literal\n  - and nested detail stays with it\n\nNot part of an item.\n- Given a very long check, when written, then it goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on\n";
         let doc = Doc::parse(story);
-        let b = intent_body(&doc, "T", "s.md", None).0;
+        let b = intent_body(&doc, "T", "s.md", None, false).0;
         let got = acs(&b);
         assert_eq!(
             got[0],
@@ -5704,7 +5845,7 @@ mod tests {
             "APP-14.7: The invite gate replaces the shared password"
         );
         assert_eq!(doc.status().as_deref(), Some("in-review"));
-        let b = intent_body(&doc, "T", "s.md", doc.status().as_deref()).0;
+        let b = intent_body(&doc, "T", "s.md", doc.status().as_deref(), false).0;
         assert!(b.starts_with("Problem: Only a shared password"), "{b}");
         assert_eq!(acs(&b).len(), 2, "{b}");
         assert!(!b.contains("migration and hook"), "{b}");
@@ -5741,7 +5882,7 @@ mod tests {
         let doc = Doc::parse(
             "# Story 1.1: Sign in\n\nAs a user I sign in.\n\n**Acceptance Criteria:**\n\n**Given** a user\n**When** they sign in\n**Then** they see home\n\n**Given** a bad password\n**When** they sign in\n**Then** they see an error\n",
         );
-        let b = intent_body(&doc, "T", "s.md", None).0;
+        let b = intent_body(&doc, "T", "s.md", None, false).0;
         assert_eq!(acs(&b).len(), 2, "{b}");
         assert!(b.contains("ac1: Given a user When they sign in Then they see home"));
     }
@@ -5754,7 +5895,7 @@ mod tests {
         let doc = Doc::parse(
             "# Story\n\n## Acceptance Criteria\n\n**AC1 — Manifest storage.** Given a Run, when stored,\nthen it has an ID.\n\n**AC2 — the validator accepts tools.**\n\n**Given** a request with tools\n**When** validated\n**Then** it passes\n\nNotes:\n\n1. `router.test.ts:190` changes\n",
         );
-        let b = intent_body(&doc, "T", "s.md", None).0;
+        let b = intent_body(&doc, "T", "s.md", None, false).0;
         assert_eq!(
             acs(&b),
             [
