@@ -10,9 +10,9 @@ tags = ["docs", "copy"]
 
 The home page leads with the outcome and one worked example, then memory, budget, done-checks, teams and hosts, and measured costs, including where it loses. Team leads get a page of their own.
 
-Out of scope: new measured runs; claims the repo can't prove.
+Out of scope: new measurements; claims the repo can't prove.
 
-ac1: the home page's h1 is "The second feature should cost less than the first." and its sections follow the order in `dec-kfyjra`: problem, run, memory, budget, done, team and hosts, its own budgets, benchmarks, start.
+ac1: the home page's h1 is "The second feature should cost less than the first."; its sections come in this order: problem, run, memory, budget, done, team and hosts, its own budgets, benchmarks, start.
 ac2: costs, times and CI ceilings shown on the home page come from `docs/data/facts.toml`; none is typed into a template, and the build fails when a cost in that file is missing from the benchmark pages.
 ac3: with JavaScript off the run figure shows its final state, and every section is readable.
 ac4: the page says that on small repos plain Claude Code is cheaper, and marks the comparison as one sample per flow.
