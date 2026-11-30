@@ -100,7 +100,7 @@ A re-import does not reopen closed work. When the ledger marks an entry given up
 
 Each `## Epic N:` section of an epics file becomes an intent that `depends_on` every `### Story N.M:` inside it.
 
-- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record. A letter after the number is part of it: `Story 1.2a` and `1-2a-…` are story 1.2a, never 1.2 or 1.20.
+- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record. A letter or a third part after the number is part of it: `Story 1.2a` and `1-2a-…` are story 1.2a, and `Story 1.2.1` and `1-2-1-…` are story 1.2.1, never 1.2 or 1.21. A file named after the story, by its number and title slug or by its tracker key, is its file too, even when the name reads as a longer number (`Story 1.2: 3-step wizard` and `1-2-3-step-wizard.md`).
 - Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
 - Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
 - A dropped story arrives as history, and its epic does not wait on it.
