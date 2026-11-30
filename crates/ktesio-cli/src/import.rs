@@ -111,6 +111,17 @@ pub struct ImportOut {
     /// HEAD is behind its upstream: the documents may be old.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind: Option<crate::upstream::Behind>,
+    /// The newer ktb `.ktesio/installed` names: it may import otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer: Option<String>,
+}
+
+/// Why an import by this ktb may differ from one by ktb `v`, newer.
+pub fn newer_say(v: &str) -> String {
+    format!(
+        "ktb {v} last set this repo up, newer than this ktb ({}), and may import otherwise",
+        ktesio_model::VERSION
+    )
 }
 
 #[derive(Debug, Serialize)]
@@ -4721,6 +4732,7 @@ pub fn import(
         references,
         removed,
         behind: None,
+        newer: None,
     })
 }
 
