@@ -2,6 +2,20 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.8] - 2026-11-30
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills; the `ktb-migrate` skill changed. In a repo migrated with an earlier ktb, run `ktb import --from bmad --dry-run` before importing again. If it would add records that duplicate ones written by hand, retire the copies with one history decision that supersedes them.
+
+### Changed
+
+- `ktb init` with no `--host`, and the repo refresh that `ktb update` runs, leave a `.codex/config.toml` deleted if a commit deleted it. The step is `skipped` with the commit, and `ktb doctor`'s Codex row says the same. `ktb init --host codex` writes it again. `codex exec` needs it to call the ktesio tools. (#81)
+- `ktb import` brings in a story that its epics file marks as not pursued (for example `NOT PURSUED`, `DROPPED`, `(superseded by 9.5)`, or a `Status:` or `Resolution:` line) as history, tagged `status-dropped`. Its own mark wins over the tracker, and its epic no longer depends on it. (#83)
+- The `ktb-migrate` skill says to run `ktb import --dry-run` after updating ktb in a repo migrated earlier, and how to retire records that duplicate hand-written ones. (#84)
+
+### Fixed
+
+- `ktb import` closes a code fence only on the marker that opened it, as CommonMark does. A `~~~` block holding a backtick line no longer hides everything after it in the file, such as later epics. Documents that use `~~~` fences may be recorded again on the next import. (#85)
+
 ## [0.0.7] - 2026-11-29
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills. A repo migrated from BMAD with an earlier ktb can run `ktb import --from bmad --dry-run` to see what this version would add: requirement bullets, epics' stories, bold-led ledger entries.
@@ -152,6 +166,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.8]: https://github.com/Ktesio/build/releases/tag/v0.0.8
 [0.0.7]: https://github.com/Ktesio/build/releases/tag/v0.0.7
 [0.0.6]: https://github.com/Ktesio/build/releases/tag/v0.0.6
 [0.0.5]: https://github.com/Ktesio/build/releases/tag/v0.0.5
