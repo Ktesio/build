@@ -685,7 +685,9 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
 /// entry written without a list marker. Not entries: a bold line alone, a
 /// `**Label:** short value` line, a paragraph that holds a list or ends
 /// with `:` before one (`**MEDIUM — follow-ups:**` then `- ...`; the list
-/// items are entries of their own), rules (`***`) and fenced text.
+/// items are entries of their own) or whose bold lead names the list on
+/// its next non-blank line by a range (`**NITS — N1..N6**` before
+/// `- **N1** …`), rules (`***`) and fenced text.
 /// `(text, body index)`.
 fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     let mut out = Vec::new();
@@ -742,31 +744,34 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     out
 }
 
-/// Whether `lead` names a range of labels (`N1..N6`, `R2–R5`) and `item`,
-/// the first item of the list after it, opens with the first of them
-/// (`**N1** — …`): the lead only introduces that list.
+/// Whether `lead` names a range of labels (`N1..N6`, `R2–R5`, `N-1..N-6`,
+/// `N1..6`) and `item`, the first item of the list after it, opens with
+/// the first of them (`**N1** — …`): the lead only introduces that list.
 fn range_lead(lead: &str, item: &str) -> bool {
-    let label = |s: &str| -> Option<(String, String)> {
+    // `N1` or `N-1`: its letters, and whether the rest is a number.
+    let label = |s: &str| -> Option<String> {
         let p: String = s.chars().take_while(char::is_ascii_alphabetic).collect();
-        let d = &s[p.len()..];
-        (!p.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| (p, d.to_string()))
+        let d = s[p.len()..].strip_prefix('-').unwrap_or(&s[p.len()..]);
+        (!p.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then_some(p)
     };
-    let item = item.trim_start_matches(['*', '_', '`', '~', ' ']);
-    lead.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
+    let item = unbox(item).trim_start_matches(['*', '_', '`', '~', ' ']);
+    lead.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']'))
+        .map(|w| w.trim_matches(|c: char| matches!(c, '.' | ':' | '`' | '"' | '\'' | '*' | '_')))
         .filter_map(|w| {
-            ["..", "–", "—", "-"]
+            ["..", "–", "—", "--", "-", "‑", "−"]
                 .iter()
-                .find_map(|sep| w.split_once(sep))
+                .filter_map(|sep| w.split_once(sep))
+                .find(|(a, _)| label(a).is_some())
         })
         .any(|(a, b)| {
-            let (Some((pa, _)), Some((pb, _))) = (label(a), label(b)) else {
+            let Some(pa) = label(a) else {
                 return false;
             };
-            pa == pb
-                && item
-                    .strip_prefix(a)
-                    .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+            let same = label(b).is_some_and(|pb| pb == pa)
+                || !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit());
+            same && item
+                .strip_prefix(a)
+                .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
         })
 }
 

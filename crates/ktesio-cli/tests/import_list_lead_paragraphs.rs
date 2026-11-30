@@ -82,6 +82,21 @@ original review.)
 **K4 — the webhook signer accepts expired keys.** Seen once.
 
 - **K5** — The signer logs its key id.
+
+**MINOR — R7–R8 from the pass.** Two small things.
+
+- R7 — the banner flickers.
+- R8 — the footer wraps.
+
+**LOW — `L1..L2`.** Cosmetic.
+
+- [ ] **L1** — spacing in the table.
+- [ ] **L2** — a stray comma.
+
+**TYPOS — T-1..T-2 (second pass).** Polish.
+
+- **T-1** — a typo in the help.
+- **T-2** — a doubled word.
 ";
 
 /// int-nf3017#ac1, int-nf3017#ac2
@@ -108,6 +123,20 @@ fn a_range_lead_before_its_list_is_not_an_entry() {
             "{t}: {titles:?}"
         );
     }
+    // int-nf3017#ac1: other ways to write the range and the items.
+    for t in ["MINOR", "LOW —", "TYPOS"] {
+        assert!(!has(t), "{t}: {titles:?}");
+    }
+    for t in [
+        "the banner",
+        "the footer",
+        "spacing in",
+        "a stray comma",
+        "a typo in",
+        "a doubled word",
+    ] {
+        assert!(has(t), "{t}: {titles:?}");
+    }
     // int-nf3017#ac2: near misses stay entries: a paragraph with a list
     // after it later, a range the list does not open with, and a list
     // right after it with no range.
@@ -117,5 +146,5 @@ fn a_range_lead_before_its_list_is_not_an_entry() {
     for t in ["Rate limits", "The cache warms", "K5"] {
         assert!(has(t), "{t}: {titles:?}");
     }
-    assert_eq!(titles.len(), 10, "{titles:?}");
+    assert_eq!(titles.len(), 16, "{titles:?}");
 }
