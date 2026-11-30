@@ -83,14 +83,16 @@ ADRs are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. 
 
 A spec, PRD or story whose status says superseded, cancelled, rejected, deprecated, not pursued or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it. For SpecKit that is the feature's plan, research, data model and contracts. So `recall`, packs and `status` leave them out.
 
-Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR. It warns the same way about an active intent whose title marks it given up, by the rules for a story heading, such as `Story 8.4: Points — SUPERSEDED`. The mark is read after a deferred entry's `Deferred: ` prefix too, as in `Deferred: HANDED TO 12.6`.
+Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR. It warns the same way about an active intent whose title marks it given up, by the rules for a story heading, such as `Story 8.4: Points — SUPERSEDED`. The mark is read after a deferred entry's `Deferred: ` prefix too, as in `Deferred: HANDED TO 12.6`. An intent that is done gets neither warning.
 
 ### Deferred work
 
 A BMAD deferred-work entry becomes an intent tagged `deferred`. Its state comes from the entry itself:
 
-- **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅.
+- **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅. `APPLIED` in capitals and `not deferred` close it too when a bracket, dash or comma sets them off, as in `(APPLIED in 6.3, not deferred)`. A phrase such as `NOT APPLIED` does not.
 - **History:** the title's mark says the work was given up or moved elsewhere, such as `SUPERSEDED …` or `MOVED to 6.9`. The entry arrives as a dropped story does, superseded by its own `history` decision. This mark wins over a done marker.
+
+A re-import does not reopen closed work. When the ledger marks an entry given up and its record is already done, the record stays as it is. A record tagged `status-dropped` gets only the `history` decision. An open one is superseded as before.
 
 [Epics](#epics) lists the marks a title can carry.
 
@@ -211,6 +213,8 @@ A hand-written intent stands for story `N.M` in one of two ways:
 A title or `ref` that names another number, or a `ref` to another file, rules the intent out. Unless the `ref` names the epics file, no other epics file may write the same number. A story with two such intents is imported as before.
 
 Copies an earlier import made stay that import's records. Retire them with one decision tagged `history` that supersedes each, and the next import moves each epic onto the hand-written intent.
+
+A deferred-work entry is left to a hand-written intent the same way. The intent stands for the entry when its `ref` or body names the ledger file and its title or body holds the entry's bold lead or first line, of at least four words. The reply lists the entry in `matched` as `path@key`. With two such intents for one entry, or one intent for two entries, the entry is imported as before.
 
 Imports before 0.0.5 kept only the first 20 checks of a long intent and ended them with `(N more in <path>)`. `ktb check` warns `cut-checks` for each live intent that still has that line, in both scopes, and names the document. Import the document again and every check comes back, in part intents when they don't fit one record.
 

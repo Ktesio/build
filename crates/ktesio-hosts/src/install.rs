@@ -665,6 +665,18 @@ fn old_names(root: &Path, env: &Env) -> Vec<Old> {
 /// that names its hosts on purpose: it writes back a [`CODEX_TOML`] a
 /// commit deleted, which other runs leave deleted.
 pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Config, Vec<Op>)> {
+    plan_in(root, hosts, env, restore, &[])
+}
+
+/// [`plan`], counting `also` as configured too: hosts a dry run would
+/// have added to ktesio.toml before this plan reads it.
+fn plan_in(
+    root: &Path,
+    hosts: &[Host],
+    env: &Env,
+    restore: bool,
+    also: &[Host],
+) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
     let mut ops = vec![
         cfg_op,
@@ -781,6 +793,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Co
         .tiers
         .keys()
         .filter_map(|k| Host::parse(k))
+        .chain(also.iter().copied())
         .all(|h| hosts.contains(&h));
     // Old names go when a run covers every configured host. A run for some
     // of them leaves the rest their old skills and agents, which call each
@@ -805,7 +818,8 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Co
             Op::Keep { rel: o.rel, note }
         });
     }
-    // A run for only some configured hosts must not mark the repo current.
+    // A run for only some configured hosts must not mark the repo current
+    // by itself: `stamp_after` checks the hosts it left out.
     if whole {
         ops.push(Op::File {
             rel: STAMP_FILE.into(),
@@ -815,6 +829,89 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Co
         });
     }
     Ok((cfg, ops))
+}
+
+/// The stamp step of a run for `ran` that left some of `cfg`'s hosts out,
+/// given the run's `steps`; `None` when the run covered them all (its plan
+/// holds the stamp) or the stamp is not due. The stamp says every host's
+/// files are this ktb's, so it is written as a whole run would when a dry
+/// plan of the hosts left out changes nothing the run did not; else it
+/// stays, and the step names the hosts behind and the command for them.
+pub fn stamp_after(
+    root: &Path,
+    cfg: &Config,
+    ran: &[Host],
+    steps: &[Step],
+    dry: bool,
+    env: &Env,
+) -> Result<Option<Step>> {
+    let rest: Vec<Host> = cfg
+        .tiers
+        .keys()
+        .filter_map(|k| Host::parse(k))
+        .filter(|h| !ran.contains(h))
+        .collect();
+    if rest.is_empty() || !stamp_due(root) {
+        return Ok(None);
+    }
+    let changed = |s: &StepState| {
+        matches!(
+            s,
+            StepState::Created | StepState::Updated | StepState::Removed
+        )
+    };
+    // A dry run has not written its own changes yet; a real one has.
+    let done: Vec<&str> = steps
+        .iter()
+        .filter(|s| dry && changed(&s.state))
+        .map(|s| s.path.as_str())
+        .collect();
+    // A plan that fails (a file it would not parse) counts as behind.
+    let pending = |hs: &[Host]| -> Option<Vec<Op>> {
+        let (_, ops) = plan_in(root, hs, env, false, ran).ok()?;
+        let st = apply(&ops, true, false).ok()?;
+        let any = ops.iter().zip(&st).any(|(op, s)| {
+            changed(&s.state)
+                && !matches!(op, Op::Dir { .. })
+                && s.path != STAMP_FILE
+                && !done.contains(&s.path.as_str())
+        });
+        (!any).then_some(ops)
+    };
+    let behind: Vec<Host> = rest
+        .iter()
+        .copied()
+        .filter(|h| pending(&[*h]).is_none())
+        .collect();
+    let all: Vec<Host> = ran.iter().chain(&rest).copied().collect();
+    if behind.is_empty()
+        && let Some(ops) = pending(&all)
+        && let Some(op) = ops
+            .into_iter()
+            .find(|o| matches!(o, Op::File { rel, .. } if rel == STAMP_FILE))
+    {
+        return Ok(apply(&[op], dry, false)?.pop());
+    }
+    let note = if behind.is_empty() {
+        "waits for a run that covers every host in ktesio.toml: `ktb init`".to_string()
+    } else {
+        let keys: Vec<&str> = behind.iter().map(|h| h.key()).collect();
+        let (is, them) = if keys.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        format!(
+            "{} {is} behind: `ktb init --host {}` brings {them} up",
+            keys.join(" and "),
+            keys.join(",")
+        )
+    };
+    Ok(Some(Step {
+        path: STAMP_FILE.into(),
+        state: StepState::Skipped,
+        note,
+    }))
 }
 
 /// Whether a repo file resolves outside the repo, through a symlink in its

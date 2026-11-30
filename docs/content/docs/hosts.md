@@ -48,7 +48,7 @@ For every host:
 | `.ktesio/cache/` | the local index and run state, git-ignored through `.ktesio/.gitignore` |
 | `.agents/skills/<name>/SKILL.md` | the eight skills, one source for every host |
 | `AGENTS.md` | the managed rules block (see below) |
-| `.ktesio/installed` | the `ktb` version and a hash of the packaged skills, agents and rules. Written by a run that covers every host in `ktesio.toml` |
+| `.ktesio/installed` | the `ktb` version and a hash of the packaged skills, agents and rules. Written by a run that covers every host in `ktesio.toml`, or one whose left-out hosts have nothing to change. See [Updating](@/docs/getting-started.md#updating) |
 
 For each host:
 

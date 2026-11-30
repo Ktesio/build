@@ -130,6 +130,8 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `gone` | warn | an entry in a record's `paths` matches no file | supersede the record with the new paths |
 | `stale` | warn | code under a decision, contract, control or assumption changed after the record was written | read the record and the diff. Still true: leave it. Not true: supersede it |
 
+An intent that is done gets no `dropped` finding, whatever its title or tag says.
+
 A record is never edited to fix a finding. Write a new one with `supersedes`.
 
 `gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both.

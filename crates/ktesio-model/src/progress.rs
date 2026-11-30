@@ -486,6 +486,17 @@ pub fn live_intent<'a>(records: &'a [Record], id: &'a str) -> &'a str {
     stands_for(&successors(&intents), id)
 }
 
+/// The active intents `status` counts done: tagged `status-done`, or done
+/// by their cited checks, trailers and dependencies.
+pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
+    graph(root, records, false)
+        .st
+        .iter()
+        .filter(|s| s.done)
+        .map(|s| s.rec.meta.id.clone())
+        .collect()
+}
+
 /// Superseded intent id -> the intent that superseded it.
 fn successors<'a>(intents: &[&'a Record]) -> HashMap<&'a str, &'a str> {
     intents

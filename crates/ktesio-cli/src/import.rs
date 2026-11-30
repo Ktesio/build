@@ -14,7 +14,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ktesio_model::{Error, Kind, Record, RecordArgs, Repo, Result, given_up, title_given_up};
+use ktesio_model::{
+    Error, Kind, Record, RecordArgs, Repo, Result, closed_mark, given_up, title_given_up,
+};
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -80,8 +82,9 @@ pub struct ImportOut {
     /// section its file no longer has; supersede or drop them by hand.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stale: Vec<String>,
-    /// Stories of an epics file an intent written by hand already stands
-    /// for: not imported, their epic depends on that intent.
+    /// Stories of an epics file, and deferred-work entries, an intent
+    /// written by hand already stands for: not imported; a story's epic
+    /// depends on that intent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub matched: Vec<Matched>,
     /// Framework scaffolding (agents, commands, templates); removed only with --cleanup.
@@ -555,6 +558,91 @@ fn pseudo(l: &str) -> Option<&str> {
         && label.len() <= 80
         && ac_id(label).is_none())
     .then_some(label)
+}
+
+/// A deferred-work section's entries: list entries and bold-led
+/// paragraphs, in document order, as `(text, body index, paragraph)`. The
+/// preamble's bold lines are notes, not entries.
+fn ledger_entries(s: &Section) -> Vec<(String, usize, bool)> {
+    let mut entries: Vec<(String, usize, bool)> = items(&s.body)
+        .into_iter()
+        .map(|(t, i)| (t, i, false))
+        .collect();
+    if s.level >= 2 {
+        entries.extend(
+            bold_paragraphs(&s.body)
+                .into_iter()
+                .map(|(t, i)| (t, i, true)),
+        );
+    }
+    entries.sort_by_key(|e| e.1);
+    entries
+}
+
+/// A ledger entry's source key. Paragraphs are keyed apart from list
+/// entries, so a new one never shifts an entry's `~n`.
+fn entry_key(it: &str, para: bool) -> String {
+    let it = it.replace("~~", "");
+    if para {
+        format!("p/{}", clip(&it, 40))
+    } else {
+        clip(&it, 40)
+    }
+}
+
+/// Whether `text` names the file `path` as a whole path: not as the end
+/// of a longer one, nor the start of one.
+fn names_path(text: &str, path: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.');
+    text.match_indices(path).any(|(i, m)| {
+        !text[..i].ends_with(part)
+            && !text[i + m.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_' || c == '/')
+    })
+}
+
+/// Text compared loosely: no emphasis or code marks, one space between
+/// words, lower case.
+fn loose(s: &str) -> String {
+    let s: String = s
+        .chars()
+        .filter(|c| !matches!(c, '`' | '*' | '~'))
+        .collect();
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// What tells a ledger entry at body index `i` apart: its bold lead and
+/// its first line, compared loosely, each kept only when it is at least
+/// four words and 20 characters long.
+fn entry_texts(lines: &[String], i: usize) -> Vec<String> {
+    let first = lines[i].trim();
+    let first = unbox(marker(first).unwrap_or(first));
+    let block: Vec<&str> = lines[i..]
+        .iter()
+        .map(|l| l.trim())
+        .take_while(|l| !l.is_empty())
+        .collect();
+    let joined = block.join(" ");
+    let joined = unbox(marker(&joined).unwrap_or(&joined));
+    let lead = joined
+        .trim_start_matches("~~")
+        .strip_prefix("**")
+        .and_then(|r| r.split_once("**"))
+        .map(|x| x.0);
+    let mut v: Vec<String> = Vec::new();
+    for t in lead
+        .into_iter()
+        .chain([first])
+        .map(|t| loose(t).trim_end_matches(['.', ',', ';', ':']).to_string())
+    {
+        if t.len() >= 20 && t.split_whitespace().count() >= 4 && !v.contains(&t) {
+            v.push(t);
+        }
+    }
+    v
 }
 
 /// Top-level list items, markdown stripped, with their wrapped and nested
@@ -1364,18 +1452,20 @@ struct Ctx<'a> {
 }
 
 /// A live intent written by hand: its id, the story number its title opens
-/// with, its `ref`, and whether it is tagged `status-dropped`.
+/// with, its `ref`, whether it is tagged `status-dropped`, and its body.
 struct Hand {
     id: String,
     title: String,
     num: Option<(u32, u32)>,
     tracker: String,
     dropped: bool,
+    body: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Matched {
-    /// `path@heading` of the story section.
+    /// `path@heading` of the story section, or `path@key` of the deferred
+    /// entry.
     pub story: String,
     pub id: String,
 }
@@ -1450,6 +1540,7 @@ impl<'a> Ctx<'a> {
                     num: story_num(&r.meta.title),
                     tracker: r.meta.tracker.trim().to_string(),
                     dropped: tags.iter().any(|t| t == "status-dropped"),
+                    body: r.body.clone(),
                 });
             }
         }
@@ -2091,35 +2182,20 @@ impl<'a> Ctx<'a> {
     }
 
     /// The deferred-work ledger: each entry an intent tagged `deferred`,
-    /// done when struck through or marked closed, and history when its
-    /// title marks it given up or moved elsewhere.
+    /// done when struck through or marked closed ([`closed_mark`]), and
+    /// history when its title marks it given up or moved elsewhere. An
+    /// entry a live intent written by hand already stands for
+    /// ([`Self::hand_entries`]) is left to it and listed in `matched`.
     fn deferred(&mut self, p: &Path) {
         let Some(text) = self.read(p) else {
             return;
         };
         let src = self.rel(p);
         let doc = Doc::parse(&text);
-        for s in &doc.secs {
-            // List entries and bold-led paragraphs, in document order.
-            // Paragraphs are keyed apart from list entries, so a new one never
-            // shifts an entry's `~n`; the preamble's bold lines are notes.
-            let mut entries: Vec<(String, usize, bool)> = items(&s.body)
-                .into_iter()
-                .map(|(t, i)| (t, i, false))
-                .collect();
-            if s.level >= 2 {
-                entries.extend(
-                    bold_paragraphs(&s.body)
-                        .into_iter()
-                        .map(|(t, i)| (t, i, true)),
-                );
-            }
-            entries.sort_by_key(|e| e.1);
-            for (it, _, para) in entries {
-                let closed = it.starts_with("~~")
-                    || ["CLOSED", "RESOLVED", "LANDED", "✅"]
-                        .iter()
-                        .any(|k| it.contains(k));
+        let hands = self.hand_entries(&src, &doc);
+        for (s, hands) in doc.secs.iter().zip(hands) {
+            for (it, i, para) in ledger_entries(s) {
+                let closed = it.starts_with("~~") || closed_mark(&it);
                 let it = it.replace("~~", "");
                 let from = if s.head.is_empty() {
                     String::new()
@@ -2143,11 +2219,14 @@ impl<'a> Ctx<'a> {
                 } else {
                     ("status-open", "open")
                 };
-                let key = if para {
-                    format!("p/{}", clip(&it, 40))
-                } else {
-                    clip(&it, 40)
-                };
+                let key = entry_key(&it, para);
+                if let Some(id) = hands.get(&i) {
+                    self.matched.push(Matched {
+                        story: format!("{src}@{}", clip(&key, 60)),
+                        id: id.clone(),
+                    });
+                    continue;
+                }
                 let start = self.out.len();
                 self.push_tags(
                     Kind::Intent,
@@ -2436,6 +2515,59 @@ impl<'a> Ctx<'a> {
             }
         }
         self.tracker_key(&format!("{}{}", st.num, slug.trim_end_matches('-')), true)
+    }
+
+    /// For each section of the deferred-work ledger `src`, the entries (by
+    /// body index) a live intent written by hand already stands for: one
+    /// whose `ref` or body names `src`, and whose title or body holds the
+    /// entry's bold lead or its first line ([`entry_texts`]). An entry two
+    /// intents stand for, or one of two entries an intent stands for, is
+    /// imported as before, as is one an earlier import's record still holds.
+    fn hand_entries(&self, src: &str, doc: &Doc) -> Vec<BTreeMap<usize, String>> {
+        let mut out = vec![BTreeMap::new(); doc.secs.len()];
+        let named: Vec<(&Hand, String)> = self
+            .hand
+            .iter()
+            .filter(|h| {
+                let r = h.tracker.split(['#', '@']).next().unwrap_or("");
+                r.trim().trim_start_matches("./") == src || names_path(&h.body, src)
+            })
+            .map(|h| (h, loose(&format!("{}\n{}", h.title, h.body))))
+            .collect();
+        if named.is_empty() {
+            return out;
+        }
+        // An entry whose location another entry shares (`~2`) is never
+        // matched, so leaving one out shifts no other entry's location.
+        let entries: Vec<(usize, usize, String)> = doc
+            .secs
+            .iter()
+            .enumerate()
+            .flat_map(|(n, s)| {
+                ledger_entries(s).into_iter().map(move |(it, i, para)| {
+                    (n, i, format!("{src}@{}", clip(&entry_key(&it, para), 60)))
+                })
+            })
+            .collect();
+        let mut found: Vec<(usize, usize, &str)> = Vec::new();
+        for &(n, i, ref at) in &entries {
+            if self.live_locs.contains(at) || entries.iter().filter(|e| &e.2 == at).count() > 1 {
+                continue;
+            }
+            let texts = entry_texts(&doc.secs[n].body, i);
+            let mut hits = named
+                .iter()
+                .filter(|(_, t)| texts.iter().any(|x| t.contains(x.as_str())));
+            if let (Some((h, _)), None) = (hits.next(), hits.next()) {
+                found.push((n, i, h.id.as_str()));
+            }
+        }
+        for &(n, i, id) in &found {
+            if found.iter().filter(|f| f.2 == id).count() == 1 {
+                out[n].insert(i, id.to_string());
+            }
+        }
+        out
     }
 
     /// The hand-written intent that stands for a story section of `src`
@@ -4057,6 +4189,31 @@ pub fn import(
             }
         }
     }
+    // A deferred entry marked given up whose live record is closed already
+    // gets no dropped copy: a done record keeps no history record over it
+    // either, a dropped one gets only that.
+    let mut done = None;
+    let mut closed_locs = std::collections::BTreeSet::new();
+    for it in items.iter_mut().filter(|i| i.state == "changed") {
+        let Some(r) = by_loc.get(loc(&it.source)) else {
+            continue;
+        };
+        let Some(how) = closed_already(it, r, &mut done, &repo.root, &records) else {
+            continue;
+        };
+        it.state = "same";
+        it.id = r.meta.id.clone();
+        it.old.clear();
+        if how == "done" {
+            closed_locs.insert(loc(&it.source).to_string());
+        }
+    }
+    items.retain(|i| {
+        i.state == "same"
+            || !i.tags.iter().any(|t| t == "history")
+            || i.replaces.is_empty()
+            || !i.replaces.iter().all(|l| closed_locs.contains(l))
+    });
     // A story that has a file now takes over the record its section had.
     // Its parts go with it; a section that was dropped is revived by the
     // file, so its history record ends too (the revive loop below).
@@ -4351,6 +4508,42 @@ pub fn import(
     })
 }
 
+/// How the live record `r` of `it`, a deferred entry its title marks given
+/// up, is closed already: `done` (as `status` counts it, computed into
+/// `done` once, or tagged `history`), which needs nothing more, or
+/// `dropped` (its status tag), which needs only the history record over it.
+fn closed_already(
+    it: &Item,
+    r: &Record,
+    done: &mut Option<std::collections::HashSet<String>>,
+    root: &Path,
+    records: &[Record],
+) -> Option<&'static str> {
+    let has = |tags: &[String], t: &str| tags.iter().any(|x| x == t);
+    if it.kind != Kind::Intent
+        || r.meta.kind != Kind::Intent
+        || !has(&it.tags, "deferred")
+        || !has(&it.tags, "status-dropped")
+    {
+        return None;
+    }
+    let tags = &r.meta.tags;
+    if has(tags, "history")
+        || has(tags, "status-done")
+        || done
+            .get_or_insert_with(|| ktesio_model::done_intents(root, records))
+            .contains(&r.meta.id)
+    {
+        return Some("done");
+    }
+    tags.iter()
+        .any(|t| {
+            t.strip_prefix("status-")
+                .is_some_and(ktesio_model::status_dropped)
+        })
+        .then_some("dropped")
+}
+
 /// Documents whose live imported records no longer match them: the
 /// documents are read again and each item's `source` is compared with the
 /// live record at the same location (`path@key`). Only the frameworks
@@ -4395,6 +4588,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         }
     }
     let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
+    let mut done = None;
     for from in froms {
         let mut c = Ctx::new(&repo.root).knowing(records);
         match from {
@@ -4407,6 +4601,9 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
             let Some(r) = by_loc.get(l).filter(|r| r.meta.source != it.source) else {
                 continue;
             };
+            if closed_already(it, r, &mut done, &repo.root, records).is_some() {
+                continue;
+            }
             let path = l.split('@').next().unwrap_or(l).to_string();
             let d = out
                 .entry(path.clone())
