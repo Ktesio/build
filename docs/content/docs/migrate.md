@@ -100,7 +100,7 @@ A re-import does not reopen closed work. When the ledger marks an entry given up
 
 Each `## Epic N:` section of an epics file becomes an intent that `depends_on` every `### Story N.M:` inside it.
 
-- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record.
+- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record. A letter after the number is part of it: `Story 1.2a` and `1-2a-…` are story 1.2a, never 1.2 or 1.20.
 - Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
 - Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
 - A dropped story arrives as history, and its epic does not wait on it.
@@ -154,11 +154,13 @@ A branch with commits of its own on top (`ahead`) gets the warning only.
 
 Each record keeps its `source`: the file, the section and a content hash. A re-import skips what it already has and supersedes what changed. So you can keep editing the documents and run `ktb import` again.
 
+A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it.
+
 - **Symlinks:** the path in `source` is the file's real path in the repo. A document read through a symlink (a `_bmad-output` link to `docs/_bmad`, say) is recorded where git holds it, and the reply's `links` names each symlink as `name -> real path`. A link that leads out of the repo has no such path. Its records keep the link's name, and `links` says `(outside the repo)`.
 - **Moved files:** a file that moved, through a renamed output folder or a removed symlink, supersedes its old record too. A match on the file name alone also needs the same title. If that old record was already superseded, the document stays settled under its new path and is not imported again.
 - **Records you replaced:** a record that supersedes an imported one keeps its `source`, so the next import reads it as that document's record. See [Superseding](@/docs/records.md#superseding).
 
-Between imports, a record keeps the text it was imported with. `ktb check` reads the documents again the same way, writing nothing, and warns `source-changed` for each one whose records no longer match it. The finding names the records and the `ktb import --from ...` that supersedes them. It is one finding per document, in both scopes, and a document or section that no longer exists gives none. `ktb digest` lists it with its other drift lines.
+Between imports, a record keeps the text it was imported with. `ktb check` reads the documents again the same way, writing nothing, and warns `source-changed` for each one whose records no longer match it. A hash alone is no difference. The finding names the records and the `ktb import --from ...` that supersedes them. It is one finding per document, in both scopes, and a document or section that no longer exists gives none. `ktb digest` lists it with its other drift lines.
 
 ## Clean up the old framework
 
@@ -207,7 +209,7 @@ An `epics.md` story with no file of its own is not imported when one live intent
 
 A hand-written intent stands for story `N.M` in one of two ways:
 
-- its title opens with that number (`N.M:`, `Story N.M`, or `KEY-N.M:` with an upper-case key) and shares a word with the story's title. `N.M1` and `N.M.1` are other numbers;
+- its title opens with that number (`N.M:`, `Story N.M`, or `KEY-N.M:` with an upper-case key) and shares a word with the story's title. `N.M1`, `N.Ma` and `N.M.1` are other numbers, so `KEY-1.2a:` stands for story 1.2a, never 1.2;
 - its `ref` names the story: `path#Story N.M`, `KEY-N.M` or the tracker key.
 
 A title or `ref` that names another number, or a `ref` to another file, rules the intent out. Unless the `ref` names the epics file, no other epics file may write the same number. A story with two such intents is imported as before.
