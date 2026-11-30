@@ -83,7 +83,7 @@ ADRs are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. 
 
 A spec, PRD or story whose status says superseded, cancelled, rejected, deprecated, not pursued or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it. For SpecKit that is the feature's plan, research, data model and contracts. So `recall`, packs and `status` leave them out.
 
-Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR.
+Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR. It warns the same way about an active intent whose title marks it given up, by the rules for a story heading, such as `Story 8.4: Points — SUPERSEDED`.
 
 ### Epics
 

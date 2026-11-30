@@ -171,6 +171,20 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                     r.meta.id, r.meta.title
                 ),
             ));
+        } else if r.meta.kind == Kind::Intent
+            && let Some(m) = ktesio_model::title_given_up(&r.meta.title)
+        {
+            // A hand-written intent says it in its title, as an epics
+            // heading does on import.
+            out.findings.push(f(
+                "dropped",
+                "warn",
+                &r.meta.id,
+                format!(
+                    "{} ({}) is marked {m} in its title but is still active; supersede it with what replaced it, or with a history decision",
+                    r.meta.id, r.meta.title
+                ),
+            ));
         }
     }
     // Imported, then the document was edited: the record holds the old
