@@ -31,7 +31,8 @@ pub use progress::{
 };
 pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
 pub use util::{
-    date, est_tokens, framework_block, git, new_id, path_matches, status_dropped, today, untracked,
+    date, est_tokens, framework_block, git, given_up, new_id, path_matches, status_dropped,
+    title_given_up, today, untracked,
 };
 pub use version::{Ver, newer, ver};
 
