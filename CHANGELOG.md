@@ -2,6 +2,21 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.11] - 2026-11-30
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills; the `ktb-migrate` skill changed. A repo migrated with an earlier ktb can run `ktb import --from bmad --dry-run` again. Records it already holds by hand, done records, and records whose only change would be the source hash now come back `same` or `matched`, not new or changed.
+
+### Changed
+
+- A done intent counts as closed. `ktb check` no longer warns `dropped` about it, under the title rule or the tag rule, and `ktb import` leaves it as it is instead of relabelling it as history. (#97)
+- `ktb import` matches a deferred-work entry to a hand-recorded intent that already stands for it: same ledger file, and the entry's bold lead or first line in its title or body. It doesn't import the entry again. `APPLIED` and `not deferred`, set off by a bracket, dash or comma, close an entry. (#98)
+- `ktb import` leaves a record `same` when the only difference is the source hash, and `ktb check` gives no `source-changed` for it. (#100)
+- An `init --host` run that leaves some of `ktesio.toml`'s hosts out writes the running version into `.ktesio/installed` when those hosts have nothing to change. Otherwise it names the host that is behind. (#96)
+
+### Fixed
+
+- A story number keeps a trailing letter and a third part: 8.1, 8.1a, 8.10, 8.6.1 and 8.61 are all different stories. Each one matches its own file, tracker key and intent exactly, so lettered and three-part stories no longer turn into copies. (#99, #101)
+
 ## [0.0.10] - 2026-11-30
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills; the `ktb-migrate` skill changed. A repo migrated with an earlier ktb can run `ktb import --from bmad --dry-run` to see which epics stories it now matches to the intents it already holds.
@@ -194,6 +209,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.11]: https://github.com/Ktesio/build/releases/tag/v0.0.11
 [0.0.10]: https://github.com/Ktesio/build/releases/tag/v0.0.10
 [0.0.9]: https://github.com/Ktesio/build/releases/tag/v0.0.9
 [0.0.8]: https://github.com/Ktesio/build/releases/tag/v0.0.8
