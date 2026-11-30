@@ -2,6 +2,26 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.12] - 2026-11-30
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there; the `ktb-migrate` skill changed. Check `ktb --version` before an import that writes. A second, older `ktb` earlier on `PATH` (an old `cargo install`, say) runs instead of the one you pinned.
+
+### Added
+
+- A `changed` item in `ktb import`'s reply says what changes in a `changes` object: links added and removed, checks added and removed, tags added and removed, and whether the title or body changed. The text output adds one line under each changed item. (#104)
+
+### Changed
+
+- A writing `ktb import` stops (exit 3) when `.ktesio/installed` names a newer ktb than the one running, so an old binary on `PATH` can't write over records a newer one keeps. `--force` imports anyway. A dry run shows that version as `newer`, with a warning. (#103)
+
+### Docs
+
+- build.ktesio.dev is rebuilt: a new look with light and dark themes, new copy, docs grouped into Start, Concepts, Guides, Reference and Internals with one page per topic, and search across the docs. (#82)
+
+### Fixed
+
+- A bold paragraph in a deferred-work ledger that only introduces a list, such as `**NITS — N1..N6 (...)**` followed by its N1 to N6 items, is no longer imported as an entry of its own; its items still are. (#105)
+
 ## [0.0.11] - 2026-11-30
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills; the `ktb-migrate` skill changed. A repo migrated with an earlier ktb can run `ktb import --from bmad --dry-run` again. Records it already holds by hand, done records, and records whose only change would be the source hash now come back `same` or `matched`, not new or changed.
@@ -209,6 +229,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.12]: https://github.com/Ktesio/build/releases/tag/v0.0.12
 [0.0.11]: https://github.com/Ktesio/build/releases/tag/v0.0.11
 [0.0.10]: https://github.com/Ktesio/build/releases/tag/v0.0.10
 [0.0.9]: https://github.com/Ktesio/build/releases/tag/v0.0.9
