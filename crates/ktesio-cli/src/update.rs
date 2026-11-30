@@ -432,6 +432,7 @@ fn try_refresh(
     let o = Command::new(exe)
         .args(["init", "--host", &hosts.join(","), "--json"])
         .args(dry.then_some("--dry-run"))
+        .env(ktesio_hosts::REFRESH_ENV, "1")
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

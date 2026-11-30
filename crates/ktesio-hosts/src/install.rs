@@ -206,7 +206,7 @@ pub fn pending(root: &Path, env: &Env) -> Option<Vec<String>> {
     if hosts.is_empty() {
         return None;
     }
-    let (_, ops) = plan(root, &hosts, env).ok()?;
+    let (_, ops) = plan(root, &hosts, env, false).ok()?;
     let steps = apply(&ops, true, false).ok()?;
     let mut paths = Vec::new();
     for (op, st) in ops.iter().zip(steps) {
@@ -269,7 +269,8 @@ pub enum Op {
         abs: PathBuf,
         user: bool,
     },
-    /// An old-name file this run leaves alone, and why.
+    /// A file this run leaves alone, and why: an old name, or a
+    /// [`CODEX_TOML`] a commit deleted.
     Keep {
         rel: String,
         note: String,
@@ -378,11 +379,63 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     Ok(file(root, rel, s))
 }
 
-fn codex_toml(root: &Path) -> Result<Op> {
+/// Codex's project file, where init keeps the ktesio MCP entry.
+pub const CODEX_TOML: &str = ".codex/config.toml";
+
+/// Set by `ktb update` on the `ktb init` it starts: that `--host` list comes
+/// from ktesio.toml, not from a person naming a host.
+pub const REFRESH_ENV: &str = "KTESIO_REFRESH";
+
+/// What brings back a [`CODEX_TOML`] a commit deleted, and why it matters.
+pub const CODEX_RESTORE: &str =
+    "`ktb init --host codex` restores it; `codex exec` needs it to call the ktesio tools";
+
+/// The short hash of the commit that deleted [`CODEX_TOML`], when the file
+/// is missing and the newest commit that added or deleted it deleted it
+/// (one re-added since is not deleted). One `git log` limited to that path.
+pub fn codex_deleted(root: &Path) -> Option<String> {
+    if fs::symlink_metadata(root.join(CODEX_TOML)).is_ok() {
+        return None;
+    }
+    let out = ktesio_model::git(
+        root,
+        &[
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--no-renames",
+            "--diff-filter=AD",
+            "--format=%h",
+            "--name-status",
+            "--",
+            CODEX_TOML,
+        ],
+    )?;
+    let mut lines = out.lines().filter(|l| !l.trim().is_empty());
+    let h = lines.next()?.trim();
+    let deleted = lines.next()?.starts_with("D\t");
+    (deleted && !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_string())
+}
+
+/// `restore`: write the entry even when a commit deleted the file. Without
+/// it, a deleted file stays deleted (a `Keep` that says how to restore it).
+fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
     use toml_edit::{Array, DocumentMut, Item, Table, value};
-    let rel = ".codex/config.toml";
+    let rel = CODEX_TOML;
     let abs = root.join(rel);
-    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let text = match fs::read_to_string(&abs) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !restore && let Some(h) = codex_deleted(root) {
+                return Ok(Op::Keep {
+                    rel: rel.into(),
+                    note: format!("deleted in {h}; {CODEX_RESTORE}"),
+                });
+            }
+            String::new()
+        }
+        Err(_) => String::new(),
+    };
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e| Error::env(format!("{rel}: {e}")))?;
@@ -590,8 +643,10 @@ fn old_names(root: &Path, env: &Env) -> Vec<Old> {
     ops
 }
 
-/// Everything `ktb init` would write for `hosts`.
-pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)> {
+/// Everything `ktb init` would write for `hosts`. `restore` is for a run
+/// that names its hosts on purpose: it writes back a [`CODEX_TOML`] a
+/// commit deleted, which other runs leave deleted.
+pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
     let mut ops = vec![
         cfg_op,
@@ -673,7 +728,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Vec<Op>)>
                 }
             }
             Host::Codex => {
-                ops.push(codex_toml(root)?);
+                ops.push(codex_toml(root, restore)?);
                 // Codex reads profiles only from its home folder, as
                 // <name>.config.toml selected with `codex exec --profile <name>`.
                 if let Some(home) = env.host_home(*h) {

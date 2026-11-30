@@ -73,6 +73,8 @@ Commands find the repo by walking up to the nearest `ktesio.toml`, but never pas
 | GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/ktb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
 | ZCode | `.agents/skills/<name>` | `.zcode/agents/ktb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
 
+The `.codex/config.toml` entry pre-approves the ktesio tools, since `codex exec` refuses MCP calls that need approval. If a commit deleted that file, `ktb init` with no `--host` and `ktb update` leave it deleted and show it as `skipped` with that commit; `ktb init --host codex` writes it back.
+
 T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is.
 
 ## Commands

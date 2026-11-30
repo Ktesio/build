@@ -15,9 +15,10 @@ pub use exec::{
     zcode_cli,
 };
 pub use install::{
-    AGENTS, MCP_ARGS, MCP_CMD, OLD_CMD, Op, REV, RULES, RULES_PENDING, SKILLS, STAMP_FILE, Stale,
-    Step, StepState, apply, auto_hosts, block_current, claude_md_ok, codex_has_mcp, codex_mcp_cmd,
-    legacy, mcp_json_cmd, pending, plan, rules_for, stale, stale_note, with_block,
+    AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, REFRESH_ENV, REV, RULES,
+    RULES_PENDING, SKILLS, STAMP_FILE, Stale, Step, StepState, apply, auto_hosts, block_current,
+    claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, pending, plan,
+    rules_for, stale, stale_note, with_block,
 };
 
 use std::fmt;
