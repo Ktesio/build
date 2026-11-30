@@ -497,16 +497,18 @@ pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
         .collect()
 }
 
-/// Superseded intent id -> the intent that superseded it.
+/// Superseded intent id -> the live intent at the end of its chain, as
+/// [`crate::heads`] reads it among intents (the newer of two on a fork).
 fn successors<'a>(intents: &[&'a Record]) -> HashMap<&'a str, &'a str> {
+    let heads = crate::record::heads(intents.iter().copied());
+    let ids: HashMap<&str, &'a str> = intents
+        .iter()
+        .map(|r| (r.meta.id.as_str(), r.meta.id.as_str()))
+        .collect();
     intents
         .iter()
-        .flat_map(|r| {
-            r.meta
-                .supersedes
-                .iter()
-                .map(|s| (s.as_str(), r.meta.id.as_str()))
-        })
+        .flat_map(|r| r.meta.supersedes.iter())
+        .filter_map(|s| Some((s.as_str(), *ids.get(heads.get(s.as_str())?.as_str())?)))
         .collect()
 }
 

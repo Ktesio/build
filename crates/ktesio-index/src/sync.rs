@@ -417,6 +417,9 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
+    // The copy's links name live heads, so a pack follows a link to a
+    // superseded record to the record that stands for it now.
+    let heads = ktesio_model::heads(&records);
     {
         let have: HashMap<String, (i64, i64)> = {
             let mut st = tx.prepare("SELECT id, rid, hash FROM recs")?;
@@ -436,7 +439,12 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
             let active = !gone.contains(m.id.as_str());
             let paths = serde_json::to_string(&m.paths).unwrap_or_default();
             let tags = serde_json::to_string(&m.tags).unwrap_or_default();
-            let links = serde_json::to_string(&m.links).unwrap_or_default();
+            let links: Vec<String> = m
+                .links
+                .iter()
+                .map(|l| ktesio_model::follow(l, &heads))
+                .collect();
+            let links = serde_json::to_string(&links).unwrap_or_default();
             let h = xxh3_64(
                 format!(
                     "{}\0{}\0{}\0{paths}\0{tags}\0{links}\0{active}\0{}",

@@ -193,6 +193,52 @@ pub fn valid_id(id: &str) -> bool {
         && id.as_bytes()[4..].iter().copied().all(is_id_char)
 }
 
+/// Superseded id -> the live record it now stands for, following the
+/// `supersedes` chain (restated, rewritten, re-imported). A link names a
+/// record as it was when written; readers follow it here. Of two records
+/// that supersede the same one, the newer (created, then id) is followed.
+/// A chain that ends in a cycle has no live head and is left out.
+pub fn heads<'a>(
+    records: impl IntoIterator<Item = &'a Record>,
+) -> std::collections::HashMap<String, String> {
+    use std::collections::{HashMap, HashSet};
+    let mut next: HashMap<&str, &Meta> = HashMap::new();
+    for r in records {
+        for old in &r.meta.supersedes {
+            let newer = next
+                .get(old.as_str())
+                .is_none_or(|m| (&m.created, &m.id) < (&r.meta.created, &r.meta.id));
+            if newer && *old != r.meta.id {
+                next.insert(old.as_str(), &r.meta);
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for &old in next.keys() {
+        let mut at = old;
+        let mut seen = HashSet::from([old]);
+        let live = loop {
+            match next.get(at) {
+                Some(m) if !seen.insert(m.id.as_str()) => break None,
+                Some(m) => at = m.id.as_str(),
+                None => break Some(at),
+            }
+        };
+        if let Some(head) = live {
+            out.insert(old.to_string(), head.to_string());
+        }
+    }
+    out
+}
+
+/// The link `rel:id` with `id` read as its live head ([`heads`]).
+pub fn follow(link: &str, heads: &std::collections::HashMap<String, String>) -> String {
+    match link.split_once(':') {
+        Some((rel, id)) if heads.contains_key(id) => format!("{rel}:{}", heads[id]),
+        _ => link.to_string(),
+    }
+}
+
 /// A title made to fit: its first line, cut at a word to [`MAX_TITLE`]
 /// bytes and ended with `...` when it was longer. The second value is what
 /// was left over (the cut-off part, led by `...`, then any further lines),
@@ -475,6 +521,37 @@ mod tests {
         assert_eq!(body, "Because it is embedded.");
         let (m3, _) = parse(&text.replace('\n', "\r\n")).unwrap();
         assert_eq!(m, m3);
+    }
+
+    #[test]
+    fn heads_follow_chains_and_skip_cycles() {
+        let rec = |id: &str, created: &str, sup: &[&str]| Record {
+            meta: Meta {
+                id: id.into(),
+                created: created.into(),
+                supersedes: sup.iter().map(|s| s.to_string()).collect(),
+                ..meta(Kind::Intent)
+            },
+            body: String::new(),
+            path: String::new(),
+        };
+        let h = heads(&[
+            rec("int-aaaaa1", "2026-11-01", &[]),
+            rec("int-aaaaa2", "2026-11-02", &["int-aaaaa1"]),
+            rec("int-aaaaa3", "2026-11-03", &["int-aaaaa2"]),
+            // Two records supersede the same one: the newer is followed.
+            rec("int-bbbbb1", "2026-11-01", &[]),
+            rec("int-bbbbb2", "2026-11-02", &["int-bbbbb1"]),
+            rec("int-bbbbb3", "2026-11-05", &["int-bbbbb1"]),
+            // A cycle has no live head.
+            rec("int-ccccc1", "2026-11-01", &["int-ccccc2"]),
+            rec("int-ccccc2", "2026-11-02", &["int-ccccc1"]),
+        ]);
+        assert_eq!(h["int-aaaaa1"], "int-aaaaa3");
+        assert_eq!(h["int-aaaaa2"], "int-aaaaa3");
+        assert_eq!(h["int-bbbbb1"], "int-bbbbb3");
+        assert!(!h.contains_key("int-aaaaa3"));
+        assert!(!h.contains_key("int-ccccc1") && !h.contains_key("int-ccccc2"));
     }
 
     #[test]

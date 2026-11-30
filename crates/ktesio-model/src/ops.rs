@@ -2,14 +2,14 @@
 //! takes plain args and returns a serializable value, so the two surfaces
 //! share one implementation and the same JSON.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Tiers};
 use crate::error::{Error, Result};
-use crate::record::{KTESIO_DIR, Kind, Meta, Record, Repo};
+use crate::record::{KTESIO_DIR, Kind, Meta, Record, Repo, heads};
 
 const LINE_MAX: usize = 120;
 
@@ -165,7 +165,15 @@ pub struct RecallArgs {
 
 /// Ids reachable from `from` within `depth` hops over record links and
 /// supersedes edges, in either direction. Nearest first, `from` included.
-pub fn walk(all: &[Record], from: &str, edge: Option<&str>, depth: u32) -> Vec<String> {
+/// A link to a superseded record leads to its live head ([`heads`]); the
+/// superseded record still leads back to what links it.
+fn walk(
+    all: &[Record],
+    heads: &HashMap<String, String>,
+    from: &str,
+    edge: Option<&str>,
+    depth: u32,
+) -> Vec<String> {
     let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for r in all {
         let a = r.meta.id.as_str();
@@ -173,8 +181,15 @@ pub fn walk(all: &[Record], from: &str, edge: Option<&str>, depth: u32) -> Vec<S
         let sup = r.meta.supersedes.iter().map(|s| ("supersedes", s.as_str()));
         for (rel, b) in links.chain(sup) {
             if edge.is_none_or(|e| e == rel) {
-                adj.entry(a).or_default().push(b);
-                adj.entry(b).or_default().push(a);
+                let to = match heads.get(b) {
+                    Some(h) if rel != "supersedes" => {
+                        adj.entry(b).or_default().push(a);
+                        h.as_str()
+                    }
+                    _ => b,
+                };
+                adj.entry(a).or_default().push(to);
+                adj.entry(to).or_default().push(a);
             }
         }
     }
@@ -220,6 +235,10 @@ pub struct RecallItem {
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub superseded: bool,
+    /// Links that name a superseded record, each as `rel:old -> head`:
+    /// readers (walks, `status`, `pack`) follow them to the live head.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -285,9 +304,20 @@ fn first_line(body: &str) -> Option<String> {
     Some(format!("{}...", &l[..end]))
 }
 
-fn item(r: Record, full: bool, superseded: bool) -> RecallItem {
+fn item(r: Record, full: bool, superseded: bool, heads: &HashMap<String, String>) -> RecallItem {
     let Record { meta, body, path } = r;
+    // A superseded record's links are history: nothing reads them.
+    let followed = meta
+        .links
+        .iter()
+        .filter(|_| !superseded)
+        .filter_map(|l| {
+            let (rel, id) = l.split_once(':')?;
+            heads.get(id).map(|h| format!("{rel}:{id} -> {h}"))
+        })
+        .collect();
     RecallItem {
+        followed,
         line: if full { None } else { first_line(&body) },
         body: if full { Some(body) } else { None },
         links: if full { meta.links } else { Vec::new() },
@@ -314,12 +344,19 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
     let skip = args.skip.unwrap_or(0);
     let (all, _bad) = repo.load(&Kind::ALL)?;
     let gone: HashSet<String> = superseded(&all).into_iter().map(str::to_string).collect();
+    let heads = heads(&all);
     let mut args = args;
     if let Some(f) = args.from.take() {
         if !all.iter().any(|r| r.meta.id == f) {
             return Err(Error::usage(format!("unknown record {f}")));
         }
-        for id in walk(&all, &f, args.edge.as_deref(), args.depth.unwrap_or(2)) {
+        for id in walk(
+            &all,
+            &heads,
+            &f,
+            args.edge.as_deref(),
+            args.depth.unwrap_or(2),
+        ) {
             if !args.ids.contains(&id) {
                 args.ids.push(id);
             }
@@ -349,7 +386,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
     let mut records = Vec::new();
     for r in picked.into_iter().skip(skip).take(limit) {
         let sup = gone.contains(&r.meta.id);
-        let it = item(r, args.full, sup);
+        let it = item(r, args.full, sup, &heads);
         let len = serde_json::to_string(&it).map(|s| s.len()).unwrap_or(0) + 1;
         if used + len > cap && !records.is_empty() {
             break;

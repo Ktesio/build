@@ -4374,8 +4374,14 @@ fn loc(source: &str) -> &str {
 /// tags and links (its parts' ids, from `id_of`; any other link differs),
 /// with nothing more to supersede. The `paths` and `ref` a new record takes
 /// from `r` are the same by construction; only the hash in `source` may
-/// differ, and that alone says nothing new.
-fn same_record(it: &Item, r: &Record, id_of: impl Fn(&str) -> Option<String>) -> bool {
+/// differ, and that alone says nothing new. A link of `r` to an older
+/// version of a record reads as one to its live head (`heads`).
+fn same_record(
+    it: &Item,
+    r: &Record,
+    heads: &Heads,
+    id_of: impl Fn(&str) -> Option<String>,
+) -> bool {
     use std::collections::BTreeSet;
     let (title, rest) = ktesio_model::fit_title(&it.title);
     let body = if rest.is_empty() {
@@ -4399,7 +4405,21 @@ fn same_record(it: &Item, r: &Record, id_of: impl Fn(&str) -> Option<String>) ->
         };
         links.insert(format!("depends_on:{id}"));
     }
-    links == r.meta.links.iter().cloned().collect()
+    links == live_links(r, heads)
+}
+
+/// Superseded id -> its live head ([`ktesio_model::heads`]).
+type Heads = std::collections::HashMap<String, String>;
+
+/// `r`'s links, each to a superseded record read as one to its live head:
+/// a link written before a part was restated still names that part.
+fn live_links(r: &Record, heads: &Heads) -> std::collections::BTreeSet<String> {
+    r.meta.links.iter().map(|l| live_link(l, heads)).collect()
+}
+
+/// `rel:id` with `id` read as its live head.
+fn live_link(l: &str, heads: &Heads) -> String {
+    ktesio_model::follow(l, heads)
 }
 
 /// The body a record of `it` gets: a title too long to fit opens it.
@@ -4442,7 +4462,12 @@ fn check_text(l: &str) -> Option<&str> {
 /// Fill each `changed` item's [`Changes`] against the record it
 /// supersedes, before anything is written, so a dry run and the import
 /// report the same. Links resolve as the write resolves them.
-fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&str, &Record>) {
+fn describe_changes(
+    items: &mut [Item],
+    records: &[Record],
+    by_loc: &BTreeMap<&str, &Record>,
+    heads: &Heads,
+) {
     use std::collections::BTreeSet;
     let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     // An item's id as the old record's links name it: kept, or the record
@@ -4491,10 +4516,19 @@ fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&s
             .filter_map(link)
             .map(|l| format!("depends_on:{l}"))
             .collect();
-        let old: BTreeSet<String> = r.meta.links.iter().cloned().collect();
+        let old: BTreeSet<String> = live_links(r, heads);
         let short = |l: &String| l.strip_prefix("depends_on:").unwrap_or(l).to_string();
         c.links_added = new.difference(&old).map(short).collect();
-        c.links_removed = old.difference(&new).map(short).collect();
+        // A removed link is named as the record wrote it.
+        c.links_removed = r
+            .meta
+            .links
+            .iter()
+            .filter(|l| !new.contains(&live_link(l, heads)))
+            .map(short)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         c.relinked = new
             .intersection(&old)
             .map(short)
@@ -4562,7 +4596,7 @@ fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&s
 /// record only in the hash ([`same_record`]) into `same`, again until none
 /// turns, as an epic reads its stories' ids: a link to a story that is
 /// itself rewritten is a difference.
-fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>) {
+fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads) {
     loop {
         let same: BTreeMap<&str, &str> = items
             .iter()
@@ -4588,7 +4622,7 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>) {
                 it.state == "changed"
                     && by_loc
                         .get(loc(&it.source))
-                        .is_some_and(|r| r.meta.id == it.old && same_record(it, r, id_of))
+                        .is_some_and(|r| r.meta.id == it.old && same_record(it, r, heads, id_of))
             })
             .collect();
         if turns.is_empty() {
@@ -4889,8 +4923,9 @@ pub fn import(
     // A record whose rewrite would differ from the live one only in its
     // hash (a copy kept by hand after its links were changed) stays: it is
     // `same`.
-    keep_same(&mut items, &by_loc);
-    describe_changes(&mut items, &records, &by_loc);
+    let heads = ktesio_model::heads(&records);
+    keep_same(&mut items, &by_loc, &heads);
+    describe_changes(&mut items, &records, &by_loc, &heads);
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
@@ -5113,6 +5148,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
     if by_loc.is_empty() {
         return Vec::new();
     }
+    let heads = ktesio_model::heads(records);
     let has = |tags: &[&str]| {
         by_loc
             .values()
@@ -5159,7 +5195,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
             }
         }
         // Only the hash differs: `import` leaves the record as it is.
-        keep_same(&mut items, &by_loc);
+        keep_same(&mut items, &by_loc, &heads);
         for it in items.iter().filter(|i| i.state == "changed") {
             let l = loc(&it.source);
             let Some(r) = by_loc.get(l) else {

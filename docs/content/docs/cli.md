@@ -85,7 +85,7 @@ Reads records, one line each. With ids, it returns those records in any state. W
 - `--kind` keeps one kind: `intent`, `decision`, `contract`, `assumption`, `question`, `lesson` or `control`.
 - `--text` searches record titles and bodies, by full text and by embedding. It syncs the index first.
 - `--from` walks the links from one record, in both directions, and returns what it reaches, nearest first.
-- `--edge` follows only one relation on that walk: `implements`, `depends_on`, `touches`, `verified_by` or `supersedes`.
+- `--edge` follows only one relation on that walk: `implements`, `depends_on`, `touches`, `verified_by` or `supersedes`. A link to a superseded record leads to the live record that superseded it, and the record's `followed` names the old id.
 - `--depth` sets the hops of the walk. The default is 2 and the most is 4.
 - `--full` prints whole bodies, with links, supersedes and tags.
 - `--limit` sets how many records come back. The default is 20, or 10 for a `--text` search.
