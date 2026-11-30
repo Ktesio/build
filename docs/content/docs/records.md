@@ -123,8 +123,9 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `invalid` | error | a record file breaks a rule on this page | repair its front matter as the message says |
 | `broken-link` | error | a link or a `supersedes` entry names a record that does not exist | supersede the record without the dead link, or restore the missing record |
 | `contradiction` | error | two or more active decisions or contracts share a `subject`, and none `depends_on` the other | supersede the older ones |
-| `dropped` | warn | an active record carries a status tag that says its source marked it superseded, rejected or dropped, or an active intent's title marks it given up (`Story 8.4: Points — SUPERSEDED`) | supersede it with what replaced it, or run `ktb import` again |
+| `dropped` | warn | an active record carries a status tag that says its source marked it superseded, rejected or dropped, or an active intent's title marks it given up (`Story 8.4: Points — SUPERSEDED`, `Deferred: HANDED TO 12.6`) | supersede it with what replaced it, or run `ktb import` again |
 | `source-changed` | warn | an imported record no longer matches the document it came from | run the `ktb import --from ...` the message names, with `--dry-run` first |
+| `cut-checks` | warn | an import before 0.0.5 cut a live intent at 20 checks and left a `(N more in <path>)` line | import the document the message names again |
 | `leash` | warn | an assumption has used its leash | accept or reject it |
 | `gone` | warn | an entry in a record's `paths` matches no file | supersede the record with the new paths |
 | `stale` | warn | code under a decision, contract, control or assumption changed after the record was written | read the record and the diff. Still true: leave it. Not true: supersede it |

@@ -32,7 +32,7 @@ When a repo has both frameworks, `ktb import` without `--from` exits 2 and names
 | Source documents | Become |
 | --- | --- |
 | specs, PRDs, epics, stories | intents with `acN:` checks |
-| BMAD deferred-work entries (list items, and paragraphs that open with bold text) | intents tagged `deferred` |
+| BMAD deferred-work entries (list items, and paragraphs that open with bold text) | intents tagged `deferred`. See [Deferred work](#deferred-work) |
 | architecture, ADRs, plans, research, the constitution | decisions |
 | BMAD change proposals and course corrections | one decision each |
 | `_bmad/custom/*.toml` overrides | one decision per table |
@@ -83,7 +83,16 @@ ADRs are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. 
 
 A spec, PRD or story whose status says superseded, cancelled, rejected, deprecated, not pursued or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it. For SpecKit that is the feature's plan, research, data model and contracts. So `recall`, packs and `status` leave them out.
 
-Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR. It warns the same way about an active intent whose title marks it given up, by the rules for a story heading, such as `Story 8.4: Points — SUPERSEDED`.
+Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR. It warns the same way about an active intent whose title marks it given up, by the rules for a story heading, such as `Story 8.4: Points — SUPERSEDED`. The mark is read after a deferred entry's `Deferred: ` prefix too, as in `Deferred: HANDED TO 12.6`.
+
+### Deferred work
+
+A BMAD deferred-work entry becomes an intent tagged `deferred`. Its state comes from the entry itself:
+
+- **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅.
+- **History:** the title's mark says the work was given up or moved elsewhere, such as `SUPERSEDED …` or `MOVED to 6.9`. The entry arrives as a dropped story does, superseded by its own `history` decision. This mark wins over a done marker.
+
+[Epics](#epics) lists the marks a title can carry.
 
 ### Epics
 
@@ -93,7 +102,12 @@ Each `## Epic N:` section of an epics file becomes an intent that `depends_on` e
 - Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
 - Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
 - A dropped story arrives as history, and its epic does not wait on it.
-- The story's own mark wins over the tracker: `not pursued` opening its title, a status word in capitals opening or ending it (`NOT PURSUED`, `DROPPED`), a bracket holding only a status (`(superseded by 9.5)`), or a `Status:`, `Resolution:` or `Resolved` line before its first sub-heading.
+- The story's own mark wins over the tracker. A mark is one of these:
+  - `not pursued` opening its title, also after a `KEY:`. In capitals it also counts after an arrow, or ending the title after a dash or colon;
+  - a status word in capitals opening or ending the title (`DROPPED`);
+  - words in capitals that say the work went elsewhere, opening the title or after an arrow (`MOVED to 4.1`, `HANDED TO 4.2`, `CHARTERED as 5.1`);
+  - a bracket holding only a status (`(superseded by 9.5)`);
+  - a `Status:`, `Resolution:` or `Resolved` line before its first sub-heading.
 
 Story sections are not part of the epic's own text. A tracker key whose story is only a section counts as matched.
 
@@ -197,6 +211,8 @@ A hand-written intent stands for story `N.M` in one of two ways:
 A title or `ref` that names another number, or a `ref` to another file, rules the intent out. Unless the `ref` names the epics file, no other epics file may write the same number. A story with two such intents is imported as before.
 
 Copies an earlier import made stay that import's records. Retire them with one decision tagged `history` that supersedes each, and the next import moves each epic onto the hand-written intent.
+
+Imports before 0.0.5 kept only the first 20 checks of a long intent and ended them with `(N more in <path>)`. `ktb check` warns `cut-checks` for each live intent that still has that line, in both scopes, and names the document. Import the document again and every check comes back, in part intents when they don't fit one record.
 
 ## Import some documents only
 

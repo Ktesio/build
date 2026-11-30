@@ -2091,7 +2091,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// The deferred-work ledger: each entry an intent tagged `deferred`,
-    /// done when struck through or marked closed.
+    /// done when struck through or marked closed, and history when its
+    /// title marks it given up or moved elsewhere.
     fn deferred(&mut self, p: &Path) {
         let Some(text) = self.read(p) else {
             return;
@@ -2125,28 +2126,40 @@ impl<'a> Ctx<'a> {
                 } else {
                     format!("\nDeferred from: {}", s.head)
                 };
-                let (status, word) = if closed {
-                    ("status-done", "done")
-                } else {
-                    ("status-open", "open")
-                };
                 // Ledger entries written as `source_spec: … summary: …`
                 // are titled by their summary.
                 let lead = it
                     .split_once("summary:")
                     .map_or(it.as_str(), |x| x.1.trim());
+                let title = clip(&format!("Deferred: {}", sentence(lead)), 110);
+                // Its title's own mark (`SUPERSEDED …`, `MOVED to …`) wins
+                // over a done marker, as a story heading's does, by the rule
+                // `check` reads titles with.
+                let mark = title_given_up(&title);
+                let (status, word) = if mark.is_some() {
+                    ("status-dropped", "dropped")
+                } else if closed {
+                    ("status-done", "done")
+                } else {
+                    ("status-open", "open")
+                };
+                let key = if para {
+                    format!("p/{}", clip(&it, 40))
+                } else {
+                    clip(&it, 40)
+                };
+                let start = self.out.len();
                 self.push_tags(
                     Kind::Intent,
-                    clip(&format!("Deferred: {}", sentence(lead)), 110),
+                    title.clone(),
                     format!("{}\n{from}\nStatus: {word}\nSource: {src}", clip(&it, 600)),
                     &src,
-                    &if para {
-                        format!("p/{}", clip(&it, 40))
-                    } else {
-                        clip(&it, 40)
-                    },
+                    &key,
                     vec!["bmad".into(), "deferred".into(), status.into()],
                 );
+                if let Some(m) = mark {
+                    self.history(start, &src, &format!("dropped/{key}"), &title, &m);
+                }
             }
         }
     }
@@ -2492,15 +2505,20 @@ impl<'a> Ctx<'a> {
         let key = self.section_key(st);
         // The story's own mark wins over its tracker key, as a document's
         // own status does.
-        let status = story_mark(&st.head, &st.lines)
-            .map(|m| m.replace('’', "'"))
-            .or_else(|| key.as_ref().and_then(|k| self.tracker.get(k)).cloned());
+        let own = story_mark(&st.head, &st.lines).map(|m| m.replace('’', "'"));
+        // Every mark it gives itself means dropped, `MOVED to 4.1` too.
+        let dropped = own.is_some();
+        let status = own.or_else(|| key.as_ref().and_then(|k| self.tracker.get(k)).cloned());
         if let Some(k) = key {
             self.used_keys.insert(k);
         }
         let title = clip(strip_prefix_ci(&st.head, &["Story"]), 110);
         let mut tags = vec!["bmad".to_string(), "story".to_string()];
-        let norm = status.as_deref().and_then(norm_status);
+        let norm = if dropped {
+            Some("dropped")
+        } else {
+            status.as_deref().and_then(norm_status)
+        };
         if let Some(n) = norm {
             tags.push(format!("status-{n}"));
         }

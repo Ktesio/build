@@ -1,7 +1,8 @@
 //! Drift between records and code: invalid files, broken links,
 //! contradictions, records marked dropped at their source, imported records
-//! whose document changed, paths that no longer exist, records whose code
-//! changed after they were written, and spent leashes.
+//! whose document changed, intents an older import cut short, paths that
+//! no longer exist, records whose code changed after they were written, and
+//! spent leashes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -58,6 +59,28 @@ pub(crate) fn active(records: &[Record]) -> Vec<&Record> {
         .iter()
         .filter(|r| !gone.contains(r.meta.id.as_str()))
         .collect()
+}
+
+/// The `(N more in path)` line an import before 0.0.5 wrote right after
+/// the last check it kept: `(checks kept, N, path)`.
+fn cut_checks(body: &str) -> Option<(usize, usize, &str)> {
+    let lines: Vec<&str> = body.lines().map(str::trim).collect();
+    lines.windows(2).find_map(|w| {
+        let kept: usize = w[0]
+            .strip_prefix("ac")?
+            .split_once(':')
+            .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?
+            .0
+            .parse()
+            .ok()?;
+        let (n, src) = w[1]
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .split_once(" more in ")?;
+        let src = src.trim();
+        (!src.is_empty()).then_some(())?;
+        Some((kept, n.parse().ok()?, src))
+    })
 }
 
 /// (used, leash) for each active assumption.
@@ -186,6 +209,37 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 ),
             ));
         }
+    }
+    // Imports before 0.0.5 kept 20 checks and pointed at the document for
+    // the rest; a re-import keeps every check, as part intents if need be.
+    // Only for a live record imported from that document: a dropped one has
+    // the `dropped` finding, and import cannot match a hand-written one.
+    for r in act.iter().filter(|r| {
+        r.meta.kind == Kind::Intent
+            && !r.meta.tags.iter().any(|t| {
+                t == "history"
+                    || t.strip_prefix("status-")
+                        .is_some_and(ktesio_model::status_dropped)
+            })
+    }) {
+        let path = r.meta.source.split(['@', '#']).next().unwrap_or("");
+        let Some((kept, n, src)) = cut_checks(&r.body).filter(|c| !path.is_empty() && c.2 == path)
+        else {
+            continue;
+        };
+        let from = ["bmad", "speckit"]
+            .into_iter()
+            .find(|k| r.meta.tags.iter().any(|t| t == k))
+            .map_or(String::new(), |k| format!(" --from {k}"));
+        out.findings.push(f(
+            "cut-checks",
+            "warn",
+            &r.meta.id,
+            format!(
+                "{} ({}) holds only its first {kept} checks; {n} more are in {src}. `ktb import{from}` of that document restores every check (`--dry-run` first to see what changes)",
+                r.meta.id, r.meta.title
+            ),
+        ));
     }
     // Imported, then the document was edited: the record holds the old
     // text until the next import supersedes it.
