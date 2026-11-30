@@ -18,5 +18,5 @@ ac3: the pages routing, planning, verification, run, status, budgets, teams, mig
 ac4: `cargo test --locked -p ktesio-build --test update --test records_doc --test release --test budgets` passes, and `docs/static/install.md` is byte-identical to main.
 ac5: the build emits `search_index.en.json`; the search control opens a dialog (also on Cmd/Ctrl+K) that lists matching pages, and stays hidden with JavaScript off.
 ac6: no page under `docs/content/docs/` uses a Zola shortcode (`sh docs/check.sh`).
-ac7: `search.md` gives the recall floor as hit@1 at 62%; README, the home page and How it works all name the steps "plan, guard, run, settle"; the README docs table lists every docs page.
+ac7: `search.md` states the recall floor as hit@1 at 62%; README, the home page and How it works all name the steps "plan, guard, run, settle"; the README docs table lists every docs page.
 ac8: the CLI and Configuration pages describe each command and key in prose or table rows, so the docs index lists them.
