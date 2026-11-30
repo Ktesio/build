@@ -1,0 +1,176 @@
+# Every number the templates show, each with its source. Templates read this file
+# (load_data) and type no number of their own. Change a number here and in its
+# source together. The home template fails the build when a benchmark cost below
+# is missing from the benchmark pages.
+
+# Source: content/docs/benchmarks/2026-11-27-0.0.1-a57d7a6.md (real repo, re-run)
+# and content/docs/benchmarks/2026-11-27-0.0.1-dev.md (round 1 and the small fixtures).
+# Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
+# same figure as a number, for the bars and the sort.
+[measured]
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured the same day by scripts/bench-recall.py. Coverage: the CI job."
+
+[bench]
+date = "2026-11-27"
+commit = "a57d7a6"
+repo = "177k-line Rust workspace"
+first_run = "about $7–9" # round 1, same round as the other flows; step 1 hit the 60-minute limit
+step1 = "4.00"       # 3 tasks on balanced, 2 needed a second attempt
+step2 = "1.53"
+step2_main = "0.50"  # main task, routed straight to deep, passed first try
+step2_docs = "0.015" # docs task on fast, passed first try
+
+# Two chained features on the real repo. Keep the flow order the same in both lists.
+[[bench.real]]
+flow = "Ktesio Build"
+us = true
+passed = "2/2"
+cost = 5.53
+shown = "5.53"
+[[bench.real]]
+flow = "plain Claude Code"
+us = false
+passed = "2/2"
+cost = 5.93
+shown = "5.93"
+[[bench.real]]
+flow = "SpecKit"
+us = false
+passed = "2/2"
+cost = 13.81
+shown = "13.81"
+[[bench.real]]
+flow = "BMAD"
+us = false
+passed = "2/2"
+cost = 17.94
+shown = "17.94"
+
+# Three small fixtures.
+[[bench.small]]
+flow = "Ktesio Build"
+us = true
+passed = "3/3"
+cost = 2.42
+shown = "2.42"
+secs = 408
+[[bench.small]]
+flow = "plain Claude Code"
+us = false
+passed = "3/3"
+cost = 1.02
+shown = "1.02"
+secs = 167
+[[bench.small]]
+flow = "SpecKit"
+us = false
+passed = "3/3"
+cost = 4.79
+shown = "4.79"
+secs = 970
+[[bench.small]]
+flow = "BMAD"
+us = false
+passed = "3/3"
+cost = 5.27
+shown = "5.27"
+secs = 960
+
+# Ceilings a CI job or test enforces. `held` names the file that fails when one is passed.
+# `measured` is one figure each, with where it came from in `measured_by`: scripts/cold-start.py
+# and scripts/bench-pack.py run once on 2026-11-29 on the v0.0.6 release build on an Apple
+# silicon Mac; recall from the 2026-11-29 note in scripts/bench-recall.py; coverage from the CI
+# job at commit 462ca31. Leave it empty where nothing prints a figure.
+[[ceilings]]
+what = "Cold start: <code>ktb status</code>, median of 50 runs"
+limit = "under 20 ms"
+held = "scripts/cold-start.py"
+measured = "3.5 ms"
+[[ceilings]]
+what = "A context pack on a 100k-line repo, worst of new, cached and after an edit"
+limit = "under 1 s"
+held = "scripts/bench-pack.py"
+measured = "34 ms"
+[[ceilings]]
+what = "All nine MCP tool schemas together"
+limit = "under 1,500 tokens"
+held = "crates/ktesio-cli/tests/budgets.rs"
+measured = ""
+[[ceilings]]
+what = "Each skill or agent file"
+limit = "under 1,200 tokens"
+held = "crates/ktesio-cli/tests/budgets.rs"
+measured = ""
+[[ceilings]]
+what = "The rules block in <code>AGENTS.md</code>"
+limit = "under 200 tokens"
+held = "crates/ktesio-cli/tests/budgets.rs"
+measured = ""
+[[ceilings]]
+what = "The MCP server's instructions"
+limit = "under 80 tokens"
+held = "crates/ktesio-cli/tests/budgets.rs"
+measured = ""
+[[ceilings]]
+what = "Finding the right record: as the first result, and in the top five"
+limit = "at least 62% and 88%"
+held = "scripts/bench-recall.py"
+measured = "66% and 91%"
+[[ceilings]]
+what = "Line coverage of the workspace"
+limit = "at least 90%"
+held = ".github/workflows/ci.yml"
+measured = "96%"
+
+# Default context pack budget per tier, in tokens. Source: crates/ktesio-model/src/config.rs
+# and this repo's ktesio.toml.
+[[budgets]]
+tier = "fast"
+marks = 1
+tokens = 4000
+shown = "4,000"
+[[budgets]]
+tier = "balanced"
+marks = 2
+tokens = 12000
+shown = "12,000"
+[[budgets]]
+tier = "deep"
+marks = 3
+tokens = 30000
+shown = "30,000"
+
+# Routing. Source: crates/ktesio-guard/src/route.rs (WINDOW, MIN_SAMPLES, RELIABLE) and
+# content/docs/routing.md.
+[routing]
+window = 20      # outcomes read per task kind and tier
+min_samples = 3
+reliable = "4 times in 5"
+
+# Goal runs. Source: content/docs/run.md and [run] cap_wait_s in crates/ktesio-model/src/config.rs.
+[run]
+cap_wait = "30 minutes"
+
+# Source: crates/ktesio-mcp/src/lib.rs (the tool list) and crates/ktesio-hosts/packages/skills/.
+[surface]
+tools = ["status", "recall", "record", "sync", "pack", "plan", "verify", "check", "digest"]
+skills = ["ktb-build", "ktb-shape", "ktb-digest", "ktb-check", "ktb-sync", "ktb-migrate", "ktb-learn", "ktb-help"]
+record_kinds = ["intent", "decision", "contract", "assumption", "question", "lesson", "control"]
+
+# What each host can do. Source: crates/ktesio-hosts/src/caps.rs (`ktb doctor` prints the same).
+[[hosts]]
+name = "Claude Code"
+model = "Yes: each tier agent names its model and effort"
+usage = "Tokens and USD, from headless runs"
+[[hosts]]
+name = "Codex"
+model = "In headless runs, through tier profiles. A live session keeps one model, so routing is advice there"
+usage = "Tokens"
+[[hosts]]
+name = "GitHub Copilot CLI"
+model = "In headless runs, per tier. A live session keeps one model, so routing is advice there"
+usage = "Tokens. Copilot bills premium requests, not USD"
+[[hosts]]
+name = "ZCode"
+model = "Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model"
+usage = "Tokens, when ZCode reports them"

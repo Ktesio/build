@@ -1,0 +1,159 @@
+---
+title: "Planning and the guard"
+description: "What plan takes and returns, how a slice is re-planned, amended and closed, and how the guard decides which calls to ask you about."
+weight: 26
+extra:
+  group: "concepts"
+---
+
+`ktb plan` (MCP `plan`) turns a description of the work into a run plan, and decides which open choices need a person. Read this page when you write plan input by hand, when a plan is refused, or when you want to know why you were asked a question.
+
+The model only describes: the tasks, and the calls it would otherwise make without asking. `plan` decides the rest in code, with no model call.
+
+## What plan takes and returns
+
+`plan` reads JSON on stdin, or from `--file F`. The full shape, field by field, is in [Plan input](@/docs/agents.md#plan-input) and [Plan output](@/docs/agents.md#plan-output). In short:
+
+| You give | Plan returns |
+| --- | --- |
+| `intent`: the record the work delivers | `slice`: the id of this slice of work |
+| `tasks`: each with a goal, its `files`, a `check` command, a `kind` and the acceptance ids (`acs`) it meets | for each task: `tier`, `model`, `effort`, how to `run` it, its parallel `group` and `why` |
+| `calls`: each choice the model would make without asking, with its `confidence` | for each call: a `policy` (`assume`, `probe`, `ask` or `settled`), its `cost` and its `leash` |
+| | `card`: the questions for you, already formatted |
+| | `warn`: checks that look broken |
+
+The tier comes from [routing](@/docs/routing.md). The policy comes from [the guard](#the-guard-the-cost-of-being-wrong).
+
+## Parallel groups and the walking skeleton
+
+Each task gets a `group` number. Groups run in order, and tasks in one group can run together.
+
+- The first task is the walking skeleton: the thinnest end-to-end version of the change. It runs first and alone, in group 0.
+- A task runs after every task it `depends` on.
+- Two tasks that name the same file never share a group.
+
+So after the skeleton, tasks that share no files and no dependencies run side by side. Parallel groups apply when the host dispatches subagents in a live session. `ktb run` runs the tasks one at a time, in group order.
+
+## Checks are vetted, not run
+
+A check is meant to fail until its task is done, and it can be slow, so `plan` only reads it. It refuses the plan, and writes nothing, when a check:
+
+- doesn't parse (`sh -n`), for example because the shell ate a quote on the way in;
+- runs a script from outside the repo, such as one in a scratch folder. Nobody else who runs `verify` has that file.
+
+Softer doubts come back in `warn`, once, and don't block:
+
+- an option left with an empty value (`--exclude-dir=`);
+- an empty argument (`""`);
+- a variable that isn't set where checks run;
+- a command that isn't on `PATH`;
+- another file from outside the repo;
+- an absolute path into this clone.
+
+Fix a warned check with [amend](#amend-one-task) before you run the slice. A check that a re-plan leaves unchanged isn't vetted again.
+
+> [!TIP]
+> Pass the plan JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves each check as you wrote it.
+
+## Re-planning
+
+Pass the returned `slice` to `plan` again to re-plan it, for example after you answer the card or pass triage verdicts. Planning the same tasks again without `slice` re-plans the open slice instead of copying it.
+
+A re-plan continues the slice's tasks. A task that carries the `id` of an earlier one, or has its goal, keeps that id.
+
+| Earlier task was | After the re-plan |
+| --- | --- |
+| done | it stays done and is not changed |
+| failed | it keeps its attempts and its tier |
+| changed, stopped or skipped | it starts over |
+| left out of the new plan | it is dropped, unless it is done. The reply names it in `dropped` |
+
+## Amend one task
+
+To change one task, send `slice`, `amend: true` and only that task, with its `id` and the fields to change:
+
+```json
+{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}
+```
+
+Every other task stays as it is. A field left out or empty keeps its value, so clearing a field takes a full re-plan. A task without an `id` is added at the end. A done task can't be amended. Add a task for the change instead.
+
+## Close a slice
+
+A slice is open while it has work left. It is done when its last task is verified, and a re-plan that adds a task opens it again.
+
+To give up on what is left, close it:
+
+```sh
+ktb plan --close slc-…
+```
+
+As plan input, that is `{"slice": "slc-…", "close": true}`. Closing drops the unfinished tasks, keeps the done ones and their commits, and returns `status: "closed"` with the dropped ids in `dropped`. `ktb status` stops offering a slice that is done or closed.
+
+Run state written by `ktb` 0.0.4 or earlier can hold a planned or failed copy of a task next to the task itself, left by a re-plan. `status` doesn't count such copies, and the first command that writes run state removes them. Beside a done task the copies go. Otherwise the one tried most stays.
+
+## Goals are planned part by part
+
+A goal is an intent whose `depends_on` links name its parts. For a goal with unfinished parts, `plan` refuses tasks and names the next part to plan. Commits and checks then name that part, and `status` can count it.
+
+`ktb-shape` only shapes a goal into intents. Building is `ktb-build`, one part at a time, or `ktb run --intent` for the whole goal. See [Run a goal](@/docs/run.md#run-a-goal).
+
+## The guard: the cost of being wrong
+
+A model that asks about everything stalls the work, and one that asks about nothing guesses on things that are expensive to undo. The guard scores each call in code and picks a policy. The model's own sense of importance is not used.
+
+Each call is scored on three things:
+
+- **Reversibility:** does it touch a schema, data, money, auth, a public API, a contract or dependencies? The guard reads this from the call's tags, the tags on its files and the words in its text.
+- **Direction:** does it change scope or user-facing behaviour? Set `direction: true` on the call. The guard also reads it from the text.
+- **Fan-out:** how many tasks build on it? Three or more counts. A call with an empty `depends` gates every task.
+
+A call that trips any of the three is costly. Otherwise it is cheap.
+
+### Policies
+
+The cost and the call's `confidence` set the policy. A confidence of 0.7 or more counts as confident.
+
+| Policy | When | What happens |
+| --- | --- | --- |
+| `assume` | confident | plan records an assumption with a leash, and the tasks build on it |
+| `probe` | unsure and cheap | the model reads the code, the graph and past decisions first |
+| `ask` | unsure and costly, user-facing copy, or a tag in `[guard] always_ask` | the call goes on the card |
+| `settled` | an active decision or contract already answers it | plan cites that record, and nothing is asked |
+
+Two details:
+
+- A confident, costly call that more tasks in this slice build on than its leash allows is asked instead of assumed. The run would pause on it anyway, and asking with the other questions is cheaper.
+- A call is `settled` when an active record's `subject` is named in the call's text, or when the record covers the call's files and shares at least half of its words.
+
+### The leash
+
+Each assumed call is recorded as an `assumption` with a leash: the number of tasks that may build on it before you accept or reject it.
+
+| Call | Leash |
+| --- | --- |
+| costly | `[guard] leash`, 2 by default |
+| cheap | 50 |
+
+When the leash is spent, `verify` pauses only the tasks that build on that assumption. Other branches keep going. Settle it with `ktb accept` or `ktb reject`, as described in [Status, digest and settling](@/docs/status.md#accept-or-reject-an-assumption).
+
+### The card
+
+Asks reach you as one card with lettered options, so you answer once per slice. `plan` renders the card. The host shows it exactly as given.
+
+The card holds every ask that copy or `always_ask` requires, then the costliest of the others, up to 3 in all. It passes 3 only when the required ones alone do. The rest wait as `question` records, listed in the reply's `ledger`, and the card names them.
+
+An example card:
+
+```text
+Before I build (slc-4k2m9p), 1 question:
+1. Who pays the fee: sender or receiver?
+   a) sender (recommended)
+   b) receiver
+   why it matters: hard to undo (money); a direction call (scope or user-facing behaviour)
+Reply with letters ("1a 2b"), or "ok" for every recommended answer.
+```
+
+Each ask returns a `subject`. Record the answer as a decision with that subject, then plan again with the same `slice`. The next plan counts the call as `settled`. A second feature reuses the first one's choices this way, without being told.
+
+With nobody there to answer, as in a goal run, the session takes each recommended option and records it as a decision tagged `unattended`.

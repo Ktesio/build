@@ -1,0 +1,298 @@
+---
+title: "CLI"
+description: "Every ktb command with its flags, the output mode and the exit codes."
+weight: 60
+extra:
+  group: "reference"
+---
+
+`ktb` is one binary with nineteen commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
+
+Nine of the commands are also MCP tools with the same name: `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`. The command takes the same input and prints the same JSON as the tool. [For agents](@/docs/agents.md) describes the tools and their replies. The other commands exist only on the command line.
+
+## How commands behave
+
+- **Finding the repo.** A command walks up from the current folder to the nearest `ktesio.toml`, and never past the root of the enclosing git repo. A clone inside another Ktesio Build repo is its own repo.
+- **Output.** On a terminal, a command prints one short screen. When stdout isn't a terminal, or with `--json`, it prints JSON on one line.
+- **Help.** `ktb help` prints every command. `ktb <command> --help` (or `-h`) prints that command's lines. `ktb --version` (or `-V`) prints the version.
+- **Options.** A valued option takes `--key value` or `--key=value`. An option marked "repeat" can be given several times. An unknown option is a usage error.
+- **Input.** `record` reads the record body on stdin. `plan` reads its JSON on stdin, or from `--file`.
+
+## Commands
+
+| Command | Does | MCP tool |
+| --- | --- | --- |
+| [`init`](#init) | sets up the repo and installs skills for your hosts | no |
+| [`doctor`](#doctor) | tests each host and Ktesio Build's own parts | no |
+| [`status`](#status) | repo state and the one next step | yes |
+| [`recall`](#recall) | reads records | yes |
+| [`record`](#record) | writes a record | yes |
+| [`sync`](#sync) | updates the index | yes |
+| [`pack`](#pack) | builds the context for a task | yes |
+| [`plan`](#plan) | plans a slice of tasks | yes |
+| [`verify`](#verify) | checks a task and commits it | yes |
+| [`run`](#run) | runs planned tasks, or a whole goal, headless | no |
+| [`check`](#check) | finds drift between records and code | yes |
+| [`digest`](#digest) | one screen of what was built since the last digest | yes |
+| [`accept`, `reject`](#accept-and-reject) | settle an assumption | through `digest` |
+| [`import`](#import) | imports BMAD or SpecKit documents | no |
+| [`report`](#report) | cost per merged change | no |
+| [`share`](#share) | writes this clone's routing outcomes for teammates | no |
+| [`update`](#update) | installs the latest `ktb` | no |
+| [`mcp`](#mcp) | serves the nine tools over stdio | no |
+
+### init
+
+```text
+ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
+```
+
+Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and MCP entry, and the `AGENTS.md` block. [Hosts](@/docs/hosts.md#what-init-writes) lists the files.
+
+- `--host` takes `auto` (the default) or a comma-separated list of `claude`, `codex`, `copilot` and `zcode`. `auto` covers the hosts in `ktesio.toml` and the ones detected.
+- `--yes` also writes user-level files, such as the Codex tier profiles, without asking.
+- `--dry-run` lists what a run would change and writes nothing.
+
+### doctor
+
+```text
+ktb doctor
+```
+
+Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH` or `mcp server` is `no`. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
+
+### status
+
+```text
+ktb status [--left [--skip N]]
+```
+
+Shows the host, the tier models, the last sync, open assumptions and questions, findings, and `next`: one action, its command and why.
+
+- `--left` also lists what's left: unfinished intents, the open slice and signals from the tree. It lists 20 intents at a time.
+- `--skip` with `--left` starts the list after the first N intents, for the next page.
+
+See [Status, digest and settling](@/docs/status.md#what-s-left-and-what-s-next).
+
+### recall
+
+```text
+ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N] [--skip N]
+```
+
+Reads records, one line each. With ids, it returns those records in any state. Without ids, it returns active records.
+
+- `--kind` keeps one kind: `intent`, `decision`, `contract`, `assumption`, `question`, `lesson` or `control`.
+- `--text` searches record titles and bodies, by full text and by embedding. It syncs the index first.
+- `--from` walks the links from one record, in both directions, and returns what it reaches, nearest first.
+- `--edge` follows only one relation on that walk: `implements`, `depends_on`, `touches`, `verified_by` or `supersedes`.
+- `--depth` sets the hops of the walk. The default is 2 and the most is 4.
+- `--full` prints whole bodies, with links, supersedes and tags.
+- `--limit` sets how many records come back. The default is 20, or 10 for a `--text` search.
+
+- `--skip` starts after the first N matches, for the next page.
+
+The reply is cut to `[budgets] reply` tokens. A reply that holds only part of what matched is a page: `total` counts every match, `more` counts what comes after the page, and `page` says which part this is, such as `1-20 of 45, next skip 20`.
+
+### record
+
+```text
+ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh]
+           [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
+           [--confidence 0-1 --leash N] [--check CMD --severity error|warn]  < body
+ktb record intent --supersedes ID --state open|in-progress|on-hold|done
+```
+
+Writes one record and prints its id and path. `KIND` is one of the seven kinds. The body is read from stdin. [Records](@/docs/records.md) defines every field.
+
+- `--title` is required. One line.
+- `--link` adds an edge as `REL:ID`. Repeat.
+- `--supersedes` names a record this one replaces. Repeat. The new record takes `source`, `ref` and `paths` from the old ones unless you set them.
+- `--fresh` writes only what you gave, taking nothing from the superseded records.
+- `--path` names a file, folder or glob the record applies to. Repeat.
+- `--tag` adds a tag. Repeat.
+- `--subject` is the key for what a decision or contract settles.
+- `--ref` is a tracker reference, such as `LIN-123`.
+- `--source` says where an imported record came from.
+- `--confidence` (0 to 1) and `--leash` (a number of tasks) are required on an assumption.
+- `--check` (a command) and `--severity` (`error` or `warn`) belong to a control.
+- `--state` restates an intent with another status. It needs kind `intent` and exactly one `--supersedes`. The new record keeps everything else. See [Status, digest and settling](@/docs/status.md#what-s-left-and-what-s-next).
+
+### sync
+
+```text
+ktb sync [--full]
+```
+
+Updates the index from changed files and records. The reply counts what changed and lists `affected`: records whose `paths` cover code that changed.
+
+- `--full` parses every file again. Use it only when the index looks wrong.
+
+See [Context packs](@/docs/context.md).
+
+### pack
+
+```text
+ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
+```
+
+Prints the context a task needs, cut to the tier's token budget. The argument is free text or a record id, usually an intent.
+
+- `--file` names a file, folder or glob the task touches. Repeat.
+- `--id` names a record to include. Repeat.
+- `--tier` picks the budget: `fast`, `balanced` (the default) or `deep`.
+
+See [Context packs](@/docs/context.md#build-a-pack).
+
+### plan
+
+```text
+ktb plan [--file F]  < plan.json
+ktb plan --close SLICE
+```
+
+Plans a slice from JSON: a tier and a run line for each task, parallel groups, and a policy for each call. The input shape is in [For agents](@/docs/agents.md#plan-input).
+
+- `--file` reads the JSON from a file. Without it, `plan` reads stdin.
+- `--close` takes a slice id, drops the slice's unfinished tasks, keeps the done ones and closes it. It reads no plan.
+
+See [Planning and the guard](@/docs/planning.md).
+
+### verify
+
+```text
+ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
+```
+
+Runs the task's check, the repo's tests, the per-path rules and the controls. `TASK` is a task id, free text, or `merge` while a merge is in progress. It exits 1 when a check fails.
+
+- `--commit` commits the task on a pass, with the `Ktesio-*` trailers.
+- `--tracked` is for free-text verify in a tree with untracked files: it commits tracked and staged changes and leaves other untracked files alone.
+- `--message` (or `-m`) sets your own commit message. `--message -` reads it from stdin. It needs `--commit`.
+- `--tokens` passes the tokens the host reported for the attempt, so the outcome isn't an estimate.
+
+See [Verification and review](@/docs/verification.md).
+
+### run
+
+```text
+ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
+ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
+ktb run --answer keep|pause|kill|continue|redo [RUN]
+```
+
+The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass.
+
+- `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host in `ktesio.toml`. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
+- `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
+
+The second form builds a goal: one headless session for each unfinished intent under it.
+
+- `--intent` names the goal.
+- `--max-usd` caps the spend in USD. Use it on a host that reports cost.
+- `--max-tokens` caps the spend in tokens. A goal run needs one cap, from a flag or from `[run] max_usd` or `max_tokens`.
+- `--reset-spend` stops counting the spend of earlier runs of the goal.
+- `--dry-run` lists the unfinished intents in the order they would run.
+
+The third form answers a goal run's question when a session reaches the cap.
+
+- `--answer` takes `keep`, `pause`, `kill`, `continue` or `redo`, and optionally the run id. It takes no other option.
+
+See [Headless and goal runs](@/docs/run.md).
+
+### check
+
+```text
+ktb check [--all | --scope touched|all]
+```
+
+Finds drift between records and code: invalid files, broken links, contradictions, dropped records, changed sources, missing paths, stale records and spent leashes. It exits 1 when a finding is an error.
+
+- `--all` checks every record against git history. Without it, `check` looks at the records that cover changed files, plus the cheap whole-repo checks.
+- `--scope` takes `touched` (the default) or `all`. `--scope all` is the same as `--all`, and it is the name the MCP `check` tool uses.
+
+### digest
+
+```text
+ktb digest [--since D] [--peek]
+```
+
+Prints one screen: the commits built, the assumptions to settle, drift, open questions, and tokens by tier.
+
+- `--since` takes a date as `YYYY-MM-DD`, or unix seconds. The default is the last digest, or a week when there is none.
+- `--peek` shows the digest without moving the "last digest" mark.
+
+### accept and reject
+
+```text
+ktb accept ASM [--note T]
+ktb reject ASM [--note T] [--revert]
+```
+
+Settle an assumption. `accept` turns it into a decision. `reject` writes a "Rejected:" decision and lists the commits built on the assumption.
+
+- `--note` adds your reason to the decision.
+- `--revert`, on `reject`, reverts the code of those commits in one commit and keeps every record.
+
+Over MCP, the `digest` tool does both, with `accept` or `reject` and the assumption id.
+
+### import
+
+```text
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
+```
+
+Turns BMAD or SpecKit documents into records.
+
+- `--from` names the framework. Without it, `import` detects one. It exits 2 when it finds none, or both.
+- `--dry-run` lists what it would write.
+- `--cleanup` also removes the framework's scaffolding and its rules block.
+- `--force` imports a checkout that is behind its upstream branch, or with a `ktb` older than the one `.ktesio/installed` names. Without it, `import` stops with exit 3 before it writes anything.
+- `--only PATH` imports only the documents under that file or folder. Repeat it for more paths. It exits 2 for a path with no document, or with `--cleanup`.
+
+See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
+
+### report
+
+```text
+ktb report
+```
+
+Prints cost per merged change, release over release. No flags. See [Budgets and cost](@/docs/budgets.md#cost-per-merged-change).
+
+### share
+
+```text
+ktb share
+```
+
+Writes this clone's routing outcomes to `.ktesio/learned/<member>.toml`. Commit the file to share it. No flags. See [Work as a team](@/docs/teams.md#share-what-routing-learned).
+
+### update
+
+```text
+ktb update [--dry-run]
+```
+
+Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. Run inside a repo, it also refreshes that repo's skills and agents.
+
+- `--dry-run` says what is newer and what `update` would run, and writes nothing.
+
+It exits 3 when `ktb` was installed by mise or built in a cargo `target/` folder, and says what to run. See [Updating](@/docs/getting-started.md#updating).
+
+### mcp
+
+```text
+ktb mcp
+```
+
+Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry `ktb init` wrote. No flags.
+
+## Exit codes
+
+| Code | Meaning | Examples |
+| --- | --- | --- |
+| 0 | ok | |
+| 1 | a check failed | `verify` didn't pass, `check` found an error, a task in `run` didn't pass |
+| 2 | usage error. The message says what to change | an unknown option, `record` without `--title`, `import` with two frameworks and no `--from` |
+| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found |

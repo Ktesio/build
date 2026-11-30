@@ -1,12 +1,16 @@
 ---
 title: "Development"
-description: "Crate layout, budgets checked in CI, tests and fixtures."
-weight: 70
+description: "For contributors: the crate layout, the checks and budgets CI enforces, coverage, fixtures and how a release is cut."
+weight: 82
+extra:
+  group: "internals"
 ---
+
+This page is for people who change Ktesio Build itself: where the code lives, what CI checks, and how a release is cut. `CONTRIBUTING.md` in the repository root has the rules for pull requests.
 
 ## Layout
 
-```
+```text
 crates/ktesio-model   record types, the .ktesio/ format, ktesio.toml, status / recall / record
 crates/ktesio-hosts   host and model detection, installers, capability tables, headless runners;
                       packages/ holds the skills and agent definitions, one source for every host
@@ -26,26 +30,43 @@ Ktesio Build records its own design decisions in `.ktesio/decisions/`. Read the 
 
 ## Checks
 
+Run these before you push. CI runs the same three:
+
 ```sh
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ```
 
 ## Budgets checked in CI
 
+Each limit is a ceiling or a floor, and a breach fails the build. Token counts are estimates: bytes divided by 3.5.
+
 | Budget | Limit | Where |
 | --- | --- | --- |
-| Cold start | < 20 ms median (`ktb status`) | `scripts/cold-start.py` |
-| Each skill or agent file | < 1,200 tokens (estimated) | `crates/ktesio-cli/tests/budgets.rs` |
-| The agent install guide, `docs/static/install.md` | < 1,200 tokens (estimated) | `crates/ktesio-cli/tests/budgets.rs` |
-| All 9 tool schemas | < 1,500 tokens (estimated) | same |
-| One tool reply | < 2,000 tokens unless asked for more | `ktesio.toml` `budgets.reply` |
+| Cold start | < 20 ms median (`ktb status`, 50 runs) | `scripts/cold-start.py` |
+| Each skill or agent file | < 1,200 tokens | `crates/ktesio-cli/tests/budgets.rs` |
+| The agent install guide, `docs/static/install.md` | < 1,200 tokens | same |
+| All 9 tool schemas | < 1,500 tokens | same |
+| The `AGENTS.md` rules block, in both forms | < 200 tokens | same |
+| The MCP instructions, in both forms | < 80 tokens | same |
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 | Retrieval quality | recall hit@1 >= 62% and hit@5 >= 88%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
 
-Coverage counts the `ktb` binaries the CLI tests spawn as well as the tests themselves. To measure it locally, install [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) (`rustup component add llvm-tools-preview`, then `cargo install cargo-llvm-cov`) and run `cargo llvm-cov --workspace --summary-only`; add `--show-missing-lines` to list the lines no test reaches. A test helper that clears the environment for `ktb` passes `LLVM_PROFILE_FILE` through, or that `ktb`'s lines go uncounted.
+The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
+
+### Measure coverage locally
+
+Coverage counts the `ktb` binaries the CLI tests spawn as well as the tests themselves. Install [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), then run it:
+
+```sh
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov
+cargo llvm-cov --workspace --summary-only
+```
+
+Add `--show-missing-lines` to list the lines no test reaches. A test helper that clears the environment for `ktb` must pass `LLVM_PROFILE_FILE` through, or that `ktb`'s lines go uncounted.
 
 ## End-to-end fixtures
 
@@ -72,10 +93,10 @@ The workspace `version` in `Cargo.toml` drives `.github/workflows/release.yml`:
 
 A release runs when `main` gets a version that has no `v` tag yet. To cut one:
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it); `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`. Add a `## [0.2.0] - YYYY-MM-DD` section to `CHANGELOG.md` with the user-facing changes since the last release, and a link line for it at the bottom.
+1. Set `version` under `[workspace.package]` in `Cargo.toml` and on each `ktesio-*` entry under `[workspace.dependencies]` (crates.io needs it), and under `[extra]` in `docs/config.toml` (the site header shows it). `crates/ktesio-cli/tests/release.rs` checks they match. Then run `cargo check` to update `Cargo.lock`. Add a `## [0.2.0] - YYYY-MM-DD` section to `CHANGELOG.md` with the user-facing changes since the last release, and a link line for it at the bottom.
 2. Merge that in a `chore: release v0.2.0` pull request. Merging is the release: the push to `main` finds no `v0.2.0` tag, builds, and creates the tag `v0.2.0` with the GitHub release on the merge commit. Nothing runs locally.
 
-When `v0.2.0` already exists, the run on `main` stops after one short job. A run that fails partway is retried with **Re-run failed jobs**; crates already at the version are skipped. **Run workflow** on `main` releases the version on `main` if it has no tag yet. Pushing a tag by hand (`git tag -s v0.2.0 -m v0.2.0 && git push origin v0.2.0`) also works; the tag must equal the workspace version with a `v` in front, and the workflow checks that before it builds.
+When `v0.2.0` already exists, the run on `main` stops after one short job. A run that fails partway is retried with **Re-run failed jobs**. Crates already at the version are skipped. **Run workflow** on `main` releases the version on `main` if it has no tag yet. Pushing a tag by hand (`git tag -s v0.2.0 -m v0.2.0 && git push origin v0.2.0`) also works. The tag must equal the workspace version with a `v` in front, and the workflow checks that before it builds.
 
 The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. It uploads one archive per target with `LICENSE` and `README.md`, a `SHA256SUMS` file and build provenance, and uses the version's `CHANGELOG.md` section as the release notes (`scripts/release-notes.sh` prints it; the workflow stops before building when it is missing). Then two jobs run:
 

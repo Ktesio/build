@@ -1,1 +1,3 @@
 /install.txt /install.md 200
+/docs/learning /docs/routing/ 301
+/docs/learning/ /docs/routing/ 301

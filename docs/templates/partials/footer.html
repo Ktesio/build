@@ -1,0 +1,52 @@
+{# Site footer. The Ktesio column links to ktesio.dev's legal and privacy pages: this site has none of its own. #}
+{% set docs = get_section(path="docs/_index.md") %}
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-about">
+        <a class="brand" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}">{% include "partials/logo.html" %}<span>Ktesio Build</span></a>
+        <p>A memory, a budget and a definition of done for the coding agent you already use. One Rust binary, <code>ktb</code>.</p>
+      </div>
+      <nav aria-label="Docs">
+        <h2>Docs</h2>
+        <ul role="list">
+          {% for p in docs.pages %}{% if p.extra.group == "start" or p.extra.group == "concepts" %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+        </ul>
+      </nav>
+      <nav aria-label="Guides">
+        <h2>Guides</h2>
+        <ul role="list">
+          {% for p in docs.pages %}{% if p.extra.group == "guides" %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+        </ul>
+      </nav>
+      <nav aria-label="Reference">
+        <h2>Reference</h2>
+        <ul role="list">
+          {% for p in docs.pages %}{% if p.extra.group == "reference" or p.extra.group == "internals" %}<li><a href="{{ p.path }}">{{ p.title }}</a></li>{% endif %}{% endfor %}
+          <li><a href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Benchmarks</a></li>
+        </ul>
+      </nav>
+      <nav aria-label="Project">
+        <h2>Project</h2>
+        <ul role="list">
+          <li><a href="{{ config.extra.repo }}">GitHub</a></li>
+          <li><a href="{{ config.extra.repo }}/releases">Releases</a></li>
+          <li><a href="{{ config.extra.repo }}/blob/main/CONTRIBUTING.md">Contributing</a></li>
+          <li><a href="{{ config.extra.repo }}/blob/main/SECURITY.md">Security</a></li>
+        </ul>
+      </nav>
+      <nav aria-label="Ktesio">
+        <h2>Ktesio</h2>
+        <ul role="list">
+          <li><a href="{{ config.extra.dev_home_url }}">ktesio.dev</a></li>
+          <li><a href="{{ config.extra.legal_url }}">Legal</a></li>
+          <li><a href="{{ config.extra.privacy_url }}">Privacy</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="foot-end">
+      <span>Ktesio Build, a <a href="{{ config.extra.dev_home_url }}">Ktesio</a> project. Open source under <a href="{{ config.extra.repo }}/blob/main/LICENSE">Apache-2.0</a>.</span>
+      <span>No trackers. Nothing is loaded from another site.</span>
+    </div>
+  </div>
+</footer>

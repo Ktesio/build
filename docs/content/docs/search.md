@@ -1,10 +1,12 @@
 ---
 title: "Storage and search"
-description: "Where Ktesio Build keeps its data, how search runs, and how the embedding model was chosen."
-weight: 35
+description: "Internals: the tables in index.db, what gets a vector, the search pipeline, and the measurements behind SQLite and the embedding model."
+weight: 80
+extra:
+  group: "internals"
 ---
 
-Ktesio Build keeps records in git and everything else in one SQLite file. Search is full-text plus a vector scan over that file, with no server and no vector database. This page says how each part works and what was measured before choosing it.
+Ktesio Build keeps records in git and everything else in one SQLite file. Search is full text plus a vector scan over that file, with no server and no vector database. This page says how each part works and what was measured before choosing it. Read it when you change indexing, search or the model. To use packs and search, [Context packs](@/docs/context.md) is enough.
 
 ## Where data lives
 
@@ -50,13 +52,13 @@ Ktesio Build computes static [model2vec](https://github.com/MinishLab/model2vec)
 
 - a greedy WordPiece or unigram tokenizer;
 - camelCase and snake_case identifiers split into words;
-- mean pooling, then L2 normalization.
+- mean pooling, then L2 normalisation.
 
 One sentence takes a few microseconds. There is no ONNX runtime.
 
-The default model is `minishlab/potion-base-8M`. It is fetched once per machine with the system `curl` into the user cache folder (`KTESIO_HOME` overrides the folder). It is then converted to `model.kte`, which stores `i8` rows and is about a quarter of the original size. Every repo on the machine shares that file. A failed fetch is retried at most once an hour.
+The default model is `minishlab/potion-base-8M`. After the one fetch per machine, it is converted to `model.kte`, which stores `i8` rows and is about a quarter of the original size. A failed fetch is retried at most once an hour.
 
-Set `[index] model` to `off`, or to a local folder that holds a model.
+[Context packs](@/docs/context.md#embeddings) says where the model is kept, how to pick another one and how to turn embeddings off.
 
 ## How search runs
 
@@ -75,7 +77,7 @@ Search lives in `crates/ktesio-context`. Every query takes the same steps:
 The two commands use the pipeline differently:
 
 - `ktb recall --text` searches records.
-- `ktb pack` searches symbols and file summaries. It then adds the module neighbours of the hit files (a graph walk) and the records whose `paths` cover them, and cuts the result to the tier budget. See [Index and context packs](@/docs/context.md).
+- `ktb pack` searches symbols and file summaries. It then adds the module neighbours of the hit files (a graph walk) and the records whose `paths` cover them, and cuts the result to the tier budget. See [What a pack contains](@/docs/context.md#what-a-pack-contains).
 
 Without a model, FTS5 and the graph walks still work.
 
@@ -100,7 +102,7 @@ Size on disk, vectors only:
 
 The LanceDB index adds about 2%.
 
-A typical repo has a few thousand to tens of thousands of vectors. This repo has 493.
+A typical repo has a few thousand to tens of thousands of vectors. This repo had 493 when this was measured.
 
 What LanceDB would cost:
 
@@ -125,7 +127,7 @@ Revisit this past about 500k vectors. The scan spends about 75 ms per 1M vectors
 | potion-base-8M | static | 51.08 | 31.11 |
 | blink-8m | static | 55.35 | 38.86 |
 
-On this repo, blink-8m did not carry its MTEB lead over (`dec-xr8xqw`). Results from the benchmark below, 2026-11-28, full pipeline, hit@1 / hit@5:
+On this repo, blink-8m did not carry its MTEB lead over (`dec-xr8xqw`). Results from the benchmark below, one run on 2026-11-28, full pipeline, hit@1 / hit@5:
 
 | Model | Records (58) | Code (44) |
 | --- | --- | --- |
@@ -154,14 +156,23 @@ python3 scripts/bench-recall.py target/release/ktb [--model SPEC]
 
 The script runs the real `ktb recall` and `ktb pack` on a clone of `HEAD`. It reports hit@1, hit@3, hit@5, MRR and median ms, and fails when a target is stale.
 
-CI floors for the repo's own model:
+CI floors for the repo's own model, set in `FLOORS` in the script:
 
 | Command | Floor |
 | --- | --- |
-| `ktb recall` | hit@1 ≥ 70%, hit@5 ≥ 88% |
+| `ktb recall` | hit@1 ≥ 62%, hit@5 ≥ 88% |
 | `ktb pack` | hit@5 ≥ 80% |
 
 Each floor is above the no-model result, so broken embeddings fail CI.
+
+The questions are about this repo's own records, so every new record competes with the one a question expects, and the scores fall as the repo grows. Re-measured 2026-11-29, with the records of 21 more pull requests in the tree:
+
+| | Recall hit@1 | Recall hit@5 | Pack hit@5 |
+| --- | --- | --- | --- |
+| potion-base-8M | 66% | 91% | 86% |
+| no model | 55% | 76% | 70% |
+
+That is why the recall hit@1 floor moved from 70% to 62% (`dec-rtyxms`). Measure both ways before you move a floor.
 
 `--model` compares another model, or `off`, and only reports.
 

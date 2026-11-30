@@ -1,13 +1,13 @@
 # Ktesio Build
 
-Ktesio Build gives AI coding agents memory, context, model routing and verification. It isn't an agent itself: Claude Code, Codex, GitHub Copilot CLI or ZCode still run the conversation. Ktesio Build adds four things:
+Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done. It isn't an agent itself: Claude Code, Codex, GitHub Copilot CLI or ZCode still runs the conversation. Ktesio Build adds four things:
 
 - **Project memory.** Decisions, intents, contracts and assumptions are kept as small files in `.ktesio/`, reviewed in PRs like code, so the next feature reuses the last one's choices.
-- **Context packs.** Each task gets only the code and records it needs, cut to a token budget. A pack builds in about 15 ms on a 100k-line repo.
+- **Context packs.** Each task gets only the code and records it needs, cut to a token budget. A pack built in 34 ms on a 100k-line repo in one measured run; CI fails a change that takes it past 1 s.
 - **Routing.** Each task runs on the cheapest model tier (fast, balanced, deep) that reliably passes that kind of task, learned from your own outcomes.
 - **Verification instead of document gates.** A task is done when its check, the repo's tests and your rules pass. Then it is committed with trailers that trace it back to its intent and assumptions.
 
-It ships as one binary, `ktb`. That binary is both an MCP server with nine tools and a CLI with the same commands.
+It ships as one binary, `ktb`. That binary is both an MCP server with nine tools and a CLI with those nine commands and ten more.
 
 ## Quick start
 
@@ -16,7 +16,7 @@ curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
 irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 ```
 
-The script upgrades a `ktb` already on your PATH the way it was installed. Otherwise it uses Homebrew if you have it and the tap has `ktb`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH). Where no binary fits (musl, glibc older than 2.35) it builds from crates.io with cargo. Until the first public release, the script always builds from crates.io with cargo, which needs [Rust](https://rustup.rs).
+The script upgrades a `ktb` already on your PATH the way it was installed. Otherwise it uses Homebrew if you have it and the tap has `ktb`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH). Where no binary fits (musl, glibc older than 2.35) it builds from crates.io with cargo.
 
 Options: `--method brew|binary|cargo`, `--version vX.Y.Z` and `--dir DIR`, passed as `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`, or the variables `KTB_INSTALL_METHOD`, `KTB_VERSION` and `KTB_INSTALL_DIR`, which are the only form on Windows. `KTB_DOWNLOAD_URL` points at a mirror.
 
@@ -31,7 +31,7 @@ Install Ktesio Build from https://build.ktesio.dev/install.md
 Or install by hand:
 
 ```sh
-brew install ktesio/tap/ktb     # macOS and Linux, from the first public release
+brew install ktesio/tap/ktb     # macOS and Linux, once the tap has the formula
 cargo install ktesio-build      # from crates.io, builds from source
 ```
 
@@ -114,15 +114,25 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 
 | Read | For |
 | --- | --- |
-| [Getting started](https://build.ktesio.dev/docs/getting-started/) | install, set up a repo, skills, hosts and commands |
-| [How it works](https://build.ktesio.dev/docs/how-it-works/) | the workflow: plan, guard, verify, run, settle |
-| [Records](https://build.ktesio.dev/docs/records/) | the `.ktesio/` format and record kinds |
-| [Index and context packs](https://build.ktesio.dev/docs/context/) | what `sync` indexes and what a pack contains |
-| [Learning, teams and cost](https://build.ktesio.dev/docs/learning/) | how routing learns, team sharing, `ktb report` |
-| [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` section |
+| [Getting started](https://build.ktesio.dev/docs/getting-started/) | install, set up a repo, the skills, a first build, updating and pinning |
+| [How it works](https://build.ktesio.dev/docs/how-it-works/) | the four steps: plan, guard, run, settle |
+| [Records](https://build.ktesio.dev/docs/records/) | the `.ktesio/` format: record kinds, fields, links and tags |
+| [Context packs](https://build.ktesio.dev/docs/context/) | what `sync` indexes, what a pack contains and how it is cut to a budget |
+| [Routing and learning](https://build.ktesio.dev/docs/routing/) | how a task gets its tier and how routing learns from outcomes |
+| [Planning and the guard](https://build.ktesio.dev/docs/planning/) | what `plan` takes and returns, re-planning, and which calls ask you |
+| [Verification and review](https://build.ktesio.dev/docs/verification/) | what `verify` runs, what a commit holds, merges and review lenses |
+| [Headless and goal runs](https://build.ktesio.dev/docs/run/) | `ktb run` for a slice or a whole goal, and what happens at the cap |
+| [Budgets and cost](https://build.ktesio.dev/docs/budgets/) | token budgets, spend caps, and cost per merged change with `ktb report` |
+| [Status, digest and settling](https://build.ktesio.dev/docs/status/) | the next step, what's left, the digest, and settling assumptions |
+| [Work as a team](https://build.ktesio.dev/docs/teams/) | what to commit, reviewing records, one config, one `ktb` version, shared routing |
+| [Migrate from BMAD or SpecKit](https://build.ktesio.dev/docs/migrate/) | what `ktb import` reads, what maps to what, and cleanup |
+| [CLI](https://build.ktesio.dev/docs/cli/) | every command, flag and exit code |
+| [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` table and key, and the environment variables |
 | [For agents](https://build.ktesio.dev/docs/agents/) | the MCP tools, their JSON, and the plan input |
+| [Hosts](https://build.ktesio.dev/docs/hosts/) | the four hosts, what `init` writes, and what each host can and can't do |
+| [Storage and search](https://build.ktesio.dev/docs/search/) | internals: the SQLite index, the search pipeline and the measurements |
+| [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests, fixtures and releases |
 | [Benchmarks](https://build.ktesio.dev/docs/benchmarks/) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
-| [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests and fixtures |
 
 ## Benchmarks
 

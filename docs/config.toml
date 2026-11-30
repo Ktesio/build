@@ -1,15 +1,16 @@
 # Zola site for build.ktesio.dev. Build: `zola build` (output in public/, untracked).
 base_url = "https://build.ktesio.dev"
 title = "Ktesio Build"
-description = "Memory, context, model routing and verification for AI coding agents. One Rust binary."
+description = "A memory, a budget and a definition of done for the coding agent you already use. One Rust binary."
 default_language = "en"
 compile_sass = false
 minify_html = true
 generate_feeds = false
-build_search_index = false
+# The search dialog fetches this index from the site itself (js/site.js).
+build_search_index = true
 generate_sitemap = true
 generate_robots_txt = true
-# og.html is the source of static/og.png (render it with Playwright at 1200x630).
+# og.html is the source of static/og.png (render it at 1200x630).
 ignored_static = ["og.html"]
 
 [markdown]
@@ -18,11 +19,21 @@ github_alerts = true
 insert_anchor_links = "heading"
 external_links_target_blank = false
 
+# Code colours are light-dark() pairs from the two Ledger themes in highlight/.
+# add_color_scheme = false leaves the scheme to the page, so they follow the theme control.
 [markdown.highlighting]
 error_on_missing_language = false
 style = "inline"
-light_theme = "github-light"
-dark_theme = "github-dark"
+add_color_scheme = false
+extra_themes = ["highlight/ledger-light.json", "highlight/ledger-dark.json"]
+light_theme = "ledger-light"
+dark_theme = "ledger-dark"
+
+[search]
+index_format = "fuse_json"
+include_title = true
+include_description = true
+include_content = true
 
 [link_checker]
 internal_level = "error"
@@ -37,3 +48,7 @@ paths_keep_dates = true
 [extra]
 repo = "https://github.com/Ktesio/build"
 version = "0.0.11"
+# Ktesio's own site holds the legal and privacy pages for its project sites.
+dev_home_url = "https://ktesio.dev"
+legal_url = "https://ktesio.dev/legal/"
+privacy_url = "https://ktesio.dev/privacy/"

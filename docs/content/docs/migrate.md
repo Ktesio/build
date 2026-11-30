@@ -1,0 +1,267 @@
+---
+title: "Migrate from BMAD or SpecKit"
+description: "How ktb import turns BMAD and SpecKit documents into records, what maps to what, and how to preview, re-import and clean up."
+weight: 48
+extra:
+  group: "guides"
+---
+
+`ktb import` turns the specs, stories and decisions a BMAD or SpecKit repo already has into Ktesio Build records. Read this page before you move such a repo over, or when an imported record looks wrong.
+
+Import runs in code, with no model call. It never deletes a document.
+
+```sh
+ktb import --dry-run     # preview: what would be written
+ktb import               # write the records
+ktb check                # look for dropped or changed sources
+```
+
+## What import reads
+
+- **SpecKit:** `.specify/` and `specs/*/`.
+- **BMAD:** the folders BMAD's own config names, plus `docs/`. The keys are `output_folder`, `planning_artifacts` and `implementation_artifacts` in `_bmad/bmm/config.yaml`, `_bmad/config.toml` or `_bmad/core/config.yaml`, and `devStoryLocation` in v4's `.bmad-core/core-config.yaml`. With no config, import reads `_bmad-output/`.
+
+When the config names no folder, as after `--cleanup` removed it, import also reads the folders its live BMAD records came from. A later edit to a story still reaches its record that way.
+
+The reply's `folders` lists what was read, and `ktb doctor` shows the folders the config resolves to.
+
+When a repo has both frameworks, `ktb import` without `--from` exits 2 and names each with its counts and newest date. Pass `--from bmad` or `--from speckit` to pick the live one.
+
+## What maps to what
+
+| Source documents | Become |
+| --- | --- |
+| specs, PRDs, epics, stories | intents with `acN:` checks |
+| BMAD deferred-work entries (list items, and paragraphs that open with bold text) | intents tagged `deferred`. See [Deferred work](#deferred-work) |
+| architecture, ADRs, plans, research, the constitution | decisions |
+| BMAD change proposals and course corrections | one decision each |
+| `_bmad/custom/*.toml` overrides | one decision per table |
+| answered clarifications | decisions |
+| `[NEEDS CLARIFICATION]` markers | questions |
+| API contracts | contracts |
+
+The reply counts the records by kind in `counts` and by source type in `by_type`. [Records](@/docs/records.md) describes each kind.
+
+### Acceptance checks
+
+Checks come from these places, under acceptance, criteria, requirement, success and outcome headings or bold labels such as `**Acceptance Scenarios**:`:
+
+- list items;
+- `AC1 …` sub-headings;
+- `**AC1 — …**` paragraphs;
+- `Given …` paragraphs.
+
+Wrapped lines stay with their item. A heading or label with the word `NFR` or `NFRs` is an acceptance heading too.
+
+`### FR-1 …` requirement headings (also `NFR`, `REQ` and `SC`) are checks: the heading and its first paragraph. So is each bullet in the requirement's body, as `FR-1: …`, and each quoted `> *(Amended …)*` note, as `FR-1: Amendment: …` with its line. Bullets under a label of notes, such as `**Out of scope:**`, and bullets in a code fence are not checks.
+
+Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check over 240 characters is cut and names its line.
+
+### Large documents
+
+A record's body holds 8 KB. When a document's checks would take its intent past 6 KB, each section that holds checks becomes an intent of its own, tagged `part`, and the document's intent `depends_on` them. A requirement heading is one section. `ktb status` then walks the parts in order. A check without a source number is numbered from `ac1` within its part.
+
+### Build state
+
+The state of a story or spec becomes a status tag:
+
+| Tag | From a status that starts with |
+| --- | --- |
+| `status-open` | backlog, ready, todo, draft, planned, proposed, open, new, not started, pending, approved or accepted |
+| `status-in-progress` | review, in progress, wip, started, active, implementing or doing |
+| `status-on-hold` | hold, on hold, blocked, paused or parked |
+| `status-done` | done, complete, closed, merged, shipped, released, implemented or delivered |
+| `status-dropped` | superseded, cancelled, withdrawn, rejected, obsolete, retired, dropped, abandoned or deprecated |
+
+A status word that matches none of these gives no tag. The state comes from the file's YAML front matter or its `Status:` line, else from BMAD's `sprint-status.yaml` (keyed by file name) or SpecKit's `tasks.md` checkboxes. `ktb status` reads the tag: a done story is done, and a held one is never `next`. See [Intent states](@/docs/status.md#intent-states). `ktb recall ID --full` shows a record's tags.
+
+### ADRs
+
+ADRs are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. `Status: Superseded by ADR 0004`, or a `Supersedes:` line that names only ADRs, links the records. A partial one ("ADR 0001 only for X") stays as text. An ADR superseded by a later one stays superseded on every re-import.
+
+### Dropped documents
+
+A spec, PRD or story whose status says superseded, cancelled, rejected, deprecated, not pursued or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it. For SpecKit that is the feature's plan, research, data model and contracts. So `recall`, packs and `status` leave them out.
+
+Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR. It warns the same way about an active intent whose title marks it given up, by the rules for a story heading, such as `Story 8.4: Points — SUPERSEDED`. The mark is read after a deferred entry's `Deferred: ` prefix too, as in `Deferred: HANDED TO 12.6`. An intent that is done gets neither warning.
+
+### Deferred work
+
+A BMAD deferred-work entry becomes an intent tagged `deferred`. A paragraph is not an entry when its bold lead names the list after it by a range, as `**NITS — N1..N6**` does before `- **N1** …`: the list items are the entries.
+
+An entry's state comes from the entry itself:
+
+- **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅. `APPLIED` in capitals and `not deferred` close it too when a bracket, dash or comma sets them off, as in `(APPLIED in 6.3, not deferred)`. A phrase such as `NOT APPLIED` does not.
+- **History:** the title's mark says the work was given up or moved elsewhere, such as `SUPERSEDED …` or `MOVED to 6.9`. The entry arrives as a dropped story does, superseded by its own `history` decision. This mark wins over a done marker.
+
+A re-import does not reopen closed work. When the ledger marks an entry given up and its record is already done, the record stays as it is. A record tagged `status-dropped` gets only the `history` decision. An open one is superseded as before.
+
+[Epics](#epics) lists the marks a title can carry.
+
+### Epics
+
+Each `## Epic N:` section of an epics file becomes an intent that `depends_on` every `### Story N.M:` inside it.
+
+- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record. A letter or a third part after the number is part of it: `Story 1.2a` and `1-2a-…` are story 1.2a, and `Story 1.2.1` and `1-2-1-…` are story 1.2.1, never 1.2 or 1.21. A file named after the story, by its number and title slug or by its tracker key, is its file too, even when the name reads as a longer number (`Story 1.2: 3-step wizard` and `1-2-3-step-wizard.md`).
+- Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
+- Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
+- A dropped story arrives as history, and its epic does not wait on it.
+- The story's own mark wins over the tracker. A mark is one of these:
+  - `not pursued` opening its title, also after a `KEY:`. In capitals it also counts after an arrow, or ending the title after a dash or colon;
+  - a status word in capitals opening or ending the title (`DROPPED`);
+  - words in capitals that say the work went elsewhere, opening the title or after an arrow (`MOVED to 4.1`, `HANDED TO 4.2`, `CHARTERED as 5.1`);
+  - a bracket holding only a status (`(superseded by 9.5)`);
+  - a `Status:`, `Resolution:` or `Resolved` line before its first sub-heading.
+
+Story sections are not part of the epic's own text. A tracker key whose story is only a section counts as matched.
+
+### Story folders
+
+A file the tracker does not list is imported only if it reads like a story: it has a `Story` heading or acceptance criteria.
+
+A story file is matched to its tracker key in this order:
+
+1. by name;
+2. by the longest key of its `N-M-` number that BMAD cut at 64 characters and that starts its name;
+3. by the one key its name starts, as with a quick-flow `spec-N-M-…` named by a shorter slug;
+4. if it reads like a story, by the one key with that number.
+
+A key that another file beside it is named after is not taken.
+
+The reply lists what needs a look:
+
+| Field | Holds |
+| --- | --- |
+| `skipped` | files in story folders that are not stories, such as reviews and runbooks |
+| `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
+| `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
+| `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
+
+Statuses still come from the tracker. When `tracker.merged` names a story, update the tracker, or restate the intent with `ktb record intent --supersedes ID --state done`.
+
+## An old checkout
+
+`ktb import` reads the checkout as it is, so an old one imports old documents. When `HEAD` is behind its upstream branch, as the last fetch left it (nothing is fetched):
+
+- `ktb init` and `ktb import --dry-run` name it in `behind` (`commits`, `upstream`) and print a warning;
+- `ktb import` stops with exit 3 before it writes anything. Pull first, or pass `--force` to import the checkout as it is.
+
+A branch with commits of its own on top (`ahead`) gets the warning only.
+
+## An older ktb
+
+An older `ktb` may import otherwise than the dry run a newer one showed. When `.ktesio/installed` names a newer `ktb` than the one running:
+
+- `ktb import --dry-run`, and an import with `--force`, name that version in `newer` and print a warning;
+- `ktb import` stops with exit 3 before it writes anything. Run `ktb update` or move the mise pin first, or pass `--force`.
+
+An import by the same `ktb` writes what its dry run reported.
+
+## Preview an import
+
+`ktb import --dry-run` reads everything and writes nothing. The reply has the same fields as a real import, so you can check `counts`, `by_type`, `folders`, `skipped` and `stale` first.
+
+For each `changed` item, the dry run and the import give `changes`: what differs from the record the item supersedes.
+
+| Field | Holds |
+| --- | --- |
+| `links_added`, `links_removed` | `depends_on` ids, or `path@key` for a record not written yet |
+| `relinked` | linked records that are rewritten too |
+| `revives` | `history` records the rewrite ends, because the document is live again |
+| `moved` | the old `path@key` |
+| `checks_added`, `checks_removed` | checks, read without `acN:` and `(line N)` |
+| `tags_added`, `tags_removed` | tags |
+| `title` | set when the title differs |
+| `body` | set when the text outside the checks differs |
+| `lines` | set when only line numbers moved |
+
+Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs.
+
+## Re-import and sources
+
+Each record keeps its `source`: the file, the section and a content hash. A re-import skips what it already has and supersedes what changed. So you can keep editing the documents and run `ktb import` again.
+
+A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it.
+
+- **Symlinks:** the path in `source` is the file's real path in the repo. A document read through a symlink (a `_bmad-output` link to `docs/_bmad`, say) is recorded where git holds it, and the reply's `links` names each symlink as `name -> real path`. A link that leads out of the repo has no such path. Its records keep the link's name, and `links` says `(outside the repo)`.
+- **Moved files:** a file that moved, through a renamed output folder or a removed symlink, supersedes its old record too. A match on the file name alone also needs the same title. If that old record was already superseded, the document stays settled under its new path and is not imported again.
+- **Records you replaced:** a record that supersedes an imported one keeps its `source`, so the next import reads it as that document's record. See [Superseding](@/docs/records.md#superseding).
+
+Between imports, a record keeps the text it was imported with. `ktb check` reads the documents again the same way, writing nothing, and warns `source-changed` for each one whose records no longer match it. A hash alone is no difference. The finding names the records and the `ktb import --from ...` that supersedes them. It is one finding per document, in both scopes, and a document or section that no longer exists gives none. `ktb digest` lists it with its other drift lines.
+
+## Clean up the old framework
+
+Cleanup is optional. `ktb import --cleanup` removes only three things:
+
+- the framework's scaffolding: its agents, commands and templates. For BMAD that is, under `_bmad/`, the `_config/` folder, BMAD's config files and the folders whose files its install manifest lists. With no manifest, it is only BMAD's module folders;
+- the framework's entries in host folders (`bmad*`, or SpecKit's `speckit*`), `.opencode/commands/` included;
+- the framework's own block in `AGENTS.md` or `CLAUDE.md`.
+
+It never removes specs or docs. `_bmad/custom/` stays too, unless it holds only BMAD's commented template. Everything it leaves is reported as `kept`.
+
+Preview it first:
+
+```sh
+ktb import --cleanup --dry-run
+```
+
+The dry run and the cleanup itself list `references`: tracked files outside the scaffolding that still mention a path it removes, such as a `package.json` script or a CI step. Real uses come first, and code and config before Markdown. `comments` names the files that mention such a path only on comment lines, such as a `#` note in `.gitignore`. An ignore rule, a shebang or an `#include` is a real use. Fix or drop the real uses before you clean up.
+
+## The rules block while the old framework is there
+
+BMAD and SpecKit each keep a workflow block in `AGENTS.md` or `CLAUDE.md`: `<!-- bmad:context -->` or `<!-- SPECKIT START -->`. While that block is there, the old framework stays in charge:
+
+- `ktb init` writes a Ktesio Build block that defers to it. Where the two disagree, the old block wins.
+- The MCP instructions say the same.
+- `ktb doctor` shows a `rules conflict` row.
+- The `status`, `pack` and `recall` tools work alongside it.
+
+`ktb import --cleanup` removes the old block and rewrites the Ktesio Build block with the normal rules. The reply's `rules_block` names the files.
+
+A block with no end marker is left alone and named in `rules_open`. Delete it by hand, then run `ktb init`.
+
+A session that started under the old block is told in its next tool reply, and in every `status` after it, since a host reads the instructions only once. Restart the session to load the new rules.
+
+`ktb init` hints at a BMAD or SpecKit layout only until it is imported. Afterwards, `ktb verify` fails a task that removed the Ktesio Build block from `AGENTS.md`.
+
+## After you update ktb
+
+A newer import may read what an older one left out. In a repo migrated earlier, preview first:
+
+```sh
+ktb import --from bmad --dry-run
+```
+
+An `epics.md` story with no file of its own is not imported when one live intent you wrote by hand (one with no `source`) already stands for it. The reply lists it in `matched` (`story`, `id`), its epic depends on that intent, and the intent is left as it is.
+
+A hand-written intent stands for story `N.M` in one of two ways:
+
+- its title opens with that number (`N.M:`, `Story N.M`, or `KEY-N.M:` with an upper-case key) and shares a word with the story's title. `N.M1`, `N.Ma` and `N.M.1` are other numbers, so `KEY-1.2a:` stands for story 1.2a, never 1.2;
+- its `ref` names the story: `path#Story N.M`, `KEY-N.M` or the tracker key.
+
+A title or `ref` that names another number, or a `ref` to another file, rules the intent out. Unless the `ref` names the epics file, no other epics file may write the same number. A story with two such intents is imported as before.
+
+Copies an earlier import made stay that import's records. Retire them with one decision tagged `history` that supersedes each, and the next import moves each epic onto the hand-written intent.
+
+A deferred-work entry is left to a hand-written intent the same way. The intent stands for the entry when its `ref` or body names the ledger file and its title or body holds the entry's bold lead or first line, of at least four words. The reply lists the entry in `matched` as `path@key`. With two such intents for one entry, or one intent for two entries, the entry is imported as before.
+
+Imports before 0.0.5 kept only the first 20 checks of a long intent and ended them with `(N more in <path>)`. `ktb check` warns `cut-checks` for each live intent that still has that line, in both scopes, and names the document. Import the document again and every check comes back, in part intents when they don't fit one record.
+
+## Import some documents only
+
+`ktb import --only PATH` imports only the documents under that file or folder. Repeat `--only` for more paths. It exits 2 for a path with no document, or with `--cleanup`.
+
+When an imported document links to one you left out, and that one has no record yet, the link is missing. The next full import writes the record again with it.
+
+## The ktb-migrate skill
+
+The `ktb-migrate` skill runs these steps for you in the agent, and asks before anything that needs a person:
+
+1. It previews with `ktb import --dry-run`. If the repo has both frameworks, it asks which one is live.
+2. It runs the import and summarises the counts.
+3. It runs `ktb check` and resolves the findings.
+4. It spot-checks the two most important intents with `ktb recall <id> --full`.
+5. It offers the cleanup, shows you `references`, and runs it only with your yes.
+6. If `ktb doctor` still shows `rules conflict`, it removes the old block with your yes and runs `ktb init`.
+
+It ends with the next step: `/ktb-build <intent id>`.

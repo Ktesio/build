@@ -1,20 +1,30 @@
+{# The docs sidebar: pages grouped by extra.group, in weight order inside each group.
+   Every docs page needs both keys; check.sh says which page lacks one. #}
 {% set docs = get_section(path="docs/_index.md") %}
-<p class="side-h">Documentation</p>
+{% set groups = ["start", "concepts", "guides", "reference", "internals"] %}
+{% set names = ["Start", "Concepts", "Guides", "Reference", "Internals"] %}
+{% for g in groups %}
+{% set items = [p for p in docs.pages if p.extra.group == g] %}
+{% if items %}
+<p class="side-h">{{ names[loop.index0] }}</p>
 <ul>
-  <li><a href="{{ docs.path }}"{% if current_path == docs.path %} aria-current="page"{% endif %}>Overview</a></li>
-  {% for p in docs.pages %}
+  {% if g == "start" %}<li><a href="{{ docs.path }}"{% if current_path == docs.path %} aria-current="page"{% endif %}>Overview</a></li>{% endif %}
+  {% for p in items %}
   <li><a href="{{ p.path }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
   {% endfor %}
 </ul>
+{% endif %}
+{% endfor %}
 {% for s in docs.subsections %}
 {% set sub = get_section(path=s) %}
 <p class="side-h">{{ sub.title }}</p>
 <ul>
   <li><a href="{{ sub.path }}"{% if current_path == sub.path %} aria-current="page"{% endif %}>All runs</a>
     <ul>
-      {% for p in sub.pages %}
+      {# The three newest runs, and the one being read; "All runs" lists the rest. #}
+      {% for p in sub.pages %}{% if loop.index <= 3 or current_path == p.path %}
       <li><a href="{{ p.path }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
-      {% endfor %}
+      {% endif %}{% endfor %}
     </ul>
   </li>
 </ul>

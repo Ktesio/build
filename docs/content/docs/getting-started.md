@@ -1,8 +1,12 @@
 ---
 title: "Getting started"
-description: "Install ktb, set up a repo, and the skills, hosts and commands you get."
-weight: 5
+description: "Install ktb, set up a repo, run a first build, and keep ktb up to date."
+weight: 10
+extra:
+  group: "start"
 ---
+
+This page takes you from a machine without `ktb` to a first verified commit: install, set up a repo, build one change, then keep `ktb` current. You need one of the four supported hosts: Claude Code, Codex, GitHub Copilot CLI or ZCode. [Hosts](@/docs/hosts.md) says what each one can do.
 
 ## Install
 
@@ -11,28 +15,44 @@ curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
 irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 ```
 
-The script upgrades a `ktb` already on your PATH the way it was installed. Otherwise it uses Homebrew if you have it and the tap has `ktb`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH). Where no binary fits (musl, glibc older than 2.35) it builds from crates.io with cargo. Until the first public release, the script always builds from crates.io with cargo, which needs [Rust](https://rustup.rs).
+The script picks the method for the machine, in this order:
 
-Options: `--method brew|binary|cargo`, `--version vX.Y.Z` and `--dir DIR`, passed as `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`, or the variables `KTB_INSTALL_METHOD`, `KTB_VERSION` and `KTB_INSTALL_DIR`, which are the only form on Windows. `KTB_DOWNLOAD_URL` points at a mirror.
+1. The method that installed the `ktb` already on your PATH, so a rerun upgrades it.
+2. Homebrew, if you have `brew` and the tap has `ktb`.
+3. The prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH).
+4. A cargo build from crates.io, where no binary fits (musl, or glibc older than 2.35).
 
-Or let your coding agent do it. Tell it:
+To choose yourself, pass an option:
+
+| Flag | Variable | Effect |
+| --- | --- | --- |
+| `--method` | `KTB_INSTALL_METHOD` | `brew`, `binary` or `cargo`: skip detection and use that method |
+| `--version` | `KTB_VERSION` | install `vX.Y.Z` in place of the latest release |
+| `--dir` | `KTB_INSTALL_DIR` | where the binary goes, for the binary method (default `~/.local/bin`) |
+| none | `KTB_DOWNLOAD_URL` | download release archives from a mirror |
+
+Flags go after `sh -s --`, as in `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`. On Windows, set the variables: `install.ps1` takes no flags.
+
+### Let your agent install it
+
+Tell your coding agent:
 
 ```text
 Install Ktesio Build from https://build.ktesio.dev/install.md
 ```
 
-[install.md](https://build.ktesio.dev/install.md) is a short guide written for agents. The agent checks that its host is supported, runs the script above for your OS, then `ktb init` and `ktb doctor` in your repo, and tells you what it did. It asks you before it installs Rust or writes a user-level file. The same text is at `/install.txt`.
+[install.md](https://build.ktesio.dev/install.md) is a short guide written for agents. The agent checks that its host is supported, runs the script above for your OS, then runs `ktb init` and `ktb doctor` in your repo, and tells you what it did. It asks you before it installs Rust or writes a user-level file. The same text is at `/install.txt`.
 
-Or install by hand:
+### Install by hand
 
 ```sh
-brew install ktesio/tap/ktb     # macOS and Linux, from the first public release
 cargo install ktesio-build      # from crates.io, builds from source
+brew install ktesio/tap/ktb     # macOS and Linux, once the tap has the formula
 ```
 
-Or download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build this checkout: `cargo install --path crates/ktesio-cli`.
+You can also download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build a checkout of the repository, run `cargo install --path crates/ktesio-cli`.
 
-The command was called `ktesio` before 0.1. To upgrade a repo, run `ktb init`: it points the MCP entries at `ktb`, and `ktb doctor` flags any that still start `ktesio`.
+## Set up a repo
 
 ```sh
 cd your-repo
@@ -40,9 +60,17 @@ ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entr
 ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
-Then, in your agent:
+`ktb init` writes inside the repo: `ktesio.toml`, `.ktesio/`, the skills in `.agents/skills/`, each host's agent files and MCP entry, and a marked block in `AGENTS.md`. Review the files and commit them. The one exception is Codex: its tier profiles go in `~/.codex/`, and `init` writes them only after you confirm, or with `--yes`. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
 
-| Skill (Claude Code `/name`, Codex `$name`) | Use it to |
+`ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH` or `mcp server` row is `no`: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
+
+Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
+
+## The eight skills
+
+You drive Ktesio Build from your agent, through skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
+
+| Skill | Use it to |
 | --- | --- |
 | `ktb-build` | build any unit of work: plan it into tasks, run each on its tier, verify and commit |
 | `ktb-shape` | turn a new product or big feature into intents with acceptance checks |
@@ -53,11 +81,26 @@ Then, in your agent:
 | `ktb-learn` | turn repeated procedures into skills |
 | `ktb-help` | ask what to run next |
 
-`init` also keeps a short Ktesio Build block in `AGENTS.md` (and an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`. `ktb doctor` reports a missing or stale block, and BMAD or SpecKit skills installed next to Ktesio Build. While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, the Ktesio Build block defers to it until `ktb-migrate` finishes. Only the text between the markers is managed; the rest of the file is yours, and `ktb verify` fails a task that removed the block.
+Every skill calls `ktb` commands, and you can run those yourself. [CLI](@/docs/cli.md) lists them.
 
-Commands find the repo by walking up to the nearest `ktesio.toml`, but never past the enclosing git repo's root, so a clone inside another Ktesio Build repo is its own repo. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. With no `--host`, it covers the hosts already in `ktesio.toml` and any it detects. User-level files, such as Codex tier profiles in `~/.codex/`, are written only after you confirm, or with `--yes`. Inside a host, `init` never prompts.
+## Your first build
 
-Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skills, links, agents and Codex profiles it wrote earlier; a skill folder loses only its `SKILL.md`, so files you added stay. It does so in a run that covers every host in `ktesio.toml`, as `ktb init` with no `--host` is. A run for only some of them removes Claude Code's own `kb-*` links and agents when Claude Code is one of them and leaves the rest, because the old skills and agents call each other by name. The Codex profiles in `~/.codex/` go only when Codex is in the run. What stays shows as `skipped` with the reason. `ktb doctor` lists any still there as `old names`.
+Start any code change with `ktb-build` and say what you want. An example, in Claude Code:
+
+```text
+/ktb-build add a --since flag to the export command
+```
+
+The skill then walks the four steps: plan, guard, run, settle.
+
+1. **Plan.** It asks `ktb pack` for the context the change needs, splits the change into small tasks with a check each, and sends them to `ktb plan`. `plan` picks a model tier for each task.
+2. **Guard.** If a choice is costly to get wrong, you get one card with lettered options. Answer it. Each answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
+3. **Run.** Each task runs on its tier. `ktb verify` then runs the task's check and the repo's tests, and makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
+4. **Settle.** The skill ends with the digest: the commits it made, the assumptions waiting for you and the tokens spent by tier. Settle each assumption with `ktb accept` or `ktb reject`.
+
+[How it works](@/docs/how-it-works.md) covers each step. For work bigger than one change, shape it first with `ktb-shape`. When you don't know what to run, ask `ktb-help`, or run `ktb status`: its `next` names one action and the command for it.
+
+If the repo already uses BMAD or SpecKit, run `ktb-migrate` before the first build. See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 
 ## Updating
 
@@ -99,48 +142,9 @@ On a terminal, `ktb` also tells you once a day when a newer version is out. It c
 
 `mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet.
 
-## Supported hosts
+## Next
 
-| Host | Skills | Tier routing | MCP entry |
-| --- | --- | --- | --- |
-| Claude Code | `.claude/skills/<name>`, symlinked to `.agents/skills/<name>` | `.claude/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `model` and `effort` | `.mcp.json` |
-| Codex | `.agents/skills/<name>` | `~/.codex/ktb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile ktb-fast` | `.codex/config.toml` (loaded for trusted projects) |
-| GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/ktb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
-| ZCode | `.agents/skills/<name>` | `.zcode/agents/ktb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
-
-The `.codex/config.toml` entry pre-approves the ktesio tools, since `codex exec` refuses MCP calls that need approval. If a commit deleted that file, `ktb init` with no `--host` and `ktb update` leave it deleted and show it as `skipped` with that commit, and `ktb doctor`'s Codex `mcp client` row names the commit; `ktb init --host codex` writes it back.
-
-T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is.
-
-## Commands
-
-```
-ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
-ktb doctor
-ktb status [--left [--skip N]]
-ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N] [--skip N]
-ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh] [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
-           [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
-ktb record intent --supersedes ID --state open|in-progress|on-hold|done
-ktb sync [--full]
-ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
-ktb plan [--file F] < plan.json
-ktb plan --close SLICE
-ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
-ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
-ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
-ktb run --answer keep|pause|kill|continue|redo [RUN]
-ktb check [--all | --scope touched|all]
-ktb digest [--since D] [--peek]
-ktb accept ASM [--note T]
-ktb reject ASM [--note T] [--revert]
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
-ktb report
-ktb share
-ktb update [--dry-run]
-ktb mcp
-```
-
-`ktb <command> --help` prints that command's lines. Output is JSON when stdout isn't a terminal, or with `--json`. On a terminal it's one short screen. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`).
-
-Next: [How it works](@/docs/how-it-works.md).
+- [How it works](@/docs/how-it-works.md): the four steps in detail.
+- [Hosts](@/docs/hosts.md): what `init` writes and what each host can do.
+- [CLI](@/docs/cli.md): every command, flag and exit code.
+- [Work as a team](@/docs/teams.md): what to commit and how to keep every clone on the same `ktb`.

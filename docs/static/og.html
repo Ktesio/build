@@ -1,43 +1,45 @@
 <!doctype html>
-<!-- Source of og.png, the 1200x630 social card. Not linked from the site.
-     To regenerate: open this file at a 1200x630 viewport and screenshot it (Playwright: page.screenshot at deviceScaleFactor 1). -->
+<!-- Source of og.png, the 1200x630 social card. Not published (config.toml: ignored_static).
+     To regenerate, from docs/static:
+     chrome --headless=new --hide-scrollbars --window-size=1200,630 --screenshot=og.png og.html -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="robots" content="noindex">
 <title>Ktesio Build social card</title>
 <style>
+  @font-face { font-family: "Newsreader"; font-weight: 200 800; src: url("fonts/newsreader-latin-opsz-normal.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Mono"; font-weight: 400; src: url("fonts/IBMPlexMono-Regular-Latin1.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Mono"; font-weight: 500; src: url("fonts/IBMPlexMono-Medium-Latin1.woff2") format("woff2"); }
   * { box-sizing: border-box; margin: 0; }
-  body {
-    width: 1200px; height: 630px; overflow: hidden; position: relative; padding: 64px 72px;
-    background: #0b0c0e; color: #edeef0; -webkit-font-smoothing: antialiased;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  }
-  body::before {
-    content: ""; position: absolute; inset: 0;
-    background:
-      radial-gradient(620px 420px at 88% 78%, rgb(255 107 74 / .2), transparent 70%),
-      linear-gradient(rgb(255 255 255 / .05) 1px, transparent 1px) 0 -1px / 100% 56px,
-      linear-gradient(90deg, rgb(255 255 255 / .05) 1px, transparent 1px) -1px 0 / 56px 100%;
-    -webkit-mask-image: radial-gradient(ellipse 90% 90% at 75% 60%, #000 25%, transparent 80%);
-    mask-image: radial-gradient(ellipse 90% 90% at 75% 60%, #000 25%, transparent 80%);
-  }
-  .brand { position: relative; display: flex; align-items: center; gap: 16px; font-size: 30px; font-weight: 650; letter-spacing: -.02em; }
-  h1 { position: relative; margin-top: 76px; font-size: 78px; line-height: 1.03; letter-spacing: -.045em; font-weight: 700; }
-  h1 span { color: #80868f; }
-  .foot { position: absolute; left: 72px; right: 72px; bottom: 60px; display: flex; justify-content: space-between; align-items: baseline;
-    font: 22px ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace; color: #a9aeb8; }
-  .foot b { color: #ff6b4a; font-weight: 500; }
-  .wall { position: absolute; right: -56px; top: 30px; width: 310px; color: #22252b; }
+  body { width: 1200px; height: 630px; overflow: hidden; position: relative; padding: 60px 72px; background: #f6f2e9; color: #17140f; -webkit-font-smoothing: antialiased; font-family: "IBM Plex Mono", monospace; }
+  .brand { display: flex; align-items: center; gap: 14px; font: 500 34px/1 "Newsreader", serif; letter-spacing: -.01em; }
+  h1 { margin-top: 62px; max-width: 640px; font: 400 76px/1.02 "Newsreader", serif; letter-spacing: -.022em; }
+  .receipt { position: absolute; right: 72px; top: 150px; width: 380px; background: #fcfaf5; border: 1px solid #bdb5a2; font-size: 21px; line-height: 1.5; }
+  .receipt-h { padding: 14px 22px; border-bottom: 1px dashed #bdb5a2; color: #6b6457; font-size: 15px; letter-spacing: .09em; text-transform: uppercase; }
+  .receipt-b { padding: 10px 22px 20px; }
+  .row { display: flex; justify-content: space-between; padding: 9px 0; }
+  .row + .row { border-top: 1px solid #dad3c3; }
+  .row small { display: block; font-size: 16px; color: #1f6b4a; }
+  .total { display: flex; justify-content: space-between; margin-top: 4px; padding: 10px 0 8px; border-top: 1px solid #17140f; border-bottom: 4px double #17140f; font-weight: 500; }
+  .foot { position: absolute; left: 72px; right: 72px; bottom: 56px; display: flex; justify-content: space-between; align-items: baseline; font-size: 21px; color: #4a443a; padding-top: 18px; border-top: 1px solid #bdb5a2; }
+  .foot b { color: #1f6b4a; font-weight: 500; }
 </style>
 </head>
 <body>
-  <svg class="wall" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="11.5" height="5" rx="1" fill="currentColor"/><rect x="15" y="3" width="7" height="5" rx="1" fill="#ff6b4a"/><rect x="2" y="9.5" width="7" height="5" rx="1" fill="currentColor"/><rect x="10.5" y="9.5" width="11.5" height="5" rx="1" fill="currentColor"/><rect x="2" y="16" width="11.5" height="5" rx="1" fill="currentColor"/><rect x="15" y="16" width="7" height="5" rx="1" fill="currentColor"/></svg>
   <div class="brand">
-    <svg width="44" height="44" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="11.5" height="5" rx="1" fill="#edeef0"/><rect x="15" y="3" width="7" height="5" rx="1" fill="#ff6b4a"/><rect x="2" y="9.5" width="7" height="5" rx="1" fill="#edeef0"/><rect x="10.5" y="9.5" width="11.5" height="5" rx="1" fill="#edeef0"/><rect x="2" y="16" width="11.5" height="5" rx="1" fill="#edeef0"/><rect x="15" y="16" width="7" height="5" rx="1" fill="#edeef0"/></svg>
+    <svg width="46" height="46" viewBox="0 0 24 24" aria-hidden="true"><path fill="#17140f" d="M5 2h3v13.5H5zM8 8.4 14.6 2h3.9L8 12.2zM11.6 7.5l7.4 8h-3.9l-5.4-5.9z"/><path fill="#1f6b4a" d="M5 18.2h14v1.5H5zM5 21.1h14v1.5H5z"/></svg>
     Ktesio Build
   </div>
-  <h1><span>Give your coding agent</span><br>a memory, a budget and<br>a definition of done.</h1>
-  <p class="foot"><span>memory · context packs · routing · verification</span><b>build.ktesio.dev</b></p>
+  <h1>The second feature should cost less than the first.</h1>
+  <div class="receipt">
+    <div class="receipt-h">177k-line repo · two features · one run</div>
+    <div class="receipt-b">
+      <div class="row"><span>feature 1</span><span>$4.00</span></div>
+      <div class="row"><span>feature 2<small>decision reused</small></span><span>$1.53</span></div>
+      <div class="total"><span>hidden tests 2/2</span><span>$5.53</span></div>
+    </div>
+  </div>
+  <p class="foot"><span>a memory, a budget and a definition of done for your coding agent</span><b>build.ktesio.dev</b></p>
 </body>
 </html>

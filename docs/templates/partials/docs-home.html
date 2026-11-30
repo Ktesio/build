@@ -1,26 +1,32 @@
-{# The /docs/ landing: a short intro, a reading path, then every page. Page titles and descriptions come from front matter. #}
+{# The /docs/ landing: what the docs cover, a reading path, then every page by group.
+   Page titles and descriptions come from front matter. #}
+{% set start = get_page(path="docs/getting-started.md") %}
 {% set how = get_page(path="docs/how-it-works.md") %}
-{% set records = get_page(path="docs/records.md") %}
-{% set conf = get_page(path="docs/configuration.md") %}
-<p class="doc-lead">Ktesio Build is one binary, <code>ktb</code>, that gives your coding agent project memory, context packs, model routing and verification. These pages say how a unit of work moves through it, what it writes to your repo, and what every setting does.</p>
+{% set agents = get_page(path="docs/agents.md") %}
+<p class="doc-lead">Ktesio Build is one binary, <code>ktb</code>. It gives the coding agent you already use a memory, a budget and a definition of done. These pages say how a piece of work moves through it, what it writes to your repo, and what every command and setting does.</p>
 
 <h2 class="list-h" id="start-here">Start here</h2>
 <ol class="path" role="list" aria-labelledby="start-here">
-  <li><a href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}"><b>Install and set up</b><span>Install <code>ktb</code>, then run <code>ktb init</code> and <code>ktb doctor</code> in your repo.</span><i aria-hidden="true">→</i></a></li>
-  <li><a href="{{ how.path }}"><b>{{ how.title }}</b><span>{{ how.description }}</span><i aria-hidden="true">→</i></a></li>
-  <li><a href="{{ records.path }}"><b>{{ records.title }}</b><span>{{ records.description }}</span><i aria-hidden="true">→</i></a></li>
-  <li><a href="{{ conf.path }}"><b>{{ conf.title }}</b><span>{{ conf.description }}</span><i aria-hidden="true">→</i></a></li>
+  <li><a href="{{ start.path }}"><b>Install and set up a repo</b><span>Install <code>ktb</code>, run <code>ktb init</code> and <code>ktb doctor</code>, and build something small.</span></a></li>
+  <li><a href="{{ how.path }}"><b>See how a piece of work moves</b><span>Plan, guard, run, settle: the four steps and what each one writes.</span></a></li>
+  <li><a href="{{ agents.path }}"><b>Drive it from an agent</b><span>The nine MCP tools, their JSON and the loop to follow.</span></a></li>
 </ol>
 
-<h2 class="list-h" id="all-pages">All pages</h2>
-<nav class="index-list two" aria-labelledby="all-pages">
-  {% for p in section.pages %}
-  <a href="{{ p.path }}"><b>{{ p.title }}</b><span>{{ p.description }}</span><small>{{ p.reading_time }} min read</small></a>
+{# "Start here" above already holds the Start group. #}
+{% set groups = ["concepts", "guides", "reference", "internals"] %}
+{% set names = ["Concepts", "Guides", "Reference", "Internals"] %}
+{% set blurbs = ["What Ktesio Build keeps, decides and checks.", "How to do one thing, start to finish.", "Every command, key and tool.", "How it is built, and how it measures up."] %}
+{% for g in groups %}
+{% set items = [p for p in section.pages if p.extra.group == g] %}
+{% if items %}
+<h2 class="list-h" id="{{ g }}">{{ names[loop.index0] }} <small>{{ blurbs[loop.index0] }}</small></h2>
+<nav class="index" aria-labelledby="{{ g }}">
+  {% for p in items %}
+  <a href="{{ p.path }}"><b>{{ p.title }}</b><span>{{ p.description }}</span></a>
   {% endfor %}
-  {% for s in section.subsections %}{% set sub = get_section(path=s) %}
-  <a href="{{ sub.path }}"><b>{{ sub.title }}</b><span>{{ sub.description }}</span><small>{{ sub.pages | length }} runs</small></a>
-  {% endfor %}
+  {% if g == "internals" %}{% for s in section.subsections %}{% set sub = get_section(path=s) %}
+  <a href="{{ sub.path }}"><b>{{ sub.title }}</b><span>{{ sub.description }}</span></a>
+  {% endfor %}{% endif %}
 </nav>
-
-<h2 class="list-h" id="for-agents">If you are an agent</h2>
-<p class="doc-note">Start from the <code>status</code> and <code>pack</code> tools, not broad repo reads. <a href="{{ get_url(path='@/docs/agents.md') | replace(from=config.base_url, to="") }}">For agents</a> has the nine tools, their JSON and the loop to follow.</p>
+{% endif %}
+{% endfor %}
