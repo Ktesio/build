@@ -3927,6 +3927,83 @@ fn loc(source: &str) -> &str {
     source.rsplit_once('#').map_or(source, |x| x.0)
 }
 
+/// Whether `it` would be written as the live record `r` already reads:
+/// kind, title and body (a title too long to fit cut as `record` cuts it),
+/// tags and links (its parts' ids, from `id_of`; any other link differs),
+/// with nothing more to supersede. The `paths` and `ref` a new record takes
+/// from `r` are the same by construction; only the hash in `source` may
+/// differ, and that alone says nothing new.
+fn same_record(it: &Item, r: &Record, id_of: impl Fn(&str) -> Option<String>) -> bool {
+    use std::collections::BTreeSet;
+    let (title, rest) = ktesio_model::fit_title(&it.title);
+    let body = if rest.is_empty() {
+        it.body.trim().to_string()
+    } else {
+        format!("{rest}\n\n{}", it.body.trim())
+    };
+    if r.meta.kind != it.kind
+        || r.meta.title != title
+        || r.body.trim() != body.trim()
+        || !it.revives.is_empty()
+        || !it.replaces.is_empty()
+        || r.meta.tags.iter().collect::<BTreeSet<_>>() != it.tags.iter().collect()
+    {
+        return false;
+    }
+    let mut links = BTreeSet::new();
+    for l in &it.parts {
+        let Some(id) = id_of(l) else {
+            return false;
+        };
+        links.insert(format!("depends_on:{id}"));
+    }
+    links == r.meta.links.iter().cloned().collect()
+}
+
+/// Turn each `changed` item whose rewrite would differ from its live
+/// record only in the hash ([`same_record`]) into `same`, again until none
+/// turns, as an epic reads its stories' ids: a link to a story that is
+/// itself rewritten is a difference.
+fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>) {
+    loop {
+        let same: BTreeMap<&str, &str> = items
+            .iter()
+            .filter(|i| i.state == "same")
+            .map(|i| (loc(&i.source), i.id.as_str()))
+            .collect();
+        let now: std::collections::BTreeSet<&str> = items.iter().map(|i| loc(&i.source)).collect();
+        let id_of = |l: &str| -> Option<String> {
+            if let Some(id) = l.strip_prefix("id:") {
+                return Some(id.to_string());
+            }
+            if let Some(id) = same.get(l) {
+                return Some(id.to_string());
+            }
+            // A record this import leaves alone (`--only`).
+            (!now.contains(l))
+                .then(|| by_loc.get(l).map(|r| r.meta.id.clone()))
+                .flatten()
+        };
+        let turns: Vec<usize> = (0..items.len())
+            .filter(|&n| {
+                let it = &items[n];
+                it.state == "changed"
+                    && by_loc
+                        .get(loc(&it.source))
+                        .is_some_and(|r| r.meta.id == it.old && same_record(it, r, id_of))
+            })
+            .collect();
+        if turns.is_empty() {
+            return;
+        }
+        for n in turns {
+            let it = &mut items[n];
+            it.state = "same";
+            it.id = std::mem::take(&mut it.old);
+        }
+    }
+}
+
 /// Import the documents of `from`; with `only` (files or folders), only
 /// those under it.
 pub fn import(
@@ -4186,6 +4263,10 @@ pub fn import(
             taken.insert(r.meta.id.clone());
         }
     }
+    // A record whose rewrite would differ from the live one only in its
+    // hash (a copy kept by hand after its links were changed) stays: it is
+    // `same`.
+    keep_same(&mut items, &by_loc);
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
@@ -4402,9 +4483,24 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
             _ => bmad(&mut c),
         };
         let mut seen = std::collections::BTreeSet::new();
-        for it in c.out.iter().filter(|i| seen.insert(i.source.as_str())) {
+        let mut items = std::mem::take(&mut c.out);
+        items.retain(|i| seen.insert(i.source.clone()));
+        for it in &mut items {
+            if let Some(r) = by_loc.get(loc(&it.source)) {
+                if r.meta.source == it.source {
+                    it.state = "same";
+                    it.id = r.meta.id.clone();
+                } else {
+                    it.state = "changed";
+                    it.old = r.meta.id.clone();
+                }
+            }
+        }
+        // Only the hash differs: `import` leaves the record as it is.
+        keep_same(&mut items, &by_loc);
+        for it in items.iter().filter(|i| i.state == "changed") {
             let l = loc(&it.source);
-            let Some(r) = by_loc.get(l).filter(|r| r.meta.source != it.source) else {
+            let Some(r) = by_loc.get(l) else {
                 continue;
             };
             let path = l.split('@').next().unwrap_or(l).to_string();

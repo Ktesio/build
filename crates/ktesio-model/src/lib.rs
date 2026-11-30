@@ -29,7 +29,9 @@ pub use progress::{
     CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, ac_bare, acs_of, goal_view,
     goal_view_skipping, import_source, live_intent, missing_release_files,
 };
-pub use record::{KTESIO_DIR, Kind, Meta, RELS, Record, Repo, parse, render, valid_id, validate};
+pub use record::{
+    KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, parse, render, valid_id, validate,
+};
 pub use util::{
     date, est_tokens, framework_block, git, given_up, new_id, path_matches, status_dropped,
     title_given_up, today, untracked,
