@@ -115,6 +115,11 @@ fn check_warns_about_deferred_entries_marked_given_up() {
     ] {
         r.intent(id, title);
     }
+    // #88's own intent: the words end a phrase, they are no mark.
+    r.intent(
+        "int-b00010",
+        "check flags a live intent titled SUPERSEDED or NOT PURSUED",
+    );
 
     let v = r.json(&["check", "--json"]);
     let found: Vec<&Value> = v["findings"]

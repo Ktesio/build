@@ -167,9 +167,10 @@ pub fn given_up(s: &str) -> bool {
 }
 
 /// The mark a title gives itself when it was given up: `not pursued`
-/// opening it (after any `Story N.M` or `Deferred:`), `NOT PURSUED`
-/// anywhere, a status word in capitals opening or ending it (`DROPPED`),
-/// one that says the work went elsewhere opening it or after an arrow
+/// opening it (after any `Story N.M`, `Deferred:` or `KEY:` prefix),
+/// `NOT PURSUED` after an arrow or ending it set off by a dash or colon, a
+/// status word in capitals opening or ending it (`DROPPED`), one that says
+/// the work went elsewhere opening it or after an arrow
 /// (`MOVED to 6.9`, `HANDED TO 12.6`, `CHARTERED as 14.8`), or a bracket
 /// that holds only a status (`(superseded by 9.5)`). A title that only uses
 /// such a word (`Cancel an order`, `Sync (Deprecated API)`, `NOT
@@ -191,15 +192,6 @@ pub fn title_given_up(title: &str) -> Option<String> {
     let tail = t
         .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
         .trim_start_matches([':', ' ', '—', '–', '-']);
-    if tail
-        .get(..11)
-        .is_some_and(|p| p.eq_ignore_ascii_case("not pursued"))
-    {
-        return Some(tail[..11].to_string());
-    }
-    if tail.contains("NOT PURSUED") {
-        return Some("NOT PURSUED".into());
-    }
     let words = |s: &str| -> Vec<String> {
         s.split_whitespace()
             .map(|w| {
@@ -211,21 +203,49 @@ pub fn title_given_up(title: &str) -> Option<String> {
     };
     let caps = |w: &str| w.len() >= 4 && w.chars().all(|c| c.is_ascii_uppercase() || c == '\'');
     let status = |w: &str| caps(w) && GIVEN_UP.contains(&w.to_ascii_lowercase().as_str());
-    // What opens the title, and what follows each arrow in it.
+    // What opens the title, also after a key and its colon or dash
+    // (`HACR-12.6: …`), and what follows each arrow in it.
     let mut heads = vec![tail];
+    if let Some((_, rest)) = [": ", " — ", " – ", " - "]
+        .iter()
+        .filter_map(|s| tail.split_once(s))
+        .min_by_key(|(k, _)| k.len())
+        .filter(|(k, _)| !k.is_empty() && !k.contains(' '))
+    {
+        heads.push(rest.trim_start());
+    }
+    let opening = heads.len();
     for arrow in ["→", "->"] {
         heads.extend(
             tail.match_indices(arrow)
-                .map(|(i, _)| &tail[i + arrow.len()..]),
+                .map(|(i, _)| tail[i + arrow.len()..].trim_start()),
         );
     }
+    let not_pursued = |h: &str, any_case: bool| {
+        h.get(..11)
+            .filter(|p| p == &"NOT PURSUED" || any_case && p.eq_ignore_ascii_case("not pursued"))
+            .map(str::to_string)
+    };
+    // `NOT PURSUED` ending the title, set off by a dash, colon or bracket,
+    // not as the end of a phrase (`titled SUPERSEDED or NOT PURSUED`).
+    let end = tail.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    if let Some(before) = end.strip_suffix("NOT PURSUED")
+        && before
+            .trim_end()
+            .ends_with(['—', '–', '-', ':', ',', ';', '(', '[', '|'])
+    {
+        return Some("NOT PURSUED".into());
+    }
     for (n, h) in heads.into_iter().enumerate() {
+        if let Some(m) = not_pursued(h, n < opening) {
+            return Some(m);
+        }
         let ws = words(h);
         let Some(first) = ws.first().filter(|w| caps(w)) else {
             continue;
         };
         // A status word counts opening the title, not after an arrow.
-        if n == 0 && status(first) {
+        if n < opening && status(first) {
             return Some(first.clone());
         }
         // The work went elsewhere: the mark and where it went.
@@ -328,6 +348,32 @@ mod tests {
             "Cancel an order",
             "Sync (Deprecated API)",
             "Storynot pursued",
+        ] {
+            assert_eq!(m(t), None, "{t}");
+        }
+    }
+
+    /// int-xg0qss#ac2: `NOT PURSUED` where the other marks go, not as part
+    /// of a phrase.
+    #[test]
+    fn not_pursued_by_position() {
+        let m = |t: &str| title_given_up(t);
+        for (t, mark) in [
+            (
+                "Story 9.4 — NOT PURSUED (Option A chosen): Pay by card",
+                "NOT PURSUED",
+            ),
+            ("HACR-12.6: NOT PURSUED, Option A", "NOT PURSUED"),
+            ("Loyalty tiers — NOT PURSUED", "NOT PURSUED"),
+            ("Deferred: Tokens → NOT PURSUED here", "NOT PURSUED"),
+            ("Pay by card (not pursued)", "not pursued"),
+        ] {
+            assert_eq!(m(t).as_deref(), Some(mark), "{t}");
+        }
+        for t in [
+            "check flags a live intent titled SUPERSEDED or NOT PURSUED",
+            "Report leads NOT PURSUED by sales",
+            "Story 8.5: Report leads not pursued by sales",
         ] {
             assert_eq!(m(t), None, "{t}");
         }
