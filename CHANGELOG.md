@@ -2,6 +2,18 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.13] - 2026-12-01
+
+A repo migrated from BMAD with an earlier ktb should run `ktb import --from bmad --dry-run` before its next import. Long story intents come back `changed`: their notes and fragments are no longer checks, and a head can retire the parts it no longer needs. PRD and epic parts may come back with renumbered checks only.
+
+### Changed
+
+- A BMAD story file's checks come only from its acceptance criteria: an `Acceptance Criteria` heading, the AC headings under it, or an `**Acceptance Criteria:**` block. Dev notes, review findings, tasks and wrapped fragments are no longer checks. A file without acceptance criteria reads as before. Check numbers are unique across a head and its parts, so a citation names exactly one check. A dry run marks a rewrite whose only change is renumbered checks (`numbers`), and the parts a head now retires (`retires`). (#109)
+
+### Fixed
+
+- A link to a superseded record follows the supersedes chain to its live head. `recall --from ... --edge` reaches the head and marks the link `followed`, `pack` includes it, and import no longer reports a false change for a link that names an old version. `status` already did this. (#108)
+
 ## [0.0.12] - 2026-11-30
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there; the `ktb-migrate` skill changed. Check `ktb --version` before an import that writes. A second, older `ktb` earlier on `PATH` (an old `cargo install`, say) runs instead of the one you pinned.
@@ -229,6 +241,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.13]: https://github.com/Ktesio/build/releases/tag/v0.0.13
 [0.0.12]: https://github.com/Ktesio/build/releases/tag/v0.0.12
 [0.0.11]: https://github.com/Ktesio/build/releases/tag/v0.0.11
 [0.0.10]: https://github.com/Ktesio/build/releases/tag/v0.0.10
