@@ -331,6 +331,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let dry = a.flag("dry-run");
             let cleanup = a.flag("cleanup");
             let force = a.flag("force");
+            let only = a.values("only")?;
             a.done()?;
             let repo = Repo::discover(&cwd)?;
             let from = match from {
@@ -354,7 +355,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     b.say()
                 )));
             }
-            let mut out = import::import(&repo, &from, dry, cleanup)?;
+            let mut out = import::import(&repo, &from, dry, cleanup, &only)?;
             out.behind = behind;
             if !dry {
                 let cfg = Config::load(&repo.root)?;
@@ -437,6 +438,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     s.push_str(&format!(
                         "stale (their file is skipped or their section is gone): {}\n",
                         out.stale.join(" ")
+                    ));
+                }
+                if !out.matched.is_empty() {
+                    s.push_str(&format!(
+                        "matched {} epics-file stories to intents written by hand (see --json)\n",
+                        out.matched.len()
                     ));
                 }
                 if !out.kept.is_empty() {
