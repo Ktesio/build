@@ -381,6 +381,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         it.kind.as_str(),
                         it.title
                     ));
+                    if let Some(c) = &it.changes {
+                        s.push_str(&format!("{:<20} {}\n", "", c.say()));
+                    }
                 }
                 if let Some(b) = &out.behind {
                     s.push_str(&format!("warning: {}\n", b.say()));
