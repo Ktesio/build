@@ -2492,15 +2492,20 @@ impl<'a> Ctx<'a> {
         let key = self.section_key(st);
         // The story's own mark wins over its tracker key, as a document's
         // own status does.
-        let status = story_mark(&st.head, &st.lines)
-            .map(|m| m.replace('’', "'"))
-            .or_else(|| key.as_ref().and_then(|k| self.tracker.get(k)).cloned());
+        let own = story_mark(&st.head, &st.lines).map(|m| m.replace('’', "'"));
+        // Every mark it gives itself means dropped, `MOVED to 4.1` too.
+        let dropped = own.is_some();
+        let status = own.or_else(|| key.as_ref().and_then(|k| self.tracker.get(k)).cloned());
         if let Some(k) = key {
             self.used_keys.insert(k);
         }
         let title = clip(strip_prefix_ci(&st.head, &["Story"]), 110);
         let mut tags = vec!["bmad".to_string(), "story".to_string()];
-        let norm = status.as_deref().and_then(norm_status);
+        let norm = if dropped {
+            Some("dropped")
+        } else {
+            status.as_deref().and_then(norm_status)
+        };
         if let Some(n) = norm {
             tags.push(format!("status-{n}"));
         }
