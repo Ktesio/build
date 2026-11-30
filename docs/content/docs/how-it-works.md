@@ -210,7 +210,7 @@ Markers and skipped tests count in code only, not in docs folders, Markdown or t
 | Source documents | Become |
 | --- | --- |
 | specs, PRDs, epics, stories | intents with `acN:` checks |
-| BMAD deferred-work entries (list items, and paragraphs that open with bold text) | intents tagged `deferred` |
+| BMAD deferred-work entries (list items, and paragraphs that open with bold text) | intents tagged `deferred`: done when struck through or holding `CLOSED`, `RESOLVED`, `LANDED` or ✅; history, as a dropped story is, when the title's mark says given up or moved elsewhere (`SUPERSEDED …`, `MOVED to 6.9`) |
 | architecture, ADRs, plans, research, the constitution | decisions |
 | BMAD change proposals and course corrections | one decision each |
 | `_bmad/custom/*.toml` overrides | one decision per table |
