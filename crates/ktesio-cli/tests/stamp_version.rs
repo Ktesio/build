@@ -139,13 +139,15 @@ fn a_newer_version_with_the_same_files_stays() {
     assert_eq!(r.read(), newer);
 }
 
-/// int-qnbw3d#ac3: an init for some of the hosts leaves an older stamp.
+/// int-qnbw3d#ac3, int-pe56xj#ac2: an init for some of the hosts leaves an
+/// older stamp while a host it left out is behind.
 #[test]
 fn an_init_for_some_hosts_leaves_the_version() {
     let r = Repo::new("some");
     let h = r.hash();
     let old = format!("0.0.1 {h}\n");
     r.put(&old);
+    std::fs::write(r.root().join(".claude/agents/ktb-fast.md"), "old\n").unwrap();
     r.ok(&["init", "--host", "codex", "--json"]);
     assert_eq!(r.read(), old);
     let all = ["init", "--host", "claude,codex", "--json"];

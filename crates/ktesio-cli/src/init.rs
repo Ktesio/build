@@ -151,11 +151,14 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     // back a host file a commit deleted; with no `--host`, or from
     // `ktb update`'s refresh, the deletion stands.
     let restore = host_arg != "auto" && std::env::var_os(hosts::REFRESH_ENV).is_none();
-    let (_cfg, ops) = hosts::plan(&root, &picked, &env, restore)?;
+    let (cfg, ops) = hosts::plan(&root, &picked, &env, restore)?;
     // Never prompt inside an agent host: hosts run commands in a PTY, so a
     // prompt would look interactive and hang the agent.
     let allow_user = yes || (!dry && !json && env.active().is_none() && ask_user_level(&ops));
-    let steps = hosts::apply(&ops, dry, allow_user)?;
+    let mut steps = hosts::apply(&ops, dry, allow_user)?;
+    if let Some(st) = hosts::stamp_after(&root, &cfg, &picked, &steps, dry, &env)? {
+        steps.push(st);
+    }
 
     let out = Out {
         root: root.display().to_string(),

@@ -138,8 +138,9 @@ fn stamp_from_a_newer_ktb_stops_init() {
     }
 }
 
-/// int-q33ghc#ac4: a partial init leaves the stamp; a full one (auto covers
-/// what ktesio.toml lists) rewrites it.
+/// int-q33ghc#ac4, int-pe56xj#ac2: a partial init leaves the stamp while a
+/// host it left out is behind; a full one (auto covers what ktesio.toml
+/// lists) rewrites it.
 #[test]
 fn stamp_waits_for_the_whole_repo() {
     let r = Repo::new("hosts");
@@ -149,6 +150,7 @@ fn stamp_waits_for_the_whole_repo() {
 
     let old = "0.0.1 00000000\n";
     r.put(STAMP, old);
+    r.put(".claude/agents/ktb-fast.md", "old\n");
     r.ok(&["init", "--host", "codex", "--json"]);
     assert_eq!(r.read(STAMP), old);
 
