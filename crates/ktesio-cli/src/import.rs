@@ -2301,7 +2301,11 @@ impl<'a> Ctx<'a> {
     /// dropped.
     fn story_section(&mut self, e: &Epic, st: &StorySec) -> Option<String> {
         let key = self.section_key(st);
-        let status = key.as_ref().and_then(|k| self.tracker.get(k)).cloned();
+        // The story's own mark wins over its tracker key, as a document's
+        // own status does.
+        let status = story_mark(&st.head, &st.lines)
+            .map(|m| m.replace('’', "'"))
+            .or_else(|| key.as_ref().and_then(|k| self.tracker.get(k)).cloned());
         if let Some(k) = key {
             self.used_keys.insert(k);
         }
@@ -2393,6 +2397,174 @@ impl<'a> Ctx<'a> {
             return None;
         }
         l
+    }
+}
+
+/// Status words a story's own mark may use, matched as whole words.
+const GIVEN_UP: [&str; 12] = [
+    "dropped",
+    "superseded",
+    "cancelled",
+    "canceled",
+    "withdrawn",
+    "rejected",
+    "obsolete",
+    "retired",
+    "abandoned",
+    "deprecated",
+    "won't",
+    "wont",
+];
+
+/// Whether `s` opens with a given-up status said as one: `not pursued`,
+/// `won't do` or a word of [`GIVEN_UP`], alone, before a stop or a dash,
+/// or before `by` and a story (`superseded by 9.5`); not as part of a
+/// phrase (`Cancelled is shown`, `Cancelled by the customer`).
+fn given_up(s: &str) -> bool {
+    let l = s
+        .trim()
+        .trim_matches(['\'', '"', '’'])
+        .replace('’', "'")
+        .to_ascii_lowercase();
+    let rest = match ["not pursued", "won't do", "wont do"]
+        .iter()
+        .find_map(|p| l.strip_prefix(p))
+    {
+        Some(r) => r,
+        None => {
+            let w = l
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
+                .next()
+                .unwrap_or("");
+            if !GIVEN_UP.contains(&w) {
+                return false;
+            }
+            &l[w.len()..]
+        }
+    };
+    let rest = rest.trim_start();
+    let story = |r: &str| {
+        let r = r.trim_start();
+        r.starts_with(|c: char| c.is_ascii_digit() || c == '#')
+            || r.starts_with("story")
+            || r.starts_with("epic")
+    };
+    rest.is_empty()
+        || rest.starts_with([',', ';', '.', ':', '(', ')', ']', '—', '–'])
+        || rest.strip_prefix("by ").is_some_and(story)
+}
+
+/// What a story section says of itself when it was given up: `not pursued`
+/// opening its title, `NOT PURSUED` anywhere, a status word in capitals
+/// opening or ending its title (`DROPPED`), a bracket that holds only a
+/// status (`(superseded by 9.5)`), or a `Status:`, `Resolution:` or
+/// `Resolved` line in its text before any sub-heading. A title that only
+/// uses such a word (`Cancel an order`, `Sync (Deprecated API)`) is no mark.
+fn story_mark(head: &str, lines: &[String]) -> Option<String> {
+    // The heading after `Story N.M` and its dash or colon.
+    let tail = head
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+        .trim_start_matches([':', ' ', '—', '–', '-']);
+    if tail
+        .get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case("not pursued"))
+    {
+        return Some(tail[..11].to_string());
+    }
+    if tail.contains("NOT PURSUED") {
+        return Some("NOT PURSUED".into());
+    }
+    let words: Vec<&str> = tail
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\''))
+        .collect();
+    for w in [words.first(), words.last()].into_iter().flatten() {
+        let caps = w.len() >= 4 && w.chars().all(|c| c.is_ascii_uppercase() || c == '\'');
+        if caps && GIVEN_UP.contains(&w.to_ascii_lowercase().as_str()) {
+            return Some(w.to_string());
+        }
+    }
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        let mut rest = head;
+        while let Some(a) = rest.find(open) {
+            let after = &rest[a + 1..];
+            let Some(b) = after.find(close) else {
+                break;
+            };
+            let inner = after[..b].trim();
+            if given_up(inner) {
+                return Some(inner.to_string());
+            }
+            rest = &after[b + 1..];
+        }
+    }
+    let mut fence: Option<&str> = None;
+    for l in lines {
+        let t = l.trim();
+        if let Some(m) = fence {
+            if t.starts_with(m) {
+                fence = None;
+            }
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = Some(&t[..3]);
+            continue;
+        }
+        if t.starts_with('#') {
+            break;
+        }
+        let t = clean(t.trim_start_matches(['-', '*', '>', ' ']));
+        let after = |p: &str| {
+            t.get(..p.len())
+                .filter(|x| x.eq_ignore_ascii_case(p))
+                .map(|_| t[p.len()..].trim_matches(['*', '_', ' ']))
+        };
+        let v = after("Status:")
+            .or_else(|| after("Resolution:"))
+            .or_else(|| {
+                after("Resolved")
+                    .map(|v| v.trim_start_matches(':').trim())
+                    .map(|v| v.strip_prefix("as ").unwrap_or(v))
+            });
+        if let Some(v) = v.filter(|v| given_up(v)) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    /// int-4zv8a7#ac1, int-4zv8a7#ac3: a status said as one, not a phrase.
+    #[test]
+    fn a_status_is_given_up_only_when_said_as_one() {
+        for s in [
+            "dropped",
+            "superseded by 9.5",
+            "won’t do",
+            "'Rejected'",
+            "not pursued; Option A",
+        ] {
+            assert!(given_up(s), "{s}");
+        }
+        for s in [
+            "Cancellation and refunds",
+            "Cancelled by the customer",
+            "cancel",
+        ] {
+            assert!(!given_up(s), "{s}");
+        }
+        let h = |s: &str| story_mark(s, &[]);
+        assert_eq!(
+            h("Story 8.8: Points [won’t do]").as_deref(),
+            Some("won’t do")
+        );
+        assert_eq!(h("Story 8.9: Pay — RETIRED").as_deref(), Some("RETIRED"));
+        assert_eq!(h("Story 8.6: ORDER CANCELLED email"), None);
     }
 }
 
