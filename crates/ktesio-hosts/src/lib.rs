@@ -14,6 +14,7 @@ pub use exec::{
     copilot_usage, exec, exec_watched, kill_listed, parse_claude, parse_codex, parse_copilot,
     zcode_cli,
 };
+pub use install::stamp_newer;
 pub use install::{
     AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, REFRESH_ENV, REV, RULES,
     RULES_PENDING, SKILLS, STAMP_FILE, Stale, Step, StepState, apply, auto_hosts, block_current,

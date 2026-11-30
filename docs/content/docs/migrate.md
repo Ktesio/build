@@ -87,7 +87,9 @@ Mark the document live again and the next import brings it back. `ktb check` war
 
 ### Deferred work
 
-A BMAD deferred-work entry becomes an intent tagged `deferred`. Its state comes from the entry itself:
+A BMAD deferred-work entry becomes an intent tagged `deferred`. A paragraph is not an entry when its bold lead names the list after it by a range, as `**NITS — N1..N6**` does before `- **N1** …`: the list items are the entries.
+
+An entry's state comes from the entry itself:
 
 - **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅. `APPLIED` in capitals and `not deferred` close it too when a bracket, dash or comma sets them off, as in `(APPLIED in 6.3, not deferred)`. A phrase such as `NOT APPLIED` does not.
 - **History:** the title's mark says the work was given up or moved elsewhere, such as `SUPERSEDED …` or `MOVED to 6.9`. The entry arrives as a dropped story does, superseded by its own `history` decision. This mark wins over a done marker.
@@ -146,9 +148,34 @@ Statuses still come from the tracker. When `tracker.merged` names a story, updat
 
 A branch with commits of its own on top (`ahead`) gets the warning only.
 
+## An older ktb
+
+An older `ktb` may import otherwise than the dry run a newer one showed. When `.ktesio/installed` names a newer `ktb` than the one running:
+
+- `ktb import --dry-run`, and an import with `--force`, name that version in `newer` and print a warning;
+- `ktb import` stops with exit 3 before it writes anything. Run `ktb update` or move the mise pin first, or pass `--force`.
+
+An import by the same `ktb` writes what its dry run reported.
+
 ## Preview an import
 
 `ktb import --dry-run` reads everything and writes nothing. The reply has the same fields as a real import, so you can check `counts`, `by_type`, `folders`, `skipped` and `stale` first.
+
+For each `changed` item, the dry run and the import give `changes`: what differs from the record the item supersedes.
+
+| Field | Holds |
+| --- | --- |
+| `links_added`, `links_removed` | `depends_on` ids, or `path@key` for a record not written yet |
+| `relinked` | linked records that are rewritten too |
+| `revives` | `history` records the rewrite ends, because the document is live again |
+| `moved` | the old `path@key` |
+| `checks_added`, `checks_removed` | checks, read without `acN:` and `(line N)` |
+| `tags_added`, `tags_removed` | tags |
+| `title` | set when the title differs |
+| `body` | set when the text outside the checks differs |
+| `lines` | set when only line numbers moved |
+
+Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs.
 
 ## Re-import and sources
 

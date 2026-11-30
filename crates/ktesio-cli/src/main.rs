@@ -355,8 +355,18 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     b.say()
                 )));
             }
+            // A ktb older than the one that last set this repo up may read
+            // the documents otherwise than the dry run a newer one showed.
+            let newer = ktesio_hosts::stamp_newer(&repo.root);
+            if let Some(v) = newer.as_ref().filter(|_| !dry && !force) {
+                return Err(Error::env(format!(
+                    "{}: run `ktb update` (or move the mise pin), or pass --force to import with this ktb",
+                    import::newer_say(v)
+                )));
+            }
             let mut out = import::import(&repo, &from, dry, cleanup, &only)?;
             out.behind = behind;
+            out.newer = newer;
             if !dry {
                 let cfg = Config::load(&repo.root)?;
                 let mut store = ktesio_store::Store::open(&repo.root)?;
@@ -381,9 +391,15 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         it.kind.as_str(),
                         it.title
                     ));
+                    if let Some(c) = &it.changes {
+                        s.push_str(&format!("{:<20} {}\n", "", c.say()));
+                    }
                 }
                 if let Some(b) = &out.behind {
                     s.push_str(&format!("warning: {}\n", b.say()));
+                }
+                if let Some(v) = &out.newer {
+                    s.push_str(&format!("warning: {}\n", import::newer_say(v)));
                 }
                 let c: Vec<String> = out.counts.iter().map(|(k, v)| format!("{v} {k}")).collect();
                 s.push_str(&format!("{}: {}\n", out.from, c.join(", ")));

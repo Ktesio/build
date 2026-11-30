@@ -247,7 +247,7 @@ Turns BMAD or SpecKit documents into records.
 - `--from` names the framework. Without it, `import` detects one. It exits 2 when it finds none, or both.
 - `--dry-run` lists what it would write.
 - `--cleanup` also removes the framework's scaffolding and its rules block.
-- `--force` imports a checkout that is behind its upstream branch. Without it, `import` stops with exit 3 before it writes anything.
+- `--force` imports a checkout that is behind its upstream branch, or with a `ktb` older than the one `.ktesio/installed` names. Without it, `import` stops with exit 3 before it writes anything.
 - `--only PATH` imports only the documents under that file or folder. Repeat it for more paths. It exits 2 for a path with no document, or with `--cleanup`.
 
 See [Migrate from BMAD or SpecKit](@/docs/migrate.md).

@@ -179,6 +179,14 @@ pub fn stale(root: &Path) -> Option<Stale> {
     })
 }
 
+/// The version the stamp in `root` names, when it is newer than this ktb,
+/// whatever its files: an older ktb may import documents otherwise.
+pub fn stamp_newer(root: &Path) -> Option<String> {
+    let text = stamp_text(root);
+    let v = text.split_whitespace().next()?;
+    (ktesio_model::ver(v).is_some() && ktesio_model::newer(v, VERSION)).then(|| v.to_string())
+}
+
 fn stamp_text(root: &Path) -> String {
     let path = root.join(STAMP_FILE);
     match fs::metadata(&path) {

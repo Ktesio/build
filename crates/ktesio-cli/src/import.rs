@@ -54,6 +54,128 @@ pub struct Item {
     /// a story's section in an epics file, once the story has a file.
     #[serde(skip)]
     was: Vec<String>,
+    /// What a `changed` item changes in the record it supersedes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
+}
+
+/// How a rewrite differs from the record it supersedes. A link is an id,
+/// or the `path@key` of a record not written yet; a part that is itself
+/// rewritten is no change here (its own item says what changes). Checks
+/// and text are compared without `acN:` and `(line N)`. Each list holds at
+/// most [`CHANGES_MAX`]; `more` counts what was left out, by list.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Changes {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub title: bool,
+    /// The text outside the checks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub body: bool,
+    /// Only line numbers moved: the document shifted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lines: bool,
+    /// The old record's `path@key`, when the document moved.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub moved: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links_added: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links_removed: Vec<String>,
+    /// Linked records that are rewritten too: the link moves to the new one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relinked: Vec<String>,
+    /// History records this rewrite ends: the document is live again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revives: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks_added: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks_removed: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags_added: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags_removed: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub more: BTreeMap<&'static str, usize>,
+}
+
+const CHANGES_MAX: usize = 5;
+
+impl Changes {
+    /// One line for the text output: `links +a -b; checks +2 -1; title`.
+    pub fn say(&self) -> String {
+        let mut v = Vec::new();
+        let n = |k: &str, l: &[String]| l.len() + self.more.get(k).copied().unwrap_or(0);
+        let list = |k: &str, sign: &str, l: &[String]| -> Vec<String> {
+            let mut w: Vec<String> = l.iter().map(|x| format!("{sign}{x}")).collect();
+            if let Some(m) = self.more.get(k) {
+                w.push(format!("{sign}{m} more"));
+            }
+            w
+        };
+        let pm = |a: &str, add: &[String], r: &str, rm: &[String]| {
+            let mut w = list(a, "+", add);
+            w.extend(list(r, "-", rm));
+            w.join(" ")
+        };
+        if !self.moved.is_empty() {
+            v.push(format!("moved from {}", self.moved));
+        }
+        if !self.links_added.is_empty() || !self.links_removed.is_empty() {
+            v.push(format!(
+                "links {}",
+                pm(
+                    "links_added",
+                    &self.links_added,
+                    "links_removed",
+                    &self.links_removed
+                )
+            ));
+        }
+        if !self.relinked.is_empty() {
+            v.push(format!(
+                "relinked {}",
+                list("relinked", "", &self.relinked).join(" ")
+            ));
+        }
+        if !self.revives.is_empty() {
+            v.push(format!(
+                "revives {}",
+                list("revives", "", &self.revives).join(" ")
+            ));
+        }
+        if !self.checks_added.is_empty() || !self.checks_removed.is_empty() {
+            v.push(format!(
+                "checks +{} -{}",
+                n("checks_added", &self.checks_added),
+                n("checks_removed", &self.checks_removed)
+            ));
+        }
+        if !self.tags_added.is_empty() || !self.tags_removed.is_empty() {
+            v.push(format!(
+                "tags {}",
+                pm(
+                    "tags_added",
+                    &self.tags_added,
+                    "tags_removed",
+                    &self.tags_removed
+                )
+            ));
+        }
+        if self.title {
+            v.push("title".into());
+        }
+        if self.body {
+            v.push("text".into());
+        } else if self.lines {
+            v.push("line numbers".into());
+        }
+        if v.is_empty() {
+            "source hash only".into()
+        } else {
+            v.join("; ")
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -111,6 +233,17 @@ pub struct ImportOut {
     /// HEAD is behind its upstream: the documents may be old.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind: Option<crate::upstream::Behind>,
+    /// The newer ktb `.ktesio/installed` names: it may import otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer: Option<String>,
+}
+
+/// Why an import by this ktb may differ from one by ktb `v`, newer.
+pub fn newer_say(v: &str) -> String {
+    format!(
+        "ktb {v} last set this repo up, newer than this ktb ({}), and may import otherwise",
+        ktesio_model::VERSION
+    )
 }
 
 #[derive(Debug, Serialize)]
@@ -685,7 +818,9 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
 /// entry written without a list marker. Not entries: a bold line alone, a
 /// `**Label:** short value` line, a paragraph that holds a list or ends
 /// with `:` before one (`**MEDIUM — follow-ups:**` then `- ...`; the list
-/// items are entries of their own), rules (`***`) and fenced text.
+/// items are entries of their own) or whose bold lead names the list on
+/// its next non-blank line by a range (`**NITS — N1..N6**` before
+/// `- **N1** …`), rules (`***`) and fenced text.
 /// `(text, body index)`.
 fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     let mut out = Vec::new();
@@ -713,9 +848,17 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
         let text: Vec<&str> = block.iter().map(|l| l.trim()).collect();
         let text = clean(&text.join(" "));
         let next = lines[end..].iter().find(|l| !l.trim().is_empty());
-        // A column-0 list in it, or a `:` that opens the list after it.
+        // A column-0 list in it, or a `:` that opens the list after it, or
+        // a bold lead that names the items of the list after it by a range.
+        let lead = bold
+            .strip_prefix("**")
+            .and_then(|r| r.split_once("**"))
+            .map_or("", |x| x.0);
         let heads_list = block[1..].iter().any(|l| marker(l).is_some())
-            || text.ends_with(':') && next.is_some_and(|l| marker(l).is_some());
+            || text.ends_with(':') && next.is_some_and(|l| marker(l).is_some())
+            || next
+                .and_then(|l| marker(l))
+                .is_some_and(|item| range_lead(lead, item));
         let alone = block.len() == 1 && pseudo(t).is_some();
         // `**Last updated:** 2026-11-29`: a label and its value.
         let value = bold
@@ -732,6 +875,37 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
         i = end;
     }
     out
+}
+
+/// Whether `lead` names a range of labels (`N1..N6`, `R2–R5`, `N-1..N-6`,
+/// `N1..6`) and `item`, the first item of the list after it, opens with
+/// the first of them (`**N1** — …`): the lead only introduces that list.
+fn range_lead(lead: &str, item: &str) -> bool {
+    // `N1` or `N-1`: its letters, and whether the rest is a number.
+    let label = |s: &str| -> Option<String> {
+        let p: String = s.chars().take_while(char::is_ascii_alphabetic).collect();
+        let d = s[p.len()..].strip_prefix('-').unwrap_or(&s[p.len()..]);
+        (!p.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then_some(p)
+    };
+    let item = unbox(item).trim_start_matches(['*', '_', '`', '~', ' ']);
+    lead.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']'))
+        .map(|w| w.trim_matches(|c: char| matches!(c, '.' | ':' | '`' | '"' | '\'' | '*' | '_')))
+        .filter_map(|w| {
+            ["..", "–", "—", "--", "-", "‑", "−"]
+                .iter()
+                .filter_map(|sep| w.split_once(sep))
+                .find(|(a, _)| label(a).is_some())
+        })
+        .any(|(a, b)| {
+            let Some(pa) = label(a) else {
+                return false;
+            };
+            let same = label(b).is_some_and(|pb| pb == pa)
+                || !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit());
+            same && item
+                .strip_prefix(a)
+                .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        })
 }
 
 /// Blank-line separated paragraphs (list markers stripped), skipping quotes,
@@ -1692,6 +1866,7 @@ impl<'a> Ctx<'a> {
             parts: Vec::new(),
             revives: Vec::new(),
             was: Vec::new(),
+            changes: None,
         });
     }
 
@@ -4227,6 +4402,162 @@ fn same_record(it: &Item, r: &Record, id_of: impl Fn(&str) -> Option<String>) ->
     links == r.meta.links.iter().cloned().collect()
 }
 
+/// The body a record of `it` gets: a title too long to fit opens it.
+fn written_body(it: &Item) -> String {
+    let (_, rest) = ktesio_model::fit_title(&it.title);
+    if rest.is_empty() {
+        it.body.trim().to_string()
+    } else {
+        format!("{rest}\n\n{}", it.body.trim())
+    }
+}
+
+/// `l` without a closing ` (line N)`.
+fn unline(l: &str) -> &str {
+    let l = l.trim_end();
+    match l.rsplit_once(" (line ") {
+        Some((head, tail))
+            if tail
+                .strip_suffix(')')
+                .is_some_and(|d| d.parse::<u32>().is_ok()) =>
+        {
+            head
+        }
+        _ => l,
+    }
+}
+
+/// A check line's text without its `acN:` and `(line N)`, or `None` for
+/// any other line.
+fn check_text(l: &str) -> Option<&str> {
+    let l = l.trim();
+    let rest = l.strip_prefix("ac")?;
+    let (n, t) = rest.split_once(':')?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(unline(t.trim()))
+}
+
+/// Fill each `changed` item's [`Changes`] against the record it
+/// supersedes, before anything is written, so a dry run and the import
+/// report the same. Links resolve as the write resolves them.
+fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&str, &Record>) {
+    use std::collections::BTreeSet;
+    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+    // An item's id as the old record's links name it: kept, or the record
+    // it rewrites; `None` for one not written yet.
+    let now: BTreeMap<String, Option<String>> = items
+        .iter()
+        .map(|i| {
+            let id = if i.state == "same" { &i.id } else { &i.old };
+            (
+                loc(&i.source).to_string(),
+                (!id.is_empty()).then(|| id.clone()),
+            )
+        })
+        .collect();
+    let rewritten: BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.state == "changed")
+        .map(|i| i.old.clone())
+        .collect();
+    // As the write links: a part of this import, else a live record; a
+    // part that is neither is left out (`--only`). A part rewritten over a
+    // record that is not its live one (a dropped one) is named by place.
+    let link = |l: &String| -> Option<String> {
+        if let Some(id) = l.strip_prefix("id:") {
+            return Some(id.to_string());
+        }
+        match now.get(l.as_str()) {
+            Some(Some(id))
+                if !rewritten.contains(id)
+                    || by_loc.get(l.as_str()).is_some_and(|r| r.meta.id == *id) =>
+            {
+                Some(id.clone())
+            }
+            Some(_) => Some(l.clone()),
+            None => by_loc.get(l.as_str()).map(|r| r.meta.id.clone()),
+        }
+    };
+    for it in items.iter_mut().filter(|i| i.state == "changed") {
+        let Some(r) = by_id.get(it.old.as_str()) else {
+            continue;
+        };
+        let mut c = Changes::default();
+        let new: BTreeSet<String> = it
+            .parts
+            .iter()
+            .filter_map(link)
+            .map(|l| format!("depends_on:{l}"))
+            .collect();
+        let old: BTreeSet<String> = r.meta.links.iter().cloned().collect();
+        let short = |l: &String| l.strip_prefix("depends_on:").unwrap_or(l).to_string();
+        c.links_added = new.difference(&old).map(short).collect();
+        c.links_removed = old.difference(&new).map(short).collect();
+        c.relinked = new
+            .intersection(&old)
+            .map(short)
+            .filter(|id| rewritten.contains(id))
+            .collect();
+        c.revives = it.revives.clone();
+        if loc(&r.meta.source) != loc(&it.source) {
+            c.moved = loc(&r.meta.source).to_string();
+        }
+        let body = written_body(it);
+        let checks = |b: &str| -> BTreeSet<String> {
+            b.lines()
+                .filter_map(check_text)
+                .map(str::to_string)
+                .collect()
+        };
+        let (nc, oc) = (checks(&body), checks(&r.body));
+        c.checks_added = nc.difference(&oc).map(|t| clip(t, 100)).collect();
+        c.checks_removed = oc.difference(&nc).map(|t| clip(t, 100)).collect();
+        let text = |b: &str| -> String {
+            b.lines()
+                .filter(|l| check_text(l).is_none())
+                .map(unline)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string()
+        };
+        c.body = text(&body) != text(&r.body);
+        c.title = ktesio_model::fit_title(&it.title).0 != r.meta.title;
+        let nt: BTreeSet<&String> = it.tags.iter().collect();
+        let ot: BTreeSet<&String> = r.meta.tags.iter().collect();
+        c.tags_added = nt.difference(&ot).map(|t| t.to_string()).collect();
+        c.tags_removed = ot.difference(&nt).map(|t| t.to_string()).collect();
+        // A difference the lists can't show (check order, a repeated
+        // check) is the text's; else only line numbers moved.
+        if !c.body && nc == oc && body.trim() != r.body.trim() {
+            let unlined = |b: &str| b.lines().map(unline).collect::<Vec<_>>().join("\n");
+            if unlined(&body).trim() == unlined(&r.body).trim() {
+                c.lines = true;
+            } else {
+                c.body = true;
+            }
+        }
+        for (k, v) in [
+            ("links_added", &mut c.links_added),
+            ("links_removed", &mut c.links_removed),
+            ("relinked", &mut c.relinked),
+            ("revives", &mut c.revives),
+            ("checks_added", &mut c.checks_added),
+            ("checks_removed", &mut c.checks_removed),
+            ("tags_added", &mut c.tags_added),
+            ("tags_removed", &mut c.tags_removed),
+        ] {
+            if v.len() > CHANGES_MAX {
+                c.more.insert(k, v.len() - CHANGES_MAX);
+                v.truncate(CHANGES_MAX);
+            }
+        }
+        it.changes = Some(c);
+    }
+}
+
 /// Turn each `changed` item whose rewrite would differ from its live
 /// record only in the hash ([`same_record`]) into `same`, again until none
 /// turns, as an epic reads its stories' ids: a link to a story that is
@@ -4559,6 +4890,7 @@ pub fn import(
     // hash (a copy kept by hand after its links were changed) stays: it is
     // `same`.
     keep_same(&mut items, &by_loc);
+    describe_changes(&mut items, &records, &by_loc);
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
@@ -4721,6 +5053,7 @@ pub fn import(
         references,
         removed,
         behind: None,
+        newer: None,
     })
 }
 
