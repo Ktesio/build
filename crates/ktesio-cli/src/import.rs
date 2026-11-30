@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ktesio_model::{Error, Kind, Record, RecordArgs, Repo, Result};
+use ktesio_model::{Error, Kind, Record, RecordArgs, Repo, Result, given_up, title_given_up};
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -2444,104 +2444,12 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Status words a story's own mark may use, matched as whole words.
-const GIVEN_UP: [&str; 12] = [
-    "dropped",
-    "superseded",
-    "cancelled",
-    "canceled",
-    "withdrawn",
-    "rejected",
-    "obsolete",
-    "retired",
-    "abandoned",
-    "deprecated",
-    "won't",
-    "wont",
-];
-
-/// Whether `s` opens with a given-up status said as one: `not pursued`,
-/// `won't do` or a word of [`GIVEN_UP`], alone, before a stop or a dash,
-/// or before `by` and a story (`superseded by 9.5`); not as part of a
-/// phrase (`Cancelled is shown`, `Cancelled by the customer`).
-fn given_up(s: &str) -> bool {
-    let l = s
-        .trim()
-        .trim_matches(['\'', '"', '’'])
-        .replace('’', "'")
-        .to_ascii_lowercase();
-    let rest = match ["not pursued", "won't do", "wont do"]
-        .iter()
-        .find_map(|p| l.strip_prefix(p))
-    {
-        Some(r) => r,
-        None => {
-            let w = l
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
-                .next()
-                .unwrap_or("");
-            if !GIVEN_UP.contains(&w) {
-                return false;
-            }
-            &l[w.len()..]
-        }
-    };
-    let rest = rest.trim_start();
-    let story = |r: &str| {
-        let r = r.trim_start();
-        r.starts_with(|c: char| c.is_ascii_digit() || c == '#')
-            || r.starts_with("story")
-            || r.starts_with("epic")
-    };
-    rest.is_empty()
-        || rest.starts_with([',', ';', '.', ':', '(', ')', ']', '—', '–'])
-        || rest.strip_prefix("by ").is_some_and(story)
-}
-
-/// What a story section says of itself when it was given up: `not pursued`
-/// opening its title, `NOT PURSUED` anywhere, a status word in capitals
-/// opening or ending its title (`DROPPED`), a bracket that holds only a
-/// status (`(superseded by 9.5)`), or a `Status:`, `Resolution:` or
-/// `Resolved` line in its text before any sub-heading. A title that only
-/// uses such a word (`Cancel an order`, `Sync (Deprecated API)`) is no mark.
+/// What a story section says of itself when it was given up: its heading's
+/// mark ([`title_given_up`]), or a `Status:`, `Resolution:` or `Resolved`
+/// line in its text before any sub-heading that says a status as one.
 fn story_mark(head: &str, lines: &[String]) -> Option<String> {
-    // The heading after `Story N.M` and its dash or colon.
-    let tail = head
-        .trim_start_matches(|c: char| !c.is_ascii_digit())
-        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
-        .trim_start_matches([':', ' ', '—', '–', '-']);
-    if tail
-        .get(..11)
-        .is_some_and(|p| p.eq_ignore_ascii_case("not pursued"))
-    {
-        return Some(tail[..11].to_string());
-    }
-    if tail.contains("NOT PURSUED") {
-        return Some("NOT PURSUED".into());
-    }
-    let words: Vec<&str> = tail
-        .split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\''))
-        .collect();
-    for w in [words.first(), words.last()].into_iter().flatten() {
-        let caps = w.len() >= 4 && w.chars().all(|c| c.is_ascii_uppercase() || c == '\'');
-        if caps && GIVEN_UP.contains(&w.to_ascii_lowercase().as_str()) {
-            return Some(w.to_string());
-        }
-    }
-    for (open, close) in [('(', ')'), ('[', ']')] {
-        let mut rest = head;
-        while let Some(a) = rest.find(open) {
-            let after = &rest[a + 1..];
-            let Some(b) = after.find(close) else {
-                break;
-            };
-            let inner = after[..b].trim();
-            if given_up(inner) {
-                return Some(inner.to_string());
-            }
-            rest = &after[b + 1..];
-        }
+    if let Some(m) = title_given_up(head) {
+        return Some(m);
     }
     let mut fence = Fence::default();
     for l in lines {

@@ -112,6 +112,114 @@ pub fn status_dropped(word: &str) -> bool {
     .any(|k| w.starts_with(k))
 }
 
+/// Status words a story's own mark may use, matched as whole words.
+const GIVEN_UP: [&str; 12] = [
+    "dropped",
+    "superseded",
+    "cancelled",
+    "canceled",
+    "withdrawn",
+    "rejected",
+    "obsolete",
+    "retired",
+    "abandoned",
+    "deprecated",
+    "won't",
+    "wont",
+];
+
+/// Whether `s` opens with a given-up status said as one: `not pursued`,
+/// `won't do` or a word of [`GIVEN_UP`], alone, before a stop or a dash,
+/// or before `by` and a story (`superseded by 9.5`); not as part of a
+/// phrase (`Cancelled is shown`, `Cancelled by the customer`).
+pub fn given_up(s: &str) -> bool {
+    let l = s
+        .trim()
+        .trim_matches(['\'', '"', '’'])
+        .replace('’', "'")
+        .to_ascii_lowercase();
+    let rest = match ["not pursued", "won't do", "wont do"]
+        .iter()
+        .find_map(|p| l.strip_prefix(p))
+    {
+        Some(r) => r,
+        None => {
+            let w = l
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
+                .next()
+                .unwrap_or("");
+            if !GIVEN_UP.contains(&w) {
+                return false;
+            }
+            &l[w.len()..]
+        }
+    };
+    let rest = rest.trim_start();
+    let story = |r: &str| {
+        let r = r.trim_start();
+        r.starts_with(|c: char| c.is_ascii_digit() || c == '#')
+            || r.starts_with("story")
+            || r.starts_with("epic")
+    };
+    rest.is_empty()
+        || rest.starts_with([',', ';', '.', ':', '(', ')', ']', '—', '–'])
+        || rest.strip_prefix("by ").is_some_and(story)
+}
+
+/// The mark a title gives itself when it was given up: `not pursued`
+/// opening it (after any `Story N.M`), `NOT PURSUED` anywhere, a status
+/// word in capitals opening or ending it (`DROPPED`), or a bracket that
+/// holds only a status (`(superseded by 9.5)`). A title that only uses
+/// such a word (`Cancel an order`, `Sync (Deprecated API)`) has no mark.
+/// Import reads a story heading with it; `check` reads an intent's title.
+pub fn title_given_up(title: &str) -> Option<String> {
+    // The title after `Story N.M` and its dash or colon.
+    let t = title.trim();
+    let t = match t.get(..5) {
+        Some(p) if p.eq_ignore_ascii_case("story") && !t[5..].starts_with(char::is_alphabetic) => {
+            t[5..].trim_start()
+        }
+        _ => t,
+    };
+    let tail = t
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+        .trim_start_matches([':', ' ', '—', '–', '-']);
+    if tail
+        .get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case("not pursued"))
+    {
+        return Some(tail[..11].to_string());
+    }
+    if tail.contains("NOT PURSUED") {
+        return Some("NOT PURSUED".into());
+    }
+    let words: Vec<&str> = tail
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\''))
+        .collect();
+    for w in [words.first(), words.last()].into_iter().flatten() {
+        let caps = w.len() >= 4 && w.chars().all(|c| c.is_ascii_uppercase() || c == '\'');
+        if caps && GIVEN_UP.contains(&w.to_ascii_lowercase().as_str()) {
+            return Some(w.to_string());
+        }
+    }
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        let mut rest = title;
+        while let Some(a) = rest.find(open) {
+            let after = &rest[a + 1..];
+            let Some(b) = after.find(close) else {
+                break;
+            };
+            let inner = after[..b].trim();
+            if given_up(inner) {
+                return Some(inner.to_string());
+            }
+            rest = &after[b + 1..];
+        }
+    }
+    None
+}
+
 /// Token estimate used for budgets: bytes / 3.5, rounded up. Conservative
 /// for English Markdown and JSON on current tokenizers; always labelled
 /// "estimated" wherever it is shown.
@@ -159,6 +267,25 @@ mod tests {
         .unwrap();
         assert_eq!(framework_block(&d), Some(("BMAD", "AGENTS.md")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// int-ztnfhj#ac1, int-ztnfhj#ac2: a title's own mark, not a word in it.
+    #[test]
+    fn titles_given_up() {
+        let m = |t: &str| title_given_up(t);
+        assert_eq!(
+            m("Story 8.4 Points — SUPERSEDED").as_deref(),
+            Some("SUPERSEDED")
+        );
+        assert_eq!(m("Not pursued: tiers").as_deref(), Some("Not pursued"));
+        assert_eq!(m("Story 9.4 Pay [won’t do]").as_deref(), Some("won’t do"));
+        for t in [
+            "Cancel an order",
+            "Sync (Deprecated API)",
+            "Storynot pursued",
+        ] {
+            assert_eq!(m(t), None, "{t}");
+        }
     }
 
     #[test]
