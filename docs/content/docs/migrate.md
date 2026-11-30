@@ -81,7 +81,7 @@ ADRs are read from any `adr`, `adrs`, `decisions` or `decision-records` folder. 
 
 ### Dropped documents
 
-A spec, PRD or story whose status says superseded, cancelled, rejected, deprecated or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it. For SpecKit that is the feature's plan, research, data model and contracts. So `recall`, packs and `status` leave them out.
+A spec, PRD or story whose status says superseded, cancelled, rejected, deprecated, not pursued or the like arrives as history. One decision tagged `history` supersedes its intent and everything imported with it. For SpecKit that is the feature's plan, research, data model and contracts. So `recall`, packs and `status` leave them out.
 
 Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR.
 
@@ -93,6 +93,7 @@ Each `## Epic N:` section of an epics file becomes an intent that `depends_on` e
 - Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
 - Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
 - A dropped story arrives as history, and its epic does not wait on it.
+- The story's own mark wins over the tracker: `not pursued` opening its title, a status word in capitals opening or ending it (`NOT PURSUED`, `DROPPED`), a bracket holding only a status (`(superseded by 9.5)`), or a `Status:`, `Resolution:` or `Resolved` line before its first sub-heading.
 
 Story sections are not part of the epic's own text. A tracker key whose story is only a section counts as matched.
 
@@ -177,6 +178,16 @@ A block with no end marker is left alone and named in `rules_open`. Delete it by
 A session that started under the old block is told in its next tool reply, and in every `status` after it, since a host reads the instructions only once. Restart the session to load the new rules.
 
 `ktb init` hints at a BMAD or SpecKit layout only until it is imported. Afterwards, `ktb verify` fails a task that removed the Ktesio Build block from `AGENTS.md`.
+
+## After you update ktb
+
+A newer import may read what an older one left out, such as `epics.md` stories you already keep as hand-written records. In a repo migrated earlier, preview first:
+
+```sh
+ktb import --from bmad --dry-run
+```
+
+Then import, and retire the copies with one decision tagged `history` that supersedes each.
 
 ## The ktb-migrate skill
 

@@ -8,9 +8,9 @@ paths = ["docs/templates/index.html", "docs/content/_index.md", "docs/data/facts
 tags = ["docs", "copy"]
 +++
 
-The home page leads with the outcome, shows a run, and covers memory, budget, verification, teams and hosts, the tool's own budgets and the benchmarks, including where it loses. For an engineer deciding whether to try Ktesio Build; team leads get a page of their own.
+The home page leads with the outcome, walks through one worked example, and covers memory, budget, verification, teams and hosts, the tool's own budgets and the benchmarks, including where it loses. For an engineer deciding whether to try Ktesio Build; team leads get a page of their own.
 
-Out of scope: new benchmark runs; claims the repo can't prove.
+Out of scope: new benchmarks; claims the repo can't prove.
 
 ac1: the home page's h1 is "The second feature should cost less than the first." and its sections follow the order in `dec-kfyjra`: problem, run, memory, budget, done, team and hosts, its own budgets, benchmarks, start.
 ac2: benchmark costs, times and CI ceilings shown on the home page come from `docs/data/facts.toml`; none is typed into a template, and the build fails when a benchmark cost in that file is missing from the benchmark pages.

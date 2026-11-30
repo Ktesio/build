@@ -246,7 +246,7 @@ fn copilot_rows_follow_its_files() {
     assert_eq!(agents["state"], "yes");
     assert!(how(agents).ends_with(" in .github/agents/"), "{agents}");
     // Rows from the static table.
-    assert_eq!(cap(c, "subagents")["state"], "yes");
+    assert_eq!(cap(c, "subagents")["state"], "partial");
     assert!(how(cap(c, "subagents")).contains(".github/agents/"));
     assert_eq!(cap(c, "per-task model")["state"], "partial");
     assert_eq!(

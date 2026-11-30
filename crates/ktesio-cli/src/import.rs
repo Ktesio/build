@@ -385,6 +385,50 @@ fn scalar(v: &str) -> String {
     }
 }
 
+/// Where a line sits against a code fence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fenced {
+    Out,
+    /// The line that opens or closes a fence.
+    Edge,
+    In,
+}
+
+/// An open code fence, as CommonMark has it: three or more backticks or
+/// tildes, closed only by a line of the same character at least as long
+/// with nothing after it. A backtick line inside a `~~~` block, or the
+/// other way round, is content.
+#[derive(Default)]
+struct Fence(Option<(char, usize)>);
+
+impl Fence {
+    fn line(&mut self, l: &str) -> Fenced {
+        let t = l.trim_start();
+        let run = |c: char| t.chars().take_while(|&x| x == c).count();
+        match self.0 {
+            Some((c, n)) => {
+                let k = run(c);
+                if k >= n && t[k..].trim().is_empty() {
+                    self.0 = None;
+                    Fenced::Edge
+                } else {
+                    Fenced::In
+                }
+            }
+            None => {
+                for c in ['`', '~'] {
+                    let k = run(c);
+                    if k >= 3 && !(c == '`' && t[k..].contains('`')) {
+                        self.0 = Some((c, k));
+                        return Fenced::Edge;
+                    }
+                }
+                Fenced::Out
+            }
+        }
+    }
+}
+
 fn sections(text: &str, skip: usize) -> Vec<Section> {
     let mut v = vec![Section {
         level: 0,
@@ -392,13 +436,11 @@ fn sections(text: &str, skip: usize) -> Vec<Section> {
         body: vec![],
         line: skip,
     }];
-    let mut fence = false;
+    let mut fence = Fence::default();
     for (i, l) in text.lines().enumerate() {
-        if l.trim_start().starts_with("```") {
-            fence = !fence;
-        }
+        let out = fence.line(l) == Fenced::Out;
         let hashes = l.chars().take_while(|c| *c == '#').count();
-        if !fence && (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
+        if out && (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
             v.push(Section {
                 level: hashes,
                 head: heading(&l[hashes..]),
@@ -526,7 +568,12 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
         if !open {
             continue;
         }
-        if t.is_empty() || t.starts_with("```") || t.starts_with('|') || pseudo(t).is_some() {
+        if t.is_empty()
+            || t.starts_with("```")
+            || t.starts_with("~~~")
+            || t.starts_with('|')
+            || pseudo(t).is_some()
+        {
             open = false;
         } else if let Some((last, _)) = v.last_mut() {
             last.push(' ');
@@ -550,15 +597,13 @@ fn items(lines: &[String]) -> Vec<(String, usize)> {
 /// `(text, body index)`.
 fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     let mut out = Vec::new();
-    let mut fence = false;
+    let mut fence = Fence::default();
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
-        }
+        let unfenced = fence.line(t) == Fenced::Out;
         let bold = t.strip_prefix("~~").unwrap_or(t);
-        let starts = !fence
+        let starts = unfenced
             && !lines[i].starts_with([' ', '\t'])
             && bold
                 .strip_prefix("**")
@@ -602,14 +647,15 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
 fn paragraphs(lines: &[String]) -> Vec<(String, usize)> {
     let mut v: Vec<(String, usize)> = Vec::new();
     let mut cur: Option<(String, usize)> = None;
-    let mut fence = false;
+    let mut fence = Fence::default();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        if t.starts_with("```") {
-            fence = !fence;
+        let f = fence.line(t);
+        if f == Fenced::Edge {
             continue;
         }
-        let skip = fence || t.starts_with(['>', '|', '<']) || pseudo(t).is_some() || t == "---";
+        let skip =
+            f == Fenced::In || t.starts_with(['>', '|', '<']) || pseudo(t).is_some() || t == "---";
         if t.is_empty() || skip {
             v.extend(cur.take());
             continue;
@@ -754,17 +800,15 @@ fn req_items(lines: &[String]) -> Vec<(String, usize)> {
     // ends a bullet, so a note right under one is not joined on.
     let mut plain: Vec<String> = Vec::with_capacity(lines.len());
     let mut quotes: Vec<(String, usize)> = Vec::new();
-    let (mut fence, mut open) = (false, false);
+    let (mut fence, mut open) = (Fence::default(), false);
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        if t.starts_with("```") {
-            fence = !fence;
-        }
-        let q = (!fence && !t.starts_with("```"))
+        let fenced = fence.line(t) != Fenced::Out;
+        let q = (!fenced)
             .then(|| t.strip_prefix('>'))
             .flatten()
             .map(str::trim);
-        plain.push(if fence || t.starts_with("```") || q.is_some() {
+        plain.push(if fenced || q.is_some() {
             String::new()
         } else {
             l.clone()
@@ -2301,7 +2345,11 @@ impl<'a> Ctx<'a> {
     /// dropped.
     fn story_section(&mut self, e: &Epic, st: &StorySec) -> Option<String> {
         let key = self.section_key(st);
-        let status = key.as_ref().and_then(|k| self.tracker.get(k)).cloned();
+        // The story's own mark wins over its tracker key, as a document's
+        // own status does.
+        let status = story_mark(&st.head, &st.lines)
+            .map(|m| m.replace('’', "'"))
+            .or_else(|| key.as_ref().and_then(|k| self.tracker.get(k)).cloned());
         if let Some(k) = key {
             self.used_keys.insert(k);
         }
@@ -2393,6 +2441,167 @@ impl<'a> Ctx<'a> {
             return None;
         }
         l
+    }
+}
+
+/// Status words a story's own mark may use, matched as whole words.
+const GIVEN_UP: [&str; 12] = [
+    "dropped",
+    "superseded",
+    "cancelled",
+    "canceled",
+    "withdrawn",
+    "rejected",
+    "obsolete",
+    "retired",
+    "abandoned",
+    "deprecated",
+    "won't",
+    "wont",
+];
+
+/// Whether `s` opens with a given-up status said as one: `not pursued`,
+/// `won't do` or a word of [`GIVEN_UP`], alone, before a stop or a dash,
+/// or before `by` and a story (`superseded by 9.5`); not as part of a
+/// phrase (`Cancelled is shown`, `Cancelled by the customer`).
+fn given_up(s: &str) -> bool {
+    let l = s
+        .trim()
+        .trim_matches(['\'', '"', '’'])
+        .replace('’', "'")
+        .to_ascii_lowercase();
+    let rest = match ["not pursued", "won't do", "wont do"]
+        .iter()
+        .find_map(|p| l.strip_prefix(p))
+    {
+        Some(r) => r,
+        None => {
+            let w = l
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
+                .next()
+                .unwrap_or("");
+            if !GIVEN_UP.contains(&w) {
+                return false;
+            }
+            &l[w.len()..]
+        }
+    };
+    let rest = rest.trim_start();
+    let story = |r: &str| {
+        let r = r.trim_start();
+        r.starts_with(|c: char| c.is_ascii_digit() || c == '#')
+            || r.starts_with("story")
+            || r.starts_with("epic")
+    };
+    rest.is_empty()
+        || rest.starts_with([',', ';', '.', ':', '(', ')', ']', '—', '–'])
+        || rest.strip_prefix("by ").is_some_and(story)
+}
+
+/// What a story section says of itself when it was given up: `not pursued`
+/// opening its title, `NOT PURSUED` anywhere, a status word in capitals
+/// opening or ending its title (`DROPPED`), a bracket that holds only a
+/// status (`(superseded by 9.5)`), or a `Status:`, `Resolution:` or
+/// `Resolved` line in its text before any sub-heading. A title that only
+/// uses such a word (`Cancel an order`, `Sync (Deprecated API)`) is no mark.
+fn story_mark(head: &str, lines: &[String]) -> Option<String> {
+    // The heading after `Story N.M` and its dash or colon.
+    let tail = head
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+        .trim_start_matches([':', ' ', '—', '–', '-']);
+    if tail
+        .get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case("not pursued"))
+    {
+        return Some(tail[..11].to_string());
+    }
+    if tail.contains("NOT PURSUED") {
+        return Some("NOT PURSUED".into());
+    }
+    let words: Vec<&str> = tail
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\''))
+        .collect();
+    for w in [words.first(), words.last()].into_iter().flatten() {
+        let caps = w.len() >= 4 && w.chars().all(|c| c.is_ascii_uppercase() || c == '\'');
+        if caps && GIVEN_UP.contains(&w.to_ascii_lowercase().as_str()) {
+            return Some(w.to_string());
+        }
+    }
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        let mut rest = head;
+        while let Some(a) = rest.find(open) {
+            let after = &rest[a + 1..];
+            let Some(b) = after.find(close) else {
+                break;
+            };
+            let inner = after[..b].trim();
+            if given_up(inner) {
+                return Some(inner.to_string());
+            }
+            rest = &after[b + 1..];
+        }
+    }
+    let mut fence = Fence::default();
+    for l in lines {
+        let t = l.trim();
+        if fence.line(t) != Fenced::Out {
+            continue;
+        }
+        if t.starts_with('#') {
+            break;
+        }
+        let t = clean(t.trim_start_matches(['-', '*', '>', ' ']));
+        let after = |p: &str| {
+            t.get(..p.len())
+                .filter(|x| x.eq_ignore_ascii_case(p))
+                .map(|_| t[p.len()..].trim_matches(['*', '_', ' ']))
+        };
+        let v = after("Status:")
+            .or_else(|| after("Resolution:"))
+            .or_else(|| {
+                after("Resolved")
+                    .map(|v| v.trim_start_matches(':').trim())
+                    .map(|v| v.strip_prefix("as ").unwrap_or(v))
+            });
+        if let Some(v) = v.filter(|v| given_up(v)) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    /// int-4zv8a7#ac1, int-4zv8a7#ac3: a status said as one, not a phrase.
+    #[test]
+    fn a_status_is_given_up_only_when_said_as_one() {
+        for s in [
+            "dropped",
+            "superseded by 9.5",
+            "won’t do",
+            "'Rejected'",
+            "not pursued; Option A",
+        ] {
+            assert!(given_up(s), "{s}");
+        }
+        for s in [
+            "Cancellation and refunds",
+            "Cancelled by the customer",
+            "cancel",
+        ] {
+            assert!(!given_up(s), "{s}");
+        }
+        let h = |s: &str| story_mark(s, &[]);
+        assert_eq!(
+            h("Story 8.8: Points [won’t do]").as_deref(),
+            Some("won’t do")
+        );
+        assert_eq!(h("Story 8.9: Pay — RETIRED").as_deref(), Some("RETIRED"));
+        assert_eq!(h("Story 8.6: ORDER CANCELLED email"), None);
     }
 }
 
@@ -2774,25 +2983,27 @@ fn story_checks(lines: &[String]) -> Vec<(String, usize)> {
                 .any(|k| l.contains(k))
             })
     };
-    let start = lines.iter().position(|l| {
-        let t = l.trim();
-        pseudo(t).is_some_and(ac_like) || head(t) && ac_like(t)
-    });
+    // Headings and labels count only outside fences.
+    let mut fence = Fence::default();
+    let shown: Vec<&str> = lines
+        .iter()
+        .map(|l| match fence.line(l) {
+            Fenced::Out => l.trim(),
+            _ => "",
+        })
+        .collect();
+    let start = shown
+        .iter()
+        .position(|t| pseudo(t).is_some_and(ac_like) || head(t) && ac_like(t));
     let (a, b) = match start {
         Some(a) => (
             a + 1,
-            lines[a + 1..]
+            shown[a + 1..]
                 .iter()
-                .position(|l| label(l.trim()))
+                .position(|t| label(t))
                 .map_or(lines.len(), |e| a + 1 + e),
         ),
-        None => (
-            0,
-            lines
-                .iter()
-                .position(|l| head(l.trim()))
-                .unwrap_or(lines.len()),
-        ),
+        None => (0, shown.iter().position(|t| head(t)).unwrap_or(lines.len())),
     };
     // Lines outside the scope are blanked, so indices stay file lines.
     let scope: Vec<String> = lines
@@ -2807,16 +3018,16 @@ fn story_checks(lines: &[String]) -> Vec<(String, usize)> {
         })
         .collect();
     let mut given: Vec<(String, usize)> = Vec::new();
-    let (mut open, mut gap, mut fence) = (false, false, false);
+    let (mut open, mut gap, mut fence) = (false, false, Fence::default());
     for (i, l) in scope.iter().enumerate() {
         let t = l.trim();
-        if t.starts_with("```") {
-            fence = !fence;
-            open = false;
-            continue;
-        }
-        if fence {
-            continue;
+        match fence.line(t) {
+            Fenced::Edge => {
+                open = false;
+                continue;
+            }
+            Fenced::In => continue,
+            Fenced::Out => {}
         }
         let c = clean(t);
         // When/Then/And after a blank line still belong to the Given.

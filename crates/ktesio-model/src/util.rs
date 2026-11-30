@@ -106,6 +106,7 @@ pub fn status_dropped(word: &str) -> bool {
         "deprecated",
         "won't",
         "wont",
+        "not pursued",
     ]
     .iter()
     .any(|k| w.starts_with(k))

@@ -118,10 +118,10 @@ What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old
 An example, shortened:
 
 ```text
-Ktesio Build 0.0.7  /home/you/your-repo
+Ktesio Build 0.0.8  /home/you/your-repo
   yes     config              ktesio.toml, hosts: claude, codex
   yes     rules               AGENTS.md block is current
-  yes     installed files     what ktb 0.0.7 installs
+  yes     installed files     what ktb 0.0.8 installs
   yes     on PATH             /home/you/.cargo/bin/ktb
 
 Codex
@@ -168,7 +168,7 @@ Claude Code is the only host where per-task model and effort are a plain `yes`. 
 | --- | --- | --- | --- | --- |
 | Per-task model | yes | partial | partial | partial |
 | Per-task effort | yes | partial | partial | partial |
-| Subagents | yes | partial | yes | yes |
+| Subagents | yes | partial | partial | partial |
 | Parallel subagents | yes | partial | partial | yes |
 | Skills | yes | yes | yes | yes |
 | MCP client | yes | yes | yes | yes |
@@ -185,9 +185,11 @@ What `partial` means on each host, and what Ktesio Build does instead:
 | Codex | parallel subagents | parallel `codex exec` runs | tasks run in sequence: wall time goes up, tokens don't |
 | Copilot CLI | per-task model | `copilot -p --model` per tier; custom agents in `.github/agents/` | routing is advice inside a live session |
 | Copilot CLI | per-task effort | `copilot -p --effort` per tier | the live session runs at its own effort |
+| Copilot CLI | subagents | custom agents `ktb-fast`, `ktb-balanced` and `ktb-deep` in `.github/agents/`; `plan` runs tasks inline here | the live session does each task itself, at its own model |
 | Copilot CLI | parallel subagents | parallel `copilot -p` runs | tasks run in sequence |
 | ZCode | per-task model | `model` and `effort` in each `.zcode/agents/ktb-*.md` | headless `zcode -p` has no model flag: one model per run |
 | ZCode | per-task effort | `effort` in each `.zcode/agents/ktb-*.md` | headless runs use the provider's effort |
+| ZCode | subagents | tier agents `ktb-fast`, `ktb-balanced` and `ktb-deep` in `.zcode/agents/`; `plan` runs tasks inline here | the live session does each task itself, at its own model |
 | every host | token usage | reported by headless runs, not to tools in a live session | numbers are estimated from pack sizes and labelled as estimates |
 
 ### Headless runs, cost and limits

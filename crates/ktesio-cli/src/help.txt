@@ -41,7 +41,8 @@ Commands
                            unfinished intent under it, stop at the cap
   ktb run --answer keep|pause|kill|continue|redo [RUN]
                            answer a goal run's cap question
-  ktb check [--all]        drift between records and code
+  ktb check [--all | --scope touched|all]
+                           drift between records and code
   ktb digest [--since D] [--peek]
   ktb accept ASM [--note T]
   ktb reject ASM [--note T] [--revert]
