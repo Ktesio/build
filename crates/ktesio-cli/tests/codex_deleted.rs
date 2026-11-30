@@ -188,8 +188,25 @@ fn a_deleted_codex_entry_stays_deleted() {
         "`ktb init --host codex` restores it; `codex exec` needs it to call the ktesio tools",
         "{row}"
     );
+    // The refresh marked the repo current, and nothing is left pending.
+    let installed = std::fs::read_to_string(&stamp).unwrap();
+    assert!(
+        installed.starts_with(env!("CARGO_PKG_VERSION")),
+        "{installed}"
+    );
+    let row = v["ktesio"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "installed files")
+        .unwrap_or_else(|| panic!("no installed files row: {v}"));
+    assert!(!row.to_string().contains(CODEX), "{row}");
 
-    let v = r.json(&["init", "--host", "codex", "--json"]);
+    // `--host auto` is the same as no `--host`.
+    let v = r.json(&["init", "--host", "auto", "--json"]);
+    assert_eq!(step(&v, CODEX)["state"], "skipped", "{v}");
+    // A `--host` list a person types that names codex writes it back.
+    let v = r.json(&["init", "--host", "claude,codex", "--json"]);
     assert_eq!(step(&v, CODEX)["state"], "created", "{v}");
     let text = std::fs::read_to_string(r.root().join(CODEX)).unwrap();
     assert!(
@@ -199,6 +216,16 @@ fn a_deleted_codex_entry_stays_deleted() {
     // Back in place, the implicit run keeps it as it is.
     let v = r.json(&["init", "--json"]);
     assert_eq!(step(&v, CODEX)["state"], "unchanged", "{v}");
+
+    // Re-added in a commit, then missing again: the old deletion no
+    // longer counts.
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "restore the codex entry"]);
+    std::fs::remove_file(r.root().join(CODEX)).unwrap();
+    let v = r.doctor();
+    assert!(!mcp_row(&v)["how"].as_str().unwrap().contains("deleted in"));
+    let v = r.json(&["init", "--json"]);
+    assert_eq!(step(&v, CODEX)["state"], "created", "{v}");
 }
 
 /// int-tyw031#ac4: a missing file that no commit deleted is written by

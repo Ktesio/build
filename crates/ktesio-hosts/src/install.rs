@@ -391,27 +391,30 @@ pub const CODEX_RESTORE: &str =
     "`ktb init --host codex` restores it; `codex exec` needs it to call the ktesio tools";
 
 /// The short hash of the commit that deleted [`CODEX_TOML`], when the file
-/// is missing and git history has one. One `git log` limited to that path.
+/// is missing and the newest commit that added or deleted it deleted it
+/// (one re-added since is not deleted). One `git log` limited to that path.
 pub fn codex_deleted(root: &Path) -> Option<String> {
     if fs::symlink_metadata(root.join(CODEX_TOML)).is_ok() {
         return None;
     }
-    let o = std::process::Command::new("git")
-        .args([
+    let out = ktesio_model::git(
+        root,
+        &[
             "log",
-            "--diff-filter=D",
             "-1",
+            "--no-show-signature",
+            "--no-renames",
+            "--diff-filter=AD",
             "--format=%h",
+            "--name-status",
             "--",
             CODEX_TOML,
-        ])
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let h = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    (o.status.success() && !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+        ],
+    )?;
+    let mut lines = out.lines().filter(|l| !l.trim().is_empty());
+    let h = lines.next()?.trim();
+    let deleted = lines.next()?.starts_with("D\t");
+    (deleted && !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_string())
 }
 
 /// `restore`: write the entry even when a commit deleted the file. Without
