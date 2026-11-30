@@ -713,9 +713,17 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
         let text: Vec<&str> = block.iter().map(|l| l.trim()).collect();
         let text = clean(&text.join(" "));
         let next = lines[end..].iter().find(|l| !l.trim().is_empty());
-        // A column-0 list in it, or a `:` that opens the list after it.
+        // A column-0 list in it, or a `:` that opens the list after it, or
+        // a bold lead that names the items of the list after it by a range.
+        let lead = bold
+            .strip_prefix("**")
+            .and_then(|r| r.split_once("**"))
+            .map_or("", |x| x.0);
         let heads_list = block[1..].iter().any(|l| marker(l).is_some())
-            || text.ends_with(':') && next.is_some_and(|l| marker(l).is_some());
+            || text.ends_with(':') && next.is_some_and(|l| marker(l).is_some())
+            || next
+                .and_then(|l| marker(l))
+                .is_some_and(|item| range_lead(lead, item));
         let alone = block.len() == 1 && pseudo(t).is_some();
         // `**Last updated:** 2026-11-29`: a label and its value.
         let value = bold
@@ -732,6 +740,34 @@ fn bold_paragraphs(lines: &[String]) -> Vec<(String, usize)> {
         i = end;
     }
     out
+}
+
+/// Whether `lead` names a range of labels (`N1..N6`, `R2–R5`) and `item`,
+/// the first item of the list after it, opens with the first of them
+/// (`**N1** — …`): the lead only introduces that list.
+fn range_lead(lead: &str, item: &str) -> bool {
+    let label = |s: &str| -> Option<(String, String)> {
+        let p: String = s.chars().take_while(char::is_ascii_alphabetic).collect();
+        let d = &s[p.len()..];
+        (!p.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (p, d.to_string()))
+    };
+    let item = item.trim_start_matches(['*', '_', '`', '~', ' ']);
+    lead.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
+        .filter_map(|w| {
+            ["..", "–", "—", "-"]
+                .iter()
+                .find_map(|sep| w.split_once(sep))
+        })
+        .any(|(a, b)| {
+            let (Some((pa, _)), Some((pb, _))) = (label(a), label(b)) else {
+                return false;
+            };
+            pa == pb
+                && item
+                    .strip_prefix(a)
+                    .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        })
 }
 
 /// Blank-line separated paragraphs (list markers stripped), skipping quotes,
