@@ -239,7 +239,7 @@ Over MCP, the `digest` tool does both, with `accept` or `reject` and the assumpt
 ### import
 
 ```text
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force]
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
 ```
 
 Turns BMAD or SpecKit documents into records.
@@ -248,6 +248,7 @@ Turns BMAD or SpecKit documents into records.
 - `--dry-run` lists what it would write.
 - `--cleanup` also removes the framework's scaffolding and its rules block.
 - `--force` imports a checkout that is behind its upstream branch. Without it, `import` stops with exit 3 before it writes anything.
+- `--only PATH` imports only the documents under that file or folder. Repeat it for more paths. It exits 2 for a path with no document, or with `--cleanup`.
 
 See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 

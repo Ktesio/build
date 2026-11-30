@@ -181,13 +181,28 @@ A session that started under the old block is told in its next tool reply, and i
 
 ## After you update ktb
 
-A newer import may read what an older one left out, such as `epics.md` stories you already keep as hand-written records. In a repo migrated earlier, preview first:
+A newer import may read what an older one left out. In a repo migrated earlier, preview first:
 
 ```sh
 ktb import --from bmad --dry-run
 ```
 
-Then import, and retire the copies with one decision tagged `history` that supersedes each.
+An `epics.md` story with no file of its own is not imported when one live intent you wrote by hand (one with no `source`) already stands for it. The reply lists it in `matched` (`story`, `id`), its epic depends on that intent, and the intent is left as it is.
+
+A hand-written intent stands for story `N.M` in one of two ways:
+
+- its title opens with that number (`N.M:`, `Story N.M`, or `KEY-N.M:` with an upper-case key) and shares a word with the story's title. `N.M1` and `N.M.1` are other numbers;
+- its `ref` names the story: `path#Story N.M`, `KEY-N.M` or the tracker key.
+
+A title or `ref` that names another number, or a `ref` to another file, rules the intent out. Unless the `ref` names the epics file, no other epics file may write the same number. A story with two such intents is imported as before.
+
+Copies an earlier import made stay that import's records. Retire them with one decision tagged `history` that supersedes each, and the next import moves each epic onto the hand-written intent.
+
+## Import some documents only
+
+`ktb import --only PATH` imports only the documents under that file or folder. Repeat `--only` for more paths. It exits 2 for a path with no document, or with `--cleanup`.
+
+When an imported document links to one you left out, and that one has no record yet, the link is missing. The next full import writes the record again with it.
 
 ## The ktb-migrate skill
 
