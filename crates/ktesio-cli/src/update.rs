@@ -351,7 +351,7 @@ pub struct UpdateOut {
 pub struct RepoOut {
     pub root: String,
     /// The installed skills and agents didn't match the ktb that started
-    /// this run.
+    /// this run, or the stamp named an older ktb.
     pub stale: bool,
     /// Files `init` created, updated or removed.
     pub changed: usize,
@@ -518,7 +518,7 @@ pub fn run(dry: bool, cwd: &Path) -> Result<UpdateOut> {
     let mut repo = Repo::discover(cwd).ok().map(|r| {
         let root = r.root;
         RepoOut {
-            stale: ktesio_hosts::stale(&root).is_some(),
+            stale: ktesio_hosts::stamp_due(&root),
             root: root.display().to_string(),
             changed: 0,
             files: Vec::new(),

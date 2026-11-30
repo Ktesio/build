@@ -82,7 +82,7 @@ fn hash_of(stamp: &str) -> &str {
 }
 
 /// int-q33ghc#ac1: init writes `<version> <hash>` once and leaves it alone
-/// while the hash holds, whatever the version says.
+/// while it holds (an older version with the same hash: stamp_version.rs).
 #[test]
 fn stamp_is_written_once() {
     let r = Repo::new("once");
@@ -96,12 +96,6 @@ fn stamp_is_written_once() {
 
     let out = r.ok(&["init", "--host", "claude", "--json"]);
     assert_eq!(Repo::stamp_state(&out), "unchanged");
-
-    let old = format!("0.0.1 {h}\n");
-    r.put(STAMP, &old);
-    let out = r.ok(&["init", "--host", "claude", "--json"]);
-    assert_eq!(Repo::stamp_state(&out), "unchanged");
-    assert_eq!(r.read(STAMP), old);
 }
 
 /// int-q33ghc#ac1: another hash, or no file, is rewritten to the current stamp.
