@@ -1036,6 +1036,9 @@ fn human_recall(r: &model::RecallOut) -> String {
                 o.push_str(&format!("    supersedes {s}\n"));
             }
         }
+        for f in &it.followed {
+            o.push_str(&format!("    follows {f}\n"));
+        }
     }
     if r.records.is_empty() {
         o.push_str("no records\n");

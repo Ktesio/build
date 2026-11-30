@@ -88,6 +88,8 @@ So the record that replaces an imported one is still found by its `source`, and 
 
 Ktesio Build treats all four as edges in one graph: packs pull in linked records, `recall --from ID --edge REL` walks them, and `check` reports a link to a missing record as `broken-link`. `supersedes` is walked as an edge too.
 
+A link names a record as it was when the link was written. When that record is superseded later (restated, rewritten, re-imported), packs, walks and `import` follow the link along the `supersedes` chain to the live record at its end, so the link is not rewritten. `status` does the same for a goal's parts, among intents only: a part superseded by a decision is not waited on. Of two records that supersede the same one, the newer is followed. `check` does not follow a link between decisions on one `subject`: one that rests on a superseded decision is reported against its successor, since what it rests on changed. `recall` lists such links in `followed`, as `depends_on:int-old -> int-new`.
+
 ### Risk tags
 
 Risk tags change routing, the guard and review:
