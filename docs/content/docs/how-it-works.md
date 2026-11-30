@@ -15,7 +15,7 @@ A unit of work, such as a feature, a fix or a refactor, goes through four steps:
 3. **Run:** each task runs on its tier, is verified and is committed.
 4. **Settle:** you accept or reject its assumptions and fix drift.
 
-The `ktb-build` skill walks a host through these steps. Every step is also a command and an MCP tool with the same name, so you can drive it yourself.
+The `ktb-build` skill walks a host through these steps. Each step maps to commands you can run yourself: `plan`, `run` and `verify`, then `digest`, `accept`, `reject` and `check`. The guard is part of `plan`.
 
 ## Plan
 

@@ -15,25 +15,25 @@
       <a href="{{ teams_url }}"{% if here == "/teams/" %} aria-current="true"{% endif %}>For teams</a>
     </nav>
     <div class="top-end">
-      <button class="search-open" type="button" hidden aria-haspopup="dialog" aria-controls="search">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" stroke-width="1.5"/></svg>
+      <button class="search-open" type="button" hidden aria-label="Search the docs" aria-keyshortcuts="/" aria-haspopup="dialog" aria-controls="search">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" stroke-width="1.5"/></svg>
         <span class="search-l">Search</span><kbd class="search-k">/</kbd>
       </button>
       <button class="theme" type="button" hidden aria-label="Theme: System. Change theme">
-        <svg class="i-system" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor"/></svg>
-        <svg class="i-light" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 .75v2M8 13.25v2M.75 8h2M13.25 8h2M2.9 2.9l1.4 1.4M11.7 11.7l1.4 1.4M2.9 13.1l1.4-1.4M11.7 4.3l1.4-1.4" stroke="currentColor" stroke-width="1.5"/></svg>
-        <svg class="i-dark" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.9A5.9 5.9 0 0 1 6.1 2.6a5.9 5.9 0 1 0 7.3 7.3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        <svg class="i-system" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor"/></svg>
+        <svg class="i-light" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 .75v2M8 13.25v2M.75 8h2M13.25 8h2M2.9 2.9l1.4 1.4M11.7 11.7l1.4 1.4M2.9 13.1l1.4-1.4M11.7 4.3l1.4-1.4" stroke="currentColor" stroke-width="1.5"/></svg>
+        <svg class="i-dark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.4 9.9A5.9 5.9 0 0 1 6.1 2.6a5.9 5.9 0 1 0 7.3 7.3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
         <span class="theme-l">System</span>
       </button>
       <a class="ver" href="{{ config.extra.repo }}/releases" aria-label="Version {{ config.extra.version }}, releases on GitHub">v{{ config.extra.version }}</a>
-      <a class="gh" href="{{ config.extra.repo }}" aria-label="Ktesio Build on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg><span>GitHub</span></a>
+      <a class="gh" href="{{ config.extra.repo }}" aria-label="Ktesio Build on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg><span>GitHub</span></a>
       <details class="top-menu">
-        <summary aria-label="Menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" stroke-width="1.5"/></svg></summary>
+        <summary aria-label="Menu"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" stroke-width="1.5"/></svg></summary>
         <nav aria-label="Main, small screens">
-          <a href="{{ docs_url }}">Docs</a>
-          <a href="{{ how_url }}">How it works</a>
-          <a href="{{ bench_url }}">Benchmarks</a>
-          <a href="{{ teams_url }}">For teams</a>
+          <a href="{{ docs_url }}"{% if here is starting_with(pat="/docs/") and here is not starting_with(pat="/docs/benchmarks/") and here != "/docs/how-it-works/" %} aria-current="true"{% endif %}>Docs</a>
+          <a href="{{ how_url }}"{% if here == "/docs/how-it-works/" %} aria-current="true"{% endif %}>How it works</a>
+          <a href="{{ bench_url }}"{% if here is starting_with(pat="/docs/benchmarks/") %} aria-current="true"{% endif %}>Benchmarks</a>
+          <a href="{{ teams_url }}"{% if here == "/teams/" %} aria-current="true"{% endif %}>For teams</a>
           <a href="{{ config.extra.repo }}">GitHub</a>
           <a href="{{ config.extra.repo }}/releases">Releases · v{{ config.extra.version }}</a>
         </nav>

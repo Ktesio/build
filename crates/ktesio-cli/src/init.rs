@@ -16,6 +16,9 @@ struct Out<'a> {
     steps: Vec<Step>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     hints: Vec<String>,
+    /// HEAD is behind its upstream: pull before importing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    behind: Option<crate::upstream::Behind>,
 }
 
 #[derive(Serialize)]
@@ -166,6 +169,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         dry_run: dry,
         steps,
         hints: hints(&root),
+        behind: crate::upstream::behind(&root),
     };
     emit(json, &out, || human(&out))?;
     Ok(0)
@@ -212,6 +216,14 @@ fn human(o: &Out) -> String {
     }
     for h in &o.hints {
         s.push_str(&format!("hint: {h}\n"));
+    }
+    if let Some(b) = &o.behind {
+        let import = if o.hints.iter().any(|h| h.contains("ktb-migrate")) {
+            "; pull before `ktb import`"
+        } else {
+            ""
+        };
+        s.push_str(&format!("warning: {}{import}\n", b.say()));
     }
     s.push_str("next: ktb doctor\n");
     s

@@ -53,7 +53,7 @@ Verify also stores the outcome that [routing learns from](@/docs/routing.md#how-
 
 ## What a commit holds
 
-A planned task's commit holds that task's own changes. Tasks running side by side, or two sessions in one checkout, never commit each other's work.
+A planned task's commit holds that task's own changes: its files, its slice's records and whatever is staged. A file that another task or session writes but doesn't stage stays out.
 
 In the commit:
 

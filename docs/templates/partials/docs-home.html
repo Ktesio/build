@@ -12,9 +12,10 @@
   <li><a href="{{ agents.path }}"><b>Drive it from an agent</b><span>The nine MCP tools, their JSON and the loop to follow.</span></a></li>
 </ol>
 
-{% set groups = ["start", "concepts", "guides", "reference", "internals"] %}
-{% set names = ["Start", "Concepts", "Guides", "Reference", "Internals"] %}
-{% set blurbs = ["Install it and learn the loop.", "What Ktesio Build keeps, decides and checks.", "How to do one thing, start to finish.", "Every command, key and tool.", "How it is built, and how it measures up."] %}
+{# "Start here" above already holds the Start group. #}
+{% set groups = ["concepts", "guides", "reference", "internals"] %}
+{% set names = ["Concepts", "Guides", "Reference", "Internals"] %}
+{% set blurbs = ["What Ktesio Build keeps, decides and checks.", "How to do one thing, start to finish.", "Every command, key and tool.", "How it is built, and how it measures up."] %}
 {% for g in groups %}
 {% set items = [p for p in section.pages if p.extra.group == g] %}
 {% if items %}

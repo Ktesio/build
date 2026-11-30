@@ -3,10 +3,11 @@
 {% block title %}{{ section.title }} · {{ config.title }}{% endblock title %}
 {% block description %}{{ section.description | default(value=config.description) }}{% endblock description %}
 {% block doc_crumbs %}
-{% for a in section.ancestors %}{% if not loop.first %}{% set s = get_section(path=a) %}<a href="{{ s.path }}">{{ s.title }}</a><span aria-hidden="true">/</span>{% endif %}{% endfor %}<span>{{ section.title }}</span>
+{% if section.path != "/docs/" %}{% for a in section.ancestors %}{% if not loop.first %}{% set s = get_section(path=a) %}<a href="{{ s.path }}">{{ s.title }}</a><span aria-hidden="true">/</span>{% endif %}{% endfor %}<span aria-current="page">{{ section.title }}</span>{% endif %}
 {% endblock doc_crumbs %}
 {% block doc_title %}{{ section.title }}{% endblock doc_title %}
-{% block doc_desc %}{% if section.description %}<p class="doc-desc">{{ section.description }}</p>{% endif %}{% endblock doc_desc %}
+{# The landing opens with its own lead, so it skips the description. #}
+{% block doc_desc %}{% if section.description and section.path != "/docs/" %}<p class="doc-desc">{{ section.description }}</p>{% endif %}{% endblock doc_desc %}
 {% block doc_body %}
 {% if section.path == "/docs/" %}
 {% include "partials/docs-home.html" %}

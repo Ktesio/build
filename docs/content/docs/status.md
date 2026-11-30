@@ -86,7 +86,7 @@ To drop an intent, supersede it with a decision that says why.
 
 ## What status --left lists
 
-`left` lists the unfinished intents in build order, at most 20. `more` counts the rest, `done` counts the finished ones and `held` the ones on hold. Each intent has:
+`left` lists the unfinished intents in build order, 20 at a time. `total` counts them all. When some are left out, `more` counts those after the list and `page` says which are shown, such as `1-20 of 45, next skip 20`. `ktb status --left --skip 20` (MCP `status` with `left: true, skip: 20`) lists the next 20. `done` counts the finished intents and `held` the ones on hold. Each intent has:
 
 | Field | Holds |
 | --- | --- |

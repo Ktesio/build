@@ -31,7 +31,7 @@ What a host reports decides what you get:
 
 A token count is every token the call moved: input, output, cache reads and cache writes.
 
-These numbers come from headless runs. In a live session, a host doesn't report token use to its tools. When the host shows you the count, pass it on: `ktb verify TASK --tokens N` for a task, and `tokens` in the plan input for planning. Without it, `verify` stores an estimate for the attempt (8,000 tokens on `fast`, 25,000 on `balanced`, 60,000 on `deep`) and marks it as estimated.
+These numbers come from headless runs. In a live session, a host doesn't report token use to its tools. When the host shows you the count, pass it on: `ktb verify TASK --tokens N` for a task, and `tokens` in the plan input for planning. Without it, `verify` stores an estimate for the attempt (8,000 tokens on `fast`, 25,000 on `balanced`, 60,000 on `deep`) and marks it as estimated. One case counts 0 instead: a passing `chore` whose change is records only, which is bookkeeping `ktb` wrote itself, such as counting a story done. For any other task that needed no model, pass `--tokens 0` (MCP `tokens: 0`).
 
 ## Token budgets
 
@@ -42,7 +42,7 @@ These numbers come from headless runs. In a live session, a host doesn't report 
 | `fast` | 4,000 tokens | the context pack for a task on the fast tier |
 | `balanced` | 12,000 tokens | the context pack for a task on the balanced tier |
 | `deep` | 30,000 tokens | the context pack for a task on the deep tier |
-| `reply` | 2,000 tokens | one tool reply |
+| `reply` | 2,000 tokens | one `recall` reply |
 
 `ktb pack` cuts each pack to its tier's budget. [Context packs](@/docs/context.md#what-a-pack-contains) says what goes in first. `recall` cuts its reply to `reply` tokens and counts the records it left out in `more`.
 
@@ -58,6 +58,7 @@ Ktesio Build's own prompt cost has ceilings too, checked in CI by `crates/ktesio
 | `planning_share` | planning tokens over all tokens. Planning tokens are what the host passed to `plan` as `tokens` |
 | `wasted_share` | tokens spent on work that was later rolled back, over all tokens. Work is rolled back when you reject the assumption it was built on |
 | `estimated` | true when any count is an estimate. The text then says `(estimates)` |
+| `estimated_tasks`, `estimated_tokens` | on each tier's row: how many of its attempts, and how many of its tokens, are estimates |
 
 "All tokens" is the task tokens plus the planning tokens. An example of the lines in `text`:
 

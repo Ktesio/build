@@ -32,7 +32,7 @@ When you change embeddings, ranking or the model, compare with `--model <spec>` 
 - **Read the decisions first.** `.ktesio/decisions/` records why the code is the way it is. Read the ones for the area you change. Records are never edited once used: write a new one with `--supersedes`. Record any new design choice in the same PR.
 - **Skills and agents live in `crates/ktesio-hosts/packages/`.** `.agents/`, `.claude/` and `.codex/` are installed copies. Edit `crates/ktesio-hosts/packages/`, then refresh with `cargo run -q -p ktesio-build -- init --host claude,codex`.
 - **Names.** The product is Ktesio Build in prose. `ktb` is the command. Commit trailers `Ktesio-Task:`, `Ktesio-Intent:` and `Ktesio-Assumption:` are parsed by `digest`: don't rename them.
-- **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/content/docs/` when a command, flag, reply or file format changes. `docs/` is the Zola site for build.ktesio.dev: pages are Markdown with YAML front matter, internal links use `@/docs/<page>.md`, and `cd docs && zola build` fails on a broken one.
+- **Docs** are for developers and agents: short, exact, no internal plan names. Update README and `docs/content/docs/` when a command, flag, reply or file format changes. `docs/` is the Zola site for build.ktesio.dev: pages are Markdown with YAML front matter, internal links use `@/docs/<page>.md`, and `cd docs && zola build` fails on a broken one; `sh docs/check.sh` holds the site's own rules. Numbers the site shows live in `docs/data/facts.toml`: when a budget, floor or benchmark figure moves, change it there too.
 - **Never commit** `bench-real/`, private repo code or anything with secrets.
 
 ## Commits and pull requests

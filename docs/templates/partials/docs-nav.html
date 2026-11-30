@@ -21,9 +21,10 @@
 <ul>
   <li><a href="{{ sub.path }}"{% if current_path == sub.path %} aria-current="page"{% endif %}>All runs</a>
     <ul>
-      {% for p in sub.pages %}
+      {# The three newest runs, and the one being read; "All runs" lists the rest. #}
+      {% for p in sub.pages %}{% if loop.index <= 3 or current_path == p.path %}
       <li><a href="{{ p.path }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
-      {% endfor %}
+      {% endif %}{% endfor %}
     </ul>
   </li>
 </ul>

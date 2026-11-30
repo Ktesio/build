@@ -67,7 +67,7 @@ What can still clash is the meaning. If two branches each record a decision with
 | Table | What the team shares |
 | --- | --- |
 | `[tiers.<host>]` | one table per host, so engineers on Claude Code and on Codex work in one repo. Each maps fast, balanced and deep to that host's model and effort |
-| `[budgets]` | the size of a context pack per tier and the cap on a tool reply |
+| `[budgets]` | the size of a context pack per tier and the cap on a `recall` reply |
 | `[verify]` | what "done" runs: the same commands and rules for every task, whoever's agent ran it |
 | `[guard]` | which tags always ask a person, and how far an assumption may run |
 | `[run]` | the spend cap of a goal run |
@@ -99,7 +99,7 @@ Records your teammates merged need nothing more. The next pack includes the ones
 
 ## The same next step in every clone
 
-`ktb status` names one `next` action. It works that out from committed data only: each intent's acceptance checks, the tests that cite them, the commit trailers and the intent's status tag. Every clone at the same commit gets the same list of what's left. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
+`ktb status` names one `next` action. It works out what's left from committed data: each intent's acceptance checks, the tests that cite them, the commit trailers and the intent's status tag. Every clone at the same commit gets the same list of what's left. Two `next` steps also read this clone's own run state: an open cap question and an open slice. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
 
 Two answers come from the clone's own run state and differ by machine: an open cap question of a goal run, and an open slice to resume.
 

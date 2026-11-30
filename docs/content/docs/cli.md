@@ -64,19 +64,20 @@ Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each hos
 ### status
 
 ```text
-ktb status [--left]
+ktb status [--left [--skip N]]
 ```
 
 Shows the host, the tier models, the last sync, open assumptions and questions, findings, and `next`: one action, its command and why.
 
-- `--left` also lists what's left: unfinished intents, the open slice and signals from the tree.
+- `--left` also lists what's left: unfinished intents, the open slice and signals from the tree. It lists 20 intents at a time.
+- `--skip` with `--left` starts the list after the first N intents, for the next page.
 
 See [Status, digest and settling](@/docs/status.md#what-s-left-and-what-s-next).
 
 ### recall
 
 ```text
-ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
+ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N] [--skip N]
 ```
 
 Reads records, one line each. With ids, it returns those records in any state. Without ids, it returns active records.
@@ -89,7 +90,9 @@ Reads records, one line each. With ids, it returns those records in any state. W
 - `--full` prints whole bodies, with links, supersedes and tags.
 - `--limit` sets how many records come back. The default is 20, or 10 for a `--text` search.
 
-The reply is cut to `[budgets] reply` tokens, and `more` counts what was left out.
+- `--skip` starts after the first N matches, for the next page.
+
+The reply is cut to `[budgets] reply` tokens. A reply that holds only part of what matched is a page: `total` counts every match, `more` counts what comes after the page, and `page` says which part this is, such as `1-20 of 45, next skip 20`.
 
 ### record
 
@@ -235,7 +238,7 @@ Over MCP, the `digest` tool does both, with `accept` or `reject` and the assumpt
 ### import
 
 ```text
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force]
 ```
 
 Turns BMAD or SpecKit documents into records.
@@ -243,6 +246,7 @@ Turns BMAD or SpecKit documents into records.
 - `--from` names the framework. Without it, `import` detects one. It exits 2 when it finds none, or both.
 - `--dry-run` lists what it would write.
 - `--cleanup` also removes the framework's scaffolding and its rules block.
+- `--force` imports a checkout that is behind its upstream branch. Without it, `import` stops with exit 3 before it writes anything.
 
 See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 

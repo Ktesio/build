@@ -8,7 +8,7 @@ extra:
 
 This page is for a coding agent, or for someone writing a skill: the tools Ktesio Build gives you, the order to call them in, and the shape of what goes in and comes out.
 
-Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools. Their schemas cost about 1,450 tokens in total (estimated), and CI fails at 1,500. Each tool has a CLI command with the same name, which takes the same input and prints the same JSON. An agent with only a shell calls `ktb <tool> --json`. `plan` reads its input on stdin. [CLI](@/docs/cli.md) lists the flags of each command, and the commands that have no tool.
+Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools. Their schemas cost under 1,500 tokens in total, a limit `crates/ktesio-cli/tests/budgets.rs` holds. Each tool has a CLI command with the same name, which takes the same input and prints the same JSON. An agent with only a shell calls `ktb <tool> --json`. `plan` reads its input on stdin. [CLI](@/docs/cli.md) lists the flags of each command, and the commands that have no tool.
 
 To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md). It is written for agents and ends with `ktb init` and `ktb doctor`.
 
@@ -26,7 +26,13 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | `check` | drift between records and code |
 | `digest` | the one screen since the last digest. Given `accept` or `reject` and an assumption id, it settles that assumption |
 
-`recall` cuts its reply to `[budgets] reply` tokens (2,000 by default) and counts the records it left out in `more`. `pack` is cut to its tier's budget.
+`recall` cuts its reply to `[budgets] reply` tokens (2,000 by default). `pack` is cut to its tier's budget.
+
+A reply that holds only part of what matched is a page. It has `total`, `more` (what comes after it) and a `page` note such as `1-20 of 45, next skip 20`. Call again with `skip` for the next page.
+
+- `recall` with ids or `from` returns every record asked for, unless `limit` or the budget cuts it.
+- `recall` by kind and `status` with `left` list 20 at a time.
+- A `text` search has no fixed total. Its page says `1-10 of more matches, next skip 10` while more matched, and it pages through the best 1,000 matches.
 
 ## The loop
 
@@ -68,6 +74,7 @@ The `ktb-build` skill encodes this loop for each host.
 - **`close`:** with `slice` and nothing else, `{"slice": "slc-…", "close": true}` drops the slice's unfinished tasks, keeps the done ones and closes it. The reply has `status: "closed"` and the dropped ids in `dropped`. On the command line: `ktb plan --close slc-…`.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
 - **`depends`:** earlier tasks, each by 0-based position or by `id`. In a call, `depends` lists the tasks that build on that call. Empty means all of them. `triage[].task` takes a position or an id too.
+- **`acs`:** the plan intent's acceptance ids that the task satisfies, as `ac1` or `<intent-id>#ac1`. They are stored bare. `plan` refuses an id that names another intent, because the commit would claim this intent's check. Plan that task under its own intent, or, if the work was built before, mark the intent done with `ktb record intent --supersedes ID --state done`.
 - **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/planning.md#checks-are-vetted-not-run). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.
 - **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone.
@@ -88,6 +95,8 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`status`:** `closed` in the reply to `close`. It's absent otherwise.
 
 ## Verify output
+
+Pass `tokens` with what the host reported for the task, or 0 when the task needed no model. Left out, the task gets its tier's estimate: see [What digest reports](@/docs/budgets.md#what-digest-reports).
 
 - `pass`
 - `ran[]`: each with `cmd`, `ok` and `ms`

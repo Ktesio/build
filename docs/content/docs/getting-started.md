@@ -15,9 +15,7 @@ curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
 irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 ```
 
-Today the script builds `ktb` from crates.io with `cargo install --locked ktesio-build`. That needs [Rust](https://rustup.rs) and takes a few minutes. The repository is private until its first public release, so there is no release binary or Homebrew formula to download yet.
-
-From the first public release, the script picks the method for the machine, in this order:
+The script picks the method for the machine, in this order:
 
 1. The method that installed the `ktb` already on your PATH, so a rerun upgrades it.
 2. Homebrew, if you have `brew` and the tap has `ktb`.
@@ -49,10 +47,10 @@ Install Ktesio Build from https://build.ktesio.dev/install.md
 
 ```sh
 cargo install ktesio-build      # from crates.io, builds from source
-brew install ktesio/tap/ktb     # macOS and Linux, from the first public release
+brew install ktesio/tap/ktb     # macOS and Linux, once the tap has the formula
 ```
 
-From the first public release you can also download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build a checkout of the repository, run `cargo install --path crates/ktesio-cli`.
+You can also download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build a checkout of the repository, run `cargo install --path crates/ktesio-cli`.
 
 ## Set up a repo
 
@@ -139,7 +137,7 @@ On a terminal, `ktb` also tells you once a day when a newer version is out. It c
 
 ```toml
 [tools]
-"github:Ktesio/build" = "0.0.6"
+"github:Ktesio/build" = "0.0.7"
 ```
 
 `mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet.

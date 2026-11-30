@@ -14,19 +14,22 @@
 {% set bench = get_section(path="docs/benchmarks/_index.md") %}
 {% set_global bench_text = bench.content %}
 {% for p in bench.pages %}{% set_global bench_text = bench_text ~ p.content %}{% endfor %}
-{% for r in b.real %}{% set needle = "$" ~ r.cost %}{% if bench_text is not containing(pat=needle) %}{{ throw(message="data/facts.toml: bench.real cost " ~ needle ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
-{% for r in b.small %}{% set needle = "$" ~ r.cost %}{% if bench_text is not containing(pat=needle) %}{{ throw(message="data/facts.toml: bench.small cost " ~ needle ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
+{# A figure counts as stated only when the page has it whole: "$5.5" must not pass on "$5.53". #}
+{% set ends = [" ", "<", ".", ","] %}
+{% for r in b.real %}{% set_global hit = false %}{% for e in ends %}{% set full = "$" ~ r.shown ~ e %}{% if bench_text is containing(pat=full) %}{% set_global hit = true %}{% endif %}{% endfor %}{% if not hit %}{{ throw(message="data/facts.toml: bench.real cost $" ~ r.shown ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
+{% for r in b.small %}{% set_global hit = false %}{% for e in ends %}{% set full = "$" ~ r.shown ~ e %}{% if bench_text is containing(pat=full) %}{% set_global hit = true %}{% endif %}{% endfor %}{% if not hit %}{{ throw(message="data/facts.toml: bench.small cost $" ~ r.shown ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
+{% for v in [b.step1, b.step2, b.step2_main, b.step2_docs] %}{% set_global hit = false %}{% for e in ends %}{% set full = "$" ~ v ~ e %}{% if bench_text is containing(pat=full) %}{% set_global hit = true %}{% endif %}{% endfor %}{% if not hit %}{{ throw(message="data/facts.toml: bench step cost $" ~ v ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
 {% if bench_text is not containing(pat=b.first_run) %}{{ throw(message="data/facts.toml: bench.first_run is not on a benchmark page") }}{% endif %}
-{% for v in [b.step1, b.step2, b.step2_main, b.step2_docs] %}{% set needle = "$" ~ v %}{% if bench_text is not containing(pat=needle) %}{{ throw(message="data/facts.toml: bench step cost " ~ needle ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
 
 {# Chart scales, worked out from the data. #}
 {% set_global real_max = 0 %}{% set_global real_min = 99999 %}
 {% for r in b.real %}{% if r.cost > real_max %}{% set_global real_max = r.cost %}{% endif %}{% if r.cost < real_min %}{% set_global real_min = r.cost %}{% endif %}{% endfor %}
 {% set_global cost_max = 0 %}{% set_global secs_max = 0 %}
 {% for r in b.small %}{% if r.cost > cost_max %}{% set_global cost_max = r.cost %}{% endif %}{% if r.secs > secs_max %}{% set_global secs_max = r.secs %}{% endif %}{% endfor %}
+{% set_global budget_max = 0 %}{% for t in facts.budgets %}{% if t.tokens > budget_max %}{% set_global budget_max = t.tokens %}{% endif %}{% endfor %}
 {% set_global us_real = 0 %}{% set_global us_small = 0 %}{% set_global us_secs = 0 %}
-{% for r in b.real %}{% if r.us %}{% set_global us_real = r.cost %}{% endif %}{% endfor %}
-{% for r in b.small %}{% if r.us %}{% set_global us_small = r.cost %}{% set_global us_secs = r.secs %}{% endif %}{% endfor %}
+{% for r in b.real %}{% if r.us %}{% set_global us_real = r.shown %}{% endif %}{% endfor %}
+{% for r in b.small %}{% if r.us %}{% set_global us_small = r.shown %}{% set_global us_secs = r.secs %}{% endif %}{% endfor %}
 
 <section class="hero">
   <div class="wrap hero-grid">
@@ -49,7 +52,7 @@
           <div class="r-total"><span>both · hidden tests {% for r in b.real %}{% if r.us %}{{ r.passed }}{% endif %}{% endfor %}</span><span>${{ us_real }}</span></div>
         </div>
       </div>
-      <figcaption class="note">Ktesio Build's second run on a private {{ b.repo }}. Its first run cost {{ b.first_run }}. The same two features cost {% for r in b.real %}{% if not r.us %}${{ r.cost }} with {{ r.flow }}{% if not loop.last %}, {% endif %}{% endif %}{% endfor %}. One sample each: <a href="{{ bench_url }}">method and caveats</a>.</figcaption>
+      <figcaption class="note">Ktesio Build's second run on a private {{ b.repo }}. Its first run cost {{ b.first_run }}. The same two features cost {% for r in b.real %}{% if not r.us %}${{ r.shown }} with {{ r.flow }}{% if not loop.last %}, {% endif %}{% endif %}{% endfor %}. One sample each: <a href="{{ bench_url }}">method and caveats</a>.</figcaption>
     </figure>
   </div>
 </section>
@@ -78,7 +81,7 @@
         <p><span class="sr">With Ktesio Build: </span>Each task gets a context pack: the records and code it needs, cut to a token budget. Building one costs no model tokens.</p>
       </article>
       <article class="v-row">
-        <h3>It says "done".</h3>
+        <h3>It says “done”.</h3>
         <p><span class="sr">On its own: </span>Done means the agent stopped typing. You find out what that was worth in review.</p>
         <p><span class="sr">With Ktesio Build: </span>Done means the task's own check, your tests and your rules passed. Then the task gets one commit, traced to the intent it serves.</p>
       </article>
@@ -90,7 +93,7 @@
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>02</b> How it works</p><h2 id="h-run">Plan, guard, run, settle.</h2></div>
-      <p>The <code>ktb-build</code> skill walks your agent through four steps. Each step is also a command and an MCP tool, so you can drive it yourself or from a script.</p>
+      <p>The <code>ktb-build</code> skill walks your agent through four steps. Each step maps to commands you can run yourself: <code>plan</code>, <code>run</code> and <code>verify</code>, then <code>digest</code>, <code>accept</code>, <code>reject</code> and <code>check</code>. The guard is part of <code>plan</code>.</p>
     </div>
     <div class="run-grid">
       <ol class="steps" role="list">
@@ -151,7 +154,7 @@
 <section class="sec" id="memory" aria-labelledby="h-memory">
   <div class="wrap">
     <div class="sec-head">
-      <div><p class="label"><b>03</b> Memory</p><h2 id="h-memory">Your repo remembers, so the agent doesn't have to.</h2></div>
+      <div><p class="label"><b>03</b> Memory</p><h2 id="h-memory">Your repo remembers, so the agent doesn’t have to.</h2></div>
       <p>A decision, an intent (what you asked for) and an assumption are records: one small Markdown file each, in <code>.ktesio/</code>. They go through review with the code they describe.</p>
     </div>
     <div class="split">
@@ -210,7 +213,7 @@ page budget and the "Kiln" brand are dropped …</pre>
         <p>A pack is cut to its tier's budget before the model sees it. The defaults, in tokens:</p>
         <div class="bars" role="list">
           {% for t in facts.budgets %}
-          <p class="bar" role="listitem"><span>{{ t.tier }}<span class="tier t{{ t.marks }}" aria-hidden="true"><i></i><i></i><i></i></span></span><span class="bar-track"><i style="width:{{ (t.tokens / 30000 * 100) | round(precision=1) }}%"></i></span><span class="num">{{ t.shown }}</span></p>
+          <p class="bar" role="listitem"><span>{{ t.tier }}<span class="tier t{{ t.marks }}" aria-hidden="true"><i></i><i></i><i></i></span></span><span class="bar-track"><i style="width:{{ (t.tokens / budget_max * 100) | round(precision=1) }}%"></i></span><span class="num">{{ t.shown }}</span></p>
           {% endfor %}
         </div>
         <p class="note">Set your own under <code>[budgets]</code> in <code>ktesio.toml</code>.</p>
@@ -219,14 +222,14 @@ page budget and the "Kiln" brand are dropped …</pre>
         <h3>The router keeps score</h3>
         <p>It reads the last {{ facts.routing.window }} outcomes for each kind of task on each tier.</p>
         <dl class="rules">
-          <div><dt>passes first try {{ facts.routing.reliable }}</dt><dd>moves down a tier</dd></div>
-          <div><dt>passes first try less than half the time</dt><dd>moves up a tier</dd></div>
+          <div><dt>a tier passes this kind first try {{ facts.routing.reliable }}</dt><dd>the cheapest such tier runs it</dd></div>
+          <div><dt>no tier does, and its own passes less than half the time</dt><dd>moves up a tier</dd></div>
           <div><dt>about 1 task in 10</dt><dd>tries a tier lower</dd></div>
           <div><dt>risk tags such as <code>auth</code> or <code>money</code></dt><dd>never below balanced</dd></div>
         </dl>
       </article>
       <article class="entry">
-        <h3>A goal won't start without a cap</h3>
+        <h3>A goal won’t start without a cap</h3>
         <p>Give <code>ktb run</code> a goal, an intent made of smaller intents, and it builds each unfinished one in a fresh session, unattended. It refuses to start until you set a cap.</p>
         <pre data-copy="ktb run --intent int-… --max-usd 20"><span class="dim">$</span> ktb run --intent int-… --max-usd 20</pre>
         <p>At the cap nothing new starts. If a session is still running, it asks: <code>keep</code>, <code>pause</code> or <code>kill</code>. With no answer in {{ facts.run.cap_wait }}, it pauses that session. The cap counts earlier runs of the same goal.</p>
@@ -292,9 +295,9 @@ page budget and the "Kiln" brand are dropped …</pre>
         <div class="file">
           <p class="file-h">ktesio.toml</p>
 <pre><span class="k">[budgets]</span>
-fast = <span class="s">4000</span>      <span class="dim"># context pack tokens per tier</span>
-balanced = <span class="s">12000</span>
-deep = <span class="s">30000</span>
+fast = <span class="s">{{ facts.budgets[0].tokens }}</span>      <span class="dim"># context pack tokens per tier</span>
+balanced = <span class="s">{{ facts.budgets[1].tokens }}</span>
+deep = <span class="s">{{ facts.budgets[2].tokens }}</span>
 
 <span class="k">[tiers.claude]</span>
 fast = { model = <span class="s">"haiku"</span>, effort = <span class="s">"low"</span> }
@@ -308,31 +311,20 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         </div>
         <figcaption class="note">This project's own file, shortened. Change a tier's model here and <code>ktb init</code> rewrites every host's agent files to match.</figcaption>
       </figure>
-      <ul class="points" role="list">
-        <li>
-          <h3>Memory travels through git</h3>
-          <p>Records are files in the repo. A teammate's decision reaches your agent with the next pull, and <code>ktb sync</code> lists the records that pull affected.</p>
-        </li>
-        <li>
-          <h3>So does what the router learned</h3>
-          <p><code>ktb share</code> writes this clone's outcomes as counts per task kind and tier: no task text, no names, a random member id. Every other clone's router reads them. There is no server.</p>
-        </li>
-        <li>
-          <h3>The same progress in every clone</h3>
-          <p><code>ktb status</code> works out what is left from committed data, so two clones at the same commit agree.</p>
-        </li>
-      </ul>
+      <div class="hosts-side">
+        <div class="tbl">
+          <table class="ledger hosts stack">
+            <thead><tr><th scope="col">Host</th><th scope="col">Its own model per task</th><th scope="col">Usage reported as</th></tr></thead>
+            <tbody>
+              {% for h in facts.hosts %}<tr><th scope="row">{{ h.name }}</th><td data-l="Its own model per task">{{ h.model }}</td><td data-l="Usage reported as">{{ h.usage }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="note">Hosts differ, and <code>ktb doctor</code> prints what each one can do in your repo. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works there as it is.</p>
+        <p class="note">Records and what the router has learned travel through git, with no server. <a href="{{ get_url(path='@/teams.md') | replace(from=config.base_url, to="") }}">How a team shares one setup</a>.</p>
+      </div>
     </div>
-    <div class="tbl">
-      <table class="ledger hosts">
-        <thead><tr><th scope="col">Host</th><th scope="col">Its own model per task</th><th scope="col">Usage reported as</th></tr></thead>
-        <tbody>
-          {% for h in facts.hosts %}<tr><th scope="row">{{ h.name }}</th><td>{{ h.model }}</td><td>{{ h.usage }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <p class="note tbl-note">Hosts differ, and <code>ktb doctor</code> prints what each one can do in your repo. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works there as it is.</p>
     <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/hosts.md') | replace(from=config.base_url, to="") }}">Hosts</a> · <a class="link" href="{{ get_url(path='@/docs/teams.md') | replace(from=config.base_url, to="") }}">Work as a team</a></p>
   </div>
 </section>
@@ -346,20 +338,20 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
     <div class="over-grid">
       <div class="tbl">
         <table class="ledger">
-          <thead><tr><th scope="col">What</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Measured</th><th scope="col" class="src">Held by</th></tr></thead>
+          <thead><tr><th scope="col">What, and the file that holds it</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Measured</th></tr></thead>
           <tbody>
-            {% for c in facts.ceilings %}<tr><td>{{ c.what | safe }}</td><td class="num">{{ c.limit }}</td><td class="num">{% if c.measured %}<b>{{ c.measured }}</b>{% else %}<span class="dim" aria-label="not measured">–</span>{% endif %}</td><td class="src"><code>{{ c.held }}</code></td></tr>
+            {% for c in facts.ceilings %}<tr><td>{{ c.what | safe }}<span class="held">{{ c.held }}</span></td>{% if c.measured %}<td class="num">{{ c.limit }}</td><td class="num"><b>{{ c.measured }}</b></td>{% else %}<td class="num" colspan="2">{{ c.limit }}</td>{% endif %}</tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
       <div class="over-side">
-        <p class="note">Measured: one run on {{ facts.measured.date }}, {{ facts.measured.on }}. The limits are what CI enforces on every change.</p>
+        <p class="note">{{ facts.measured.note }} The limits are what CI enforces on every change.</p>
         <h3>One binary, nine tools</h3>
         <p><code>ktb</code> is an MCP server and a CLI in one file. Each of the nine MCP tools has a command of the same name that returns the same JSON. Ten more commands, such as <code>init</code>, <code>run</code> and <code>report</code>, are CLI only.</p>
         <p class="chips" aria-label="The nine tools">{% for t in facts.surface.tools %}<span class="chip">{{ t }}</span>{% endfor %}</p>
         <h3>What it leaves out</h3>
-        <p>No async runtime. No vector database. No network call when it searches: embeddings are computed inside the binary, and with the model off it falls back to full-text search.</p>
+        <p>No async runtime. No vector database. Search makes no network call: embeddings are computed inside the binary, and the one model download happens on the first sync. With the model off it falls back to full-text search.</p>
       </div>
     </div>
     <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/development.md') | replace(from=config.base_url, to="") }}">The budgets CI holds</a> · <a class="link" href="{{ get_url(path='@/docs/search.md') | replace(from=config.base_url, to="") }}">Storage and search</a></p>
@@ -369,7 +361,7 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
 <section class="sec" id="benchmarks" aria-labelledby="h-bench">
   <div class="wrap">
     <div class="sec-head">
-      <div><p class="label"><b>08</b> Benchmarks</p><h2 id="h-bench">Where it wins, and where it doesn't.</h2></div>
+      <div><p class="label"><b>08</b> Benchmarks</p><h2 id="h-bench">Where it wins, and where it doesn’t.</h2></div>
       <p>Each flow builds the same features from the same prompt in a fresh copy of the repo. A run passes only on acceptance tests the agent never sees. Cost is what Claude Code reports.</p>
     </div>
     <div class="bench-grid">
@@ -378,7 +370,7 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         <div class="tbl"><table class="ledger">
           <thead><tr><th scope="col">Flow</th><th scope="col">Hidden tests</th><th scope="col" class="bar-col">Cost, both features</th><th scope="col" class="num"><span class="sr">Cost</span></th></tr></thead>
           <tbody>
-            {% for r in b.real | sort(attribute="cost") %}<tr{% if r.us %} class="us"{% endif %}><th scope="row">{{ r.flow }}</th><td>{{ r.passed }}</td><td class="bar-col"><span class="bar-track"><i style="width:{{ (r.cost / real_max * 100) | round(precision=1) }}%"></i></span></td><td class="num">${{ r.cost }}</td></tr>
+            {% for r in b.real | sort(attribute="cost") %}<tr{% if r.us %} class="us"{% endif %}><th scope="row">{{ r.flow }}</th><td>{{ r.passed }}</td><td class="bar-col"><span class="bar-track"><i style="width:{{ (r.cost / real_max * 100) | round(precision=1) }}%"></i></span></td><td class="num">${{ r.shown }}</td></tr>
             {% endfor %}
           </tbody>
         </table></div>
@@ -389,11 +381,11 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         <div class="tbl"><table class="ledger">
           <thead><tr><th scope="col">Flow</th><th scope="col">Hidden tests</th><th scope="col" class="bar-col">Cost</th><th scope="col" class="num"><span class="sr">Cost</span></th><th scope="col" class="num">Wall time</th></tr></thead>
           <tbody>
-            {% for r in b.small | sort(attribute="cost") %}<tr{% if r.us %} class="us"{% endif %}><th scope="row">{{ r.flow }}</th><td>{{ r.passed }}</td><td class="bar-col"><span class="bar-track"><i style="width:{{ (r.cost / cost_max * 100) | round(precision=1) }}%"></i></span></td><td class="num">${{ r.cost }}</td><td class="num">{{ r.secs }} s</td></tr>
+            {% for r in b.small | sort(attribute="cost") %}<tr{% if r.us %} class="us"{% endif %}><th scope="row">{{ r.flow }}</th><td>{{ r.passed }}</td><td class="bar-col"><span class="bar-track"><i style="width:{{ (r.cost / cost_max * 100) | round(precision=1) }}%"></i></span></td><td class="num">${{ r.shown }}</td><td class="num">{{ r.secs }} s</td></tr>
             {% endfor %}
           </tbody>
         </table></div>
-        <p class="honest"><b>On small repos, plain Claude Code is cheaper.</b> Planning and verifying cost more than they save when the work is small and one-off: {% for r in b.small %}{% if r.flow == "plain Claude Code" %}{{ r.secs }} s and ${{ r.cost }}{% endif %}{% endfor %} against Ktesio Build's {{ us_secs }} s and ${{ us_small }}.</p>
+        <p class="honest"><b>On small repos, plain Claude Code is cheaper.</b> Planning and verifying cost more than they save when the work is small and one-off: {% for r in b.small %}{% if r.flow == "plain Claude Code" %}{{ r.secs }} s and ${{ r.shown }}{% endif %}{% endfor %} against Ktesio Build's {{ us_secs }} s and ${{ us_small }}.</p>
       </div>
     </div>
     <p class="note method">One sample per flow, so expect run-to-run variance. The Ktesio Build figure on the real repo is its second run, at commit <code>{{ b.commit }}</code>. Its first run, in the same round as the other three flows, cost {{ b.first_run }}, and its first feature hit the 60-minute limit. <a href="{{ bench_url }}">Method, caveats and every run</a>.</p>
@@ -420,7 +412,7 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         <pre data-copy="irm https://build.ktesio.dev/install.ps1 | iex">irm https://build.ktesio.dev/install.ps1 | iex</pre>
         <p class="label">Or tell your agent</p>
         <pre data-copy="Install Ktesio Build from https://build.ktesio.dev/install.md">Install Ktesio Build from https://build.ktesio.dev/install.md</pre>
-        <p class="note">Until the first public release the script builds from crates.io with cargo, which needs Rust. <a href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Other ways to install</a>.</p>
+        <p class="note">The script installs the prebuilt binary for your platform, checked against the release's <code>SHA256SUMS</code>, without sudo. Where no binary fits it builds from crates.io with cargo. <a href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Other ways to install</a>.</p>
       </li>
       <li>
         <h3>Set up your repo</h3>
@@ -433,7 +425,6 @@ ktb doctor</pre>
         <h3>Build something</h3>
         <p>In your agent, start a change with the <code>ktb-build</code> skill: <code>/ktb-build</code> in Claude Code, <code>$ktb-build</code> in Codex.</p>
         <pre data-copy="/ktb-build add rate limits to the API">/ktb-build add rate limits to the API</pre>
-        <p class="chips" aria-label="All skills">{% for s in facts.surface.skills %}<span class="chip">{{ s }}</span>{% endfor %}</p>
         <div class="cta"><a class="btn btn-primary" href="{{ docs }}">Read the docs <span class="arr" aria-hidden="true">→</span></a><a class="btn" href="{{ repo }}">GitHub</a></div>
       </li>
     </ol>

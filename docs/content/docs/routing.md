@@ -100,8 +100,8 @@ So a task gets at most three attempts: two on its own tier and one a tier up. Th
 
 Every verified attempt is stored as an outcome: task kind, tier, pass, first try, tokens, cost, time and model. When planning, the router reads this clone's last 20 outcomes for each task kind and tier, plus the counts your teammates shared. A recent window follows model changes instead of averaging over all time.
 
-- **Moving down:** a kind that passes first try on a cheaper tier at least 4 times in 5, with 3 or more samples, moves to that tier.
-- **Moving up:** a kind that passes first try less than half the time on its tier, with 3 or more samples, moves up one tier.
+- **A reliable tier wins:** a tier is reliable for a kind when the kind passed first try there at least 4 times in 5, with 3 or more samples. The task goes to the cheapest reliable tier when that is cheaper than the scored one, or when the scored tier has 3 or more samples and isn't reliable. That can move a kind down two tiers, or up past a tier that keeps failing.
+- **Moving up:** when no tier is reliable and the kind passes first try less than half the time on its tier, with 3 or more samples, it moves up one tier.
 - **Trying a cheaper tier:** about one task in ten runs one tier lower, to check whether that tier is now enough. It never goes below the floor. `why` prints this as `probing one tier down`.
 - **Floors:** risk tags keep a floor of `balanced`, whatever the history says.
 

@@ -32,7 +32,7 @@ When a repo has both frameworks, `ktb import` without `--from` exits 2 and names
 | Source documents | Become |
 | --- | --- |
 | specs, PRDs, epics, stories | intents with `acN:` checks |
-| BMAD deferred-work entries | intents tagged `deferred` |
+| BMAD deferred-work entries (list items, and paragraphs that open with bold text) | intents tagged `deferred` |
 | architecture, ADRs, plans, research, the constitution | decisions |
 | BMAD change proposals and course corrections | one decision each |
 | `_bmad/custom/*.toml` overrides | one decision per table |
@@ -51,7 +51,9 @@ Checks come from these places, under acceptance, criteria, requirement, success 
 - `**AC1 — …**` paragraphs;
 - `Given …` paragraphs.
 
-Wrapped lines stay with their item. `### FR-1 …` requirement headings (also `NFR`, `REQ` and `SC`) are checks too: the heading and its first paragraph.
+Wrapped lines stay with their item. A heading or label with the word `NFR` or `NFRs` is an acceptance heading too.
+
+`### FR-1 …` requirement headings (also `NFR`, `REQ` and `SC`) are checks: the heading and its first paragraph. So is each bullet in the requirement's body, as `FR-1: …`, and each quoted `> *(Amended …)*` note, as `FR-1: Amendment: …` with its line. Bullets under a label of notes, such as `**Out of scope:**`, and bullets in a code fence are not checks.
 
 Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check over 240 characters is cut and names its line.
 
@@ -83,15 +85,49 @@ A spec, PRD or story whose status says superseded, cancelled, rejected, deprecat
 
 Mark the document live again and the next import brings it back. `ktb check` warns with a `dropped` finding about any other active record whose status tag says the same, such as a rejected ADR.
 
+### Epics
+
+Each `## Epic N:` section of an epics file becomes an intent that `depends_on` every `### Story N.M:` inside it.
+
+- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record.
+- Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
+- Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
+- A dropped story arrives as history, and its epic does not wait on it.
+
+Story sections are not part of the epic's own text. A tracker key whose story is only a section counts as matched.
+
 ### Story folders
 
-A file the tracker does not list is imported only if it reads like a story: it has a `Story` heading or acceptance criteria. The reply lists what needs a look:
+A file the tracker does not list is imported only if it reads like a story: it has a `Story` heading or acceptance criteria.
+
+A story file is matched to its tracker key in this order:
+
+1. by name;
+2. by the longest key of its `N-M-` number that BMAD cut at 64 characters and that starts its name;
+3. by the one key its name starts, as with a quick-flow `spec-N-M-…` named by a shorter slug;
+4. if it reads like a story, by the one key with that number.
+
+A key that another file beside it is named after is not taken.
+
+The reply lists what needs a look:
 
 | Field | Holds |
 | --- | --- |
 | `skipped` | files in story folders that are not stories, such as reviews and runbooks |
 | `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
 | `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
+| `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
+
+Statuses still come from the tracker. When `tracker.merged` names a story, update the tracker, or restate the intent with `ktb record intent --supersedes ID --state done`.
+
+## An old checkout
+
+`ktb import` reads the checkout as it is, so an old one imports old documents. When `HEAD` is behind its upstream branch, as the last fetch left it (nothing is fetched):
+
+- `ktb init` and `ktb import --dry-run` name it in `behind` (`commits`, `upstream`) and print a warning;
+- `ktb import` stops with exit 3 before it writes anything. Pull first, or pass `--force` to import the checkout as it is.
+
+A branch with commits of its own on top (`ahead`) gets the warning only.
 
 ## Preview an import
 
@@ -109,12 +145,13 @@ Between imports, a record keeps the text it was imported with. `ktb check` reads
 
 ## Clean up the old framework
 
-Cleanup is optional. `ktb import --cleanup` removes only two things:
+Cleanup is optional. `ktb import --cleanup` removes only three things:
 
 - the framework's scaffolding: its agents, commands and templates. For BMAD that is, under `_bmad/`, the `_config/` folder, BMAD's config files and the folders whose files its install manifest lists. With no manifest, it is only BMAD's module folders;
+- the framework's entries in host folders (`bmad*`, or SpecKit's `speckit*`), `.opencode/commands/` included;
 - the framework's own block in `AGENTS.md` or `CLAUDE.md`.
 
-It never removes specs, docs, `_bmad/custom/` or anything else. Those are reported as `kept`.
+It never removes specs or docs. `_bmad/custom/` stays too, unless it holds only BMAD's commented template. Everything it leaves is reported as `kept`.
 
 Preview it first:
 
@@ -122,7 +159,7 @@ Preview it first:
 ktb import --cleanup --dry-run
 ```
 
-The dry run and the cleanup itself list `references`: tracked files outside the scaffolding that still mention a path it removes, such as a `package.json` script or a CI step. Code and config come before Markdown. Fix or drop those uses before you clean up.
+The dry run and the cleanup itself list `references`: tracked files outside the scaffolding that still mention a path it removes, such as a `package.json` script or a CI step. Real uses come first, and code and config before Markdown. `comments` names the files that mention such a path only on comment lines, such as a `#` note in `.gitignore`. An ignore rule, a shebang or an `#include` is a real use. Fix or drop the real uses before you clean up.
 
 ## The rules block while the old framework is there
 

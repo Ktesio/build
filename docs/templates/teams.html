@@ -60,7 +60,7 @@
       </ul>
       <ul class="points" role="list">
         <li><h3>The router learns from the whole team</h3><p><code>ktb share</code> writes this clone's outcomes to a file in <code>.ktesio/learned/</code>, and <code>[team] share = true</code> keeps it fresh after each task. Commit it like code. It holds counts per task kind and tier: no task text, no names, and a random member id. Every other clone's router reads it.</p></li>
-        <li><h3>Two sessions, one checkout</h3><p>A task's commit holds only that task's files. Two agents working in the same checkout don't commit each other's work.</p></li>
+        <li><h3>Two sessions, one checkout</h3><p>A planned task's commit holds its own files, its slice's records and whatever is staged. A file another session writes but doesn't stage stays out.</p></li>
         <li><h3>Review in a clean context</h3><p>After a task verifies, a reviewer agent that hasn't seen the work reads the diff, through lenses picked from what changed. On Codex the review runs in the same session.</p></li>
       </ul>
     </div>
@@ -74,7 +74,7 @@
       <p>Every verified attempt is recorded with its tier, its tokens (measured in headless runs, estimated in live sessions) and whether it passed first try. Three commands read that record.</p>
     </div>
     <div class="tbl">
-      <table class="ledger">
+      <table class="ledger stack">
         <thead><tr><th scope="col">Command</th><th scope="col">What it tells you</th></tr></thead>
         <tbody>
           <tr><th scope="row"><code>ktb run --intent … --max-usd N</code></th><td>Builds a goal unattended. It won't start without a cap, and at the cap nothing new starts. A session still running then asks to keep, pause or kill, and is paused if nobody answers in {{ facts.run.cap_wait }}.</td></tr>

@@ -2,9 +2,9 @@
    Without scripts the button that opens it stays hidden and the docs landing lists every page. #}
 <dialog class="search" id="search" aria-label="Search the docs" data-index="{{ get_url(path='search_index.en.json', cachebust=true) | replace(from=config.base_url, to="") }}">
   <div class="search-top">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" stroke-width="1.5"/></svg>
+    <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" stroke-width="1.5"/></svg>
     <input type="search" id="search-q" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-label="Search the docs" aria-controls="search-results">
-    <button type="button" class="search-close" aria-label="Close search"><kbd>Esc</kbd></button>
+    <button type="button" class="search-close" aria-label="Esc: close search"><kbd>Esc</kbd></button>
   </div>
   <ol class="search-results" id="search-results" role="list"></ol>
   <p class="search-hint" aria-live="polite">Type a command, a flag or a config key.</p>

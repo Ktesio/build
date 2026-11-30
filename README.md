@@ -16,7 +16,7 @@ curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
 irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 ```
 
-The script upgrades a `ktb` already on your PATH the way it was installed. Otherwise it uses Homebrew if you have it and the tap has `ktb`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH). Where no binary fits (musl, glibc older than 2.35) it builds from crates.io with cargo. Until the first public release, the script always builds from crates.io with cargo, which needs [Rust](https://rustup.rs).
+The script upgrades a `ktb` already on your PATH the way it was installed. Otherwise it uses Homebrew if you have it and the tap has `ktb`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to your user PATH). Where no binary fits (musl, glibc older than 2.35) it builds from crates.io with cargo.
 
 Options: `--method brew|binary|cargo`, `--version vX.Y.Z` and `--dir DIR`, passed as `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`, or the variables `KTB_INSTALL_METHOD`, `KTB_VERSION` and `KTB_INSTALL_DIR`, which are the only form on Windows. `KTB_DOWNLOAD_URL` points at a mirror.
 
@@ -31,7 +31,7 @@ Install Ktesio Build from https://build.ktesio.dev/install.md
 Or install by hand:
 
 ```sh
-brew install ktesio/tap/ktb     # macOS and Linux, from the first public release
+brew install ktesio/tap/ktb     # macOS and Linux, once the tap has the formula
 cargo install ktesio-build      # from crates.io, builds from source
 ```
 
@@ -80,8 +80,8 @@ T3 Code drives Claude Code or Codex underneath, so a repo set up for those works
 ```
 ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
 ktb doctor
-ktb status [--left]
-ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N]
+ktb status [--left [--skip N]]
+ktb recall [ID..] [--kind K] [--text Q] [--from ID [--edge REL] [--depth N]] [--full] [--limit N] [--skip N]
 ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh] [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
            [--confidence 0-1 --leash N] [--check CMD --severity error|warn] < body
 ktb record intent --supersedes ID --state open|in-progress|on-hold|done
@@ -97,7 +97,7 @@ ktb check [--all]
 ktb digest [--since D] [--peek]
 ktb accept ASM [--note T]
 ktb reject ASM [--note T] [--revert]
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup]
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force]
 ktb report
 ktb share
 ktb update [--dry-run]

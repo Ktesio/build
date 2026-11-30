@@ -14,21 +14,29 @@ pages=$(grep -rL '<title>Redirect</title>' --include='*.html' public || true)
 # Nothing is loaded from another origin (dec-wsnn7d, int-zy8tcq#ac1).
 # Links to other sites are fine; scripts, styles, fonts, images and frames are not.
 for f in $pages; do
-  if grep -Eo "<(script|img|source|iframe|video|audio|embed)[^>]*[ \"']src=[\"']?(https?:)?//[^\"' >]*" "$f" | grep -q .; then
+  if grep -Eio "<(script|img|source|iframe|video|audio|embed|object|track|input)[^>]*[[:space:]](src|srcset|data|poster)=[\"']?(https?:)?//[^\"' >]*" "$f" | grep -q .; then
     bad "$f loads a script, image or frame from another origin"
   fi
-  if grep -Eo "<link[^>]*rel=[\"']?(stylesheet|preload|modulepreload|icon)[^>]*>" "$f" | grep -Eq "href=[\"']?(https?:)?//"; then
+  if grep -Eio "<link[^>]*>" "$f" | grep -Ei "rel=[\"']?[^\"'>]*(stylesheet|preload|modulepreload|icon)" | grep -Eiq "href=[\"']?(https?:)?//"; then
     bad "$f loads a stylesheet, font or icon from another origin"
   fi
+  # url() and @import in a page's own <style> blocks and style attributes, the @font-face rules included.
+  if grep -Eiq "url\([\"']?(https?:)?//|@import" "$f"; then
+    bad "$f has a url() or @import that loads from another origin"
+  fi
 done
-if grep -rEq "url\([\"']?(https?:)?//|@import" public/css 2>/dev/null; then
+if grep -rEiq "url\([\"']?(https?:)?//|@import" public/css 2>/dev/null; then
   bad "a stylesheet in public/css loads from another origin or uses @import"
 fi
 
 # Scripts are files, never inline: the policy is script-src 'self' (int-zy8tcq#ac3).
+# That rules out inline event handlers too: the policy blocks them without a word.
 for f in $pages; do
-  if grep -Eo '<script[^>]*>' "$f" | grep -vq 'src='; then
+  if grep -Eio '<script[^>]*>' "$f" | grep -Eviq '[[:space:]]src='; then
     bad "$f has an inline <script>"
+  fi
+  if grep -Eiq '<[a-z][^>]*[[:space:]]on[a-z]+=' "$f"; then
+    bad "$f has an inline event handler (on...=)"
   fi
 done
 grep -q "script-src 'self';" static/_headers || bad "static/_headers must send script-src 'self'"
@@ -62,7 +70,7 @@ for f in content/docs/*.md; do
 done
 
 # Docs pages are plain Markdown, so they read on GitHub: no Zola shortcodes (int-m5qfma#ac6).
-if grep -rnE '\{\{[%<]|\{%' content/docs; then
+if grep -rnE '\{\{[%<]|\{\{ *[A-Za-z_][A-Za-z0-9_]* *\(|\{%' content/docs; then
   bad "a docs page uses a Zola shortcode or template tag"
 fi
 
@@ -70,10 +78,11 @@ fi
 [ -f public/search_index.en.json ] || bad "public/search_index.en.json is missing: build_search_index must be on"
 
 # Page weight: uncompressed totals, in bytes (dec-famxeh, int-zy8tcq#ac8).
-# Each ceiling sits about 15% above what the site weighs. Raise one on purpose, in the PR that needs it.
-FONTS_MAX=372000
-JS_MAX=40000
-CSS_MAX=120000
+# Each ceiling sits about 15% above what the site weighed on 2026-11-30 (fonts 322,168, scripts 9,882,
+# styles 40,468). Raise one on purpose, in the PR that needs it.
+FONTS_MAX=370000
+JS_MAX=11400
+CSS_MAX=46500
 total() { cat "$@" 2>/dev/null | wc -c | tr -d ' '; }
 fonts=$(total public/fonts/*.woff2)
 js=$(total public/js/*.js)

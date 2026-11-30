@@ -25,9 +25,9 @@
 figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 
 /* ---------- 01 why: on its own / with ---------- */
-.versus { border-top: 1px solid var(--ink); border-bottom: 3px double var(--ink); }
+.versus { border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
 .v-head, .v-row { display: grid; grid-template-columns: minmax(0, .62fr) minmax(0, 1fr) minmax(0, 1fr); gap: 0 40px; }
-.v-head { padding: 10px 0; border-bottom: 1px solid var(--ink); font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); }
+.v-head { padding: 10px 0; border-bottom: 1px solid var(--ink); font: 500 .75rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); }
 .v-head span:last-child { color: var(--green); }
 .v-row { padding: 26px 0; }
 .v-row + .v-row { border-top: 1px solid var(--rule); }
@@ -42,8 +42,8 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 .steps li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 24px; font: 500 .82rem/1.6 var(--mono); color: var(--green); }
 .steps h3 { font: 400 1.5rem/1.2 var(--serif); }
 .steps p { margin-top: 8px; color: var(--ink-2); }
-.steps li.on { background: linear-gradient(90deg, var(--green-soft), transparent 80%); box-shadow: inset 2px 0 var(--green); }
-.steps li.on::before { left: 14px; }
+.steps li.on { background: linear-gradient(90deg, var(--green-soft), transparent 80%); }
+.steps li.on h3 { color: var(--green); }
 .sheet { background: var(--paper-2); border: 1px solid var(--rule-2); box-shadow: var(--lift); font: 400 .82rem/1.5 var(--mono); }
 .sheet-h { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px dashed var(--rule-2); }
 .sheet-h b { color: var(--green); margin-right: 6px; }
@@ -52,7 +52,7 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 .stage { padding: 14px 18px 12px; }
 .stage + .stage { border-top: 1px solid var(--rule); }
 .stage-h { display: flex; gap: 14px; align-items: baseline; margin-bottom: 4px; }
-.stage-h b { font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; min-width: 4.6em; }
+.stage-h b { font: 500 .75rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; min-width: 4.6em; }
 .stage-h span { color: var(--ink-3); }
 .s-row { display: grid; grid-template-columns: 4.6em minmax(0, 1fr) auto; gap: 14px; align-items: baseline; padding: 4px 0; }
 .s-row > :last-child { text-align: right; white-space: nowrap; }
@@ -80,7 +80,7 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 
 /* ---------- 04 budget: four entries ---------- */
-.entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-bottom: 3px double var(--ink); }
+.entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
 .entry { padding: 28px 36px 32px 0; }
 .entry:nth-child(even) { padding: 28px 0 32px 36px; border-left: 1px solid var(--rule); }
 .entry:nth-child(n + 3) { border-top: 1px solid var(--rule); }
@@ -106,13 +106,15 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 /* ---------- tables in sections ---------- */
 .tbl { overflow-x: auto; }
 .split + .tbl { margin-top: 48px; }
+.hosts-side .note { margin-top: 16px; }
+.hosts-side .ledger th, .hosts-side .ledger td { padding-block: 13px; }
 .hosts th[scope="row"] { white-space: nowrap; font-weight: 600; }
 .ledger td { color: var(--ink-2); }
 .ledger .src { text-align: right; padding-right: 0; white-space: nowrap; }
 .ledger .num:not(:last-child) { padding-right: 28px; }
-.over-grid .ledger td:first-child { min-width: 13rem; }
-.ledger .src code { background: none; padding: 0; color: var(--ink-3); font-size: .8rem; }
-.over-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, .8fr); gap: 64px; align-items: start; }
+.held { display: block; margin-top: 3px; font: 400 .75rem/1.4 var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
+.ledger .src code { background: none; padding: 0; color: var(--ink-3); font-size: .74rem; }
+.over-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, .8fr); gap: 64px; align-items: start; }
 .over-side h3 + p { margin-top: 8px; color: var(--ink-2); }
 .over-side .note:first-child + h3 { margin-top: 28px; }
 .ledger .num b { color: var(--ink); font-weight: 500; }
@@ -132,12 +134,17 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 .picks > div + div { padding-left: 28px; border-left: 1px solid var(--rule); }
 .picks h3 { font: 400 1.4rem/1.2 var(--serif); }
 .picks.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1280px) {
+  .picks.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .picks.four > div:nth-child(3) { padding-left: 0; border-left: 0; }
+  .picks.four > div:nth-child(n + 3) { border-top: 1px solid var(--rule); margin-top: 22px; }
+}
 .picks.four > div { padding-right: 22px; }
 .picks.four > div + div { padding-left: 22px; }
 .picks p { margin-top: 8px; color: var(--ink-2); }
 
 /* ---------- 09 start ---------- */
-.start { list-style: none; padding: 0; counter-reset: step; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-bottom: 3px double var(--ink); }
+.start { list-style: none; padding: 0; counter-reset: step; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
 .start > li { counter-increment: step; padding: 26px 28px 32px 0; min-width: 0; }
 .start > li + li { padding-left: 28px; border-left: 1px solid var(--rule); }
 .start > li::before { content: counter(step, decimal-leading-zero); display: block; font: 500 .82rem/1.6 var(--mono); color: var(--green); margin-bottom: 8px; }
@@ -158,6 +165,8 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 /* ---------- narrower screens ---------- */
 @media (max-width: 1040px) {
   .hero-grid, .run-grid, .split, .over-grid, .bench-grid { grid-template-columns: minmax(0, 1fr); gap: 44px; }
+  /* Stacked, the lit step would be off screen while the sheet plays. */
+  .play { display: none; }
   .sec-head { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .split.rev > figure { order: 2; }
   .start { grid-template-columns: minmax(0, 1fr); }
@@ -173,15 +182,25 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
   .sec.band { margin-top: 76px; padding: 64px 0; }
   .v-head { display: none; }
   .v-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .v-row p .sr { position: static; width: auto; height: auto; clip-path: none; font: 500 .72rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); display: block; margin-bottom: 2px; }
+  .v-row p .sr { position: static; width: auto; height: auto; clip-path: none; font: 500 .75rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); display: block; margin-bottom: 2px; }
   .entries { grid-template-columns: minmax(0, 1fr); }
   .entry, .entry:nth-child(even) { padding: 24px 0 26px; border-left: 0; }
   .entry + .entry { border-top: 1px solid var(--rule); }
-  .s-row { grid-template-columns: 3.6em minmax(0, 1fr); }
+  .s-row { grid-template-columns: 4.6em minmax(0, 1fr); gap: 0 14px; padding: 6px 0; }
   .s-row > :last-child { grid-column: 2; text-align: left; white-space: normal; }
   .stage-h { flex-direction: column; gap: 0; }
   .rules div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .ledger .src { display: none; }
   .bar-col { display: none; }
+  .ledger th.num .sr { position: static; width: auto; height: auto; clip-path: none; }
+  .ledger .num { white-space: normal; }
+  /* A table whose rows read better as blocks: the row head, then each cell under its column's name. */
+  .ledger.stack thead { display: none; }
+  .ledger.stack tr { display: block; padding: 14px 0; }
+  .ledger.stack tbody tr + tr { border-top: 1px solid var(--rule); }
+  .ledger.stack :is(th, td) { display: block; padding: 0; border: 0 !important; }
+  .ledger.stack td { margin-top: 6px; }
+  .ledger.stack td[data-l]::before { content: attr(data-l); display: block; font: 500 .75rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); }
+  .ledger.stack th[scope="row"] code { white-space: normal; }
   .bar { grid-template-columns: 6.4rem minmax(0, 1fr) 3.4rem; }
 }
