@@ -178,4 +178,50 @@ fn a_host_left_out_and_behind_keeps_the_stamp() {
     let out = r.ok(&["init", "--host", "copilot,zcode", "--json"]);
     assert_eq!(stamp_step(&out)["state"], "updated", "{out}");
     assert_eq!(r.read(STAMP), want);
+
+    // A host file init would not parse counts as behind.
+    r.put(CODEX, "not [toml\n");
+    r.put(STAMP, OLD);
+    let out = r.ok(&["init", "--host", "claude,copilot,zcode", "--json"]);
+    assert_eq!(
+        stamp_step(&out)["note"],
+        "codex is behind: `ktb init --host codex` brings it up",
+        "{out}"
+    );
+    assert_eq!(r.read(STAMP), OLD);
+}
+
+/// int-pe56xj#ac2: an old shared skill only an init over every host
+/// removes keeps the stamp, in a dry run as in a real one, even when the
+/// run adds its host to ktesio.toml.
+#[test]
+fn old_shared_names_keep_the_stamp() {
+    let r = Repo::new("oldnames");
+    // Only ZCode left in ktesio.toml: the run below adds Claude Code back.
+    let mut t = r.read("ktesio.toml");
+    for h in ["claude", "codex", "copilot"] {
+        let start = t.find(&format!("[tiers.{h}]")).unwrap();
+        let deep = start + t[start..].find("deep = ").unwrap();
+        let end = deep + t[deep..].find('\n').unwrap() + 1;
+        t = format!("{}{}", &t[..start], &t[end..]);
+    }
+    r.put("ktesio.toml", &t);
+    let dir = r.root().join(".agents/skills/kb-help");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: kb-help\ndescription: x\n---\n",
+    )
+    .unwrap();
+    r.put(STAMP, OLD);
+    let note = "waits for a run that covers every host in ktesio.toml: `ktb init`";
+    for args in [
+        &["init", "--host", "claude", "--dry-run", "--json"][..],
+        &["init", "--host", "claude", "--json"],
+    ] {
+        let out = r.ok(args);
+        assert_eq!(stamp_step(&out)["note"], note, "{args:?}: {out}");
+        assert_eq!(r.read(STAMP), OLD);
+    }
+    assert!(dir.join("SKILL.md").exists());
 }

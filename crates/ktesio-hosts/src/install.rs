@@ -665,6 +665,18 @@ fn old_names(root: &Path, env: &Env) -> Vec<Old> {
 /// that names its hosts on purpose: it writes back a [`CODEX_TOML`] a
 /// commit deleted, which other runs leave deleted.
 pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Config, Vec<Op>)> {
+    plan_in(root, hosts, env, restore, &[])
+}
+
+/// [`plan`], counting `also` as configured too: hosts a dry run would
+/// have added to ktesio.toml before this plan reads it.
+fn plan_in(
+    root: &Path,
+    hosts: &[Host],
+    env: &Env,
+    restore: bool,
+    also: &[Host],
+) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
     let mut ops = vec![
         cfg_op,
@@ -781,6 +793,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Co
         .tiers
         .keys()
         .filter_map(|k| Host::parse(k))
+        .chain(also.iter().copied())
         .all(|h| hosts.contains(&h));
     // Old names go when a run covers every configured host. A run for some
     // of them leaves the rest their old skills and agents, which call each
@@ -847,14 +860,15 @@ pub fn stamp_after(
             StepState::Created | StepState::Updated | StepState::Removed
         )
     };
+    // A dry run has not written its own changes yet; a real one has.
     let done: Vec<&str> = steps
         .iter()
-        .filter(|s| changed(&s.state))
+        .filter(|s| dry && changed(&s.state))
         .map(|s| s.path.as_str())
         .collect();
     // A plan that fails (a file it would not parse) counts as behind.
     let pending = |hs: &[Host]| -> Option<Vec<Op>> {
-        let (_, ops) = plan(root, hs, env, false).ok()?;
+        let (_, ops) = plan_in(root, hs, env, false, ran).ok()?;
         let st = apply(&ops, true, false).ok()?;
         let any = ops.iter().zip(&st).any(|(op, s)| {
             changed(&s.state)
@@ -879,7 +893,7 @@ pub fn stamp_after(
         return Ok(apply(&[op], dry, false)?.pop());
     }
     let note = if behind.is_empty() {
-        "waits for a run that covers every host in ktesio.toml".to_string()
+        "waits for a run that covers every host in ktesio.toml: `ktb init`".to_string()
     } else {
         let keys: Vec<&str> = behind.iter().map(|h| h.key()).collect();
         let (is, them) = if keys.len() == 1 {
