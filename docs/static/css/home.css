@@ -200,6 +200,9 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
   .ledger.stack tbody tr + tr { border-top: 1px solid var(--rule); }
   .ledger.stack :is(th, td) { display: block; padding: 0; border: 0 !important; }
   .ledger.stack td { margin-top: 6px; }
+  .ledger.stack .num { text-align: left; }
+  .ledger.stack td.num[data-l] { display: flex; gap: 12px; align-items: baseline; }
+  .ledger.stack td.num[data-l]::before { min-width: 6.5em; }
   .ledger.stack td[data-l]::before { content: attr(data-l); display: block; font: 500 .75rem/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); }
   .ledger.stack th[scope="row"] code { white-space: normal; }
   .bar { grid-template-columns: 6.4rem minmax(0, 1fr) 3.4rem; }

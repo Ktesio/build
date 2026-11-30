@@ -14,7 +14,7 @@
 {% set bench = get_section(path="docs/benchmarks/_index.md") %}
 {% set_global bench_text = bench.content %}
 {% for p in bench.pages %}{% set_global bench_text = bench_text ~ p.content %}{% endfor %}
-{# A figure counts as stated only when the page has it whole: "$5.5" must not pass on "$5.53". #}
+{# A figure counts as stated only when the page has it whole, so a figure cut one digit short does not pass. #}
 {% set ends = [" ", "<", ".", ","] %}
 {% for r in b.real %}{% set_global hit = false %}{% for e in ends %}{% set full = "$" ~ r.shown ~ e %}{% if bench_text is containing(pat=full) %}{% set_global hit = true %}{% endif %}{% endfor %}{% if not hit %}{{ throw(message="data/facts.toml: bench.real cost $" ~ r.shown ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
 {% for r in b.small %}{% set_global hit = false %}{% for e in ends %}{% set full = "$" ~ r.shown ~ e %}{% if bench_text is containing(pat=full) %}{% set_global hit = true %}{% endif %}{% endfor %}{% if not hit %}{{ throw(message="data/facts.toml: bench.small cost $" ~ r.shown ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
@@ -337,10 +337,10 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
     </div>
     <div class="over-grid">
       <div class="tbl">
-        <table class="ledger">
+        <table class="ledger stack">
           <thead><tr><th scope="col">What, and the file that holds it</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Measured</th></tr></thead>
           <tbody>
-            {% for c in facts.ceilings %}<tr><td>{{ c.what | safe }}<span class="held">{{ c.held }}</span></td>{% if c.measured %}<td class="num">{{ c.limit }}</td><td class="num"><b>{{ c.measured }}</b></td>{% else %}<td class="num" colspan="2">{{ c.limit }}</td>{% endif %}</tr>
+            {% for c in facts.ceilings %}<tr><td>{{ c.what | safe }}<span class="held">{{ c.held }}</span></td>{% if c.measured %}<td class="num" data-l="Limit">{{ c.limit }}</td><td class="num" data-l="Measured"><b>{{ c.measured }}</b></td>{% else %}<td class="num" colspan="2" data-l="Limit">{{ c.limit }}</td>{% endif %}</tr>
             {% endfor %}
           </tbody>
         </table>
