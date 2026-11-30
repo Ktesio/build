@@ -2,6 +2,26 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.10] - 2026-11-30
+
+After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills; the `ktb-migrate` skill changed. A repo migrated with an earlier ktb can run `ktb import --from bmad --dry-run` to see which epics stories it now matches to the intents it already holds.
+
+### Added
+
+- `ktb import` matches an epics-file story to a live intent the repo already holds for it, by the exact story number opening the title (`N.M:`, `Story N.M`, `KEY-N.M:`) or a `ref` to the story. The story is not imported again: its epic depends on that intent, the dry run lists it in `matched`, and the intent is left as written. Anything ambiguous is imported as before. (#90)
+- `ktb import --only PATH` (repeatable) imports only the documents under those paths. (#90)
+- `ktb check` warns (`cut-checks`) about a live intent that an import before v0.0.5 cut at 20 checks with a `(N more in ...)` line; importing again restores every check. (#94)
+
+### Changed
+
+- `ktb import` brings in a deferred-work entry whose summary marks it given up (`SUPERSEDED`, `MOVED`, `HANDED TO`, `CHARTERED AS`) as history, tagged `status-dropped`, like a dropped story. A re-import retires the open records earlier versions wrote for such entries. (#93)
+- `ktb init` covering every host, and `ktb update`'s refresh, write the running version into `.ktesio/installed` when only the version is older. A newer version is left alone. (#91)
+- The `ktb-migrate` skill's re-import advice follows the story matching and `--only`. (#90)
+
+### Fixed
+
+- `ktb check`'s given-up warning reads past import's `Deferred: ` prefix, and takes `MOVED`, `HANDED TO` and `CHARTERED AS` in capitals as marks. `NOT PURSUED` counts only where a mark stands: opening or ending the title, after an arrow, or in a bracket of its own. So a title that only mentions it no longer warns. (#92)
+
 ## [0.0.9] - 2026-11-30
 
 ### Fixed
@@ -174,6 +194,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.10]: https://github.com/Ktesio/build/releases/tag/v0.0.10
 [0.0.9]: https://github.com/Ktesio/build/releases/tag/v0.0.9
 [0.0.8]: https://github.com/Ktesio/build/releases/tag/v0.0.8
 [0.0.7]: https://github.com/Ktesio/build/releases/tag/v0.0.7
