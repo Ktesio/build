@@ -440,7 +440,16 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "project not trusted, so Codex skips .codex/config.toml".into(),
                     "trust the project in Codex, or use the CLI twins",
                 ),
-                (Err(why), _) => set(caps, "mcp client", State::No, why, CLI_TWINS),
+                (Err(why), _) => match hosts::codex_deleted(root) {
+                    Some(c) => set(
+                        caps,
+                        "mcp client",
+                        State::No,
+                        format!("{} deleted in {c}", hosts::CODEX_TOML),
+                        hosts::CODEX_RESTORE,
+                    ),
+                    None => set(caps, "mcp client", State::No, why, CLI_TWINS),
+                },
             }
             let home = env.host_home(h);
             let n = ["fast", "balanced", "deep"]
