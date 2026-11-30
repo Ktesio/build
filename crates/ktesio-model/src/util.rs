@@ -285,6 +285,39 @@ pub fn title_given_up(title: &str) -> Option<String> {
     None
 }
 
+/// Whether a deferred-work entry says it was closed: `CLOSED`, `RESOLVED`,
+/// `LANDED` or ✅ in it, or a mark set off on its own: `APPLIED` in
+/// capitals opening the entry or after a bracket, dash, comma or colon
+/// (`(APPLIED in 6.3`, `— APPLIED in 7.1`), or `not deferred` between such
+/// a sign and a closing bracket or stop (`, not deferred)`). Not `applied`
+/// in lower case, nor a phrase (`NOT APPLIED`, `PARTIALLY APPLIED`, `TO BE
+/// APPLIED`), nor a sentence that says something is not deferred.
+pub fn closed_mark(s: &str) -> bool {
+    if ["CLOSED", "RESOLVED", "LANDED", "✅"]
+        .iter()
+        .any(|k| s.contains(k))
+    {
+        return true;
+    }
+    let set_off = |before: &str| {
+        let b = before.trim_end();
+        b.is_empty() || b.ends_with(['(', '[', ',', ';', ':', '—', '–', '-'])
+    };
+    let word_end = |after: &str| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    if s.match_indices("APPLIED")
+        .any(|(i, m)| set_off(&s[..i]) && word_end(&s[i + m.len()..]))
+    {
+        return true;
+    }
+    let l = s.to_ascii_lowercase();
+    l.match_indices("not deferred").any(|(i, m)| {
+        let after = l[i + m.len()..].trim_start();
+        !l[..i].trim_end().is_empty()
+            && set_off(&l[..i])
+            && (after.is_empty() || after.starts_with([')', ']', '.', ',', ';']))
+    })
+}
+
 /// Token estimate used for budgets: bytes / 3.5, rounded up. Conservative
 /// for English Markdown and JSON on current tokenizers; always labelled
 /// "estimated" wherever it is shown.
@@ -412,6 +445,34 @@ mod tests {
         }
         // A workflow status is not a title's mark.
         assert!(!status_dropped("Moved to review"));
+    }
+
+    /// int-818dyr#ac3: `APPLIED` and `not deferred` close an entry; a
+    /// sentence that only uses the words does not.
+    #[test]
+    fn closed_marks() {
+        for s in [
+            "N1 — vacuous fetcherCalled dormancy assertion (APPLIED in 6.3, not deferred)",
+            "Retry jitter — APPLIED in 7.1.",
+            "Cache warmup (not deferred).",
+            "Bodies are not size-bounded. CLOSED by ADR 0004.",
+        ] {
+            assert!(closed_mark(s), "{s}");
+        }
+        for s in [
+            "The fix was applied to the adapter only; the port still lacks it.",
+            "WRITTEN, NOT APPLIED — the retention change",
+            "NOT YET APPLIED: the index rebuild",
+            "the APPLIED_AT column is never read",
+            "PARTIALLY APPLIED — the rest waits for 7.2",
+            "Retries — TO BE APPLIED in 7.2",
+            "NOT YET FULLY APPLIED: the index rebuild",
+            "The migration was APPLIED to staging only.",
+            "Retries are not deferred to the queue; they block.",
+            "not deferred work, see the notes",
+        ] {
+            assert!(!closed_mark(s), "{s}");
+        }
     }
 
     #[test]
