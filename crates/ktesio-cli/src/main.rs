@@ -360,7 +360,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let newer = ktesio_hosts::stamp_newer(&repo.root);
             if let Some(v) = newer.as_ref().filter(|_| !dry && !force) {
                 return Err(Error::env(format!(
-                    "{}: run `ktb update`, or pass --force to import with this ktb",
+                    "{}: run `ktb update` (or move the mise pin), or pass --force to import with this ktb",
                     import::newer_say(v)
                 )));
             }

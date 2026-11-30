@@ -320,7 +320,7 @@ fn the_real_import_writes_what_its_dry_run_said() {
     for (story, _) in &want {
         assert!(!all.contains(&format!("source = \"{story}")), "{story}");
     }
-    assert!(!all.contains("Deferred: N2 — the"), "{all}");
+    assert!(!all.contains(&format!("source = \"{LEDGER}@p/N2")), "{all}");
     // The changed epic is written over the old one, and every epic depends
     // on the intents its stories were left to.
     let e3 = id_at(&out, "@Epic 3:");
@@ -377,12 +377,27 @@ fn an_older_ktb_than_the_repo_stamp_does_not_write() {
     let out = r.json(&["import", "--from", "bmad", "--force", "--json"]);
     assert!(r.intents() > 0, "{out}");
 
-    // A stamp from this ktb or an older one changes nothing.
-    let r = Repo::new("import-dry-run-older");
-    r.put(EPICS, EPICS_BEFORE);
-    r.put(".ktesio/installed", "0.0.1 00000000\n");
-    let dry = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
-    assert!(dry.get("newer").is_none(), "{dry}");
-    r.json(&["import", "--from", "bmad", "--json"]);
-    assert!(r.intents() > 0);
+    // A stamp from this ktb, an older one, a version alone, or junk
+    // changes nothing; the version alone that is newer still stops.
+    let this = format!("{} 00000000\n", env!("CARGO_PKG_VERSION"));
+    for (n, (stamp, stops)) in [
+        (this.as_str(), false),
+        ("0.0.1 00000000\n", false),
+        ("0.0.1\n", false),
+        ("not a version\n", false),
+        ("", false),
+        ("99.0.0\n", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = Repo::new(&format!("import-dry-run-stamp-{n}"));
+        r.put(EPICS, EPICS_BEFORE);
+        r.put(".ktesio/installed", stamp);
+        let dry = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+        assert_eq!(dry.get("newer").is_some(), stops, "{stamp:?}: {dry}");
+        let o = r.run(&["import", "--from", "bmad", "--json"]);
+        assert_eq!(o.status.success(), !stops, "{stamp:?}");
+        assert_eq!(r.intents() > 0, !stops, "{stamp:?}");
+    }
 }
