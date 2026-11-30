@@ -6,7 +6,7 @@ extra:
   group: "concepts"
 ---
 
-A context pack is the slice of the project one task needs: the records that apply, the signatures of the code in scope and its neighbours, cut to a token budget. `ktb pack` builds it from an index that `ktb sync` keeps. Read this page when you want to know what your agent sees before it writes code, or when a pack looks wrong.
+A context pack is the part of the project one task needs: the records that apply, the signatures of the code in scope and its neighbours, cut to a token budget. `ktb pack` builds it from an index that `ktb sync` keeps. Read this page when you want to know what your agent sees before it writes code, or when a pack looks wrong.
 
 ## What sync indexes
 
@@ -45,7 +45,7 @@ Search uses full text and embeddings together. The embeddings run locally, insid
 
 [Storage and search](@/docs/search.md) covers the tables, the search pipeline, the measurements, and how the model was chosen.
 
-## Context packs
+## What `pack` returns
 
 `ktb pack` (MCP `pack`) returns what one task needs to know, as Markdown cut to the tier's token budget.
 

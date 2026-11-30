@@ -8,7 +8,7 @@ extra:
 
 `ktb plan` (MCP `plan`) turns a description of the work into a run plan, and decides which open choices need a person. Read this page when you write plan input by hand, when a plan is refused, or when you want to know why you were asked a question.
 
-The model only describes: the tasks, and the calls it would otherwise make without asking. Rust decides the rest and spends no tokens on it.
+The model only describes: the tasks, and the calls it would otherwise make without asking. `plan` decides the rest in code, with no model call.
 
 ## What plan takes and returns
 
@@ -28,7 +28,7 @@ The tier comes from [routing](@/docs/routing.md). The policy comes from [the gua
 
 Each task gets a `group` number. Groups run in order, and tasks in one group can run together.
 
-- The first task is the walking skeleton. It runs first and alone, in group 0.
+- The first task is the walking skeleton: the thinnest end-to-end version of the change. It runs first and alone, in group 0.
 - A task runs after every task it `depends` on.
 - Two tasks that name the same file never share a group.
 
@@ -100,7 +100,7 @@ A goal is an intent whose `depends_on` links name its parts. For a goal with unf
 
 ## The guard: the cost of being wrong
 
-A model that asks about everything stalls the work, and one that asks about nothing guesses on things that are expensive to undo. The guard scores each call in Rust and picks a policy. The model's own sense of importance is not used.
+A model that asks about everything stalls the work, and one that asks about nothing guesses on things that are expensive to undo. The guard scores each call in code and picks a policy. The model's own sense of importance is not used.
 
 Each call is scored on three things:
 
@@ -139,7 +139,7 @@ When the leash is spent, `verify` pauses only the tasks that build on that assum
 
 ### The card
 
-Asks reach you as one card with lettered options, so you answer once per slice. Rust renders the card. The host shows it exactly as given.
+Asks reach you as one card with lettered options, so you answer once per slice. `plan` renders the card. The host shows it exactly as given.
 
 The card holds every ask that copy or `always_ask` requires, then the costliest of the others, up to 3 in all. It passes 3 only when the required ones alone do. The rest wait as `question` records, listed in the reply's `ledger`, and the card names them.
 

@@ -158,7 +158,7 @@ Every verify reply carries `review`: the `lenses` to review the change through, 
 
 The risk tags that raise `security` are `security`, `auth`, `money`, `payment`, `migration`, `public-api` and `schema`.
 
-A UI file is UI code, a stylesheet, markup or a copy catalog. A UI file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises `ux` and `copy`. With `copy` raised, `flags` also asks you to confirm that the copy matches the intent.
+A UI file is UI code, a stylesheet, markup or a copy catalogue. A UI file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises `ux` and `copy`. With `copy` raised, `flags` also asks you to confirm that the copy matches the intent.
 
 `when` says at which point to review:
 

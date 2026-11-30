@@ -151,6 +151,7 @@
   });
   document.addEventListener("keydown", (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
-    if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !typing)) { e.preventDefault(); show(); }
+    const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+    if ((e.key === "k" && (e.metaKey || e.ctrlKey) && !e.altKey) || (e.key === "/" && plain && !typing)) { e.preventDefault(); show(); }
   });
 })();

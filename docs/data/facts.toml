@@ -14,6 +14,7 @@ on = "the v0.0.6 release build, on an Apple silicon Mac"
 date = "2026-11-27"
 commit = "a57d7a6"
 repo = "177k-line Rust workspace"
+first_run = "about $7–9" # round 1, same round as the other flows; step 1 hit the 60-minute limit
 step1 = "4.00"       # 3 tasks on balanced, 2 needed a second attempt
 step2 = "1.53"
 step2_main = "0.50"  # main task, routed straight to deep, passed first try
@@ -102,7 +103,7 @@ limit = "under 80 tokens"
 held = "ktesio-cli/tests/budgets.rs"
 measured = ""
 [[ceilings]]
-what = "Finding the right record: recall hit@1 and hit@5"
+what = "Finding the right record: as the first result, and in the top five"
 limit = "at least 62% and 88%"
 held = "scripts/bench-recall.py"
 measured = "66% and 91%"

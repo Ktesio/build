@@ -5,18 +5,18 @@
   <div class="wrap nf-in">
     <div>
       <p class="label">404 · page not found</p>
-      <h1>There's no entry at this address.</h1>
+      <h1>This page doesn't exist.</h1>
       <p class="nf-lead">The link may be old, or the page has moved. Start from one of these.</p>
       <div class="nf-cta">
         <a class="btn btn-primary" href="{{ get_url(path='@/docs/_index.md') | replace(from=config.base_url, to="") }}">Open the docs <span class="arr" aria-hidden="true">→</span></a>
         <a class="btn" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}">Go to the home page</a>
       </div>
     </div>
-    <div class="receipt" role="img" aria-label="A receipt with no entries: nothing found at this address.">
+    <div class="receipt">
       <div class="receipt-h"><span>This address</span><span>404</span></div>
       <div class="receipt-b">
         <div class="r-row"><span>pages found</span><span>0</span></div>
-        <div class="r-row"><span class="dim">nearest</span><span><a class="link" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">How it works</a></span></div>
+        <div class="r-row"><span class="dim">try</span><span><a class="link" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">How it works</a></span></div>
         <div class="r-row"><span class="dim">or</span><span><a class="link" href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Getting started</a></span></div>
         <div class="r-row"><span class="dim">or</span><span><a class="link" href="{{ get_url(path='@/docs/benchmarks/_index.md') | replace(from=config.base_url, to="") }}">Benchmarks</a></span></div>
         <div class="r-total"><span>total</span><span>0</span></div>

@@ -17,7 +17,7 @@ ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
 
 `ktb run SLICE` drives a planned slice with no model chosen by hand. It also takes a task id, to run that one task, or nothing, to run the newest open slice. For each task, in group order and one at a time, it does the following:
 
-1. It builds the prompt from the task and its context pack. This happens in Rust and costs no tokens.
+1. It builds the prompt from the task and its context pack. This happens in code, with no model call.
 2. It runs the task on its tier through the host's CLI.
 3. It reads back the token use and, where the host reports it, the cost.
 4. It calls `verify` with `--commit`.
@@ -120,7 +120,7 @@ Answer with `ktb run --answer WORD [RUN]` from any shell, or type the word in th
 | Answer | What it does |
 | --- | --- |
 | `keep` | lets the session run past the cap. Its nested attempts continue. No new session starts after it |
-| `pause` | stops the session's processes so you can inspect the tree. Paused time doesn't count toward `session_s` or `timeout_s` |
+| `pause` | stops the session's processes so you can inspect the tree. Paused time doesn't count towards `session_s` or `timeout_s` |
 | `kill` | ends the session. Its commits stay, and its uncommitted work is stashed as `ktb: stopped <intent> at the cap` |
 
 A paused session waits for a second answer:

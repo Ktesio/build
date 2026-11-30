@@ -9,7 +9,7 @@ extra:
 
 Ktesio Build runs each task on the cheapest tier that passes reliably: `fast`, `balanced` or `deep`. Read this page when a task lands on a tier you didn't expect, or before you change `[tiers]` in `ktesio.toml`.
 
-`plan` picks the tier in Rust from signals it can count, so routing costs no tokens. Each task in the plan reply carries `tier`, `model`, `effort` and `why`. `why` lists the signals that counted.
+`plan` picks the tier in code from signals it can count, so routing needs no model call. Each task in the plan reply carries `tier`, `model`, `effort` and `why`. `why` lists the signals that counted.
 
 ## How a task gets its tier
 
@@ -102,7 +102,7 @@ Every verified attempt is stored as an outcome: task kind, tier, pass, first try
 
 - **Moving down:** a kind that passes first try on a cheaper tier at least 4 times in 5, with 3 or more samples, moves to that tier.
 - **Moving up:** a kind that passes first try less than half the time on its tier, with 3 or more samples, moves up one tier.
-- **Probing:** about one task in ten runs one tier lower, to check whether that tier is now enough. A probe never goes below the floor.
+- **Trying a cheaper tier:** about one task in ten runs one tier lower, to check whether that tier is now enough. It never goes below the floor. `why` prints this as `probing one tier down`.
 - **Floors:** risk tags keep a floor of `balanced`, whatever the history says.
 
 A learned tier also replaces a cached triage verdict for that kind.
@@ -123,4 +123,4 @@ Outcomes live in each clone's run state, which is not committed. Teams share the
 
 The file holds one row per task kind and tier: the number of outcomes, the first-try passes, the tokens and the USD. It holds no task text and no names, and the member id is random. Commit it like code. `plan` reads every other member's file, so a teammate's runs teach your router.
 
-See [Working as a team](@/docs/teams.md) for the rest of the team setup.
+See [Work as a team](@/docs/teams.md) for the rest of the team setup.

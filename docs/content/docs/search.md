@@ -52,7 +52,7 @@ Ktesio Build computes static [model2vec](https://github.com/MinishLab/model2vec)
 
 - a greedy WordPiece or unigram tokenizer;
 - camelCase and snake_case identifiers split into words;
-- mean pooling, then L2 normalization.
+- mean pooling, then L2 normalisation.
 
 One sentence takes a few microseconds. There is no ONNX runtime.
 

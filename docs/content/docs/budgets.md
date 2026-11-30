@@ -72,7 +72,7 @@ The rest of the digest is in [Status, digest and settling](@/docs/status.md#dige
 
 ## Spend caps
 
-A goal run spends without anyone watching, so it needs a hard bound. `ktb run --intent` will not start without a cap:
+A goal run spends without anyone watching, so it needs a bound. `ktb run --intent` will not start without a cap:
 
 ```sh
 ktb run --intent int-… --max-usd 20
@@ -135,9 +135,9 @@ A plain `ktb run SLICE` has no cap. Its reply still totals `tokens` and `usd`, w
 - **Its cost:** every attempt it took, including the failed ones.
 - **Releases:** git tags merged into `HEAD`, in creation order. Commits after the last tag are listed as `unreleased`.
 - **Unmerged work:** planned tasks whose work never reached `HEAD` (stopped, rejected or on another branch) are counted separately, as `unmerged_tasks` and `unmerged_usd`.
+- **Trend:** `falling`, `flat` or `rising`, comparing the last two rows. It compares USD per change when both rows have a price, and tokens per change otherwise. A change of less than 3% either way is `flat`.
 
 The report reads this clone's own outcomes and finds a task by its commit id. A squash or rebase merge gives the work a new commit id, so that task moves to "unmerged". Read the report on the branch the tasks were committed on, or merge with a merge commit.
-- **Trend:** `falling`, `flat` or `rising`, comparing the last two rows. It compares USD per change when both rows have a price, and tokens per change otherwise. A change of less than 3% either way is `flat`.
 
 An example:
 

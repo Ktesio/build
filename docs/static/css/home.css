@@ -131,6 +131,9 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
 .picks > div { padding: 22px 28px 0 0; }
 .picks > div + div { padding-left: 28px; border-left: 1px solid var(--rule); }
 .picks h3 { font: 400 1.4rem/1.2 var(--serif); }
+.picks.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.picks.four > div { padding-right: 22px; }
+.picks.four > div + div { padding-left: 22px; }
 .picks p { margin-top: 8px; color: var(--ink-2); }
 
 /* ---------- 09 start ---------- */
@@ -160,9 +163,9 @@ figure .note, .tbl-note, .method, .bench .note { margin-top: 16px; }
   .start { grid-template-columns: minmax(0, 1fr); }
   .start > li { padding-right: 0; }
   .start > li + li { padding-left: 0; border-left: 0; border-top: 1px solid var(--rule); }
-  .picks { grid-template-columns: minmax(0, 1fr); }
+  .picks, .picks.four { grid-template-columns: minmax(0, 1fr); }
   .picks > div { padding: 20px 0; }
-  .picks > div + div { padding-left: 0; border-left: 0; border-top: 1px solid var(--rule); }
+  .picks > div + div, .picks.four > div + div { padding-left: 0; border-left: 0; border-top: 1px solid var(--rule); }
 }
 @media (max-width: 760px) {
   .hero { padding: 52px 0 64px; }

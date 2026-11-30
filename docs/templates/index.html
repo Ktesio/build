@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ config.title }} · A memory, a budget and a definition of done for your coding agent{% endblock title %}
+{% block title %}{{ config.title }} · A memory, a budget and a definition of done for the coding agent you already use{% endblock title %}
 {% block styles %}<link rel="stylesheet" href="{{ get_url(path='css/home.css', cachebust=true) | replace(from=config.base_url, to="") }}">{% endblock styles %}
 {% block scripts %}<script src="{{ get_url(path='js/home.js', cachebust=true) | replace(from=config.base_url, to="") }}" defer></script>{% endblock scripts %}
 {% block main %}
@@ -16,6 +16,7 @@
 {% for p in bench.pages %}{% set_global bench_text = bench_text ~ p.content %}{% endfor %}
 {% for r in b.real %}{% set needle = "$" ~ r.cost %}{% if bench_text is not containing(pat=needle) %}{{ throw(message="data/facts.toml: bench.real cost " ~ needle ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
 {% for r in b.small %}{% set needle = "$" ~ r.cost %}{% if bench_text is not containing(pat=needle) %}{{ throw(message="data/facts.toml: bench.small cost " ~ needle ~ " for " ~ r.flow ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
+{% if bench_text is not containing(pat=b.first_run) %}{{ throw(message="data/facts.toml: bench.first_run is not on a benchmark page") }}{% endif %}
 {% for v in [b.step1, b.step2, b.step2_main, b.step2_docs] %}{% set needle = "$" ~ v %}{% if bench_text is not containing(pat=needle) %}{{ throw(message="data/facts.toml: bench step cost " ~ needle ~ " is not on a benchmark page") }}{% endif %}{% endfor %}
 
 {# Chart scales, worked out from the data. #}
@@ -48,7 +49,7 @@
           <div class="r-total"><span>both · hidden tests {% for r in b.real %}{% if r.us %}{{ r.passed }}{% endif %}{% endfor %}</span><span>${{ us_real }}</span></div>
         </div>
       </div>
-      <figcaption class="note">One run of Ktesio Build on a private {{ b.repo }}. The same two features cost {% for r in b.real %}{% if not r.us %}${{ r.cost }} with {{ r.flow }}{% if not loop.last %}, {% endif %}{% endif %}{% endfor %}. One sample each: <a href="{{ bench_url }}">method and caveats</a>.</figcaption>
+      <figcaption class="note">Ktesio Build's second run on a private {{ b.repo }}. Its first run cost {{ b.first_run }}. The same two features cost {% for r in b.real %}{% if not r.us %}${{ r.cost }} with {{ r.flow }}{% if not loop.last %}, {% endif %}{% endif %}{% endfor %}. One sample each: <a href="{{ bench_url }}">method and caveats</a>.</figcaption>
     </figure>
   </div>
 </section>
@@ -69,11 +70,11 @@
       <article class="v-row">
         <h3>It overspends.</h3>
         <p><span class="sr">On its own: </span>Every task runs on whichever model you left selected, whether it's a rename or a redesign.</p>
-        <p><span class="sr">With Ktesio Build: </span>Each task runs on the cheapest of three tiers that has passed that kind of work here. A task that fails retries, then moves up one tier.</p>
+        <p><span class="sr">With Ktesio Build: </span>Each task gets one of three tiers from its size and risk, then from what has passed first try in this repo. A task that fails retries, then moves up one tier.</p>
       </article>
       <article class="v-row">
         <h3>It reads too much.</h3>
-        <p><span class="sr">On its own: </span>It searches half the repo to find the three files that matter, and pays for every line it reads.</p>
+        <p><span class="sr">On its own: </span>It greps and reads its way to the files that matter, and pays for every line on the way.</p>
         <p><span class="sr">With Ktesio Build: </span>Each task gets a context pack: the records and code it needs, cut to a token budget. Building one costs no model tokens.</p>
       </article>
       <article class="v-row">
@@ -95,11 +96,11 @@
       <ol class="steps" role="list">
         <li data-step="plan">
           <h3>Plan</h3>
-          <p>Your agent lists the tasks and the calls it would make without asking. <code>ktb plan</code> gives each task a tier and groups the ones that can run together.</p>
+          <p>Your agent lists the tasks, and the choices it would otherwise make without asking you. <code>ktb plan</code> gives each task a tier and groups the ones that can run together.</p>
         </li>
         <li data-step="guard">
           <h3>Guard</h3>
-          <p>Each call is assumed, probed or asked, by what it costs to get wrong. At most 3 questions reach you, on one card.</p>
+          <p><code>ktb</code> sorts each choice by what it costs to get wrong: assume it and record that, read the code first, or ask you. Questions arrive on one card, 3 at most unless your <code>always_ask</code> rules need more.</p>
         </li>
         <li data-step="run">
           <h3>Run</h3>
@@ -121,9 +122,9 @@
             <p class="s-row"><span class="n">4</span><span>docs: rate limits</span><span>fast<span class="tier" aria-hidden="true"><i></i><i></i><i></i></span></span></p>
           </div>
           <div class="stage" data-step="guard">
-            <p class="stage-h"><b>guard</b><span>4 calls · 1 question for you</span></p>
+            <p class="stage-h"><b>guard</b><span>4 choices · 1 question for you</span></p>
             <p class="s-row"><span class="ok">settled</span><span>counters live in Redis</span><span class="dim">a decision from the last feature</span></p>
-            <p class="s-row"><span>assume</span><span>refill 10 req/s per key</span><span class="dim">leash 2</span></p>
+            <p class="s-row"><span>assume</span><span>refill 10 req/s per key</span><span class="dim">2 tasks may build on it</span></p>
             <p class="s-row"><span>probe</span><span>middleware order</span><span class="dim">read the code</span></p>
             <p class="s-row"><span class="ask">ask</span><span>burst limit on the free tier?</span><span class="dim">a) 20 &nbsp;b) 50 &nbsp;c) none</span></p>
           </div>
@@ -140,7 +141,7 @@
             <p class="s-total"><span>4 tasks · 3 passed first try</span><span>4 commits</span></p>
           </div>
         </div>
-        <figcaption class="note">An example <code>ktb-build</code> run, shortened. The feature, task names and ids are made up; the steps and what each one prints are not.</figcaption>
+        <figcaption class="note">An example <code>ktb-build</code> run, drawn for this page. The feature, task names and ids are made up. The steps, policies and tiers are the ones <code>ktb</code> uses.</figcaption>
       </figure>
     </div>
     <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/how-it-works.md') | replace(from=config.base_url, to="") }}">How each step works</a></p>
@@ -151,16 +152,16 @@
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>03</b> Memory</p><h2 id="h-memory">Your repo remembers, so the agent doesn't have to.</h2></div>
-      <p>What was decided, what was asked for and what was assumed are records: one small Markdown file each, in <code>.ktesio/</code>. They go through review with the code they describe.</p>
+      <p>A decision, an intent (what you asked for) and an assumption are records: one small Markdown file each, in <code>.ktesio/</code>. They go through review with the code they describe.</p>
     </div>
     <div class="split">
       <ul class="points" role="list">
         <li>
           <h3>Reused without asking</h3>
-          <p>When the planner is about to make a call that a recorded decision already settles, it follows the decision. That match is made in Rust and costs no tokens.</p>
+          <p>When the planner is about to make a call that a recorded decision already settles, it follows the decision. <code>ktb</code> makes that match in code, with no model call.</p>
         </li>
         <li>
-          <h3>Never edited, only replaced</h3>
+          <h3>Replaced, not rewritten</h3>
           <p>A record isn't rewritten once something depends on it. A new one supersedes it, so you can read why a choice changed.</p>
         </li>
         <li>
@@ -169,7 +170,7 @@
         </li>
         <li>
           <h3>Safe on branches</h3>
-          <p>Ids are random, so records written on two branches never collide when they merge.</p>
+          <p>Ids are random. Two branches that each record a decision add two different files, so they merge without a conflict.</p>
         </li>
       </ul>
       <figure>
@@ -189,7 +190,7 @@ subject = <span class="s">"docs-site"</span>
 `docs/` stays a Zola site on Cloudflare Pages, but the old
 page budget and the "Kiln" brand are dropped …</pre>
         </div>
-        <figcaption class="note">The record behind this page's design, from this project's own repo. It replaced an earlier decision, which is still in the history.</figcaption>
+        <figcaption class="note">The record behind this page's design, from this project's own repo, shortened. It replaced an earlier decision, which is still in the history.</figcaption>
         <p class="kinds"><span class="label">Seven kinds</span>{% for k in facts.surface.record_kinds %}<span class="chip">{{ k }}</span>{% endfor %}</p>
       </figure>
     </div>
@@ -201,7 +202,7 @@ page budget and the "Kiln" brand are dropped …</pre>
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>04</b> Budget</p><h2 id="h-budget">Every run leaves a receipt.</h2></div>
-      <p>Ktesio Build records what each task used, on which tier, and whether it passed first try. The next plan is made from that record, and so is the bill.</p>
+      <p>Ktesio Build records each task's tier, its attempts and its tokens. The next plan routes from that record, and <code>ktb report</code> adds it up.</p>
     </div>
     <div class="entries">
       <article class="entry">
@@ -226,14 +227,14 @@ page budget and the "Kiln" brand are dropped …</pre>
       </article>
       <article class="entry">
         <h3>A goal won't start without a cap</h3>
-        <p>Hand it a goal and it builds one unfinished intent per session, unattended. It refuses to start until you set a limit.</p>
+        <p>Give <code>ktb run</code> a goal, an intent made of smaller intents, and it builds each unfinished one in a fresh session, unattended. It refuses to start until you set a cap.</p>
         <pre data-copy="ktb run --intent int-… --max-usd 20"><span class="dim">$</span> ktb run --intent int-… --max-usd 20</pre>
-        <p>At the cap it asks: <code>keep</code>, <code>pause</code> or <code>kill</code>. With no answer in {{ facts.run.cap_wait }}, it pauses. The cap counts earlier runs of the same goal.</p>
+        <p>At the cap nothing new starts. If a session is still running, it asks: <code>keep</code>, <code>pause</code> or <code>kill</code>. With no answer in {{ facts.run.cap_wait }}, it pauses that session. The cap counts earlier runs of the same goal.</p>
       </article>
       <article class="entry">
         <h3>Cost per merged change</h3>
-        <p><code>ktb report</code> lists what each merged change cost, release over release, and whether that is falling, flat or rising. Failed attempts count. Work that never reached <code>HEAD</code> is listed apart.</p>
-        <p class="note">Cost is in USD where the host reports it (Claude Code) and in tokens everywhere.</p>
+        <p><code>ktb report</code> lists what each merged change cost in this clone, release over release, and whether that is falling, flat or rising. Failed attempts count. It finds a task by its commit, so squash-merged work is listed as unmerged.</p>
+        <p class="note">Headless runs report real usage: USD on Claude Code, tokens on every host. A live session doesn't report usage to its tools, so those counts are estimates and are labelled as estimates.</p>
       </article>
     </div>
     <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/budgets.md') | replace(from=config.base_url, to="") }}">Budgets and cost</a> · <a class="link" href="{{ get_url(path='@/docs/routing.md') | replace(from=config.base_url, to="") }}">Routing and learning</a></p>
@@ -249,7 +250,7 @@ page budget and the "Kiln" brand are dropped …</pre>
     <div class="split rev">
       <figure>
         <div class="receipt">
-          <div class="receipt-h"><span>ktb verify --commit</span><span>in order</span></div>
+          <div class="receipt-h"><span>ktb verify TASK --commit</span><span>in order</span></div>
           <div class="receipt-b">
             <div class="r-row"><span><span class="ok">✓</span> the task's own check</span><span class="dim">from the plan</span></div>
             <div class="r-row"><span><span class="ok">✓</span> tests, type checks and lint</span><span class="dim">detected, or yours</span></div>
@@ -267,8 +268,8 @@ page budget and the "Kiln" brand are dropped …</pre>
           <p>Say which test levels a path needs and what coverage it must keep. A control is a rule recorded after something went wrong, with the command that checks it.</p>
         </li>
         <li>
-          <h3>Review by fresh eyes</h3>
-          <p>After verify passes, a reviewer with a clean context reads the diff through the lenses the change calls for. Correctness, adversarial and consistency always. Security, UX, copy and performance when the files or tags call for them.</p>
+          <h3>Review in a clean context</h3>
+          <p>After verify passes, a reviewer agent that hasn't seen the work reads the diff, one lens at a time. Three lenses always apply: correctness, adversarial and consistency. Security, UX, copy and performance apply when the files or tags call for them. On Codex the review runs in the same session.</p>
         </li>
         <li>
           <h3>Undo by assumption</h3>
@@ -284,7 +285,7 @@ page budget and the "Kiln" brand are dropped …</pre>
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>06</b> Teams and hosts</p><h2 id="h-teams">One setup, in the repo, for every engineer and every host.</h2></div>
-      <p><code>ktb init</code> writes the skills, tier agents and MCP entry each host needs from one committed <code>ktesio.toml</code>. A new clone gets the same tiers, the same budgets and the same rules.</p>
+      <p>A host is the agent CLI you run: Claude Code, Codex, GitHub Copilot CLI or ZCode. <code>ktb init</code> writes the skills, tier agents and MCP entry each host needs from one committed <code>ktesio.toml</code>. A clone gets the same tiers, the same budgets and the same rules.</p>
     </div>
     <div class="split">
       <figure>
@@ -318,13 +319,13 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         </li>
         <li>
           <h3>The same progress in every clone</h3>
-          <p><code>ktb status</code> works out what is left from committed data, not from one machine's memory of it. Two clones at the same commit see the same progress, and asking spends no tokens.</p>
+          <p><code>ktb status</code> works out what is left from committed data, so two clones at the same commit agree.</p>
         </li>
       </ul>
     </div>
     <div class="tbl">
       <table class="ledger hosts">
-        <thead><tr><th scope="col">Host</th><th scope="col">A model per task</th><th scope="col">Usage reported as</th></tr></thead>
+        <thead><tr><th scope="col">Host</th><th scope="col">Its own model per task</th><th scope="col">Usage reported as</th></tr></thead>
         <tbody>
           {% for h in facts.hosts %}<tr><th scope="row">{{ h.name }}</th><td>{{ h.model }}</td><td>{{ h.usage }}</td></tr>
           {% endfor %}
@@ -339,13 +340,13 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
 <section class="sec band" id="overhead" aria-labelledby="h-overhead">
   <div class="wrap">
     <div class="sec-head">
-      <div><p class="label"><b>07</b> Overhead</p><h2 id="h-overhead">It has a budget too.</h2></div>
-      <p>A tool that sits in every session has to be cheap to keep there. Each line below is a test: CI fails a change that passes one.</p>
+      <div><p class="label"><b>07</b> Overhead</p><h2 id="h-overhead">Ktesio Build has a budget too.</h2></div>
+      <p>A tool that sits in every session has to be cheap to keep there. Each line below is a limit CI enforces. A change that breaks one fails the build.</p>
     </div>
     <div class="over-grid">
       <div class="tbl">
         <table class="ledger">
-          <thead><tr><th scope="col">What</th><th scope="col" class="num">Ceiling</th><th scope="col" class="num">Measured</th><th scope="col" class="src">Held by</th></tr></thead>
+          <thead><tr><th scope="col">What</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Measured</th><th scope="col" class="src">Held by</th></tr></thead>
           <tbody>
             {% for c in facts.ceilings %}<tr><td>{{ c.what | safe }}</td><td class="num">{{ c.limit }}</td><td class="num">{% if c.measured %}<b>{{ c.measured }}</b>{% else %}<span class="dim" aria-label="not measured">–</span>{% endif %}</td><td class="src"><code>{{ c.held }}</code></td></tr>
             {% endfor %}
@@ -353,9 +354,9 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         </table>
       </div>
       <div class="over-side">
-        <p class="note">Measured: one run on {{ facts.measured.date }}, {{ facts.measured.on }}. The ceilings are what CI enforces on every change.</p>
-        <h3>One binary, nine commands</h3>
-        <p><code>ktb</code> is an MCP server and a CLI in one file. Each MCP tool has a command of the same name that returns the same JSON.</p>
+        <p class="note">Measured: one run on {{ facts.measured.date }}, {{ facts.measured.on }}. The limits are what CI enforces on every change.</p>
+        <h3>One binary, nine tools</h3>
+        <p><code>ktb</code> is an MCP server and a CLI in one file. Each of the nine MCP tools has a command of the same name that returns the same JSON. Ten more commands, such as <code>init</code>, <code>run</code> and <code>report</code>, are CLI only.</p>
         <p class="chips" aria-label="The nine tools">{% for t in facts.surface.tools %}<span class="chip">{{ t }}</span>{% endfor %}</p>
         <h3>What it leaves out</h3>
         <p>No async runtime. No vector database. No network call when it searches: embeddings are computed inside the binary, and with the model off it falls back to full-text search.</p>
@@ -395,11 +396,11 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         <p class="honest"><b>On small repos, plain Claude Code is cheaper.</b> Planning and verifying cost more than they save when the work is small and one-off: {% for r in b.small %}{% if r.flow == "plain Claude Code" %}{{ r.secs }} s and ${{ r.cost }}{% endif %}{% endfor %} against Ktesio Build's {{ us_secs }} s and ${{ us_small }}.</p>
       </div>
     </div>
-    <p class="note method">One sample per flow, so expect run-to-run variance. The Ktesio Build figure on the real repo is a re-run at commit <code>{{ b.commit }}</code>; the other three flows are from the round before it. <a href="{{ bench_url }}">Method, caveats and every run</a>.</p>
+    <p class="note method">One sample per flow, so expect run-to-run variance. The Ktesio Build figure on the real repo is its second run, at commit <code>{{ b.commit }}</code>. Its first run, in the same round as the other three flows, cost {{ b.first_run }}, and its first feature hit the 60-minute limit. <a href="{{ bench_url }}">Method, caveats and every run</a>.</p>
     <div class="picks">
-      <div><h3>Use it when</h3><p>features build on each other in a real codebase. That is where a recorded decision and a router that has seen your repo pay for the planning.</p></div>
+      <div><h3>Use it when</h3><p>features build on each other in a real codebase. A recorded decision and a router that has seen your repo then have something to work with. In one run that came out level with a plain agent on cost and well under SpecKit and BMAD.</p></div>
       <div><h3>Stay with a plain agent when</h3><p>the repo is small and the work is one-off. There is nothing yet to remember and little to route.</p></div>
-      <div><h3>Coming from SpecKit or BMAD</h3><p><code>ktb import</code> turns the specs, stories and decisions you already have into records, without spending model tokens. <a class="link" href="{{ get_url(path='@/docs/migrate.md') | replace(from=config.base_url, to="") }}">Migrate</a></p></div>
+      <div><h3>Coming from BMAD or SpecKit</h3><p><code>ktb import</code> turns the specs, stories and decisions you already have into records, without spending model tokens. <a class="link" href="{{ get_url(path='@/docs/migrate.md') | replace(from=config.base_url, to="") }}">Migrate</a></p></div>
     </div>
   </div>
 </section>

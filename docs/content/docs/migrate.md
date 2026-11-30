@@ -8,7 +8,7 @@ extra:
 
 `ktb import` turns the specs, stories and decisions a BMAD or SpecKit repo already has into Ktesio Build records. Read this page before you move such a repo over, or when an imported record looks wrong.
 
-Import runs in Rust and costs no model tokens. It never deletes a document.
+Import runs in code, with no model call. It never deletes a document.
 
 ```sh
 ktb import --dry-run     # preview: what would be written

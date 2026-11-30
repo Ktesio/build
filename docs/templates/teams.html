@@ -7,8 +7,8 @@
 <section class="page-hero">
   <div class="wrap">
     <p class="label">For teams</p>
-    <h1>A shared way of working that lives in the repo.</h1>
-    <p class="lead">Ktesio Build has no server and no seats. What a team shares is committed: its records, one config file and what each clone's router has learned. Every engineer's agent, on any supported host, starts from the same place.</p>
+    <h1>One agent setup for the whole team, committed to the repo.</h1>
+    <p class="lead">Ktesio Build has no server and no seats. What a team shares is committed: its records, one config file and what each clone's router has learned. Every engineer's agent, on any supported host, starts from the same records, tiers and rules.</p>
     <div class="cta">
       <a class="btn btn-primary" href="{{ get_url(path='@/docs/teams.md') | replace(from=config.base_url, to="") }}">Read the team guide <span class="arr" aria-hidden="true">→</span></a>
       <a class="btn" href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Set up a repo</a>
@@ -20,12 +20,12 @@
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>01</b> Setup</p><h2 id="t-setup">One file sets the tiers and budgets for everyone.</h2></div>
-      <p><code>ktesio.toml</code> is committed. <code>ktb init</code> writes each host's skills, tier agents and MCP entry from it, so a new clone is set up with one command.</p>
+      <p><code>ktesio.toml</code> is committed, and so are the skills, tier agents and MCP entry <code>ktb init</code> writes from it, so a clone needs nothing but <code>ktb</code> itself. Codex is the exception: <code>ktb init --yes</code> once per machine.</p>
     </div>
     <div class="entries">
       <article class="entry">
         <h3>The same models on the same tiers</h3>
-        <p>Each host has its own table of three tiers, and each tier names a model and an effort. Change one line and everyone's next <code>ktb init</code> rewrites their agent files to match.</p>
+        <p>Each host has its own table of three tiers, and each tier names a model and an effort. Change one line, run <code>ktb init</code> and commit. Every clone gets the new agent files with the pull.</p>
         <p class="note">Hosts differ in how far they can follow it. <a href="{{ get_url(path='@/docs/hosts.md') | replace(from=config.base_url, to="") }}">What each host can do</a>.</p>
       </article>
       <article class="entry">
@@ -53,7 +53,7 @@
     </div>
     <div class="split">
       <ul class="points" role="list">
-        <li><h3>Nothing collides</h3><p>Record ids are random, so two branches that each record a decision merge cleanly.</p></li>
+        <li><h3>Branches merge cleanly</h3><p>Record ids are random. Two branches that each record a decision add two different files, so they merge without a conflict.</p></li>
         <li><h3>History stays readable</h3><p>A record is replaced, never rewritten. The one it superseded stays in the repo with the reason it changed.</p></li>
         <li><h3>Drift gets found</h3><p><code>ktb check</code> lists records whose code changed, links that no longer resolve and decisions that contradict each other.</p></li>
         <li><h3>A pull tells you what moved</h3><p>After a pull or a branch switch, <code>ktb sync</code> updates the index and lists the records that the change affected.</p></li>
@@ -61,7 +61,7 @@
       <ul class="points" role="list">
         <li><h3>The router learns from the whole team</h3><p><code>ktb share</code> writes this clone's outcomes to a file in <code>.ktesio/learned/</code>, and <code>[team] share = true</code> keeps it fresh after each task. Commit it like code. It holds counts per task kind and tier: no task text, no names, and a random member id. Every other clone's router reads it.</p></li>
         <li><h3>Two sessions, one checkout</h3><p>A task's commit holds only that task's files. Two agents working in the same checkout don't commit each other's work.</p></li>
-        <li><h3>Review with a clean context</h3><p>After a task verifies, a reviewer agent that hasn't seen the work reads the diff, through lenses picked from what changed.</p></li>
+        <li><h3>Review in a clean context</h3><p>After a task verifies, a reviewer agent that hasn't seen the work reads the diff, through lenses picked from what changed. On Codex the review runs in the same session.</p></li>
       </ul>
     </div>
   </div>
@@ -71,15 +71,15 @@
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>03</b> Cost</p><h2 id="t-cost">Spend you can cap before it starts and read after.</h2></div>
-      <p>Every verified attempt is recorded with its tier, its tokens and whether it passed first try. Three commands read that record.</p>
+      <p>Every verified attempt is recorded with its tier, its tokens (measured in headless runs, estimated in live sessions) and whether it passed first try. Three commands read that record.</p>
     </div>
     <div class="tbl">
       <table class="ledger">
         <thead><tr><th scope="col">Command</th><th scope="col">What it tells you</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code>ktb run --intent … --max-usd N</code></th><td>Builds a goal unattended and stops starting work at the cap. It won't start without one. At the cap it asks to keep, pause or kill, and pauses if nobody answers in {{ facts.run.cap_wait }}.</td></tr>
+          <tr><th scope="row"><code>ktb run --intent … --max-usd N</code></th><td>Builds a goal unattended. It won't start without a cap, and at the cap nothing new starts. A session still running then asks to keep, pause or kill, and is paused if nobody answers in {{ facts.run.cap_wait }}.</td></tr>
           <tr><th scope="row"><code>ktb digest</code></th><td>What was built since the last digest, tokens by tier, the share spent planning and the share spent on work that was rolled back.</td></tr>
-          <tr><th scope="row"><code>ktb report</code></th><td>Cost per merged change, release over release, with the trend. Failed attempts count; work that never reached <code>HEAD</code> is listed apart.</td></tr>
+          <tr><th scope="row"><code>ktb report</code></th><td>Cost per merged change in this clone, release over release, with the trend. Failed attempts count. It finds a task by its commit, so squash-merged work is listed as unmerged.</td></tr>
         </tbody>
       </table>
     </div>
@@ -91,12 +91,13 @@
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>04</b> Adopting it</p><h2 id="t-adopt">What it asks of a team, and what it leaves alone.</h2></div>
-      <p>It is one binary and some files in your repo. Taking it out again means deleting them.</p>
+      <p>It is one binary and some files in your repo. Taking it out means deleting those files and one block in <code>AGENTS.md</code>.</p>
     </div>
-    <div class="picks">
+    <div class="picks four">
+      <div><h3>What it asks</h3><p>Commit <code>.ktesio/</code> and review records in pull requests. Let <code>ktb verify</code> make the commits: one per task, with <code>Ktesio-*</code> trailers that later commands read. Pin one <code>ktb</code> version.</p></div>
       <div><h3>Keep your agent</h3><p>Ktesio Build runs inside Claude Code, Codex, GitHub Copilot CLI and ZCode. Engineers on different hosts share the same records and the same config.</p></div>
       <div><h3>Keep your specs</h3><p>On BMAD or SpecKit, <code>ktb import</code> turns the documents you have into records and never deletes one. <a class="link" href="{{ get_url(path='@/docs/migrate.md') | replace(from=config.base_url, to="") }}">Migrate</a></p></div>
-      <div><h3>Keep your code private</h3><p><code>ktb</code> goes online for two things: to fetch its embedding model once per machine, and to check for or install a newer version of itself. Search and context packs run on your machine.</p></div>
+      <div><h3>No new place for your code to go</h3><p><code>ktb</code> goes online for two things: to fetch its embedding model once per machine, and to check for or install a newer version of itself. Search and context packs run on your machine. Your host still talks to its model provider as before.</p></div>
     </div>
     <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/teams.md') | replace(from=config.base_url, to="") }}">Work as a team</a> · <a class="link" href="{{ get_url(path='@/_index.md') | replace(from=config.base_url, to="") }}#benchmarks">Where it wins, and where it doesn't</a></p>
   </div>

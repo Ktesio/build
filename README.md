@@ -1,13 +1,13 @@
 # Ktesio Build
 
-Ktesio Build gives AI coding agents memory, context, model routing and verification. It isn't an agent itself: Claude Code, Codex, GitHub Copilot CLI or ZCode still run the conversation. Ktesio Build adds four things:
+Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done. It isn't an agent itself: Claude Code, Codex, GitHub Copilot CLI or ZCode still runs the conversation. Ktesio Build adds four things:
 
 - **Project memory.** Decisions, intents, contracts and assumptions are kept as small files in `.ktesio/`, reviewed in PRs like code, so the next feature reuses the last one's choices.
-- **Context packs.** Each task gets only the code and records it needs, cut to a token budget. A pack builds in about 15 ms on a 100k-line repo.
+- **Context packs.** Each task gets only the code and records it needs, cut to a token budget. A pack built in 34 ms on a 100k-line repo in one measured run; CI fails a change that takes it past 1 s.
 - **Routing.** Each task runs on the cheapest model tier (fast, balanced, deep) that reliably passes that kind of task, learned from your own outcomes.
 - **Verification instead of document gates.** A task is done when its check, the repo's tests and your rules pass. Then it is committed with trailers that trace it back to its intent and assumptions.
 
-It ships as one binary, `ktb`. That binary is both an MCP server with nine tools and a CLI with the same commands.
+It ships as one binary, `ktb`. That binary is both an MCP server with nine tools and a CLI with those nine commands and ten more.
 
 ## Quick start
 
