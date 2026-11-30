@@ -1,14 +1,14 @@
 +++
 id = "int-m5qfma"
 kind = "intent"
-title = "The docs are grouped by purpose, split by topic and searchable"
+title = "Docs pages are grouped by purpose, one topic per page"
 created = "2026-11-29"
 links = ["implements:dec-wsnn7d", "implements:dec-kfyjra"]
 paths = ["docs/content/docs/**", "docs/templates/**", "README.md"]
 tags = ["docs"]
 +++
 
-A reader finds what they need from the sidebar or search, and each topic has one page. For engineers and agents using the docs, who today face one 5,000-word page that buries goal runs, spend caps, review, settling and import.
+Each topic gets one page in a sidebar group. Before, one 5,000-word page buried goal runs, spend caps, review, settling and import.
 
 Out of scope: changing any command, flag or file format; Rust code; `docs/static/install.md`.
 
@@ -19,4 +19,4 @@ ac4: `cargo test --locked -p ktesio-build --test update --test records_doc --tes
 ac5: the build emits `search_index.en.json`; the search control opens a dialog (also on Cmd/Ctrl+K) that lists matching pages, and stays hidden with JavaScript off.
 ac6: no page under `docs/content/docs/` uses a Zola shortcode (`sh docs/check.sh`).
 ac7: `search.md` gives the recall floor as hit@1 at 62%; README, the home page and How it works all name the steps "plan, guard, run, settle"; the README docs table lists every docs page.
-ac8: the CLI and Configuration pages describe each command and key in prose or table rows, so search finds them.
+ac8: the CLI and Configuration pages describe each command and key in prose or table rows, so the docs index lists them.
