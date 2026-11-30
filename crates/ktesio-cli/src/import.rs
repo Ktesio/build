@@ -1889,7 +1889,11 @@ impl<'a> Ctx<'a> {
             return Some(stem.to_string());
         }
         let n = story_number(stem)?;
-        let keys: Vec<&String> = self.tracker.keys().filter(|k| k.starts_with(&n)).collect();
+        let keys: Vec<&String> = self
+            .tracker
+            .keys()
+            .filter(|k| story_number(k).is_some_and(|m| m == n))
+            .collect();
         if let Some(k) = keys
             .iter()
             .filter(|k| k.len() >= KEY_CUT && stem.starts_with(k.as_str()))
@@ -2408,13 +2412,20 @@ impl<'a> Ctx<'a> {
                         .unwrap_or("")
                         .to_string()
                 };
+                // By its number, or by its name or tracker key when the
+                // file's name reads as a longer number (`1-2-3-step-wizard`
+                // for `Story 1.2: 3-step wizard`).
+                let names = [Some(Self::section_name(st)), self.section_key(st)];
                 let files: Vec<usize> = (0..self.out.len())
                     .filter(|&n| {
                         let i = &self.out[n];
+                        let s = stem(i);
+                        let s = s.strip_prefix("spec-").unwrap_or(&s);
                         i.kind == Kind::Intent
                             && !loc(&i.source).contains('@')
                             && !i.tags.iter().any(|t| t == "part" || t == "history")
-                            && file_number(&stem(i)).is_some_and(|n| n == st.num)
+                            && (file_number(s).is_some_and(|n| n == st.num)
+                                || names.iter().flatten().any(|k| k == s))
                     })
                     .collect();
                 if files.is_empty() {
@@ -2501,6 +2512,12 @@ impl<'a> Ctx<'a> {
     /// The tracker key of a story section: by its number and the slug of
     /// its title (`Story 1.2: Sign out` -> `1-2-sign-out`).
     fn section_key(&self, st: &StorySec) -> Option<String> {
+        self.tracker_key(&Self::section_name(st), true)
+    }
+
+    /// The name BMAD gives a story section's key and file: its number and
+    /// the slug of its title (`Story 1.2: Sign out` -> `1-2-sign-out`).
+    fn section_name(st: &StorySec) -> String {
         let title = st
             .head
             .split_once(|c: char| c.is_ascii_digit())
@@ -2526,7 +2543,7 @@ impl<'a> Ctx<'a> {
                 slug.push('-');
             }
         }
-        self.tracker_key(&format!("{}{}", st.num, slug.trim_end_matches('-')), true)
+        format!("{}{}", st.num, slug.trim_end_matches('-'))
     }
 
     /// For each section of the deferred-work ledger `src`, the entries (by
@@ -3116,19 +3133,43 @@ fn known_folders(root: &Path) -> BmadFolders {
 /// The length BMAD cuts sprint-status.yaml keys to.
 const KEY_CUT: usize = 64;
 
-/// `1-2-` of a story name such as `1-2-logout` (`1-2a-` of `1-2a-logout`):
-/// its epic and story numbers.
+/// `1-2-` of a story name such as `1-2-logout` (`1-2a-` of `1-2a-logout`,
+/// `1-2-1-` of `1-2-1-logout`): its epic and story numbers.
 fn story_number(stem: &str) -> Option<String> {
     let mut end = 0;
+    let mut x = 0;
     for i in 0..2 {
         let d = stem[end..].chars().take_while(char::is_ascii_digit).count();
-        let x = if i == 1 { letter(&stem[end + d..]) } else { 0 };
+        x = if i == 1 { letter(&stem[end + d..]) } else { 0 };
         if d == 0 || !stem[end + d + x..].starts_with('-') {
             return None;
         }
         end += d + x + 1;
     }
+    // A third part, `1-2-1-`, unless the second had a letter.
+    let d = stem[end..].chars().take_while(char::is_ascii_digit).count();
+    if x == 0 && d > 0 && stem[end + d..].starts_with('-') {
+        end += d + 1;
+    }
     Some(stem[..end].to_ascii_lowercase())
+}
+
+/// The length of a story number's third part (`.1` of `8.6.1`, `-1` of
+/// `8-6-1-x`), separator included, at the start of `s`: digits after one
+/// separator, then the number's end (in a name, `-`, `_`, `.` or the end of
+/// it; in a title, anything but a digit).
+fn third(s: &str, title: bool) -> usize {
+    let seps: &[char] = if title { &['.'] } else { &['-', '.', '_'] };
+    let Some(rest) = s.strip_prefix(seps) else {
+        return 0;
+    };
+    let d = rest.chars().take_while(char::is_ascii_digit).count();
+    let ends = match rest[d..].chars().next() {
+        None => true,
+        Some(c) if title => !c.is_ascii_digit(),
+        Some(c) => matches!(c, '-' | '.' | '_'),
+    };
+    if d > 0 && ends { d + 1 } else { 0 }
 }
 
 /// The length of the letter that ends a lettered story number (`a` of
@@ -3143,14 +3184,21 @@ fn letter(s: &str) -> usize {
     }
 }
 
-/// `1-2-` for a `Story 1.2: title` heading, `1-2a-` for `Story 1.2a`
-/// (and `1-2ab-` for `Story 1.2ab`, a number no file or title has).
+/// `1-2-` for a `Story 1.2: title` heading, `1-2a-` for `Story 1.2a`,
+/// `1-2-1-` for `Story 1.2.1` (and `1-2ab-` for `Story 1.2ab`, a number no
+/// file or title has).
 fn story_head(h: &str) -> Option<String> {
     let l = h.to_ascii_lowercase();
     let rest = l.strip_prefix("story")?.trim_start();
     let (a, rest) = rest.split_once('.')?;
-    let d = rest.chars().take_while(char::is_ascii_digit).count();
+    let mut d = rest.chars().take_while(char::is_ascii_digit).count();
     let (a, b) = (a.parse::<u32>().ok()?, rest[..d].parse::<u32>().ok()?);
+    let p = third(&rest[d..], true);
+    let b = match p {
+        0 => b.to_string(),
+        _ => format!("{b}-{}", rest[d + 1..d + p].parse::<u32>().ok()?),
+    };
+    d += p;
     let x = rest[d..]
         .chars()
         .take_while(char::is_ascii_alphanumeric)
@@ -3170,8 +3218,8 @@ fn words(t: &str) -> std::collections::BTreeSet<String> {
 
 /// `10-2-` for a title or anchor that opens with a story number:
 /// `10.2: …`, `Story 10.2 …`, `HACR-10.2: …`, `### Story 10.2`; `10-2a-`
-/// for `10.2a`. The number must end there: `10.21`, `10.2.1`, `10.2a` and
-/// `10.2-3` are not 10.2.
+/// for `10.2a`, `10-2-1-` for `10.2.1`. The number must end there: `10.21`,
+/// `10.2.1`, `10.2a` and `10.2-3` are not 10.2.
 fn story_num(s: &str) -> Option<String> {
     let mut s = s.trim_start_matches(['#', ' ']);
     if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("story")) && s[5..].starts_with(' ') {
@@ -3187,13 +3235,21 @@ fn story_num(s: &str) -> Option<String> {
     let a = s.chars().take_while(char::is_ascii_digit).count();
     let rest = s[a..].strip_prefix('.')?;
     let b = rest.chars().take_while(char::is_ascii_digit).count();
-    let x = letter(&rest[b..]);
+    let p = if b == 0 { 0 } else { third(&rest[b..], true) };
+    let x = letter(&rest[b + p..]);
     let end = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-    if a == 0 || b == 0 || rest[b + x..].starts_with(end) {
+    if a == 0 || b == 0 || rest[b + p + x..].starts_with(end) {
         return None;
     }
     let (a, m) = (s[..a].parse::<u32>().ok()?, rest[..b].parse::<u32>().ok()?);
-    Some(format!("{a}-{m}{}-", rest[b..b + x].to_ascii_lowercase()))
+    let m = match p {
+        0 => m.to_string(),
+        _ => format!("{m}-{}", rest[b + 1..b + p].parse::<u32>().ok()?),
+    };
+    Some(format!(
+        "{a}-{m}{}-",
+        rest[b + p..b + p + x].to_ascii_lowercase()
+    ))
 }
 
 #[cfg(test)]
@@ -3242,10 +3298,35 @@ fn a_story_number_opens_the_title_and_ends_there() {
     for t in ["HACR-8.1ab: x", "8.1a2", "8.1a.1", "8.1a-2"] {
         assert_eq!(story_num(t), None, "{t}");
     }
+    for (t, n) in [
+        ("HACR-8.6.1: x", "8-6-1-"),
+        ("8.61: x", "8-61-"),
+        ("8.6.1", "8-6-1-"),
+    ] {
+        assert_eq!(story_num(t).as_deref(), Some(n), "{t}");
+    }
+    for t in ["8.6.1.2", "8.6.1-2", "8.6.", "8.6.x", "8.6.12"] {
+        assert_ne!(story_num(t).as_deref(), Some("8-6-1-"), "{t}");
+    }
+    assert_eq!(story_head("Story 8.6.1: x").as_deref(), Some("8-6-1-"));
+    assert_eq!(story_head("Story 8.6: x").as_deref(), Some("8-6-"));
+    for (f, n) in [
+        ("spec-8-17-1-the-room", Some("8-17-1-")),
+        ("8-17-mount", Some("8-17-")),
+        ("1-2-3d-printing", Some("1-2-")),
+        ("1.2.story", Some("1-2-")),
+        ("8-1a-2-x", Some("8-1a-")),
+    ] {
+        assert_eq!(file_number(f).as_deref(), n, "{f}");
+    }
+    assert_eq!(story_number("8-17-1-the-room").as_deref(), Some("8-17-1-"));
+    assert_eq!(story_number("8-17-mount").as_deref(), Some("8-17-"));
+    assert_eq!(story_number("8-1a-2-x").as_deref(), Some("8-1a-"));
 }
 
 /// `1-2-` for a story file's stem: `1-2-logout`, `spec-1-2-logout`,
-/// `story-1.2`, `1.2.story`; `1-2a-` for `1-2a-logout`.
+/// `story-1.2`, `1.2.story`; `1-2a-` for `1-2a-logout`, `1-2-1-` for
+/// `1-2-1-logout`.
 fn file_number(stem: &str) -> Option<String> {
     let s = stem.to_ascii_lowercase();
     let s = s
@@ -3257,10 +3338,19 @@ fn file_number(stem: &str) -> Option<String> {
     let rest = s[a..].strip_prefix(['-', '.', '_'])?;
     let b = rest.chars().take_while(char::is_ascii_digit).count();
     let x = letter(&rest[b..]);
-    if a == 0 || b == 0 || rest[b + x..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
+    let p = if b == 0 || x > 0 {
+        0
+    } else {
+        third(&rest[b..], false)
+    };
+    if a == 0 || b == 0 || rest[b + x + p..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
         return None;
     }
     let (a, m) = (s[..a].parse::<u32>().ok()?, rest[..b].parse::<u32>().ok()?);
+    let m = match p {
+        0 => m.to_string(),
+        _ => format!("{m}-{}", rest[b + 1..b + p].parse::<u32>().ok()?),
+    };
     Some(format!("{a}-{m}{}-", &rest[b..b + x]))
 }
 
