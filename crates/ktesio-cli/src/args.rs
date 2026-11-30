@@ -32,6 +32,7 @@ const VALUED: &[&str] = &[
     "ref",
     "source",
     "from",
+    "only",
     "since",
     "scope",
     "tokens",

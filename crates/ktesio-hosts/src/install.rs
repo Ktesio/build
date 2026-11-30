@@ -110,7 +110,8 @@ pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
 /// what it installed under the old names; doctor lists what is left.
 pub const OLD_PREFIX: &str = "kb-";
 
-/// Records which ktb wrote the installed files: `<version> <REV hex>`.
+/// Records which ktb last wrote or checked the installed files:
+/// `<version> <REV hex>`.
 pub const STAMP_FILE: &str = ".ktesio/installed";
 
 const fn mix(mut h: u32, s: &str) -> u32 {
@@ -157,11 +158,7 @@ pub enum Stale {
 /// one short read; anything but a small regular file counts as no stamp, so
 /// a pipe or an endless file a repo ships can't hold a command up.
 pub fn stale(root: &Path) -> Option<Stale> {
-    let path = root.join(STAMP_FILE);
-    let text = match fs::metadata(&path) {
-        Ok(m) if m.is_file() && m.len() <= 64 => fs::read_to_string(&path).unwrap_or_default(),
-        _ => String::new(),
-    };
+    let text = stamp_text(root);
     let (v, rev) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
     if rev.len() == 8
         && rev.bytes().all(|b| b.is_ascii_hexdigit())
@@ -180,6 +177,27 @@ pub fn stale(root: &Path) -> Option<Stale> {
     } else {
         Stale::Older(v.into())
     })
+}
+
+fn stamp_text(root: &Path) -> String {
+    let path = root.join(STAMP_FILE);
+    match fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= 64 => fs::read_to_string(&path).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Whether a run of `ktb init` over every host writes the stamp: the files
+/// differ from this ktb's, or they match and the stamp names an older ktb,
+/// so it says which ktb last wrote or checked them. A newer version stays:
+/// teammates on two versions with the same files don't trade it back and
+/// forth.
+pub fn stamp_due(root: &Path) -> bool {
+    stale(root).is_some() || {
+        let text = stamp_text(root);
+        let v = text.trim().split(' ').next().unwrap_or("");
+        ktesio_model::ver(v).is_none() || ktesio_model::newer(VERSION, v)
+    }
 }
 
 /// The hosts `ktb init` covers with no `--host`: the ones in ktesio.toml,
@@ -792,7 +810,7 @@ pub fn plan(root: &Path, hosts: &[Host], env: &Env, restore: bool) -> Result<(Co
         ops.push(Op::File {
             rel: STAMP_FILE.into(),
             abs: root.join(STAMP_FILE),
-            content: stale(root).map(|_| format!("{VERSION} {REV:08x}\n")),
+            content: stamp_due(root).then(|| format!("{VERSION} {REV:08x}\n")),
             user: false,
         });
     }
@@ -1065,6 +1083,24 @@ mod tests {
         assert!(stale_note(&d).unwrap().contains("differ from"));
         fs::remove_file(d.join(STAMP_FILE)).unwrap();
         assert_eq!(stale(&d), older(""), "no file");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stamp_version_moves_forward_only() {
+        let d = std::env::temp_dir().join(format!("ktesio-stamp-due-{}", std::process::id()));
+        fs::create_dir_all(d.join(KTESIO_DIR)).unwrap();
+        let due = |v: &str| {
+            fs::write(d.join(STAMP_FILE), format!("{v} {REV:08x}\n")).unwrap();
+            stamp_due(&d)
+        };
+        assert!(!due(VERSION));
+        assert!(due("0.0.1"));
+        assert!(due("junk"));
+        assert!(!due("99.0.0"));
+        // Pre-releases come before their release.
+        assert!(due(&format!("{VERSION}-rc.1")));
+        assert!(!due("99.0.0-rc.1"));
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -70,7 +70,7 @@ Skills, agents and the `AGENTS.md` rules are files in each repo, so a new `ktb` 
 
 In your other repos, `ktb` says when the installed files are behind. `status` carries a `skills` line, so your agent sees it; `ktb doctor` shows an `installed files` row, which names the files `ktb init` would change (the first four and a count of the rest); and on a terminal, other commands print one line on stderr. Run `ktb init` there; `ktb init --dry-run` lists what it changes first. Piped output and `ktb mcp` are unchanged.
 
-`init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
+`init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. An `init` that covers every host in `ktesio.toml`, or the refresh `ktb update` runs, still writes its own version over an older one, without calling the files stale, so the stamp names the newest `ktb` that wrote or checked them; a newer version with the same hash stays. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
 
 After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` server it started, and the instructions that server sent, until it ends. When a repo's files are from a newer `ktb` than a session's server, `status` in that session says to update if the `ktb` on PATH is older too, then to restart.
 
@@ -134,7 +134,7 @@ ktb check [--all | --scope touched|all]
 ktb digest [--since D] [--peek]
 ktb accept ASM [--note T]
 ktb reject ASM [--note T] [--revert]
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force]
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
 ktb report
 ktb share
 ktb update [--dry-run]

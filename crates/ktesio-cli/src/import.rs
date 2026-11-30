@@ -80,6 +80,10 @@ pub struct ImportOut {
     /// section its file no longer has; supersede or drop them by hand.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stale: Vec<String>,
+    /// Stories of an epics file an intent written by hand already stands
+    /// for: not imported, their epic depends on that intent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<Matched>,
     /// Framework scaffolding (agents, commands, templates); removed only with --cleanup.
     pub scaffolding: Vec<String>,
     /// Framework folders cleanup leaves alone: your customisations and files
@@ -1350,6 +1354,30 @@ struct Ctx<'a> {
     superseded_by: Vec<(String, u32)>,
     /// Epics read from an epics file, written once the story files are read.
     epics: Vec<Epic>,
+    /// Live intents with no `source` (written by hand), which may stand
+    /// for a story of an epics file: see [`Ctx::hand_story`].
+    hand: Vec<Hand>,
+    /// Source locations (`path@key`) of live imported records.
+    live_locs: std::collections::BTreeSet<String>,
+    /// Stories a hand-written intent stands for.
+    matched: Vec<Matched>,
+}
+
+/// A live intent written by hand: its id, the story number its title opens
+/// with, its `ref`, and whether it is tagged `status-dropped`.
+struct Hand {
+    id: String,
+    title: String,
+    num: Option<(u32, u32)>,
+    tracker: String,
+    dropped: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Matched {
+    /// `path@heading` of the story section.
+    pub story: String,
+    pub id: String,
 }
 
 /// An epic section and the stories written inside it.
@@ -1393,7 +1421,39 @@ impl<'a> Ctx<'a> {
             folders: Vec::new(),
             superseded_by: Vec::new(),
             epics: Vec::new(),
+            hand: Vec::new(),
+            live_locs: Default::default(),
+            matched: Vec::new(),
         }
+    }
+
+    /// Note the live records an import or a drift check reads against:
+    /// sourced ones by location, hand-written intents for [`Self::hand_story`].
+    fn knowing(mut self, records: &[Record]) -> Self {
+        let gone: std::collections::BTreeSet<&str> = records
+            .iter()
+            .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+            .collect();
+        for r in records
+            .iter()
+            .filter(|r| !gone.contains(r.meta.id.as_str()))
+        {
+            let tags = &r.meta.tags;
+            if !r.meta.source.is_empty() {
+                self.live_locs.insert(loc(&r.meta.source).to_string());
+            } else if r.meta.kind == Kind::Intent
+                && !tags.iter().any(|t| t == "part" || t == "history")
+            {
+                self.hand.push(Hand {
+                    id: r.meta.id.clone(),
+                    title: r.meta.title.clone(),
+                    num: story_num(&r.meta.title),
+                    tracker: r.meta.tracker.trim().to_string(),
+                    dropped: tags.iter().any(|t| t == "status-dropped"),
+                });
+            }
+        }
+        self
     }
 
     /// The path a record names: the file's real path under the repo, so a
@@ -2235,6 +2295,16 @@ impl<'a> Ctx<'a> {
     /// becomes an intent from its section. A dropped story arrives as
     /// history and its epic does not wait on it.
     fn epic_stories(&mut self) {
+        // The epics files each story number is written in, once per story.
+        let mut written: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for e in &self.epics {
+            for st in &e.stories {
+                written
+                    .entry(st.num.clone())
+                    .or_default()
+                    .push(e.src.clone());
+            }
+        }
         for e in std::mem::take(&mut self.epics) {
             let mut deps = Vec::new();
             for st in &e.stories {
@@ -2255,7 +2325,22 @@ impl<'a> Ctx<'a> {
                     })
                     .collect();
                 if files.is_empty() {
-                    deps.extend(self.story_section(&e, st));
+                    let at = written.get(&st.num).map_or(&[][..], Vec::as_slice);
+                    if let Some((id, dropped)) = self.hand_story(&e.src, st, at) {
+                        if let Some(k) = self.section_key(st) {
+                            self.used_keys.insert(k);
+                        }
+                        // `id:` names a record, not a source location.
+                        if !dropped {
+                            deps.push(format!("id:{id}"));
+                        }
+                        self.matched.push(Matched {
+                            story: format!("{}@{}", e.src, st.head),
+                            id,
+                        });
+                    } else {
+                        deps.extend(self.story_section(&e, st));
+                    }
                     continue;
                 }
                 // The story's file was found by its number: its key has a
@@ -2338,6 +2423,66 @@ impl<'a> Ctx<'a> {
             }
         }
         self.tracker_key(&format!("{}{}", st.num, slug.trim_end_matches('-')), true)
+    }
+
+    /// The hand-written intent that stands for a story section of `src`
+    /// with no file of its own, when exactly one does: its id, and whether
+    /// it is dropped. None while an earlier import's record of the section
+    /// is live. `at` lists the epics files that write the story's number.
+    ///
+    /// A story `N.M` is matched by a title that opens with that number
+    /// (`N.M:`, `Story N.M`, `KEY-N.M:`) and shares a word with the
+    /// story's title, and no `ref` against it, or by a
+    /// `ref` that names it (`src#Story N.M`, `KEY-N.M`, its tracker key).
+    /// A title or `ref` naming another number, or a `ref` naming another
+    /// file, rules a record out. Unless the `ref` names `src`, the number
+    /// must be written in no other epics file; in `src` it must be written
+    /// once.
+    fn hand_story(&self, src: &str, st: &StorySec, at: &[String]) -> Option<(String, bool)> {
+        if self.hand.is_empty() || at.iter().filter(|f| *f == src).count() != 1 {
+            return None;
+        }
+        if self
+            .live_locs
+            .contains(&format!("{src}@{}", clip(&st.head, 60)))
+        {
+            return None;
+        }
+        let mut it = st.num.split('-').map(|n| n.parse::<u32>().ok());
+        let n = (it.next()??, it.next()??);
+        let only_here = at.iter().all(|f| f == src);
+        let heading = words(&st.head);
+        let mut found = self.hand.iter().filter(|h| {
+            if h.num.is_some_and(|m| m != n) {
+                return false;
+            }
+            // By its title: the number, and a word of the story's title.
+            let titled = || h.num.is_some() && !heading.is_disjoint(&words(&h.title));
+            let r = h.tracker.as_str();
+            let (path, anchor) = r.split_once(['#', '@']).unwrap_or((r, ""));
+            let path = path.trim().trim_start_matches("./");
+            if path.contains('/') || path.ends_with(".md") {
+                // A ref to a file: this one, and this story if it says one.
+                path == src
+                    && match story_num(anchor) {
+                        Some(m) => m == n,
+                        None => titled(),
+                    }
+            } else {
+                let named = story_num(r).or_else(|| {
+                    file_number(r).and_then(|f| {
+                        let mut it = f.split('-').map(|n| n.parse::<u32>().ok());
+                        Some((it.next()??, it.next()??))
+                    })
+                });
+                match named {
+                    Some(m) => m == n && only_here,
+                    None => titled() && only_here,
+                }
+            }
+        });
+        let h = found.next()?;
+        found.next().is_none().then(|| (h.id.clone(), h.dropped))
     }
 
     /// The intent for a story written only in an epics file, split into
@@ -2841,6 +2986,73 @@ fn story_head(h: &str) -> Option<String> {
     let d = rest.chars().take_while(char::is_ascii_digit).count();
     let (a, b) = (a.parse::<u32>().ok()?, rest[..d].parse::<u32>().ok()?);
     Some(format!("{a}-{b}-"))
+}
+
+/// The words of a title that can tell two stories apart: three letters or
+/// more, lowercased, `story` and a few small words left out.
+fn words(t: &str) -> std::collections::BTreeSet<String> {
+    t.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && w.chars().any(char::is_alphabetic))
+        .map(str::to_lowercase)
+        .filter(|w| !["story", "the", "and", "for", "with", "from", "into"].contains(&w.as_str()))
+        .collect()
+}
+
+/// `(10, 2)` for a title or anchor that opens with a story number:
+/// `10.2: …`, `Story 10.2 …`, `HACR-10.2: …`, `### Story 10.2`. The number
+/// must end there: `10.21`, `10.2.1`, `10.2a` and `10.2-3` are not 10.2.
+fn story_num(s: &str) -> Option<(u32, u32)> {
+    let mut s = s.trim_start_matches(['#', ' ']);
+    if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("story")) && s[5..].starts_with(' ') {
+        s = s[5..].trim_start();
+    }
+    // A tracker key: `HACR-`, `PAY2-`; not `Node-` or `Phase-`.
+    if s.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        let k = s
+            .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit()))
+            .unwrap_or(s.len());
+        s = s[k..].strip_prefix('-')?;
+    }
+    let a = s.chars().take_while(char::is_ascii_digit).count();
+    let rest = s[a..].strip_prefix('.')?;
+    let b = rest.chars().take_while(char::is_ascii_digit).count();
+    let end = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    if a == 0 || b == 0 || rest[b..].starts_with(end) {
+        return None;
+    }
+    Some((s[..a].parse().ok()?, rest[..b].parse().ok()?))
+}
+
+#[cfg(test)]
+#[test]
+fn a_story_number_opens_the_title_and_ends_there() {
+    for t in [
+        "10.2: x",
+        "Story 10.2 x",
+        "HACR-10.2: x",
+        "### Story 10.2",
+        "10.2",
+    ] {
+        assert_eq!(story_num(t), Some((10, 2)), "{t}");
+    }
+    let misses = [
+        "10.21: x",
+        "110.2: x",
+        "10.2.1 x",
+        "10.2a",
+        "10.2-3",
+        "v10.2",
+        "Epic 10.2",
+        "Release 10.2",
+        "x 10.2",
+        "10-2-x",
+        "HACR 10.2",
+        "Node-10.2: x",
+        "Phase-10.2",
+    ];
+    for t in misses {
+        assert_ne!(story_num(t), Some((10, 2)), "{t}");
+    }
 }
 
 /// `1-2-` for a story file's stem: `1-2-logout`, `spec-1-2-logout`,
@@ -3702,8 +3914,17 @@ fn loc(source: &str) -> &str {
     source.rsplit_once('#').map_or(source, |x| x.0)
 }
 
-pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<ImportOut> {
-    let mut c = Ctx::new(&repo.root);
+/// Import the documents of `from`; with `only` (files or folders), only
+/// those under it.
+pub fn import(
+    repo: &Repo,
+    from: &str,
+    dry_run: bool,
+    cleanup: bool,
+    only: &[String],
+) -> Result<ImportOut> {
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let mut c = Ctx::new(&repo.root).knowing(&records);
     let scaffolding = match from {
         "speckit" => speckit(&mut c),
         "bmad" => bmad(&mut c),
@@ -3715,8 +3936,52 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
             "found no {from} documents to import here"
         )));
     }
+    if !only.is_empty() {
+        if cleanup {
+            return Err(Error::usage(
+                "--cleanup removes the scaffolding of every document: run it without --only",
+            ));
+        }
+        let under = |p: &str, o: &str| {
+            o.is_empty() || p == o || p.strip_prefix(o).is_some_and(|r| r.starts_with('/'))
+        };
+        let mut wants = Vec::new();
+        for o in only {
+            // As records name it: the real path under the repo.
+            let w = c.rel(&repo.root.join(o.trim()));
+            let w = w.trim_start_matches("./").trim_end_matches('/').to_string();
+            if !items
+                .iter()
+                .any(|i| under(loc(&i.source).split('@').next().unwrap_or(""), &w))
+            {
+                return Err(Error::usage(format!(
+                    "--only {o}: no {from} document to import there"
+                )));
+            }
+            wants.push(w);
+        }
+        let keep = |l: &str| {
+            let p = l.split('@').next().unwrap_or("");
+            wants.iter().any(|w| under(p, w))
+        };
+        items.retain(|i| keep(loc(&i.source)));
+        c.matched.retain(|m| keep(&m.story));
+        // A link to a document left out that has no record yet would be
+        // missing: another hash, so a full import writes the record again.
+        let kept: std::collections::BTreeSet<String> =
+            items.iter().map(|i| loc(&i.source).to_string()).collect();
+        for it in &mut items {
+            let missing = it
+                .parts
+                .iter()
+                .any(|l| !l.starts_with("id:") && !kept.contains(l) && !c.live_locs.contains(l));
+            if missing && let Some((l, h)) = it.source.rsplit_once('#') {
+                let h = xxh3_64(format!("{h}\0partial").as_bytes()) as u32;
+                it.source = format!("{l}#{h:08x}");
+            }
+        }
+    }
     // Match against earlier imports by source location.
-    let (records, _) = repo.load(&Kind::ALL)?;
     let gone: std::collections::BTreeSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -3931,6 +4196,9 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
             }
             let it = &items[i];
             let id_of = |l: &String| {
+                if let Some(id) = l.strip_prefix("id:") {
+                    return Some(id.to_string());
+                }
                 ids.get(l.as_str())
                     .cloned()
                     .or_else(|| by_loc.get(l.as_str()).map(|r| r.meta.id.clone()))
@@ -4059,6 +4327,7 @@ pub fn import(repo: &Repo, from: &str, dry_run: bool, cleanup: bool) -> Result<I
         tracker,
         skipped: std::mem::take(&mut c.skipped),
         stale,
+        matched: std::mem::take(&mut c.matched),
         scaffolding,
         kept: std::mem::take(&mut c.kept),
         rules_block,
@@ -4114,7 +4383,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
     }
     let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
     for from in froms {
-        let mut c = Ctx::new(&repo.root);
+        let mut c = Ctx::new(&repo.root).knowing(records);
         match from {
             "speckit" => speckit(&mut c),
             _ => bmad(&mut c),
@@ -4230,7 +4499,7 @@ mod tests {
         }
         write(&root, "_bmad-output/planning-artifacts/prd.md", &prd);
         let repo = Repo::new(root.clone());
-        let out = import(&repo, "bmad", false, false).unwrap();
+        let out = import(&repo, "bmad", false, false, &[]).unwrap();
         let parts: Vec<&Item> = out
             .items
             .iter()
@@ -4269,7 +4538,7 @@ mod tests {
         }
         // Nothing changes on a second run; one edited requirement
         // supersedes its part and the parent that links it.
-        let again = import(&repo, "bmad", false, false).unwrap();
+        let again = import(&repo, "bmad", false, false, &[]).unwrap();
         assert!(
             again.items.iter().all(|i| i.state == "same"),
             "{:?}",
@@ -4280,7 +4549,7 @@ mod tests {
             "_bmad-output/planning-artifacts/prd.md",
             &prd.replace("### FR-7: Rule 7", "### FR-7: Rule seven"),
         );
-        let third = import(&repo, "bmad", false, false).unwrap();
+        let third = import(&repo, "bmad", false, false, &[]).unwrap();
         assert_eq!(third.counts["intent:new"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["intent:same"], 31, "{:?}", third.counts);
@@ -4313,7 +4582,7 @@ mod tests {
             "# Feature Specification: New sync\n\n**Status**: Draft\n\n## Summary\n\nPush on change.\n\n## Clarifications\n\n- Q: Which store? → A: Postgres\n",
         );
         let repo = Repo::new(root.clone());
-        let out = import(&repo, "speckit", false, false).unwrap();
+        let out = import(&repo, "speckit", false, false, &[]).unwrap();
         assert_eq!(out.by_type["history"], 1, "{:?}", out.by_type);
         let (recs, _) = repo.load(&Kind::ALL).unwrap();
         let gone: std::collections::BTreeSet<&str> = recs
@@ -4343,7 +4612,7 @@ mod tests {
                 .contains("is marked Superseded in specs/001-old/spec.md")
         );
         // A second run leaves it all settled.
-        let again = import(&repo, "speckit", false, false).unwrap();
+        let again = import(&repo, "speckit", false, false, &[]).unwrap();
         assert!(
             again.items.iter().all(|i| i.state == "same"),
             "{:?}",
@@ -4356,7 +4625,7 @@ mod tests {
             "specs/001-old/spec.md",
             &old.replace("Superseded", "Draft"),
         );
-        let third = import(&repo, "speckit", false, false).unwrap();
+        let third = import(&repo, "speckit", false, false, &[]).unwrap();
         assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["decision:changed"], 3, "{:?}", third.counts);
         assert!(third.stale.is_empty(), "{:?}", third.stale);
@@ -4370,7 +4639,7 @@ mod tests {
             "the revived intent ends the history record: {:?}",
             intent.meta.supersedes
         );
-        let fourth = import(&repo, "speckit", false, false).unwrap();
+        let fourth = import(&repo, "speckit", false, false, &[]).unwrap();
         assert!(
             fourth.items.iter().all(|i| i.state == "same"),
             "{:?}",
@@ -4384,7 +4653,7 @@ mod tests {
             "specs/001-old/spec.md",
             &old.replace("every minute", "every hour"),
         );
-        let fifth = import(&repo, "speckit", false, false).unwrap();
+        let fifth = import(&repo, "speckit", false, false, &[]).unwrap();
         assert_eq!(fifth.counts["intent:changed"], 1, "{:?}", fifth.counts);
         assert_eq!(fifth.counts["decision:changed"], 1, "{:?}", fifth.counts);
         let (recs, _) = repo.load(&Kind::ALL).unwrap();
@@ -4408,9 +4677,9 @@ mod tests {
             &old.replace("every minute", "every hour")
                 .replace("Superseded", "Draft"),
         );
-        let sixth = import(&repo, "speckit", false, false).unwrap();
+        let sixth = import(&repo, "speckit", false, false, &[]).unwrap();
         assert_eq!(sixth.counts["intent:changed"], 1, "{:?}", sixth.counts);
-        let seventh = import(&repo, "speckit", false, false).unwrap();
+        let seventh = import(&repo, "speckit", false, false, &[]).unwrap();
         assert!(
             seventh.items.iter().all(|i| i.state == "same"),
             "{:?}",
