@@ -22,6 +22,10 @@ import argparse, glob, json, os, shutil, statistics, subprocess, sys, tempfile, 
 # Each floor sits above the no-model result, so broken embeddings fail. The
 # questions are about this repo's own records, so every new record competes
 # with the one a question expects: re-measure both ways before moving a floor.
+# Models compared 2026-11-30 on 205 records (recall hit@1 / hit@5, MRR; pack hit@5):
+# potion-base-8M 64% / 91%, 0.752; 89%. potion-base-32M 66% / 84%, 0.732; 91%.
+# potion-retrieval-32M 60% / 83%, 0.693; 84%. potion-base-4M 60% / 90%, 0.716; 86%.
+# No model 48% / 71%. The 8M default stays: the others trade hit@5 for hit@1 or lose both.
 FLOORS = {"recall": {1: 0.62, 5: 0.88}, "pack": {5: 0.80}}
 
 def set_model(path, spec):
