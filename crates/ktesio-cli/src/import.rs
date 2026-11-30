@@ -4057,6 +4057,31 @@ pub fn import(
             }
         }
     }
+    // A deferred entry marked given up whose live record is closed already
+    // gets no dropped copy: a done record keeps no history record over it
+    // either, a dropped one gets only that.
+    let mut done = None;
+    let mut closed_locs = std::collections::BTreeSet::new();
+    for it in items.iter_mut().filter(|i| i.state == "changed") {
+        let Some(r) = by_loc.get(loc(&it.source)) else {
+            continue;
+        };
+        let Some(how) = closed_already(it, r, &mut done, &repo.root, &records) else {
+            continue;
+        };
+        it.state = "same";
+        it.id = r.meta.id.clone();
+        it.old.clear();
+        if how == "done" {
+            closed_locs.insert(loc(&it.source).to_string());
+        }
+    }
+    items.retain(|i| {
+        i.state == "same"
+            || !i.tags.iter().any(|t| t == "history")
+            || i.replaces.is_empty()
+            || !i.replaces.iter().all(|l| closed_locs.contains(l))
+    });
     // A story that has a file now takes over the record its section had.
     // Its parts go with it; a section that was dropped is revived by the
     // file, so its history record ends too (the revive loop below).
@@ -4351,6 +4376,42 @@ pub fn import(
     })
 }
 
+/// How the live record `r` of `it`, a deferred entry its title marks given
+/// up, is closed already: `done` (as `status` counts it, computed into
+/// `done` once, or tagged `history`), which needs nothing more, or
+/// `dropped` (its status tag), which needs only the history record over it.
+fn closed_already(
+    it: &Item,
+    r: &Record,
+    done: &mut Option<std::collections::HashSet<String>>,
+    root: &Path,
+    records: &[Record],
+) -> Option<&'static str> {
+    let has = |tags: &[String], t: &str| tags.iter().any(|x| x == t);
+    if it.kind != Kind::Intent
+        || r.meta.kind != Kind::Intent
+        || !has(&it.tags, "deferred")
+        || !has(&it.tags, "status-dropped")
+    {
+        return None;
+    }
+    let tags = &r.meta.tags;
+    if has(tags, "history")
+        || has(tags, "status-done")
+        || done
+            .get_or_insert_with(|| ktesio_model::done_intents(root, records))
+            .contains(&r.meta.id)
+    {
+        return Some("done");
+    }
+    tags.iter()
+        .any(|t| {
+            t.strip_prefix("status-")
+                .is_some_and(ktesio_model::status_dropped)
+        })
+        .then_some("dropped")
+}
+
 /// Documents whose live imported records no longer match them: the
 /// documents are read again and each item's `source` is compared with the
 /// live record at the same location (`path@key`). Only the frameworks
@@ -4395,6 +4456,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         }
     }
     let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
+    let mut done = None;
     for from in froms {
         let mut c = Ctx::new(&repo.root).knowing(records);
         match from {
@@ -4407,6 +4469,9 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
             let Some(r) = by_loc.get(l).filter(|r| r.meta.source != it.source) else {
                 continue;
             };
+            if closed_already(it, r, &mut done, &repo.root, records).is_some() {
+                continue;
+            }
             let path = l.split('@').next().unwrap_or(l).to_string();
             let d = out
                 .entry(path.clone())

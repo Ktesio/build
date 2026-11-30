@@ -173,11 +173,34 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         ));
     }
     // Marked superseded, rejected or dropped where it came from, yet active
-    // here: nothing replaced it on import, so a person has to.
+    // here: nothing replaced it on import, so a person has to. An intent
+    // that is done is closed already, as `status` counts it.
+    let mut done: Option<BTreeSet<String>> = None;
+    let mut is_done = |r: &Record| {
+        r.meta.kind == Kind::Intent
+            && (r.meta.tags.iter().any(|t| t == "status-done")
+                || done
+                    .get_or_insert_with(|| {
+                        ktesio_model::done_intents(&repo.root, &records)
+                            .into_iter()
+                            .collect()
+                    })
+                    .contains(&r.meta.id))
+    };
     for r in act
         .iter()
         .filter(|r| !r.meta.tags.iter().any(|t| t == "history"))
     {
+        let marked = r
+            .meta
+            .tags
+            .iter()
+            .filter_map(|t| t.strip_prefix("status-"))
+            .any(ktesio_model::status_dropped)
+            || r.meta.kind == Kind::Intent && ktesio_model::title_given_up(&r.meta.title).is_some();
+        if !marked || is_done(r) {
+            continue;
+        }
         if let Some(w) = r
             .meta
             .tags
