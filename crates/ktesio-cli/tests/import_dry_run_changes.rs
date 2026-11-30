@@ -206,7 +206,7 @@ fn a_dry_run_says_what_each_rewrite_changes() {
     let file = &item(&dry, "3-4-export-data.md")["changes"];
     assert_eq!(file["title"], true, "{dry}");
     assert_eq!(strs(&file["checks_added"]).len(), 5, "{dry}");
-    assert_eq!(file["more"], 2, "{dry}");
+    assert_eq!(file["more"]["checks_added"], 2, "{dry}");
     // Only a changed item says what changes.
     for i in dry["items"].as_array().unwrap() {
         assert_eq!(i["state"] == "changed", i.get("changes").is_some(), "{i}");
@@ -220,7 +220,7 @@ fn a_dry_run_says_what_each_rewrite_changes() {
             format!("links +int-hand33 -{s32}; relinked {s31}"),
             "tags +status-in-progress -status-open; text".to_string(),
             "checks +1 -1".to_string(),
-            "checks +5 -0; title; text; 2 more (see --json)".to_string(),
+            "checks +7 -0; title; text".to_string(),
         ] {
             assert!(text.contains(&want), "{want}: {text}");
         }
@@ -230,5 +230,52 @@ fn a_dry_run_says_what_each_rewrite_changes() {
     let out = r.json(&["import", "--from", "bmad", "--json"]);
     for at in ["@Epic 3:", "@Story 3.1", "3-4-export-data.md"] {
         assert_eq!(item(&out, at)["changes"], item(&dry, at)["changes"], "{at}");
+    }
+}
+
+/// int-0hrp2c#ac3: a document that only shifted says so; with `--only`, a
+/// part left out and never written is no link.
+#[test]
+fn a_shift_is_line_numbers_and_a_part_left_out_is_no_link() {
+    let r = Repo::new("import-dry-run-changes-shift");
+    let epics = format!("{PA}/epics.md");
+    let before = format!("{EPICS_BEFORE}\n### Story 3.4: Export data\n\n- a zip is offered\n");
+    r.put(&epics, &before);
+    r.put(
+        &format!("{IA}/3-4-export-data.md"),
+        "# Story 3.4: Export data\n\n## Acceptance Criteria\n\n1. a zip is offered\n",
+    );
+    r.json(&["import", "--from", "bmad", "--only", &epics, "--json"]);
+    r.put(
+        &epics,
+        &before
+            .replace(
+                "# Agents - Epic Breakdown\n",
+                "# Agents - Epic Breakdown\n\nRead me first.\n",
+            )
+            .replace("People keep an account.", "People keep their account."),
+    );
+    let dry = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--only",
+        &epics,
+        "--dry-run",
+        "--json",
+    ]);
+    let story = &item(&dry, "@Story 3.2")["changes"];
+    assert_eq!(story["lines"], true, "{dry}");
+    for k in ["body", "checks_added", "checks_removed", "links_added"] {
+        assert!(story.get(k).is_none(), "{k}: {dry}");
+    }
+    let epic = &item(&dry, "@Epic 3:")["changes"];
+    assert!(
+        epic.is_object() && epic.get("links_added").is_none(),
+        "{dry}"
+    );
+    for i in dry["items"].as_array().unwrap() {
+        let c = i["changes"].to_string();
+        assert!(!c.contains("3-4-export-data"), "{c}");
     }
 }

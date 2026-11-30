@@ -62,8 +62,8 @@ pub struct Item {
 /// How a rewrite differs from the record it supersedes. A link is an id,
 /// or the `path@key` of a record not written yet; a part that is itself
 /// rewritten is no change here (its own item says what changes). Checks
-/// are compared without their `acN:` number or `(line N)`. Each list
-/// holds at most [`CHANGES_MAX`]; `more` counts what was left out.
+/// and text are compared without `acN:` and `(line N)`. Each list holds at
+/// most [`CHANGES_MAX`]; `more` counts what was left out, by list.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Changes {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -71,6 +71,12 @@ pub struct Changes {
     /// The text outside the checks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub body: bool,
+    /// Only line numbers moved: the document shifted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lines: bool,
+    /// The old record's `path@key`, when the document moved.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub moved: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links_added: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +84,9 @@ pub struct Changes {
     /// Linked records that are rewritten too: the link moves to the new one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relinked: Vec<String>,
+    /// History records this rewrite ends: the document is live again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revives: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks_added: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -86,8 +95,8 @@ pub struct Changes {
     pub tags_added: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags_removed: Vec<String>,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub more: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub more: BTreeMap<&'static str, usize>,
 }
 
 const CHANGES_MAX: usize = 5;
@@ -96,40 +105,70 @@ impl Changes {
     /// One line for the text output: `links +a -b; checks +2 -1; title`.
     pub fn say(&self) -> String {
         let mut v = Vec::new();
-        let pm = |add: &[String], rm: &[String]| {
-            add.iter()
-                .map(|x| format!("+{x}"))
-                .chain(rm.iter().map(|x| format!("-{x}")))
-                .collect::<Vec<_>>()
-                .join(" ")
+        let n = |k: &str, l: &[String]| l.len() + self.more.get(k).copied().unwrap_or(0);
+        let list = |k: &str, sign: &str, l: &[String]| -> Vec<String> {
+            let mut w: Vec<String> = l.iter().map(|x| format!("{sign}{x}")).collect();
+            if let Some(m) = self.more.get(k) {
+                w.push(format!("{sign}{m} more"));
+            }
+            w
         };
+        let pm = |a: &str, add: &[String], r: &str, rm: &[String]| {
+            let mut w = list(a, "+", add);
+            w.extend(list(r, "-", rm));
+            w.join(" ")
+        };
+        if !self.moved.is_empty() {
+            v.push(format!("moved from {}", self.moved));
+        }
         if !self.links_added.is_empty() || !self.links_removed.is_empty() {
             v.push(format!(
                 "links {}",
-                pm(&self.links_added, &self.links_removed)
+                pm(
+                    "links_added",
+                    &self.links_added,
+                    "links_removed",
+                    &self.links_removed
+                )
             ));
         }
         if !self.relinked.is_empty() {
-            v.push(format!("relinked {}", self.relinked.join(" ")));
+            v.push(format!(
+                "relinked {}",
+                list("relinked", "", &self.relinked).join(" ")
+            ));
+        }
+        if !self.revives.is_empty() {
+            v.push(format!(
+                "revives {}",
+                list("revives", "", &self.revives).join(" ")
+            ));
         }
         if !self.checks_added.is_empty() || !self.checks_removed.is_empty() {
             v.push(format!(
                 "checks +{} -{}",
-                self.checks_added.len(),
-                self.checks_removed.len()
+                n("checks_added", &self.checks_added),
+                n("checks_removed", &self.checks_removed)
             ));
         }
         if !self.tags_added.is_empty() || !self.tags_removed.is_empty() {
-            v.push(format!("tags {}", pm(&self.tags_added, &self.tags_removed)));
+            v.push(format!(
+                "tags {}",
+                pm(
+                    "tags_added",
+                    &self.tags_added,
+                    "tags_removed",
+                    &self.tags_removed
+                )
+            ));
         }
         if self.title {
             v.push("title".into());
         }
         if self.body {
             v.push("text".into());
-        }
-        if self.more > 0 {
-            v.push(format!("{} more (see --json)", self.more));
+        } else if self.lines {
+            v.push("line numbers".into());
         }
         if v.is_empty() {
             "source hash only".into()
@@ -4321,6 +4360,21 @@ fn written_body(it: &Item) -> String {
     }
 }
 
+/// `l` without a closing ` (line N)`.
+fn unline(l: &str) -> &str {
+    let l = l.trim_end();
+    match l.rsplit_once(" (line ") {
+        Some((head, tail))
+            if tail
+                .strip_suffix(')')
+                .is_some_and(|d| d.parse::<u32>().is_ok()) =>
+        {
+            head
+        }
+        _ => l,
+    }
+}
+
 /// A check line's text without its `acN:` and `(line N)`, or `None` for
 /// any other line.
 fn check_text(l: &str) -> Option<&str> {
@@ -4330,31 +4384,25 @@ fn check_text(l: &str) -> Option<&str> {
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let t = t.trim();
-    Some(match t.rsplit_once(" (line ") {
-        Some((head, tail))
-            if tail
-                .strip_suffix(')')
-                .is_some_and(|d| d.parse::<u32>().is_ok()) =>
-        {
-            head
-        }
-        _ => t,
-    })
+    Some(unline(t.trim()))
 }
 
 /// Fill each `changed` item's [`Changes`] against the record it
 /// supersedes, before anything is written, so a dry run and the import
-/// report the same.
+/// report the same. Links resolve as the write resolves them.
 fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&str, &Record>) {
     use std::collections::BTreeSet;
     let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
-    // A part as the old record's links name it: kept, or rewritten over it.
-    let known: BTreeMap<String, String> = items
+    // An item's id as the old record's links name it: kept, or the record
+    // it rewrites; `None` for one not written yet.
+    let now: BTreeMap<String, Option<String>> = items
         .iter()
-        .filter_map(|i| {
+        .map(|i| {
             let id = if i.state == "same" { &i.id } else { &i.old };
-            (!id.is_empty()).then(|| (loc(&i.source).to_string(), id.clone()))
+            (
+                loc(&i.source).to_string(),
+                (!id.is_empty()).then(|| id.clone()),
+            )
         })
         .collect();
     let rewritten: BTreeSet<String> = items
@@ -4362,29 +4410,48 @@ fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&s
         .filter(|i| i.state == "changed")
         .map(|i| i.old.clone())
         .collect();
-    let link = |l: &String| -> String {
-        let id = l
-            .strip_prefix("id:")
-            .map(str::to_string)
-            .or_else(|| known.get(l.as_str()).cloned())
-            .or_else(|| by_loc.get(l.as_str()).map(|r| r.meta.id.clone()));
-        format!("depends_on:{}", id.as_deref().unwrap_or(l))
+    // As the write links: a part of this import, else a live record; a
+    // part that is neither is left out (`--only`). A part rewritten over a
+    // record that is not its live one (a dropped one) is named by place.
+    let link = |l: &String| -> Option<String> {
+        if let Some(id) = l.strip_prefix("id:") {
+            return Some(id.to_string());
+        }
+        match now.get(l.as_str()) {
+            Some(Some(id))
+                if !rewritten.contains(id)
+                    || by_loc.get(l.as_str()).is_some_and(|r| r.meta.id == *id) =>
+            {
+                Some(id.clone())
+            }
+            Some(_) => Some(l.clone()),
+            None => by_loc.get(l.as_str()).map(|r| r.meta.id.clone()),
+        }
     };
     for it in items.iter_mut().filter(|i| i.state == "changed") {
         let Some(r) = by_id.get(it.old.as_str()) else {
             continue;
         };
         let mut c = Changes::default();
-        let short = |l: &str| l.strip_prefix("depends_on:").unwrap_or(l).to_string();
-        let new: BTreeSet<String> = it.parts.iter().map(link).collect();
+        let new: BTreeSet<String> = it
+            .parts
+            .iter()
+            .filter_map(link)
+            .map(|l| format!("depends_on:{l}"))
+            .collect();
         let old: BTreeSet<String> = r.meta.links.iter().cloned().collect();
-        c.links_added = new.difference(&old).map(|l| short(l)).collect();
-        c.links_removed = old.difference(&new).map(|l| short(l)).collect();
+        let short = |l: &String| l.strip_prefix("depends_on:").unwrap_or(l).to_string();
+        c.links_added = new.difference(&old).map(short).collect();
+        c.links_removed = old.difference(&new).map(short).collect();
         c.relinked = new
             .intersection(&old)
-            .map(|l| short(l))
+            .map(short)
             .filter(|id| rewritten.contains(id))
             .collect();
+        c.revives = it.revives.clone();
+        if loc(&r.meta.source) != loc(&it.source) {
+            c.moved = loc(&r.meta.source).to_string();
+        }
         let body = written_body(it);
         let checks = |b: &str| -> BTreeSet<String> {
             b.lines()
@@ -4398,6 +4465,7 @@ fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&s
         let text = |b: &str| -> String {
             b.lines()
                 .filter(|l| check_text(l).is_none())
+                .map(unline)
                 .collect::<Vec<_>>()
                 .join("\n")
                 .trim()
@@ -4409,17 +4477,28 @@ fn describe_changes(items: &mut [Item], records: &[Record], by_loc: &BTreeMap<&s
         let ot: BTreeSet<&String> = r.meta.tags.iter().collect();
         c.tags_added = nt.difference(&ot).map(|t| t.to_string()).collect();
         c.tags_removed = ot.difference(&nt).map(|t| t.to_string()).collect();
-        for v in [
-            &mut c.links_added,
-            &mut c.links_removed,
-            &mut c.relinked,
-            &mut c.checks_added,
-            &mut c.checks_removed,
-            &mut c.tags_added,
-            &mut c.tags_removed,
+        // A difference the lists can't show (check order, a repeated
+        // check) is the text's; else only line numbers moved.
+        if !c.body && nc == oc && body.trim() != r.body.trim() {
+            let unlined = |b: &str| b.lines().map(unline).collect::<Vec<_>>().join("\n");
+            if unlined(&body).trim() == unlined(&r.body).trim() {
+                c.lines = true;
+            } else {
+                c.body = true;
+            }
+        }
+        for (k, v) in [
+            ("links_added", &mut c.links_added),
+            ("links_removed", &mut c.links_removed),
+            ("relinked", &mut c.relinked),
+            ("revives", &mut c.revives),
+            ("checks_added", &mut c.checks_added),
+            ("checks_removed", &mut c.checks_removed),
+            ("tags_added", &mut c.tags_added),
+            ("tags_removed", &mut c.tags_removed),
         ] {
             if v.len() > CHANGES_MAX {
-                c.more += v.len() - CHANGES_MAX;
+                c.more.insert(k, v.len() - CHANGES_MAX);
                 v.truncate(CHANGES_MAX);
             }
         }
