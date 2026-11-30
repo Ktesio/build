@@ -2,6 +2,14 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.9] - 2026-11-30
+
+### Fixed
+
+- `ktb check` warns (`dropped`) about an active intent whose title marks it given up: `NOT PURSUED` anywhere, a capitalised give-up word such as `SUPERSEDED` or `DROPPED` opening or ending the title, or a bracket that holds only a status, such as `(superseded by 9.5)`. Since 0.0.8, import retires such a story when it comes from an epics file, but a hand-written intent for the same story stayed live. Import and `check` now read titles by the same rules. (#88)
+- `ktb doctor`'s capability table no longer marks per-task subagents as `yes` on GitHub Copilot and ZCode. `plan` runs tasks inline on those hosts, so both rows are now `partial` and say what happens instead. A test keeps the table in step with how `plan` routes tasks. (#87)
+- `ktb check --scope touched|all` appears in the usage in `--help`, the README and the getting-started page. (#87)
+
 ## [0.0.8] - 2026-11-30
 
 After updating, run `ktb update` once more inside each repo, or `ktb init` there, to refresh its skills; the `ktb-migrate` skill changed. In a repo migrated with an earlier ktb, run `ktb import --from bmad --dry-run` before importing again. If it would add records that duplicate ones written by hand, retire the copies with one history decision that supersedes them.
@@ -166,6 +174,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.9]: https://github.com/Ktesio/build/releases/tag/v0.0.9
 [0.0.8]: https://github.com/Ktesio/build/releases/tag/v0.0.8
 [0.0.7]: https://github.com/Ktesio/build/releases/tag/v0.0.7
 [0.0.6]: https://github.com/Ktesio/build/releases/tag/v0.0.6

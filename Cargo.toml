@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.8"
+version = "0.0.9"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -12,15 +12,15 @@ homepage = "https://github.com/ktesio/build"
 readme = "README.md"
 
 [workspace.dependencies]
-ktesio-model = { path = "crates/ktesio-model", version = "0.0.8" }
-ktesio-hosts = { path = "crates/ktesio-hosts", version = "0.0.8" }
-ktesio-mcp = { path = "crates/ktesio-mcp", version = "0.0.8" }
-ktesio-store = { path = "crates/ktesio-store", version = "0.0.8" }
-ktesio-index = { path = "crates/ktesio-index", version = "0.0.8" }
-ktesio-embed = { path = "crates/ktesio-embed", version = "0.0.8" }
-ktesio-context = { path = "crates/ktesio-context", version = "0.0.8" }
-ktesio-guard = { path = "crates/ktesio-guard", version = "0.0.8" }
-ktesio-verify = { path = "crates/ktesio-verify", version = "0.0.8" }
+ktesio-model = { path = "crates/ktesio-model", version = "0.0.9" }
+ktesio-hosts = { path = "crates/ktesio-hosts", version = "0.0.9" }
+ktesio-mcp = { path = "crates/ktesio-mcp", version = "0.0.9" }
+ktesio-store = { path = "crates/ktesio-store", version = "0.0.9" }
+ktesio-index = { path = "crates/ktesio-index", version = "0.0.9" }
+ktesio-embed = { path = "crates/ktesio-embed", version = "0.0.9" }
+ktesio-context = { path = "crates/ktesio-context", version = "0.0.9" }
+ktesio-guard = { path = "crates/ktesio-guard", version = "0.0.9" }
+ktesio-verify = { path = "crates/ktesio-verify", version = "0.0.9" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "display"] }
