@@ -141,9 +141,9 @@ pub fn caps(h: Host) -> Vec<Cap> {
             ),
             cap(
                 "subagents",
-                Yes,
-                "custom agents ktb-fast, ktb-balanced, ktb-deep (.github/agents/)",
-                "",
+                Partial,
+                "custom agents ktb-fast, ktb-balanced, ktb-deep (.github/agents/); plan runs tasks inline here",
+                "the live session does each task itself, at its own model",
             ),
             cap(
                 "parallel subagents",
@@ -176,9 +176,9 @@ pub fn caps(h: Host) -> Vec<Cap> {
             ),
             cap(
                 "subagents",
-                Yes,
-                "tier agents ktb-fast, ktb-balanced, ktb-deep (.zcode/agents/)",
-                "",
+                Partial,
+                "tier agents ktb-fast, ktb-balanced, ktb-deep (.zcode/agents/); plan runs tasks inline here",
+                "the live session does each task itself, at its own model",
             ),
             cap("parallel subagents", Yes, "background agents", ""),
             cap("skills", Yes, ".agents/skills/", ""),
