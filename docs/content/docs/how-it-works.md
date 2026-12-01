@@ -21,7 +21,7 @@ The `ktb-build` skill walks a host through these steps. Each step maps to comman
 
 `ktb plan` (MCP `plan`) takes a slice of work: tasks with their files, a check command and acceptance ids, plus the calls the model would otherwise make without asking. `plan` decides everything else in code, with no model call:
 
-- **A tier for each task**, `fast`, `balanced` or `deep`, from the files and lines it touches, the modules that depend on them, contracts, test coverage, the task kind and risk tags. Past outcomes override the heuristics. See [Routing and learning](@/docs/routing.md).
+- **A tier for each task**, `fast`, `balanced` or `deep`, from how many files it touches, the modules that use them when it may change what they use, contracts, test coverage, the task kind and risk tags. Past outcomes override the heuristics. See [Routing and learning](@/docs/routing.md).
 - **How each task runs on this host**, and which tasks can run side by side.
 - **A policy for each call**, described in the next section.
 

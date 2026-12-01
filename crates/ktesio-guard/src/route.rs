@@ -302,6 +302,21 @@ fn history(store: &Store, kind: &str) -> Result<Vec<(String, i64, i64)>> {
 
 /// A docs task (docs or comments only) is large from this many files.
 pub const INERT_LARGE: usize = 30;
+/// Lines from which the touched files' length alone makes a task medium.
+/// Length is the files', not the change's: it never makes a task large.
+pub const LONG_LINES: i64 = 3000;
+/// Kinds that may change what other modules use, so their users count.
+pub const INTERFACE_KINDS: &[&str] = &["refactor", "rename", "migration"];
+/// Tags that mark a task's files as an interface others use.
+pub const INTERFACE_TAGS: &[&str] = &["public-api", "schema"];
+
+fn n_files(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
 
 /// Learned floor: below this many samples a tier's record does not count.
 pub const MIN_SAMPLES: i64 = 3;
@@ -315,23 +330,27 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     // Comments and docs change nothing a dependent, a contract or a test
     // can see: only their size counts, and that by files, not code lines.
     let inert = kind == "docs";
+    // Size is how many files the task changes. The plan can't know how much
+    // of each it changes, and a file's whole length measures the file, not
+    // the change: long files alone make a task medium, never large.
     let (large, medium) = if inert {
         (s.files >= INERT_LARGE, s.files >= 6)
     } else {
-        (
-            s.files >= 6 || s.lines >= 3000,
-            s.files >= 3 || s.lines >= 1200,
-        )
+        (s.files >= 6, s.files >= 3 || s.lines >= LONG_LINES)
     };
     if large {
         score += 2;
         why.push(match s.lines {
-            0 => format!("large: {} files", s.files),
-            n => format!("large: {} files, {n} lines", s.files),
+            0 => format!("large: {}", n_files(s.files)),
+            n => format!("large: {}, {n} lines", n_files(s.files)),
         });
     } else if medium {
         score += 1;
-        why.push(format!("medium: {} files", s.files));
+        why.push(if s.files >= 3 || inert {
+            format!("medium: {}", n_files(s.files))
+        } else {
+            format!("medium: {}, {} lines", n_files(s.files), s.lines)
+        });
     }
     if let Some(n) = s.matched.filter(|n| *n > 0 || s.scope == 0) {
         why.push(format!(
@@ -349,8 +368,19 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
             s.loose
         ));
     }
+    // Users of the touched files break only when what they use changes: a
+    // refactor, rename or migration, or files tagged as an interface.
+    let reach = INTERFACE_KINDS.contains(&kind)
+        || s.tags.iter().any(|t| INTERFACE_TAGS.contains(&t.as_str()));
     if inert {
         // No blast radius, contract or coverage score.
+    } else if !reach {
+        if s.dependents >= 4 {
+            why.push(format!(
+                "{} dependent modules, not scored for a {kind} task",
+                s.dependents
+            ));
+        }
     } else if s.dependents >= 12 {
         score += 2;
         why.push(format!(
@@ -381,8 +411,10 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
         "refactor" if s.files >= 3 => score += 1,
         _ => {}
     }
+    // Outcomes are this checkout's and teammates' shared counts: commits
+    // made without them teach the router nothing.
     if s.history == 0 {
-        why.push("new task kind here".into());
+        why.push(format!("no {kind} outcomes recorded yet"));
     }
     let mut tier = match score {
         i32::MIN..=0 => "fast",
@@ -592,6 +624,72 @@ mod tests {
         .unwrap();
         assert_eq!(d.files, 2, "{d:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// int-4rf5s5#ac1, int-4rf5s5#ac2: users score for the kinds and tags
+    /// that may change what they use, and only file count makes a task large.
+    #[test]
+    fn users_score_for_interface_changes() {
+        let cfg = Config::default();
+        let s = Store::memory().unwrap();
+        let sig = |dependents: i64, tags: &[&str]| Signals {
+            files: 1,
+            dependents,
+            coverage: 1.0,
+            history: 1,
+            words: 9,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        };
+        for kind in ["rename", "migration"] {
+            let r = route(&cfg, &sig(12, &[]), &s, kind).unwrap();
+            assert!(
+                r.why.iter().any(|w| w.contains("wide blast radius")),
+                "{kind}: {:?}",
+                r.why
+            );
+        }
+        let r = route(&cfg, &sig(5, &["schema"]), &s, "feature").unwrap();
+        assert!(
+            r.why.contains(&"5 dependent modules".to_string()),
+            "{:?}",
+            r.why
+        );
+        let r = route(&cfg, &sig(4, &[]), &s, "fix").unwrap();
+        assert_eq!(r.tier, "fast", "{:?}", r.why);
+        assert!(
+            r.why
+                .contains(&"4 dependent modules, not scored for a fix task".to_string()),
+            "{:?}",
+            r.why
+        );
+        let r = route(&cfg, &sig(3, &[]), &s, "fix").unwrap();
+        assert!(
+            !r.why.iter().any(|w| w.contains("dependent")),
+            "{:?}",
+            r.why
+        );
+        let six = Signals {
+            files: 6,
+            lines: 40,
+            ..sig(0, &[])
+        };
+        let r = route(&cfg, &six, &s, "fix").unwrap();
+        assert!(
+            r.why.contains(&"large: 6 files, 40 lines".to_string()),
+            "{:?}",
+            r.why
+        );
+        let long = Signals {
+            lines: 90_000,
+            ..sig(0, &[])
+        };
+        let r = route(&cfg, &long, &s, "fix").unwrap();
+        assert!(
+            r.why.contains(&"medium: 1 file, 90000 lines".to_string()),
+            "{:?}",
+            r.why
+        );
     }
 
     /// int-rjk94g#ac4: comments and docs can't break a dependent, a
