@@ -2,6 +2,12 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.14] - 2026-12-01
+
+### Fixed
+
+- `ktb record intent --supersedes ID --state S` reads nothing from stdin, so it no longer hangs in a non-interactive shell whose stdin stays open, such as an agent's. The restated intent keeps the old body, and `--title` still renames it. A body piped into `--state` used to replace the old one and is now ignored; to change the body, record the intent again with `--supersedes` and the body on stdin. (#111)
+
 ## [0.0.13] - 2026-12-01
 
 A repo migrated from BMAD with an earlier ktb should run `ktb import --from bmad --dry-run` before its next import. Long story intents come back `changed`: their notes and fragments are no longer checks, and a head can retire the parts it no longer needs. PRD and epic parts may come back with renumbered checks only.
@@ -241,6 +247,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.14]: https://github.com/Ktesio/build/releases/tag/v0.0.14
 [0.0.13]: https://github.com/Ktesio/build/releases/tag/v0.0.13
 [0.0.12]: https://github.com/Ktesio/build/releases/tag/v0.0.12
 [0.0.11]: https://github.com/Ktesio/build/releases/tag/v0.0.11
