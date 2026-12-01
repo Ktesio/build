@@ -57,9 +57,9 @@ A BMAD story file takes its checks from its acceptance criteria only: a heading 
 
 `### FR-1 …` requirement headings (also `NFR`, `REQ` and `SC`) are checks: the heading and its first paragraph. So is each bullet in the requirement's body, as `FR-1: …`, and each quoted `> *(Amended …)*` note, as `FR-1: Amendment: …` with its line. Bullets under a label of notes, such as `**Out of scope:**`, and bullets in a code fence are not checks.
 
-Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check over 240 characters is cut and names its line.
+Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check is kept whole, however long: a long document moves its checks into more parts instead. Only a check one record could not hold (over 4,000 bytes) is cut and names its line, and the reply counts those in `checks_cut`.
 
-A re-import that rewrites a record keeps that record's numbers, its parts' included: a check whose text matches one of its checks (ignoring case, emphasis, code marks and `(line N)`), or a lettered check whose id opens one of them, keeps that check's number, and any other new check takes a number the record never held. So a check added to a record by hand, or cited as `int-…#acN`, keeps its number when the importer starts reading it.
+A re-import that rewrites a record keeps that record's numbers, its parts' included: a check whose text matches one of its checks (ignoring case, emphasis, code marks and `(line N)`), or a lettered check whose id opens one of them, keeps that check's number, and any other new check takes a number the record never held. So a check added to a record by hand, or cited as `int-…#acN`, keeps its number when the importer starts reading it. A check that ktb 0.0.16 or earlier cut at 240 bytes keeps its number when it comes back whole.
 
 ### Large documents
 
