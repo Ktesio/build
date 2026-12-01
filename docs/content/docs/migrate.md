@@ -251,6 +251,10 @@ A title or `ref` that names another number, or a `ref` to another file, rules th
 
 Copies an earlier import made stay that import's records. Retire them with one decision tagged `history` that supersedes each, and the next import moves each epic onto the hand-written intent.
 
+A PRD's part (a requirement's section, see above) is left the same way to live hand-written intents whose `ref` names the PRD: those whose title, after the PRD's title, opens with the requirement id the part's heading opens with (`FR-12`), or, for a heading with no id that names NFRs, non-functional requirements or success measures, those whose title names the same and holds no requirement id. The reply lists each in `matched` as `path@heading`, and the PRD's intent depends on them. A part an earlier import wrote stays its record: to drop such copies, retire them with one decision tagged `history` that supersedes each, and the next import leaves their parts to the hand-written intents.
+
+A PRD whose own record a hand-written intent superseded stays settled under it. Parts no intent stands for are still imported, and that hand-written intent, unless dropped, is restated to depend on them, keeping its title, body, tags, `ref`, `subject` and links. The dry run lists the restatement as `changed`, with no `source`.
+
 A deferred-work entry is left to a hand-written intent the same way. The intent stands for the entry when its `ref` or body names the ledger file and its title or body holds the entry's bold lead or first line, of at least four words. The reply lists the entry in `matched` as `path@key`. With two such intents for one entry, or one intent for two entries, the entry is imported as before.
 
 Imports before 0.0.5 kept only the first 20 checks of a long intent and ended them with `(N more in <path>)`. `ktb check` warns `cut-checks` for each live intent that still has that line, in both scopes, and names the document. Import the document again and every check comes back, in part intents when they don't fit one record.
