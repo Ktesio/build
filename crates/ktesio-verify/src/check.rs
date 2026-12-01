@@ -83,6 +83,47 @@ fn cut_checks(body: &str) -> Option<(usize, usize, &str)> {
     })
 }
 
+/// Whether `doc` reads now as it did in each commit that added one of the
+/// record files `recs` (`added`, from [`added_in`]): `None` when git cannot
+/// tell (a record or the document not committed, a git error).
+fn doc_unchanged(
+    repo: &Repo,
+    doc: &str,
+    recs: &[&str],
+    added: &BTreeMap<String, String>,
+) -> Option<bool> {
+    let commits: BTreeSet<&str> = recs
+        .iter()
+        .map(|p| added.get(*p).map(String::as_str))
+        .collect::<Option<_>>()?;
+    if commits.is_empty() {
+        return None;
+    }
+    for c in commits {
+        git(
+            &repo.root,
+            &["rev-parse", "--verify", "-q", &format!("{c}:./{doc}")],
+        )?;
+        // `--quiet` exits 1 on a difference; anything else is no answer.
+        let code = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo.root)
+            .args(["--literal-pathspecs", "diff", "--quiet", c, "--", doc])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok()?
+            .code();
+        match code {
+            Some(0) => {}
+            Some(1) => return Some(false),
+            _ => return None,
+        }
+    }
+    Some(true)
+}
+
 /// (used, leash) for each active assumption.
 pub(crate) fn leashes(store: &Store, recs: &[&Record]) -> Result<Vec<(String, i64, i64)>> {
     let mut q = store
@@ -266,7 +307,26 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     }
     // Imported, then the document was edited: the record holds the old
     // text until the next import supersedes it.
-    for d in ktesio_model::source_drift(repo, &records) {
+    let drift = ktesio_model::source_drift(repo, &records);
+    // Git tells an edit to a document from a new reading of it, from the
+    // commits that added the records: one `git log` for them all. In a
+    // shallow clone every file looks added by the boundary commit: no answer.
+    let rec_files = |ids: &[String]| -> Vec<&str> {
+        ids.iter()
+            .filter_map(|id| records.iter().find(|r| &r.meta.id == id))
+            .map(|r| r.path.as_str())
+            .collect()
+    };
+    let added = if drift.is_empty()
+        || git(&repo.root, &["rev-parse", "--is-shallow-repository"])
+            .is_none_or(|s| s.trim() != "false")
+    {
+        BTreeMap::new()
+    } else {
+        let all: Vec<&str> = drift.iter().flat_map(|d| rec_files(&d.ids)).collect();
+        added_in(repo, &all)
+    };
+    for d in drift {
         let Some(first) = d.ids.first() else {
             continue;
         };
@@ -286,12 +346,21 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 "them",
             ),
         };
+        let was = if d.ids.len() == 1 { "was" } else { "were" };
+        let why = match doc_unchanged(repo, &d.path, &rec_files(&d.ids), &added) {
+            Some(true) => format!(
+                ", though that document is unchanged since {it} {was} imported: ktb {} reads it differently",
+                env!("CARGO_PKG_VERSION")
+            ),
+            Some(false) => format!(", and that document changed since {it} {was} imported"),
+            None => String::new(),
+        };
         out.findings.push(f(
             "source-changed",
             "warn",
             first,
             format!(
-                "{which} no longer {verb} {}, the document {it} came from; `ktb import --from {}` supersedes {it} (`--dry-run` first to see what changes)",
+                "{which} no longer {verb} {}, the document {it} came from{why}; `ktb import --from {}` supersedes {it} (`--dry-run` first to see what changes)",
                 d.path,
                 d.from.join("` or `--from "),
             ),
@@ -426,4 +495,31 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     out.ok = !out.findings.iter().any(|x| x.severity == "error");
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// The commit that added each of the record files `paths`, relative to the
+/// repo, in git calls that fit a command line; a file not committed is
+/// missing.
+fn added_in(repo: &Repo, paths: &[&str]) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    for chunk in paths.chunks(200) {
+        let mut args = vec![
+            "log",
+            "--relative",
+            "--diff-filter=A",
+            "--format=\x01%H",
+            "--name-only",
+            "--",
+        ];
+        args.extend(chunk);
+        let mut at = String::new();
+        for l in git(&repo.root, &args).unwrap_or_default().lines() {
+            if let Some(c) = l.strip_prefix('\x01') {
+                at = c.to_string();
+            } else if !l.is_empty() && !at.is_empty() {
+                m.entry(l.to_string()).or_insert_with(|| at.clone());
+            }
+        }
+    }
+    m
 }
