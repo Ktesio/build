@@ -269,6 +269,9 @@ pub struct ImportOut {
     /// The newer ktb `.ktesio/installed` names: it may import otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newer: Option<String>,
+    /// Checks too long for one record, cut with their line.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub checks_cut: usize,
 }
 
 /// Why an import by this ktb may differ from one by ktb `v`, newer.
@@ -1005,7 +1008,10 @@ const AC_HEADS: &[&str] = &[
     "success",
     "outcomes",
 ];
-const AC_MAX: usize = 240;
+/// A check longer than this is cut, with its line: only one that one
+/// record could not hold. Shorter ones are kept whole, and a document's
+/// checks move into more parts instead (see [`SPLIT_AT`]).
+const AC_MAX: usize = 4_000;
 
 fn ac_like(h: &str) -> bool {
     let h = h.to_ascii_lowercase();
@@ -1590,6 +1596,8 @@ struct Prior {
     by_text: std::collections::HashMap<String, u32>,
     by_label: std::collections::HashMap<String, u32>,
     used: std::collections::HashSet<u32>,
+    /// Checks an older import cut (`...`), by the start it kept.
+    cut: Vec<(String, u32)>,
 }
 
 impl Prior {
@@ -1605,6 +1613,13 @@ impl Prior {
             };
             self.used.insert(n);
             self.by_text.entry(loose(t)).or_insert(n);
+            // Imports up to 0.0.16 cut a check at 240 bytes, keeping 234 to 237.
+            if let Some(head) = t
+                .strip_suffix("...")
+                .filter(|h| (230..=237).contains(&h.len()))
+            {
+                self.cut.push((loose(head), n));
+            }
             if let Some(a) = ac_label(t).filter(|a| a.num.is_none()) {
                 self.by_label.entry(a.key).or_insert(n);
             }
@@ -1635,8 +1650,17 @@ fn check_lines(cs: &[&Check], prior: Option<&Prior>) -> Vec<String> {
     let mut ids: Vec<Option<u32>> = texts
         .iter()
         .map(|t| {
+            let l = loose(unline(t));
             prior
-                .and_then(|p| p.by_text.get(&loose(unline(t))).copied())
+                .and_then(|p| {
+                    p.by_text.get(&l).copied().or_else(|| {
+                        // A check an older import cut keeps its number.
+                        p.cut
+                            .iter()
+                            .find(|(h, n)| l.starts_with(h) && !used.contains(n))
+                            .map(|c| c.1)
+                    })
+                })
                 .filter(|n| used.insert(*n))
         })
         .collect();
@@ -5459,6 +5483,7 @@ pub fn import(
             items[i].id = r.id;
         }
     }
+    let checks_cut = items.iter().map(|i| cut_checks(&i.body)).sum();
     let mut counts = BTreeMap::new();
     let mut by_type = BTreeMap::new();
     for it in &items {
@@ -5557,7 +5582,16 @@ pub fn import(
         removed,
         behind: None,
         newer: None,
+        checks_cut,
     })
+}
+
+/// The checks in `body` cut at [`AC_MAX`].
+fn cut_checks(body: &str) -> usize {
+    body.lines()
+        .filter_map(check_text)
+        .filter(|t| t.len() + 6 >= AC_MAX && t.ends_with("..."))
+        .count()
 }
 
 /// How the live record `r` of `it`, a deferred entry its title marks given
@@ -6146,7 +6180,7 @@ mod tests {
     }
 
     /// BMAD stories: hard-wrapped list items keep their continuation
-    /// lines; a check still too long is clipped and cites its line.
+    /// lines; a long check is kept whole.
     #[test]
     fn wrapped_list_items_are_joined() {
         let story = "# Story\n\n## Acceptance Criteria\n\n1. **Given** the tree,\n   **When** reviewed,\n   **Then** three packages are present at exact\n   pins *(AC1)*\n- Given a body, when inspected, then every element\nis enumerated in the one schema literal\n  - and nested detail stays with it\n\nNot part of an item.\n- Given a very long check, when written, then it goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on\n";
@@ -6161,7 +6195,7 @@ mod tests {
             got[1],
             "Given a body, when inspected, then every element is enumerated in the one schema literal and nested detail stays with it"
         );
-        assert!(got[2].ends_with("... (line 14)"), "{}", got[2]);
+        assert!(got[2].ends_with("on and on"), "{}", got[2]);
         assert_eq!(got.len(), 3, "{b}");
     }
 

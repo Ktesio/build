@@ -465,6 +465,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         out.matched.len()
                     ));
                 }
+                if out.checks_cut > 0 {
+                    s.push_str(&format!(
+                        "cut {} checks too long for one record; each names its line\n",
+                        out.checks_cut
+                    ));
+                }
                 if !out.kept.is_empty() {
                     s.push_str(&format!("kept by cleanup: {}\n", out.kept.join(" ")));
                 }
