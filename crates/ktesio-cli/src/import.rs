@@ -2110,14 +2110,14 @@ impl<'a> Ctx<'a> {
         key: &str,
         tags: Vec<String>,
     ) {
-        self.push_salted(kind, title, body, src_path, key, tags, "", None);
+        self.push_keyed(kind, title, body, src_path, key, tags, "", None);
     }
 
-    /// `salt` joins the hash, so a record that rests on others (a split
+    /// `deps_key` joins the hash, so a record that rests on others (a split
     /// intent on its parts, a history record on what it supersedes) changes
     /// when they do. `hashed`, when given, is hashed in place of `body`.
     #[allow(clippy::too_many_arguments)]
-    fn push_salted(
+    fn push_keyed(
         &mut self,
         kind: Kind,
         title: String,
@@ -2125,17 +2125,17 @@ impl<'a> Ctx<'a> {
         src_path: &str,
         key: &str,
         tags: Vec<String>,
-        salt: &str,
+        deps_key: &str,
         hashed: Option<&str>,
     ) {
         if title.trim().is_empty() || body.trim().is_empty() {
             return;
         }
         let read = hashed.unwrap_or(&body);
-        let h = if salt.is_empty() {
+        let h = if deps_key.is_empty() {
             xxh3_64(format!("{key}\0{read}").as_bytes())
         } else {
-            xxh3_64(format!("{key}\0{read}\0{salt}").as_bytes())
+            xxh3_64(format!("{key}\0{read}\0{deps_key}").as_bytes())
         };
         // `path` alone when one record per file, `path@key` for sections;
         // a repeated key gets `~2`, `~3`, ... in document order.
@@ -2215,7 +2215,7 @@ impl<'a> Ctx<'a> {
             let mut t = tags.clone();
             t.push("part".into());
             let n = self.out.len();
-            self.push_salted(
+            self.push_keyed(
                 Kind::Intent,
                 clip(&format!("{title}: {head}"), 110),
                 part.clone(),
@@ -2228,20 +2228,20 @@ impl<'a> Ctx<'a> {
             );
             locs.extend(self.out[n..].iter().map(|i| i.source.clone()));
         }
-        let mut salt = locs.join("\n");
+        let mut deps_key = locs.join("\n");
         if !deps.is_empty() {
-            salt.push_str(&format!("\n{}", deps.join("\n")));
+            deps_key.push_str(&format!("\n{}", deps.join("\n")));
         }
         let n = self.out.len();
         let hashed = first.as_ref();
-        self.push_salted(
+        self.push_keyed(
             Kind::Intent,
             title,
             body,
             src,
             key,
             tags,
-            &salt,
+            &deps_key,
             hashed.map(|f| f.0.as_str()),
         );
         if let Some(it) = self.out[n..].first_mut() {
@@ -2279,7 +2279,7 @@ impl<'a> Ctx<'a> {
         }
         let tag = self.out[start].tags.first().cloned().unwrap_or_default();
         let n = self.out.len();
-        self.push_salted(
+        self.push_keyed(
             Kind::Decision,
             clip(&format!("Dropped: {title}"), 110),
             format!(
@@ -3240,7 +3240,7 @@ impl<'a> Ctx<'a> {
         }
         tail(&mut b, st.line);
         let n = self.out.len();
-        self.push_salted(
+        self.push_keyed(
             Kind::Intent,
             title.clone(),
             b,
