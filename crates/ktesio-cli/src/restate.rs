@@ -4,7 +4,6 @@
 //! tag (and its id). `status` reads the tag: `done` is done, `on-hold` is
 //! never built next, `in-progress` is doing.
 
-use std::io::{IsTerminal, Read};
 use std::path::Path;
 
 use ktesio_model::{Error, Kind, RecordArgs, RecordOut, Repo, Result};
@@ -34,23 +33,15 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<RecordOut> {
     let [old] = supersedes.as_slice() else {
         return Err(Error::usage("--state needs one --supersedes ID"));
     };
-    let mut body = String::new();
-    if !std::io::stdin().is_terminal() {
-        std::io::stdin().read_to_string(&mut body)?;
-    }
+    // No stdin: the body is the old record's. An agent's shell leaves stdin
+    // an open pipe that never closes, so reading it would never return.
     let repo = Repo::discover(cwd)?;
-    restate(&repo, old, &state, title, body)
+    restate(&repo, old, &state, title)
 }
 
-/// Write the record that supersedes intent `old` with `state`. A title or
-/// body given replaces the old one; everything else is kept.
-pub fn restate(
-    repo: &Repo,
-    old: &str,
-    state: &str,
-    title: Option<String>,
-    body: String,
-) -> Result<RecordOut> {
+/// Write the record that supersedes intent `old` with `state`. A title
+/// given replaces the old one; everything else is kept.
+pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Result<RecordOut> {
     // Every kind: a decision may have superseded it (a dropped document).
     let (all, _) = repo.load(&Kind::ALL)?;
     let Some(r) = all
@@ -81,11 +72,7 @@ pub fn restate(
         RecordArgs {
             kind: Kind::Intent,
             title: title.unwrap_or_else(|| r.meta.title.clone()),
-            body: if body.trim().is_empty() {
-                r.body.clone()
-            } else {
-                body
-            },
+            body: r.body.clone(),
             links: r.meta.links.clone(),
             supersedes: vec![old.to_string()],
             paths: r.meta.paths.clone(),
