@@ -2,6 +2,12 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.17] - 2026-12-01
+
+### Fixed
+
+- A `.codex/config.toml` deleted on a branch that was later merged into a main that never had it counts as deleted again. `ktb init` with a `--host` list that leaves codex out no longer names codex as behind, and it records the new version in `.ktesio/installed` without writing the file back. (#121)
+
 ## [0.0.16] - 2026-12-01
 
 A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import. A story whose acceptance heading opens with a dated provenance note, or that keeps a superseded criterion for the record, comes back `changed`: the check keeps its number with the requirement as its text, and a withdrawn criterion's check is listed as dropped.
@@ -263,6 +269,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.17]: https://github.com/Ktesio/build/releases/tag/v0.0.17
 [0.0.16]: https://github.com/Ktesio/build/releases/tag/v0.0.16
 [0.0.15]: https://github.com/Ktesio/build/releases/tag/v0.0.15
 [0.0.14]: https://github.com/Ktesio/build/releases/tag/v0.0.14
