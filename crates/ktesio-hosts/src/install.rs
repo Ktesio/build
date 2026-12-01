@@ -418,7 +418,9 @@ pub const CODEX_RESTORE: &str =
 
 /// The short hash of the commit that deleted [`CODEX_TOML`], when the file
 /// is missing and the newest commit that added or deleted it deleted it
-/// (one re-added since is not deleted). One `git log` limited to that path.
+/// (one re-added since is not deleted). One `git log` limited to that path,
+/// with `--full-history`: a branch that added and deleted the file, merged
+/// into a line that never had it, is otherwise pruned from the path's history.
 pub fn codex_deleted(root: &Path) -> Option<String> {
     if fs::symlink_metadata(root.join(CODEX_TOML)).is_ok() {
         return None;
@@ -428,6 +430,7 @@ pub fn codex_deleted(root: &Path) -> Option<String> {
         &[
             "log",
             "-1",
+            "--full-history",
             "--no-show-signature",
             "--no-renames",
             "--diff-filter=AD",
