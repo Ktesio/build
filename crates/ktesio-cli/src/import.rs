@@ -1062,6 +1062,58 @@ fn ac_label(h: &str) -> Option<AcId<'_>> {
     })
 }
 
+/// A line that opens with a dated bold label, `**ADDED 2026-08-17** by …`
+/// or `**Amended 2026-09-01:** …`: where a criterion came from, not what it
+/// requires.
+fn provenance(l: &str) -> bool {
+    let Some((label, _)) = l.trim().strip_prefix("**").and_then(|r| r.split_once("**")) else {
+        return false;
+    };
+    let mut w = label.trim().trim_end_matches([':', '.']).split_whitespace();
+    let date = |d: &str| {
+        let b = d.as_bytes();
+        b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b.iter()
+                .enumerate()
+                .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    };
+    matches!(
+        (w.next(), w.next(), w.next()),
+        (Some(word), Some(d), None) if word.chars().all(|c| c.is_ascii_alphabetic()) && date(d)
+    )
+}
+
+/// An acceptance title the story itself withdraws: struck through
+/// (`~~…~~`), opening with the word `Superseded` or `Withdrawn`, or opening
+/// with a bracketed note that says so, such as `(superseded framing, kept
+/// for the record)`. A title that only mentions superseded records later on
+/// is a criterion like any other.
+fn withdrawn(title: &str) -> bool {
+    let t = title.trim();
+    let lower = t.to_ascii_lowercase();
+    let word = |w: &str| {
+        lower
+            .strip_prefix(w)
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    };
+    let note = [('(', ')'), ('[', ']')].iter().any(|&(open, close)| {
+        lower
+            .strip_prefix(open)
+            .and_then(|r| r.split_once(close))
+            .is_some_and(|(n, _)| {
+                ["superseded", "withdrawn", "kept for the record"]
+                    .iter()
+                    .any(|k| n.contains(k))
+            })
+    });
+    (t.len() > 4 && t.starts_with("~~") && t.ends_with("~~"))
+        || word("superseded")
+        || word("withdrawn")
+        || note
+}
+
 /// A check from a line or paragraph that opens with an acceptance id and
 /// has text after it: `AC3: x` is `x`, numbered 3; a lettered id stays in
 /// the text (`AC4b (PR 2b) — x`) and takes no number. `(text, source
@@ -1327,15 +1379,21 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
         if req.is_some_and(|(_, level)| s.level <= level) {
             req = None;
         }
-        let first = || {
-            paragraphs(&s.body)
+        // A heading's statement: its first paragraph that is not a dated
+        // provenance note.
+        let first = |body: &[String]| {
+            paragraphs(body)
                 .into_iter()
-                .next()
+                .find(|p| !provenance(&body[p.1]))
                 .map(|p| p.0)
                 .unwrap_or_default()
         };
         if let Some(a) = ac_label(&s.head).filter(|_| counts(si)) {
-            let p = first();
+            // A criterion the story withdraws is history, not a check.
+            if withdrawn(a.rest) {
+                continue;
+            }
+            let p = first(&s.body);
             let text = match (a.num, a.rest.is_empty(), p.is_empty()) {
                 (_, _, true) => s.head.clone(),
                 (Some(_), true, false) => p,
@@ -1371,11 +1429,7 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
                 .iter()
                 .position(|l| marker(l).is_some())
                 .unwrap_or(s.body.len());
-            let p = paragraphs(&s.body[..cut])
-                .into_iter()
-                .next()
-                .map(|p| p.0)
-                .unwrap_or_default();
+            let p = first(&s.body[..cut]);
             out.push(Check {
                 text: if p.is_empty() {
                     s.head.clone()
