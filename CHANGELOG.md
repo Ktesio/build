@@ -2,6 +2,14 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.15] - 2026-12-01
+
+A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import. A story with lettered (`AC2b`) or bold-labelled (`**AC11a** —`) criteria comes back `changed` with the checks it was missing. An intent whose checks were restated by hand keeps their numbers, and the dry run lists any hand wording the source's text replaces as `drops check:`.
+
+### Fixed
+
+- A BMAD story's `### AC2b` headings and `**AC11a** —` paragraphs outside its Acceptance Criteria section are checks, in a story whose criteria carry ids. On a rewrite, a check that matches the old record keeps its number and new checks take unused numbers; a check reworded in the source now takes a new number. The dry-run text prints a `drops check:` line for each check a rewrite removes. (#114)
+
 ## [0.0.14] - 2026-12-01
 
 ### Fixed
@@ -247,6 +255,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.15]: https://github.com/Ktesio/build/releases/tag/v0.0.15
 [0.0.14]: https://github.com/Ktesio/build/releases/tag/v0.0.14
 [0.0.13]: https://github.com/Ktesio/build/releases/tag/v0.0.13
 [0.0.12]: https://github.com/Ktesio/build/releases/tag/v0.0.12
