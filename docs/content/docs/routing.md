@@ -31,7 +31,7 @@ A score of 0 or less is `fast`. A score of 1 to 3 is `balanced`. A score of 4 or
 
 How the signals are counted:
 
-- **Files and lines:** the files named exactly, and the whole length of each as indexed. With `match`, the files under the listed folders that hold that text.
+- **Files and lines:** the files named exactly, and the whole length of each as indexed, or as the working tree has it for a named file the index doesn't hold (a new file, a record under `.ktesio/`). With `match`, the files under the listed folders that hold that text.
 - **Dependents:** modules outside the change that use a touched file, each counted once.
 - **Tests:** a code file has a test when a test file's path contains its file stem. A Rust file always counts, because its unit tests live in the file. A `test` task skips this signal.
 - **Kind:** the `kind` the plan gives, or one inferred from the goal text. See [Plan input](@/docs/agents.md#plan-input).
@@ -42,7 +42,7 @@ Outcomes override this score. See [How routing learns](#how-routing-learns).
 
 ### Risk tags set a floor
 
-The tags `security`, `auth`, `money`, `payment`, `migration`, `public-api`, `schema` and `data` keep a task on `balanced` or `deep`, whatever the score or the history says. A task gets its tags from two places: the `[guard] risk` path rules in `ktesio.toml`, and the active records whose `paths` cover its files. [Risk tags](@/docs/records.md#risk-tags) lists what else these tags change.
+The tags `security`, `auth`, `money`, `payment`, `migration`, `public-api`, `schema` and `data` keep a task on `balanced` or `deep`, whatever the score or the history says. A task gets its tags from two places: the `[guard] risk` path rules in `ktesio.toml`, and the active records whose `paths` cover its files. A task the plan calls `docs` or `chore` takes its floor from the `[guard] risk` rules alone: the tags of records that share a path with it still show in `tags`, and `why` says they leave its floor alone. [Risk tags](@/docs/records.md#risk-tags) lists what else these tags change.
 
 ### A folder is a scope, not a size
 
