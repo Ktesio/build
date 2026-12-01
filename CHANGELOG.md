@@ -2,6 +2,14 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.16] - 2026-12-01
+
+A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import. A story whose acceptance heading opens with a dated provenance note, or that keeps a superseded criterion for the record, comes back `changed`: the check keeps its number with the requirement as its text, and a withdrawn criterion's check is listed as dropped.
+
+### Fixed
+
+- An `AC<n>` or requirement heading's check takes its first paragraph that does not open with a dated bold label such as `**ADDED 2026-08-17**`, so it states the requirement rather than where it came from. An `AC<n>` heading the story withdraws (its title opens with `Superseded`, `Withdrawn` or a bracketed note saying superseded, withdrawn or kept for the record, or is struck through) gives no check. (#116)
+
 ## [0.0.15] - 2026-12-01
 
 A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import. A story with lettered (`AC2b`) or bold-labelled (`**AC11a** —`) criteria comes back `changed` with the checks it was missing. An intent whose checks were restated by hand keeps their numbers, and the dry run lists any hand wording the source's text replaces as `drops check:`.
@@ -255,6 +263,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.16]: https://github.com/Ktesio/build/releases/tag/v0.0.16
 [0.0.15]: https://github.com/Ktesio/build/releases/tag/v0.0.15
 [0.0.14]: https://github.com/Ktesio/build/releases/tag/v0.0.14
 [0.0.13]: https://github.com/Ktesio/build/releases/tag/v0.0.13
