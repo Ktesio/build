@@ -105,7 +105,7 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 | `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
 | `detach` | `true` | run each command in its own process group with no stdin, so a timeout ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one |
 | `require_ac_tests` | `true` | each acceptance check of the intent must be cited by a test, as `int-xxxxxx#ac1`. A `docs` or `chore` task cites its checks in the commit |
-| `timeout_s` | `900` | seconds one command may run |
+| `timeout_s` | `900` | seconds one command may run. `ktb verify --timeout` or `KTESIO_VERIFY_TIMEOUT_S` overrides it for one run |
 
 ## `[[verify.rules]]`
 
@@ -183,6 +183,7 @@ Variables `ktb` reads:
 | `KTESIO_HF_ENDPOINT` | where the embedding model is fetched from (default `https://huggingface.co`) |
 | `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` | the host binary `ktb run` starts |
 | `KTESIO_LINGER_S` | seconds a finished Claude run may stay open before it is ended (default 30) |
+| `KTESIO_VERIFY_TIMEOUT_S` | seconds each verify check may run, over `[verify] timeout_s`; `verify --timeout` wins over it |
 | `KTESIO_APPS_DIR` | where `ktb` looks for `ZCode.app` (default `/Applications` on macOS) |
 
 Variables `ktb` sets for what it starts:

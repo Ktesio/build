@@ -648,6 +648,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         .map_err(|_| Error::usage("--tokens takes a number"))
                 })
                 .transpose()?;
+            let timeout = a
+                .value("timeout")?
+                .map(|n| {
+                    n.parse()
+                        .map_err(|_| Error::usage("--timeout takes a number of seconds"))
+                })
+                .transpose()?;
             let message = match a.value("message")? {
                 // `-`: the message is on stdin, with no shell quoting.
                 Some(m) if m == "-" => {
@@ -667,7 +674,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
                 return Err(Error::usage(
-                    "usage: ktb verify <task-id or text> [--commit [--tracked] [--message TEXT]]",
+                    "usage: ktb verify <task-id or text> [--commit [--tracked] [--message TEXT]] [--timeout S]",
                 ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
@@ -682,6 +689,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     tracked,
                     tokens,
                     message,
+                    timeout,
                     ..Default::default()
                 },
             )?;
@@ -831,7 +839,11 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
         let c = if r.cached { " (cached)" } else { "" };
         s.push_str(&format!(
             "  {} {} {} ms{c}\n",
-            if r.ok { "ok  " } else { "FAIL" },
+            match (r.ok, r.timeout) {
+                (true, _) => "ok  ",
+                (false, true) => "TIME",
+                (false, false) => "FAIL",
+            },
             r.cmd,
             r.ms
         ));
