@@ -252,3 +252,53 @@ fn an_undeleted_codex_entry_is_written() {
     assert_eq!(step(&v, CODEX)["state"], "created", "{v}");
     assert!(r.has_codex());
 }
+
+/// int-tyw031#ac1: a branch that set up Codex and deleted its entry, merged
+/// into a main that never had the file, still counts as a deletion: git's
+/// default history simplification would prune that branch, and an init that
+/// leaves codex out would then keep the stamp, naming codex as behind.
+#[test]
+fn a_codex_entry_deleted_on_a_merged_branch_stays_deleted() {
+    let r = Repo::new("merged");
+    r.git(&["branch", "-m", "main", "side"]);
+    let h = r.delete_codex();
+    // A main that never held the file, then the side branch merged in.
+    r.git(&["checkout", "-q", "--orphan", "main"]);
+    r.git(&["commit", "-q", "-m", "main without codex"]);
+    r.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "--allow-unrelated-histories",
+        "-m",
+        "merge the ktb setup",
+        "side",
+    ]);
+    assert!(!r.has_codex());
+    assert_eq!(r.git(&["log", "--format=%h", "--", CODEX]), "");
+
+    let stamp = r.root().join(".ktesio/installed");
+    let hash = std::fs::read_to_string(&stamp).unwrap();
+    let hash = hash.split_whitespace().nth(1).unwrap().to_string();
+    std::fs::write(&stamp, format!("0.0.1 {hash}\n")).unwrap();
+
+    let v = r.json(&["init", "--json"]);
+    let note = step(&v, CODEX)["note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(note.contains(&format!("deleted in {h}")), "{v}");
+    assert!(!r.has_codex());
+
+    // An init that names other hosts counts codex as current and moves the
+    // stamp, instead of naming codex as behind.
+    std::fs::write(&stamp, format!("0.0.1 {hash}\n")).unwrap();
+    let v = r.json(&["init", "--host", "claude", "--json"]);
+    assert_eq!(step(&v, ".ktesio/installed")["state"], "updated", "{v}");
+    let installed = std::fs::read_to_string(&stamp).unwrap();
+    assert!(
+        installed.starts_with(env!("CARGO_PKG_VERSION")),
+        "{installed}"
+    );
+    assert!(!r.has_codex());
+}
