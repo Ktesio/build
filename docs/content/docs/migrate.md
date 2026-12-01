@@ -51,17 +51,19 @@ Checks come from these places, under acceptance, criteria, requirement, success 
 - `**AC1 — …**` paragraphs;
 - `Given …` paragraphs.
 
-Wrapped lines stay with their item. A heading or label with the word `NFR` or `NFRs` is an acceptance heading too. `AC4's owners`, and an id followed by a verb such as `is`, `has`, `must` or `wants` (`AC1 is …`), are text that names an AC, not an `AC<n>` id.
+Wrapped lines stay with their item. A heading or label with the word `NFR` or `NFRs` is an acceptance heading too. An id may end in one lower-case letter (`AC2b`, `AC11a`): that check keeps the id in its text and takes the next free number. `AC4's owners`, and an id followed by a verb such as `is`, `has`, `must` or `wants` (`AC1 is …`), are text that names an AC, not an `AC<n>` id.
 
-A BMAD story file takes its checks from its acceptance criteria only: a heading `Acceptance Criteria`, alone or with a note after a dash, colon, comma or bracket, or `Acceptance` alone, the `AC1 …` headings under it, and `**Acceptance Criteria:**` blocks. A `Tasks & Acceptance` section, task lists, dev notes, review findings and change logs give none. A story file without such a heading or block reads as above.
+A BMAD story file takes its checks from its acceptance criteria only: a heading `Acceptance Criteria`, alone or with a note after a dash, colon, comma or bracket, or `Acceptance` alone, the `AC1 …` headings under it, and `**Acceptance Criteria:**` blocks. A `Tasks & Acceptance` section, task lists, dev notes, review findings and change logs give none. When those criteria carry ids, a paragraph or list item anywhere else in the file whose bold label is an id alone (`**AC11a** — Given …`, `- **AC12.** …`) is a check too, unless that id is one already; `**AC1 is buildable**` is a sentence, not a label. A story file without such a heading or block reads as above.
 
 `### FR-1 …` requirement headings (also `NFR`, `REQ` and `SC`) are checks: the heading and its first paragraph. So is each bullet in the requirement's body, as `FR-1: …`, and each quoted `> *(Amended …)*` note, as `FR-1: Amendment: …` with its line. Bullets under a label of notes, such as `**Out of scope:**`, and bullets in a code fence are not checks.
 
 Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check over 240 characters is cut and names its line.
 
+A re-import that rewrites a record keeps that record's numbers, its parts' included: a check whose text matches one of its checks (ignoring case, emphasis, code marks and `(line N)`), or a lettered check whose id opens one of them, keeps that check's number, and any other new check takes a number the record never held. So a check added to a record by hand, or cited as `int-…#acN`, keeps its number when the importer starts reading it.
+
 ### Large documents
 
-A record's body holds 8 KB. When a document's checks would take its intent past 6 KB, each section that holds checks becomes an intent of its own, tagged `part`, and the document's intent `depends_on` them. A requirement heading is one section. `ktb status` then walks the parts in order. The parts number their checks as one list: a check without a source number takes the next free number across the document, so no two parts hold the same `acN`. When a re-import fits the checks in fewer parts, the document's intent supersedes the parts it no longer has. A part that another record depends on is left in `stale`.
+A record's body holds 8 KB. When a document's checks would take its intent past 6 KB, each section that holds checks becomes an intent of its own, tagged `part`, and the document's intent `depends_on` them. A requirement heading is one section. `ktb status` then walks the parts in order. The parts number their checks as one list: a check without a source number takes the next free number across the document, so no two parts hold the same `acN`. When a re-import fits the checks in fewer parts, the document's intent supersedes the parts it no longer has. A part that another record depends on is left in `stale`. If the checks grow back into parts later, those parts are written as new records.
 
 ### Build state
 
@@ -172,14 +174,14 @@ For each `changed` item, the dry run and the import give `changes`: what differs
 | `revives` | `history` records the rewrite ends, because the document is live again |
 | `retires` | part intents the rewrite supersedes, because the document no longer has them and no other record depends on them |
 | `moved` | the old `path@key` |
-| `checks_added`, `checks_removed` | checks, read without `acN:` and `(line N)` |
+| `checks_added`, `checks_removed` | checks, read without `acN:` and `(line N)`; a document whose checks move into or out of parts is compared whole |
 | `tags_added`, `tags_removed` | tags |
 | `title` | set when the title differs |
 | `body` | set when the text outside the checks differs |
 | `lines` | set when only line numbers moved |
 | `numbers` | set when only `acN` numbers moved, as when an older import numbered each part from `ac1` |
 
-Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs.
+Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs, then one `drops check:` line for each check the rewrite no longer has.
 
 ## Re-import and sources
 
