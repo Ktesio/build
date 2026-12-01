@@ -12,7 +12,18 @@ use serde::Serialize;
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Ran {
     pub cmd: String,
+    /// Why verify ran it: the task's check, the repo's commands, a rule,
+    /// a coverage floor or a control.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
     pub ok: bool,
+    /// It failed on the machine (a full disk, an I/O error, a killed
+    /// process), not on the code.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub infra: bool,
+    /// The tests its output names as failing, at most [`FAILED_MAX`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
     pub ms: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cached: bool,
@@ -167,10 +178,75 @@ pub fn missing_tool(cmd: &str, text: &str) -> Option<String> {
     None
 }
 
+/// Failing tests named in a reply, at most.
+pub const FAILED_MAX: usize = 20;
+
+/// The tests a runner's output names as failing: cargo's `test x ... FAILED`
+/// and, under `--quiet`, its `---- x stdout ----` headers; go's
+/// `--- FAIL: X`; pytest's `FAILED path::x` summary lines.
+pub fn failing_tests(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for l in text.lines().map(str::trim) {
+        let name = if let Some(r) = l.strip_prefix("test ") {
+            r.strip_suffix(" ... FAILED")
+        } else if let Some(r) = l.strip_prefix("---- ") {
+            r.strip_suffix(" stdout ----")
+        } else if let Some(r) = l.strip_prefix("--- FAIL: ") {
+            r.split_whitespace().next()
+        } else if let Some(r) = l.strip_prefix("FAILED ") {
+            r.split(" - ").next().filter(|n| n.contains("::"))
+        } else {
+            None
+        };
+        if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            if !v.iter().any(|x| x == n) && v.len() < FAILED_MAX {
+                v.push(n.to_string());
+            }
+        }
+    }
+    v
+}
+
+/// What went wrong on the machine rather than in the code, if a failed
+/// check's output says so, and what to do about it. Output that names
+/// failing tests failed on them, whatever else it printed.
+pub fn infra(text: &str) -> Option<(&'static str, &'static str)> {
+    if !failing_tests(text).is_empty() {
+        return None;
+    }
+    let has = |p: &str| text.contains(p);
+    if has("No space left on device")
+        || has("no space left on device")
+        || has("ENOSPC")
+        || has("Disk quota exceeded")
+    {
+        return Some(("the disk is full", "Free disk space"));
+    }
+    if has("Cannot allocate memory")
+        || has("signal: 9, SIGKILL")
+        || has("Killed: 9")
+        || text.lines().any(|l| l.trim() == "Killed")
+    {
+        return Some((
+            "the system killed a process or ran out of memory",
+            "Free memory or run fewer jobs at once",
+        ));
+    }
+    if has("Input/output error") {
+        return Some(("an I/O error", "Check the disk"));
+    }
+    None
+}
+
 /// Why no new attempt can make a failed check pass, if its output says:
-/// a tool that isn't installed, or a check that needs committed work
-/// (verify runs before the commit).
+/// the machine failed (a full disk), a tool that isn't installed, or a
+/// check that needs committed work (verify runs before the commit).
 pub fn cannot_pass(cmd: &str, text: &str) -> Option<String> {
+    if let Some((what, fix)) = infra(text) {
+        return Some(format!(
+            "`{cmd}` failed on the machine, not on the code: {what}. {fix}"
+        ));
+    }
     if let Some(tool) = missing_tool(cmd, text) {
         return Some(format!(
             "`{tool}` is not installed, and `{cmd}` needs it. Install it for this repo (mise.toml, a venv, the project toolchain) or change the check"
@@ -502,6 +578,45 @@ mod tests {
                 .contains("`groff` is not installed")
         );
         assert_eq!(cannot_pass("cargo test", "test a ... FAILED"), None);
+    }
+
+    /// int-mevyk9#ac3: cargo's quiet output names its failures only in
+    /// the `---- x stdout ----` headers and the closing list.
+    #[test]
+    fn names_failing_tests_in_quiet_cargo_output() {
+        let out = "
+running 3 tests
+.F.
+failures:
+
+---- net::binds_fixed_port stdout ----
+
+thread 'net::binds_fixed_port' panicked at src/net.rs:9:5:
+address in use
+
+failures:
+    net::binds_fixed_port
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored
+";
+        assert_eq!(failing_tests(out), ["net::binds_fixed_port"]);
+        assert_eq!(
+            failing_tests("test result: FAILED. 1 passed; 1 failed"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// int-mevyk9#ac1: a full disk is the machine's failure; a failing test
+    /// that prints the same words is the code's.
+    #[test]
+    fn infra_only_when_no_test_failed() {
+        let ld = "error: linking with `cc` failed: exit status: 1\n  = note: ld: write() failed: No space left on device";
+        assert_eq!(infra(ld).map(|x| x.0), Some("the disk is full"));
+        assert!(infra("sh: line 1: 4242 Killed: 9  cargo test").is_some());
+        assert!(infra("compiling\nKilled\n").is_some());
+        let test = "---- quota::reports_full_disk stdout ----\nexpected: No space left on device\n";
+        assert_eq!(infra(test), None);
+        assert_eq!(infra("test result: FAILED. 0 passed; 1 failed"), None);
     }
 
     fn secs(timeout_s: u64) -> Verify {

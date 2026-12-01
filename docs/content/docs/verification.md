@@ -141,7 +141,19 @@ Lines that report a pass are never kept. The whole output is saved to `.ktesio/c
 Some checks fail for a reason no attempt can fix. They answer `stop` at once, with the reason:
 
 - a tool that isn't installed (`command not found`, `No module named pytest`);
-- a command that needs a clean tree. Checks run before the commit, so `cargo package` needs `--allow-dirty`.
+- a command that needs a clean tree. Checks run before the commit, so `cargo package` needs `--allow-dirty`;
+- the machine, not the code: a full disk (`No space left on device`), an I/O error, or a process the system killed. Its `ran` entry has `infra: true`, and the reason says what to free.
+
+A failed check names the tests its output lists as failing (cargo, go and pytest lines), in its `ran` entry's `failed` and in `failure`. Each `ran` entry says `why` it ran.
+
+### A repo-wide check fails after the task's check passed
+
+Verify still holds the commit: the repo's commands are part of what done means. With `--commit`, when a repo-wide command fails after the task's own check passed, or fails on the machine, `failure` ends with how to go on:
+
+- verify again: checks that passed are cached, so only the failed command and the ones after it run;
+- or, as a last resort when it failed on the machine or on tests the change doesn't touch, commit the work yourself: stage the task's changes (not `left_out`) and run `git commit -F -` with the message `failure` gives, trailers included.
+
+A failing task check, control or coverage floor gets no such path. A commit made this way leaves the task's verify outcome as it was.
 
 ## Review lenses
 
