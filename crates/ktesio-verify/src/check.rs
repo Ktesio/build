@@ -403,6 +403,8 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         }
         hit.sort();
         hit.dedup();
+        // Confirmed still true for these files as they are now.
+        crate::confirm::drop_confirmed(repo, &r.meta.id, &mut hit);
         if !hit.is_empty() {
             let shown: Vec<&str> = hit.iter().take(3).map(String::as_str).collect();
             let more = if hit.len() > 3 {

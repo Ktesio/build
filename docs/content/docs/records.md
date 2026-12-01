@@ -136,6 +136,8 @@ An intent that is done gets no `dropped` finding, whatever its title or tag says
 
 A record is never edited to fix a finding. Write a new one with `supersedes`.
 
+A `stale` record that is still true needs no new record. `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml`: each file under the record that changed after it was written, with its git blob id. Commit it with the change. `check` then leaves those files out until one of them changes again. The `check` tool call does not take it; run the command.
+
 `gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both.
 
 `ktb digest` lists the same findings as its drift lines, except `leash`, which it shows with the assumptions to settle. [Check for drift](@/docs/status.md#check-for-drift) covers the command, and the `ktb-check` skill works through the findings with you.

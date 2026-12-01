@@ -6,6 +6,7 @@
 //! reject lists exactly the commits built on it.
 
 mod check;
+mod confirm;
 mod digest;
 mod log;
 mod quiet;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 pub use check::{CheckArgs, CheckOut, Finding, check};
+pub use confirm::{ConfirmOut, confirm};
 pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollback_list};
 pub use run::{Ran, detect_commands, run_cmd};
 
