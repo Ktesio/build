@@ -195,6 +195,20 @@ impl Changes {
             v.join("; ")
         }
     }
+
+    /// The checks the rewrite drops, one line each for the text output:
+    /// what a citation of the old record's `acN` may still name.
+    pub fn dropped(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .checks_removed
+            .iter()
+            .map(|t| format!("drops check: {t}"))
+            .collect();
+        if let Some(m) = self.more.get("checks_removed") {
+            v.push(format!("drops {m} more"));
+        }
+        v
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -708,7 +722,7 @@ fn pseudo(l: &str) -> Option<&str> {
     (matches!(after.trim(), "" | ":")
         && !label.is_empty()
         && label.len() <= 80
-        && ac_id(label).is_none())
+        && ac_label(label).is_none())
     .then_some(label)
 }
 
@@ -1001,17 +1015,34 @@ fn ac_like(h: &str) -> bool {
             .any(|w| w == "nfr" || w == "nfrs")
 }
 
-/// `AC1 — text`, `AC 2: text`, `AC-3 text`: the number and the text after
-/// the id. `AC4's owners` and `AC1 is buildable` (a verb such as `is`,
-/// `has`, `must` or `wants` after the id) are text that names one.
-fn ac_id(h: &str) -> Option<(u32, &str)> {
+/// An acceptance id that opens a heading, line or paragraph.
+struct AcId<'a> {
+    /// `ac2b` of `AC2b`, `ac3` of `AC 3`: lower case, no space or dash.
+    key: String,
+    /// The source number, kept as `ac<n>`; `None` for a lettered id.
+    num: Option<u32>,
+    /// The text after the id.
+    rest: &'a str,
+}
+
+/// `AC1 — text`, `AC 2: text`, `AC-3 text`, and a lettered `AC2b — text`
+/// or `AC11a — text`: the id and the text after it. `AC4's owners` and
+/// `AC1 is buildable` (a verb such as `is`, `has`, `must` or `wants` after
+/// the id) are text that names one.
+fn ac_label(h: &str) -> Option<AcId<'_>> {
     if h.len() < 3 || !h.is_char_boundary(2) || !h[..2].eq_ignore_ascii_case("ac") {
         return None;
     }
     let rest = h[2..].trim_start_matches([' ', '-', '#']);
     let d = rest.chars().take_while(char::is_ascii_digit).count();
-    let n = rest[..d].parse().ok()?;
-    let rest = &rest[d..];
+    let n: u32 = rest[..d].parse().ok()?;
+    // One lower-case letter right after the number: `AC2b`, not `AC2bis`.
+    let letter = rest[d..].starts_with(|c: char| c.is_ascii_lowercase())
+        && !rest[d + 1..].starts_with(|c: char| c.is_ascii_alphanumeric());
+    let end = d + usize::from(letter);
+    let key = format!("ac{n}{}", &rest[d..end]);
+    let num = (!letter).then_some(n);
+    let rest = &rest[end..];
     // A verb after the id makes a sentence about the AC.
     let verb = rest.starts_with(' ')
         && rest.split_whitespace().next().is_some_and(|w| {
@@ -1022,13 +1053,84 @@ fn ac_id(h: &str) -> Option<(u32, &str)> {
             .contains(&w)
         });
     let prose = rest.starts_with(['\'', '’']) || verb;
-    (!prose && !rest.starts_with(|c: char| c.is_ascii_alphanumeric())).then(|| {
-        (
-            n,
-            rest.trim_start_matches([' ', ':', '-', '—', '–', '.', ')'])
-                .trim(),
-        )
+    (!prose && !rest.starts_with(|c: char| c.is_ascii_alphanumeric())).then(|| AcId {
+        key,
+        num,
+        rest: rest
+            .trim_start_matches([' ', ':', '-', '—', '–', '.', ')'])
+            .trim(),
     })
+}
+
+/// A check from a line or paragraph that opens with an acceptance id and
+/// has text after it: `AC3: x` is `x`, numbered 3; a lettered id stays in
+/// the text (`AC4b (PR 2b) — x`) and takes no number. `(text, source
+/// number, id key)`.
+fn ac_text(t: &str) -> Option<(String, Option<u32>, String)> {
+    let a = ac_label(t).filter(|a| !a.rest.is_empty())?;
+    Some(match a.num {
+        Some(n) => (a.rest.to_string(), Some(n), a.key),
+        None => (t.to_string(), None, a.key),
+    })
+}
+
+/// Paragraphs and list items whose bold label is an acceptance id alone,
+/// `**AC11a** — Given …` or `- **AC12.** …`, outside code fences, with the
+/// Given/When/Then paragraphs after a paragraph joined on. `**AC1 is
+/// buildable**` is a bold sentence, not a label. `(text, body index,
+/// source number, id key)`.
+fn bold_acs(lines: &[String]) -> Vec<(String, usize, Option<u32>, String)> {
+    let mut fence = Fence::default();
+    let plain: Vec<String> = lines
+        .iter()
+        .map(|l| match fence.line(l.trim()) {
+            Fenced::Out => l.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    let labelled = |raw: &str| {
+        let raw = raw.trim();
+        let raw = unbox(marker(raw).unwrap_or(raw));
+        raw.strip_prefix("**")
+            .and_then(|r| r.split_once("**"))
+            .is_some_and(|(label, after)| {
+                let label = label.trim().trim_end_matches(['.', ':']).trim_end();
+                ac_label(label).is_some_and(|a| a.rest.is_empty())
+                    && !after
+                        .trim_start_matches([' ', ':', '.', '-', '—', '–'])
+                        .is_empty()
+            })
+    };
+    let mut out = Vec::new();
+    for (t, i) in items(&plain) {
+        if labelled(&plain[i])
+            && let Some((text, num, key)) = ac_text(&t)
+        {
+            out.push((text, i, num, key));
+        }
+    }
+    let mut last: Option<usize> = None;
+    for (p, i) in paragraphs(&plain) {
+        let l = p.to_ascii_lowercase();
+        let step = ["given", "when", "then", "and "]
+            .iter()
+            .any(|k| l.starts_with(k));
+        if marker(plain[i].trim()).is_some() {
+            last = None;
+        } else if labelled(&plain[i])
+            && let Some((text, num, key)) = ac_text(&p)
+        {
+            out.push((text, i, num, key));
+            last = Some(out.len() - 1);
+        } else if let Some(n) = last.filter(|_| step) {
+            out[n].0.push(' ');
+            out[n].0.push_str(&p);
+        } else {
+            last = None;
+        }
+    }
+    out.sort_by_key(|x| x.1);
+    out
 }
 
 /// A heading that opens with a requirement id: `FR-1: Login`, `NFR 3`,
@@ -1152,6 +1254,8 @@ struct Check {
     cite: bool,
     /// The number of a source `AC<n>` id, kept as `ac<n>`.
     num: Option<u32>,
+    /// The key of the source id it opens with (`ac2b`), numbered or not.
+    label: Option<String>,
     /// Index of the section it is grouped under when the document is split:
     /// its requirement heading, else the section that lists it.
     unit: usize,
@@ -1230,12 +1334,14 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
                 .map(|p| p.0)
                 .unwrap_or_default()
         };
-        if let Some((n, rest)) = ac_id(&s.head).filter(|_| counts(si)) {
+        if let Some(a) = ac_label(&s.head).filter(|_| counts(si)) {
             let p = first();
-            let text = match (rest.is_empty(), p.is_empty()) {
-                (_, true) => s.head.clone(),
-                (true, false) => p,
-                (false, false) => format!("{rest} — {p}"),
+            let text = match (a.num, a.rest.is_empty(), p.is_empty()) {
+                (_, _, true) => s.head.clone(),
+                (Some(_), true, false) => p,
+                (Some(_), false, false) => format!("{} — {p}", a.rest),
+                // `AC2b — title`: a lettered id stays in the text.
+                (None, _, false) => format!("{} — {p}", s.head),
             };
             // `### AC1` headings group under the section that holds them.
             let unit = req.map(|r| r.0).unwrap_or_else(|| {
@@ -1250,7 +1356,8 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
                 text,
                 line: s.line,
                 cite: false,
-                num: Some(n),
+                num: a.num,
+                label: Some(a.key),
                 unit,
             });
             continue;
@@ -1278,6 +1385,7 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
                 line: s.line,
                 cite: false,
                 num: None,
+                label: None,
                 unit: si,
             });
         }
@@ -1314,6 +1422,7 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
                             line: at(b.1 + i),
                             cite: true,
                             num: None,
+                            label: None,
                             unit,
                         }),
                 );
@@ -1333,24 +1442,52 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
             // each; a tight list is a single paragraph otherwise.
             let it: Vec<_> = items(lines)
                 .into_iter()
-                .map(|(t, i)| match ac_id(&t) {
-                    Some((n, rest)) if !rest.is_empty() => (rest.to_string(), i, Some(n)),
-                    _ => (t, i, None),
+                .map(|(t, i)| match ac_text(&t) {
+                    Some((text, num, key)) => (text, i, num, Some(key)),
+                    None => (t, i, None, None),
                 })
                 .collect();
             let (ps, ids) = ac_paragraphs(lines);
-            let found = if it.iter().any(|x| x.2.is_some()) || !(ids || it.is_empty()) {
+            let found = if it.iter().any(|x| x.3.is_some()) || !(ids || it.is_empty()) {
                 it
             } else {
                 ps
             };
-            out.extend(found.into_iter().map(|(text, i, num)| Check {
+            out.extend(found.into_iter().map(|(text, i, num, label)| Check {
                 text,
                 line: at(a + i),
                 cite: false,
                 num,
+                label,
                 unit,
             }));
+        }
+    }
+    // A story's criteria written outside its acceptance section, by a bold
+    // label that is an id alone (`**AC11a** — Given …`), when the section
+    // names its criteria by id: each an id it does not hold already.
+    if story && out.iter().any(|c| c.label.is_some()) {
+        let mut have: std::collections::HashSet<String> =
+            out.iter().filter_map(|c| c.label.clone()).collect();
+        for (si, s) in secs.iter().enumerate().filter(|(si, _)| !under[*si]) {
+            for (text, i, num, key) in bold_acs(&s.body) {
+                if !have.insert(key.clone()) {
+                    continue;
+                }
+                let line = s.line + 1 + i;
+                let at = out.iter().position(|c| c.line > line).unwrap_or(out.len());
+                out.insert(
+                    at,
+                    Check {
+                        text,
+                        line,
+                        cite: false,
+                        num,
+                        label: Some(key),
+                        unit: group(si),
+                    },
+                );
+            }
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -1358,11 +1495,14 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
     out
 }
 
+/// A paragraph or list check: `(text, body index, source number, id key)`.
+type Found = (String, usize, Option<u32>, Option<String>);
+
 /// Paragraph checks: `AC1 — title. Given …` paragraphs, with the
 /// Given/When/Then paragraphs that follow joined on, and bare `Given …`
 /// paragraphs: `(text, body index, source number)`.
-fn ac_paragraphs(lines: &[String]) -> (Vec<(String, usize, Option<u32>)>, bool) {
-    let mut out: Vec<(String, usize, Option<u32>)> = Vec::new();
+fn ac_paragraphs(lines: &[String]) -> (Vec<Found>, bool) {
+    let mut out: Vec<Found> = Vec::new();
     let mut open = false;
     let mut ids = false;
     for (p, i) in paragraphs(lines) {
@@ -1370,8 +1510,8 @@ fn ac_paragraphs(lines: &[String]) -> (Vec<(String, usize, Option<u32>)>, bool) 
         let gwt = ["given", "when", "then", "and "]
             .iter()
             .any(|k| l.starts_with(k));
-        if let Some((n, rest)) = ac_id(&p).filter(|r| !r.1.is_empty()) {
-            out.push((rest.to_string(), i, Some(n)));
+        if let Some((text, num, key)) = ac_text(&p) {
+            out.push((text, i, num, Some(key)));
             open = true;
             ids = true;
         } else if gwt && open {
@@ -1379,7 +1519,7 @@ fn ac_paragraphs(lines: &[String]) -> (Vec<(String, usize, Option<u32>)>, bool) 
             last.push(' ');
             last.push_str(&p);
         } else if l.starts_with("given") {
-            out.push((p, i, None));
+            out.push((p, i, None, None));
             open = false;
         } else {
             open = false;
@@ -1388,34 +1528,88 @@ fn ac_paragraphs(lines: &[String]) -> (Vec<(String, usize, Option<u32>)>, bool) 
     (out, ids)
 }
 
-/// `acN: text` lines. A source `AC<n>` keeps its number, so `AC0` stays
-/// `ac0` (the first use of a number wins); the rest take the next free
-/// number from 1.
-fn check_lines(cs: &[&Check]) -> Vec<String> {
-    let mut used = std::collections::HashSet::new();
-    let mut ids: Vec<Option<u32>> = cs
-        .iter()
-        .map(|c| c.num.filter(|n| used.insert(*n)))
-        .collect();
-    let mut next = 1;
-    for id in ids.iter_mut().filter(|id| id.is_none()) {
-        while !used.insert(next) {
-            next += 1;
+/// The checks of the live record a rewrite supersedes, its parts' with
+/// them: each check's number by its text and by the lettered id it opens
+/// with (`AC2b — …`), and every number it holds.
+#[derive(Default)]
+struct Prior {
+    by_text: std::collections::HashMap<String, u32>,
+    by_label: std::collections::HashMap<String, u32>,
+    used: std::collections::HashSet<u32>,
+}
+
+impl Prior {
+    fn add(&mut self, body: &str) {
+        for l in body.lines().map(str::trim) {
+            let (Some(t), Some(n)) = (
+                check_text(l),
+                l.strip_prefix("ac")
+                    .and_then(|r| r.split_once(':'))
+                    .and_then(|(n, _)| n.parse::<u32>().ok()),
+            ) else {
+                continue;
+            };
+            self.used.insert(n);
+            self.by_text.entry(loose(t)).or_insert(n);
+            if let Some(a) = ac_label(t).filter(|a| a.num.is_none()) {
+                self.by_label.entry(a.key).or_insert(n);
+            }
         }
-        *id = Some(next);
     }
-    cs.iter()
-        .zip(ids)
-        .map(|(c, id)| {
-            let a = if c.text.len() > AC_MAX {
+}
+
+/// `acN: text` lines. A check whose text (loosely, without `(line N)`) is
+/// one of `prior`'s keeps that check's number, then a lettered one keeps
+/// the number of `prior`'s check that opens with its id; a source `AC<n>`
+/// keeps its number, so `AC0` stays `ac0` (the first use of a number
+/// wins); the rest take the next number from 1 that is free and that
+/// `prior` never held.
+fn check_lines(cs: &[&Check], prior: Option<&Prior>) -> Vec<String> {
+    let texts: Vec<String> = cs
+        .iter()
+        .map(|c| {
+            if c.text.len() > AC_MAX {
                 format!("{} (line {})", clip(&c.text, AC_MAX), c.line)
             } else if c.cite {
                 format!("{} (line {})", c.text, c.line)
             } else {
                 c.text.clone()
-            };
-            format!("ac{}: {a}\n", id.unwrap_or(0))
+            }
         })
+        .collect();
+    let mut used = std::collections::HashSet::new();
+    let mut ids: Vec<Option<u32>> = texts
+        .iter()
+        .map(|t| {
+            prior
+                .and_then(|p| p.by_text.get(&loose(unline(t))).copied())
+                .filter(|n| used.insert(*n))
+        })
+        .collect();
+    for (id, c) in ids.iter_mut().zip(cs) {
+        if id.is_none() && c.num.is_none() {
+            *id = prior
+                .zip(c.label.as_ref())
+                .and_then(|(p, l)| p.by_label.get(l).copied())
+                .filter(|n| used.insert(*n));
+        }
+    }
+    for (id, c) in ids.iter_mut().zip(cs) {
+        if id.is_none() {
+            *id = c.num.filter(|n| used.insert(*n));
+        }
+    }
+    let mut next = 1;
+    for id in ids.iter_mut().filter(|id| id.is_none()) {
+        while prior.is_some_and(|p| p.used.contains(&next)) || !used.insert(next) {
+            next += 1;
+        }
+        *id = Some(next);
+    }
+    texts
+        .iter()
+        .zip(ids)
+        .map(|(a, id)| format!("ac{}: {a}\n", id.unwrap_or(0)))
         .collect()
 }
 
@@ -1423,13 +1617,15 @@ fn check_lines(cs: &[&Check]) -> Vec<String> {
 /// summary plus every `acN:` check. When that passes [`SPLIT_AT`] the
 /// checks move to parts, one per section that holds them (`(section
 /// heading, body)`, a long section in several), numbered as one list, and
-/// the returned body keeps the summary.
+/// the returned body keeps the summary. `prior` is the live record this
+/// one would rewrite: see [`check_lines`].
 fn intent_body(
     doc: &Doc,
     title: &str,
     src: &str,
     status: Option<&str>,
     story: bool,
+    prior: Option<&Prior>,
 ) -> (String, Vec<(String, String)>) {
     let secs = &doc.secs;
     let summary = secs
@@ -1457,7 +1653,7 @@ fn intent_body(
         .unwrap_or_default();
     let acs = checks(secs, story);
     // One numbering for the document, so no two parts share an `acN`.
-    let lines = check_lines(&acs.iter().collect::<Vec<_>>());
+    let lines = check_lines(&acs.iter().collect::<Vec<_>>(), prior);
     let tail = |b: &mut String, src: &str| {
         if let Some(st) = status {
             b.push_str(&format!("\nStatus: {st}"));
@@ -1616,7 +1812,7 @@ fn folded(secs: &[Section], i: usize) -> String {
 fn story_like(doc: &Doc) -> bool {
     doc.secs.iter().any(|s| {
         let h = s.head.to_ascii_lowercase();
-        h.starts_with("story") || h.contains("acceptance") || ac_id(&s.head).is_some()
+        h.starts_with("story") || h.contains("acceptance") || ac_label(&s.head).is_some()
     })
 }
 
@@ -1699,6 +1895,9 @@ struct Ctx<'a> {
     live_locs: std::collections::BTreeSet<String>,
     /// Stories a hand-written intent stands for.
     matched: Vec<Matched>,
+    /// The checks of each live imported intent (its parts' with them), by
+    /// source location: what a rewrite keeps the numbers of.
+    priors: std::collections::HashMap<String, Prior>,
 }
 
 /// A live intent written by hand: its id, the story number its title opens
@@ -1765,6 +1964,7 @@ impl<'a> Ctx<'a> {
             hand: Vec::new(),
             live_locs: Default::default(),
             matched: Vec::new(),
+            priors: Default::default(),
         }
     }
 
@@ -1775,6 +1975,9 @@ impl<'a> Ctx<'a> {
             .iter()
             .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
             .collect();
+        let heads = ktesio_model::heads(records);
+        let by_id: BTreeMap<&str, &Record> =
+            records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
         for r in records
             .iter()
             .filter(|r| !gone.contains(r.meta.id.as_str()))
@@ -1782,6 +1985,21 @@ impl<'a> Ctx<'a> {
             let tags = &r.meta.tags;
             if !r.meta.source.is_empty() {
                 self.live_locs.insert(loc(&r.meta.source).to_string());
+                if r.meta.kind == Kind::Intent && !tags.iter().any(|t| t == "part") {
+                    let mut p = Prior::default();
+                    p.add(&r.body);
+                    for l in &r.meta.links {
+                        let l = ktesio_model::follow(l, &heads);
+                        if let Some(part) = l
+                            .strip_prefix("depends_on:")
+                            .and_then(|id| by_id.get(id))
+                            .filter(|p| p.meta.tags.iter().any(|t| t == "part"))
+                        {
+                            p.add(&part.body);
+                        }
+                    }
+                    self.priors.insert(loc(&r.meta.source).to_string(), p);
+                }
             } else if r.meta.kind == Kind::Intent
                 && !tags.iter().any(|t| t == "part" || t == "history")
             {
@@ -1892,14 +2110,14 @@ impl<'a> Ctx<'a> {
         key: &str,
         tags: Vec<String>,
     ) {
-        self.push_salted(kind, title, body, src_path, key, tags, "");
+        self.push_keyed(kind, title, body, src_path, key, tags, "", None);
     }
 
-    /// `salt` joins the hash, so a record that rests on others (a split
+    /// `deps_key` joins the hash, so a record that rests on others (a split
     /// intent on its parts, a history record on what it supersedes) changes
-    /// when they do.
+    /// when they do. `hashed`, when given, is hashed in place of `body`.
     #[allow(clippy::too_many_arguments)]
-    fn push_salted(
+    fn push_keyed(
         &mut self,
         kind: Kind,
         title: String,
@@ -1907,15 +2125,17 @@ impl<'a> Ctx<'a> {
         src_path: &str,
         key: &str,
         tags: Vec<String>,
-        salt: &str,
+        deps_key: &str,
+        hashed: Option<&str>,
     ) {
         if title.trim().is_empty() || body.trim().is_empty() {
             return;
         }
-        let h = if salt.is_empty() {
-            xxh3_64(format!("{key}\0{body}").as_bytes())
+        let read = hashed.unwrap_or(&body);
+        let h = if deps_key.is_empty() {
+            xxh3_64(format!("{key}\0{read}").as_bytes())
         } else {
-            xxh3_64(format!("{key}\0{body}\0{salt}").as_bytes())
+            xxh3_64(format!("{key}\0{read}\0{deps_key}").as_bytes())
         };
         // `path` alone when one record per file, `path@key` for sections;
         // a repeated key gets `~2`, `~3`, ... in document order.
@@ -1976,29 +2196,54 @@ impl<'a> Ctx<'a> {
     ) {
         // A story file (an epics file's stories are read apart).
         let story = tags.iter().any(|t| t == "story");
-        let (body, parts) = intent_body(doc, &title, src, status, story);
+        let at = if key.is_empty() {
+            src.to_string()
+        } else {
+            format!("{src}@{}", clip(key, 60))
+        };
+        let prior = self.priors.get(&at);
+        let (body, parts) = intent_body(doc, &title, src, status, story, prior);
+        // The hash reads the document as a first import numbers it, so a
+        // record restated by hand stays `same` until its document changes.
+        let first = prior.map(|_| intent_body(doc, &title, src, status, story, None));
+        let first_parts = first
+            .as_ref()
+            .map(|f| &f.1)
+            .filter(|f| f.len() == parts.len() && f.iter().zip(&parts).all(|(a, b)| a.0 == b.0));
         let mut locs = Vec::new();
-        for (head, part) in parts {
+        for (k, (head, part)) in parts.iter().enumerate() {
             let mut t = tags.clone();
             t.push("part".into());
             let n = self.out.len();
-            self.push_tags(
+            self.push_keyed(
                 Kind::Intent,
                 clip(&format!("{title}: {head}"), 110),
-                part,
+                part.clone(),
                 src,
                 // The heading leads, so the 60 bytes a key keeps tell parts apart.
                 &format!("{head}/{}", clip(key, 20)),
                 t,
+                "",
+                first_parts.map(|f| f[k].1.as_str()),
             );
             locs.extend(self.out[n..].iter().map(|i| i.source.clone()));
         }
-        let mut salt = locs.join("\n");
+        let mut deps_key = locs.join("\n");
         if !deps.is_empty() {
-            salt.push_str(&format!("\n{}", deps.join("\n")));
+            deps_key.push_str(&format!("\n{}", deps.join("\n")));
         }
         let n = self.out.len();
-        self.push_salted(Kind::Intent, title, body, src, key, tags, &salt);
+        let hashed = first.as_ref();
+        self.push_keyed(
+            Kind::Intent,
+            title,
+            body,
+            src,
+            key,
+            tags,
+            &deps_key,
+            hashed.map(|f| f.0.as_str()),
+        );
         if let Some(it) = self.out[n..].first_mut() {
             it.parts = locs.iter().map(|s| loc(s).to_string()).collect();
             it.parts.extend(deps.iter().cloned());
@@ -2034,7 +2279,7 @@ impl<'a> Ctx<'a> {
         }
         let tag = self.out[start].tags.first().cloned().unwrap_or_default();
         let n = self.out.len();
-        self.push_salted(
+        self.push_keyed(
             Kind::Decision,
             clip(&format!("Dropped: {title}"), 110),
             format!(
@@ -2046,6 +2291,7 @@ impl<'a> Ctx<'a> {
             key,
             vec![tag, "history".into()],
             &locs.join("\n"),
+            None,
         );
         if let Some(it) = self.out[n..].first_mut() {
             it.replaces = locs;
@@ -2994,7 +3240,7 @@ impl<'a> Ctx<'a> {
         }
         tail(&mut b, st.line);
         let n = self.out.len();
-        self.push_salted(
+        self.push_keyed(
             Kind::Intent,
             title.clone(),
             b,
@@ -3002,6 +3248,7 @@ impl<'a> Ctx<'a> {
             &st.head,
             tags,
             &parts.join("\n"),
+            None,
         );
         let l = self.out.get(n).map(|i| loc(&i.source).to_string());
         if let Some(it) = self.out.get_mut(n) {
@@ -4585,6 +4832,13 @@ fn describe_changes(
             None => by_loc.get(l.as_str()).map(|r| r.meta.id.clone()),
         }
     };
+    // Each part's body by place, for a document whose checks move into or
+    // out of parts (an epic's stories are links, not parts).
+    let bodies: BTreeMap<String, String> = items
+        .iter()
+        .filter(|i| i.tags.iter().any(|t| t == "part"))
+        .map(|i| (loc(&i.source).to_string(), written_body(i)))
+        .collect();
     for it in items.iter_mut().filter(|i| i.state == "changed") {
         let Some(r) = by_id.get(it.old.as_str()) else {
             continue;
@@ -4626,7 +4880,24 @@ fn describe_changes(
                 .map(str::to_string)
                 .collect()
         };
-        let (nc, oc) = (checks(&body), checks(&r.body));
+        let (mut nc, mut oc) = (checks(&body), checks(&r.body));
+        // A head whose checks moved into or out of parts compares the whole
+        // document's: its parts' checks join its own, on either side.
+        if !nc.is_empty() || !oc.is_empty() {
+            for l in &it.parts {
+                nc.extend(bodies.get(l).map(|b| checks(b)).unwrap_or_default());
+            }
+            for l in &r.meta.links {
+                let l = live_link(l, heads);
+                if let Some(p) = l
+                    .strip_prefix("depends_on:")
+                    .and_then(|id| by_id.get(id))
+                    .filter(|p| p.meta.tags.iter().any(|t| t == "part"))
+                {
+                    oc.extend(checks(&p.body));
+                }
+            }
+        }
         c.checks_added = nc.difference(&oc).map(|t| clip(t, 100)).collect();
         c.checks_removed = oc.difference(&nc).map(|t| clip(t, 100)).collect();
         let text = |b: &str| -> String {
@@ -4803,22 +5074,27 @@ pub fn import(
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
         .collect();
     let by_loc: BTreeMap<&str, &Record> = live.iter().map(|r| (loc(&r.meta.source), *r)).collect();
+    let dropped_ids: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
     // A document whose records were all superseded by another document (an
-    // ADR replaced by a later one) stays settled: it is never revived.
+    // ADR replaced by a later one) stays settled: it is never revived. A
+    // part its own document's rewrite retired is not: a later split that
+    // needs that section again writes a new part.
     let settled: BTreeMap<&str, &Record> = records
         .iter()
         .filter(|r| !r.meta.source.is_empty() && !by_loc.contains_key(loc(&r.meta.source)))
+        .filter(|r| {
+            !r.meta.tags.iter().any(|t| t == "part") || dropped_ids.contains(r.meta.id.as_str())
+        })
         .map(|r| (loc(&r.meta.source), r))
         .collect();
     let mut seen = std::collections::BTreeSet::new();
     items.retain(|i| seen.insert(i.source.clone()));
     // Unless it was only dropped (a history record superseded it) and the
     // document is live again: then it is imported anew.
-    let dropped_ids: std::collections::BTreeSet<&str> = records
-        .iter()
-        .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
-        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
-        .collect();
     let was_dropped: BTreeMap<&str, &Record> = records
         .iter()
         .filter(|r| dropped_ids.contains(r.meta.id.as_str()))
@@ -4972,6 +5248,8 @@ pub fn import(
             records.iter().find(|r| {
                 !r.meta.source.is_empty()
                     && gone.contains(r.meta.id.as_str())
+                    && (!r.meta.tags.iter().any(|t| t == "part")
+                        || dropped_ids.contains(r.meta.id.as_str()))
                     && shared(r).is_some()
             })
         };
@@ -5393,7 +5671,7 @@ mod tests {
         for i in 0..30 {
             prd.push_str(&format!("- SC-{i:03}: outcome {i}\n"));
         }
-        let b = intent_body(&Doc::parse(&prd), "T", "prd.md", None, false).0;
+        let b = intent_body(&Doc::parse(&prd), "T", "prd.md", None, false, None).0;
         let a = acs(&b);
         assert_eq!(a.len(), 34, "{b}");
         assert_eq!(
@@ -5409,7 +5687,7 @@ mod tests {
         assert!(!b.contains("more in"), "{b}");
 
         let story = "# Story 1.1: X\n\n## Acceptance Criteria\n\n### AC0 — Setup\n\nGiven nothing.\n\n### AC1 — Run\n\nGiven setup.\n\n### AC3 — Later\n\nGiven a gap.\n";
-        let b = intent_body(&Doc::parse(story), "T", "s.md", None, false).0;
+        let b = intent_body(&Doc::parse(story), "T", "s.md", None, false, None).0;
         assert!(b.contains("ac0: Setup — Given nothing.\n"), "{b}");
         assert!(b.contains("ac1: Run — Given setup.\n"), "{b}");
         assert!(b.contains("ac3: Later — Given a gap.\n"), "{b}");
@@ -5418,7 +5696,7 @@ mod tests {
         // A tight list of `AC<n>` items is one check each; unnumbered ones
         // take the free numbers.
         let list = "# S\n\n## Acceptance Criteria\n\n- AC7: seven\n- first\n- AC1: one\n- AC5: five\n- AC5: five again\n- last\n";
-        let b = intent_body(&Doc::parse(list), "T", "s.md", None, false).0;
+        let b = intent_body(&Doc::parse(list), "T", "s.md", None, false, None).0;
         assert!(
             b.contains("ac7: seven\nac2: first\nac1: one\nac5: five\nac3: five again\nac4: last\n"),
             "{b}"
@@ -5667,7 +5945,7 @@ mod tests {
             prd.push('\n');
         }
         prd.push_str("## Success Criteria\n\n### Measurable Outcomes\n\n- SC-001: fast\n");
-        let (_, parts) = intent_body(&Doc::parse(&prd), "Shop", "prd.md", None, false);
+        let (_, parts) = intent_body(&Doc::parse(&prd), "Shop", "prd.md", None, false, None);
         let heads: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
         assert_eq!(heads, ["Cart", "Checkout", "Refunds", "Success Criteria"]);
     }
@@ -5740,7 +6018,7 @@ mod tests {
         let spec = "# Feature Specification: CSV export\n\n**Feature Branch**: `001-csv`\n\n## User Scenarios & Testing\n\nUsers export their ledger rows as CSV.\n\n### Acceptance Scenarios\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n2. **Given** no rows, **When** export, **Then** an empty file with headers\n\n## Clarifications\n\n- Q: Which delimiter? → A: Comma\n\nDates use [NEEDS CLARIFICATION: which timezone?]\n";
         let doc = Doc::parse(spec);
         assert_eq!(title_of(&doc, "x"), "CSV export");
-        let b = intent_body(&doc, "T", "specs/001-csv/spec.md", None, false).0;
+        let b = intent_body(&doc, "T", "specs/001-csv/spec.md", None, false, None).0;
         assert!(
             b.starts_with("Users export their ledger rows as CSV."),
             "{b}"
@@ -5771,7 +6049,7 @@ mod tests {
         let spec = "# Feature Specification: Ledger export\n\n**Feature Branch**: `002-export`\n**Created**: 2026-05-25\n**Status**: Draft\n**Input**: User description: \"Export the ledger\"\n\n## Clarifications\n\n### Session 2026-05-25\n\n- Q: Which format? → A: CSV only\n\n## User Scenarios & Testing *(mandatory)*\n\n### User Story 1 - Export rows (Priority: P1)\n\nA user exports rows.\n\n**Why this priority**: core value\n\n**Acceptance Scenarios**:\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n\n---\n\n### Edge Cases\n\n- What happens with no rows?\n\n## Requirements *(mandatory)*\n\n### Functional Requirements\n\n- **FR-001**: System MUST export CSV\n\n## Success Criteria *(mandatory)*\n\n### Measurable Outcomes\n\n- **SC-001**: Export takes under 2 s\n";
         let doc = Doc::parse(spec);
         assert_eq!(doc.status().as_deref(), Some("Draft"));
-        let b = intent_body(&doc, "T", "s.md", None, false).0;
+        let b = intent_body(&doc, "T", "s.md", None, false, None).0;
         assert!(b.starts_with("Export the ledger"), "{b}");
         assert_eq!(
             acs(&b),
@@ -5801,7 +6079,7 @@ mod tests {
     fn ac_sub_headings_become_checks() {
         let story = "# Story X-6.19: Reclaim\n\n## Story\n\nAs an operator I want slots freed.\n\n## Acceptance Criteria\n\n> All ACs marked (BUILD) run offline.\n\n### AC1 — Reclaim frees the slot (BUILD)\n\n**Given** a completed container\n**When** the run reaches terminal\n**Then** the DO **disposes** it\n\n### AC2: The diagnosis is authored\n\n**Given** an open question, **When** staged, **Then** a runbook exists\n\n## Tasks / Subtasks\n\n- [ ] T1 not a check\n";
         let doc = Doc::parse(story);
-        let b = intent_body(&doc, "T", "s.md", None, false).0;
+        let b = intent_body(&doc, "T", "s.md", None, false, None).0;
         assert_eq!(
             acs(&b),
             [
@@ -5819,7 +6097,7 @@ mod tests {
     fn wrapped_list_items_are_joined() {
         let story = "# Story\n\n## Acceptance Criteria\n\n1. **Given** the tree,\n   **When** reviewed,\n   **Then** three packages are present at exact\n   pins *(AC1)*\n- Given a body, when inspected, then every element\nis enumerated in the one schema literal\n  - and nested detail stays with it\n\nNot part of an item.\n- Given a very long check, when written, then it goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on\n";
         let doc = Doc::parse(story);
-        let b = intent_body(&doc, "T", "s.md", None, false).0;
+        let b = intent_body(&doc, "T", "s.md", None, false, None).0;
         let got = acs(&b);
         assert_eq!(
             got[0],
@@ -5845,7 +6123,7 @@ mod tests {
             "APP-14.7: The invite gate replaces the shared password"
         );
         assert_eq!(doc.status().as_deref(), Some("in-review"));
-        let b = intent_body(&doc, "T", "s.md", doc.status().as_deref(), false).0;
+        let b = intent_body(&doc, "T", "s.md", doc.status().as_deref(), false, None).0;
         assert!(b.starts_with("Problem: Only a shared password"), "{b}");
         assert_eq!(acs(&b).len(), 2, "{b}");
         assert!(!b.contains("migration and hook"), "{b}");
@@ -5882,7 +6160,7 @@ mod tests {
         let doc = Doc::parse(
             "# Story 1.1: Sign in\n\nAs a user I sign in.\n\n**Acceptance Criteria:**\n\n**Given** a user\n**When** they sign in\n**Then** they see home\n\n**Given** a bad password\n**When** they sign in\n**Then** they see an error\n",
         );
-        let b = intent_body(&doc, "T", "s.md", None, false).0;
+        let b = intent_body(&doc, "T", "s.md", None, false, None).0;
         assert_eq!(acs(&b).len(), 2, "{b}");
         assert!(b.contains("ac1: Given a user When they sign in Then they see home"));
     }
@@ -5895,7 +6173,7 @@ mod tests {
         let doc = Doc::parse(
             "# Story\n\n## Acceptance Criteria\n\n**AC1 — Manifest storage.** Given a Run, when stored,\nthen it has an ID.\n\n**AC2 — the validator accepts tools.**\n\n**Given** a request with tools\n**When** validated\n**Then** it passes\n\nNotes:\n\n1. `router.test.ts:190` changes\n",
         );
-        let b = intent_body(&doc, "T", "s.md", None, false).0;
+        let b = intent_body(&doc, "T", "s.md", None, false, None).0;
         assert_eq!(
             acs(&b),
             [

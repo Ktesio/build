@@ -393,6 +393,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ));
                     if let Some(c) = &it.changes {
                         s.push_str(&format!("{:<20} {}\n", "", c.say()));
+                        for d in c.dropped() {
+                            s.push_str(&format!("{:<20} {d}\n", ""));
+                        }
                     }
                 }
                 if let Some(b) = &out.behind {

@@ -998,11 +998,23 @@ fn import_speckit_is_idempotent() {
     let intents = s.json(&["recall", "--kind", "intent", "--full", "--json"], "");
     let recs = intents["records"].as_array().unwrap();
     assert_eq!(recs.len(), 1, "the old intent is superseded");
+    // int-5n5848#ac4: a reworded check is a new one, so it takes a number
+    // the old record never held, and the old `ac1` is listed as dropped.
     assert!(
         recs[0]["body"]
             .as_str()
             .unwrap()
-            .contains("ac1: Given rows, When export, Then a CSV with headers downloads")
+            .contains("ac2: Given rows, When export, Then a CSV with headers downloads")
+    );
+    let it = changed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["state"] == "changed")
+        .unwrap();
+    assert_eq!(
+        it["changes"]["checks_removed"][0], "Given rows, When export, Then a CSV downloads",
+        "{changed}"
     );
 }
 
