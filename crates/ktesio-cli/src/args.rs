@@ -36,6 +36,7 @@ const VALUED: &[&str] = &[
     "since",
     "scope",
     "tokens",
+    "timeout",
     "message",
     "edge",
     "depth",
