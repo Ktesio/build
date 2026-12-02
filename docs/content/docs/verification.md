@@ -138,6 +138,8 @@ Lines that report a pass are never kept. The whole output is saved to `.ktesio/c
 
 `next` then says what to do: `retry` on the same tier, then `escalate` one tier, then `stop` for that branch only. [Escalation](@/docs/routing.md#escalation) covers the steps.
 
+A check still running at the timeout is stopped rather than failed by its own output: its `ran` entry has `timeout: true`, and `failure` opens with `timed out` and the seconds. It still counts as an attempt. On a busy machine, verify again with `--timeout SECONDS` or `KTESIO_VERIFY_TIMEOUT_S` set. Neither is written to the repo.
+
 Some checks fail for a reason no attempt can fix. They answer `stop` at once, with the reason:
 
 - a tool that isn't installed (`command not found`, `No module named pytest`);

@@ -53,7 +53,7 @@ Ids are random, so records made on different branches never collide. A record is
 | `paths` | no | Files, folder prefixes or `*` globs, relative to the repo, `/` separators, no `..`. Packs for tasks that touch them include the record, and `check` flags it when they change. |
 | `tags` | no | Lowercase letters, digits and `-`. Risk tags change routing, the guard and review (see below). |
 | `subject` | no | A short key for what a decision or contract settles. Two active ones must not share a subject, unless one `depends_on` the other: it extends it. A call whose subject matches an active decision is settled by it. |
-| `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`. Verify adds it to commits as a trailer when `[trackers] trailers = true`. See [Commit trailers](@/docs/verification.md#commit-trailers). |
+| `ref` | no | A tracker reference, such as `LIN-123`, `#45` or `AB#678`, or a Markdown or text file in the repo that the record restates, such as `docs/prd.md` or, for one section, `docs/prd.md@FR-56: Refunds`. `check` warns `ref-changed` when that file changes after the record. Verify adds it to commits as a trailer when `[trackers] trailers = true`. See [Commit trailers](@/docs/verification.md#commit-trailers). |
 | `source` | no | Where an imported record came from, as `path[@key[~n]]#hash`: the file, the section key when one file gives several records, and a content hash. Import uses it to skip unchanged files and supersede changed ones. `record` takes it from `--source` or, on a superseding record, from the records it replaces: see [Superseding](#superseding). |
 | `check` | controls only | The command `verify` runs to enforce the control. |
 | `severity` | controls only | `error` fails verify; `warn` only reports. |
@@ -100,6 +100,8 @@ Risk tags change routing, the guard and review:
 | `data` | yes | yes | no |
 | `dependency`, `contract` | no | yes | no |
 
+A record's tags reach every task whose files its `paths` cover, except the floor of a task the plan calls `docs` or `chore`: see [Routing](@/docs/routing.md#risk-tags-set-a-floor).
+
 When a call is hard to undo, the guard asks sooner, and an assumption it does make gets a short leash. See [Routing](@/docs/routing.md#risk-tags-set-a-floor), [the guard](@/docs/planning.md#the-guard-the-cost-of-being-wrong) and [Review lenses](@/docs/verification.md#review-lenses).
 
 Two more tags are read: `copy` on a call means the guard always asks, and `hot` on a task adds the performance lens.
@@ -131,12 +133,15 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `leash` | warn | an assumption has used its leash | accept or reject it |
 | `gone` | warn | an entry in a record's `paths` matches no file | supersede the record with the new paths |
 | `stale` | warn | code under a decision, contract, control or assumption changed after the record was written | read the record and the diff. Still true: leave it. Not true: supersede it |
+| `ref-changed` | warn | the repo file a record names in `ref`, or its section, changed after the commit that added the record | read the record and the document. Still true: leave it. Not true: supersede it |
 
 An intent that is done gets no `dropped` finding, whatever its title or tag says.
 
 A record is never edited to fix a finding. Write a new one with `supersedes`.
 
 `gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both.
+
+`ref-changed` compares the file a `ref` names with its text in the commit that added the record: the section after `@` in the `ref`, else the one heading that reads as the record's title, else the whole file. A heading after `@` that the file did not have then gives no finding. Headings in code blocks do not count, and a symlink is not followed. One finding per file names its records. By default it looks at files changed since `HEAD`, with `--all` at every file a record names. Imported records (they have `source-changed`), done intents, `history` records and records not yet committed are left out.
 
 `ktb digest` lists the same findings as its drift lines, except `leash`, which it shows with the assumptions to settle. [Check for drift](@/docs/status.md#check-for-drift) covers the command, and the `ktb-check` skill works through the findings with you.
 

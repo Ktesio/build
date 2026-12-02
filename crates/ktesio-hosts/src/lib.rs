@@ -8,7 +8,7 @@ mod exec;
 mod install;
 
 pub use caps::{Cap, State, caps};
-pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version};
+pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version, version_with};
 pub use exec::{
     ExecOut, Limits, PIDS_ENV, Runner, Usage, WATCH_EVERY, Watch, Watcher, codex_rollout_usage,
     copilot_usage, exec, exec_watched, kill_listed, parse_claude, parse_codex, parse_copilot,

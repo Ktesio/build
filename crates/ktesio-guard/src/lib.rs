@@ -214,13 +214,8 @@ pub struct PlanOut {
     pub status: String,
 }
 
-/// Tags a set of files carries: from `[guard.risk]` and from active records
-/// whose paths cover them.
-pub fn tags_for(
-    cfg: &Config,
-    recs: &[(Vec<String>, Vec<String>)],
-    files: &[String],
-) -> BTreeSet<String> {
+/// Tags `[guard.risk]` in ktesio.toml gives a set of files.
+pub fn risk_tags(cfg: &Config, files: &[String]) -> BTreeSet<String> {
     let mut t = BTreeSet::new();
     for (tag, pats) in &cfg.guard.risk {
         if files
@@ -230,6 +225,17 @@ pub fn tags_for(
             t.insert(tag.clone());
         }
     }
+    t
+}
+
+/// Tags a set of files carries: from `[guard.risk]` and from active records
+/// whose paths cover them.
+pub fn tags_for(
+    cfg: &Config,
+    recs: &[(Vec<String>, Vec<String>)],
+    files: &[String],
+) -> BTreeSet<String> {
+    let mut t = risk_tags(cfg, files);
     for (paths, tags) in recs {
         if !tags.is_empty()
             && files
@@ -759,8 +765,29 @@ pub fn plan(
         } else {
             kind_of(&t.goal)
         };
-        let sig = signals(&repo.root, store, t, &kind, &tags)?;
+        // A docs or chore task gets its floor from `[guard.risk]` alone: tags
+        // of records that only share a path with it describe other work.
+        // Only a kind the plan or triage gave; one guessed from a word in
+        // the goal keeps the floor.
+        let given = !t.kind.is_empty() || triage.get(&i).is_some_and(|tr| !tr.kind.is_empty());
+        let floor_tags = if given && matches!(kind.as_str(), "docs" | "chore") {
+            risk_tags(cfg, &t.files)
+        } else {
+            tags.clone()
+        };
+        let sig = signals(&repo.root, store, t, &kind, &floor_tags)?;
         let mut r = route(cfg, &sig, store, &kind)?;
+        let left: Vec<&str> = tags
+            .iter()
+            .filter(|x| route::FLOOR_TAGS.contains(&x.as_str()) && !floor_tags.contains(*x))
+            .map(String::as_str)
+            .collect();
+        if !left.is_empty() {
+            r.why.push(format!(
+                "record tags {} leave a {kind} task's floor alone",
+                left.join(",")
+            ));
+        }
         let mut verdict = false;
         if let Some(tr) = triage.get(&i) {
             if TIERS.contains(&tr.tier.as_str()) {

@@ -201,6 +201,8 @@ pub struct RunArgs {
 
 pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<RunOut> {
     let t0 = Instant::now();
+    // A bad verify timeout is refused before any host attempt is paid for.
+    ktesio_verify::env_timeout()?;
     let slice = if a.target.starts_with("tsk-") {
         ktesio_guard::task(store, &a.target)?
             .map(|t| t.slice)
@@ -392,6 +394,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     model: Some(usage.model.clone()),
                     stuck: ex.stuck,
                     message: String::new(),
+                    timeout: None,
                 },
             )?;
             out.tokens += tokens;

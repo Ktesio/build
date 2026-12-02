@@ -63,16 +63,21 @@ impl Env {
     /// Find an executable on PATH without spawning anything.
     pub fn which(&self, bin: &str) -> Option<PathBuf> {
         let path = self.path.as_ref()?;
-        let exts: &[&str] = if cfg!(windows) {
-            &[".exe", ".cmd", ".bat", ""]
-        } else {
-            &[""]
-        };
-        std::env::split_paths(path).find_map(|d| {
-            exts.iter()
-                .map(|e| d.join(format!("{bin}{e}")))
-                .find(|p| is_exec(p))
-        })
+        std::env::split_paths(path).find_map(|d| exe_in(&d, bin))
+    }
+
+    /// Every executable named `bin` in PATH's absolute folders, in PATH
+    /// order, each once. An empty or relative entry names the current
+    /// folder, which a cloned repo controls.
+    pub fn which_all(&self, bin: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        let dirs = self.path.iter().flat_map(std::env::split_paths);
+        for d in dirs.filter(|d| d.is_absolute()) {
+            if let Some(p) = exe_in(&d, bin).filter(|p| !out.contains(p)) {
+                out.push(p);
+            }
+        }
+        out
     }
 
     /// The host's own config folder: its variable (`$CODEX_HOME`) when set,
@@ -133,6 +138,18 @@ fn nearest_host_ancestor() -> Option<Host> {
         pid = ppid.trim().parse().ok().filter(|p: &u32| *p > 1)?;
     }
     None
+}
+
+/// `dir/bin` (with Windows' executable extensions) when it is an executable.
+fn exe_in(dir: &Path, bin: &str) -> Option<PathBuf> {
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    exts.iter()
+        .map(|e| dir.join(format!("{bin}{e}")))
+        .find(|p| is_exec(p))
 }
 
 fn is_exec(p: &Path) -> bool {
@@ -255,8 +272,14 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
 
 /// `<bin> --version`, first line, with a timeout. Only doctor calls this.
 pub fn version(cli: &Path, timeout: Duration) -> Option<String> {
+    version_with(cli, timeout, &[])
+}
+
+/// [`version`] with extra variables set for the child.
+pub fn version_with(cli: &Path, timeout: Duration, vars: &[(&str, &str)]) -> Option<String> {
     let mut child = Command::new(cli)
         .arg("--version")
+        .envs(vars.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

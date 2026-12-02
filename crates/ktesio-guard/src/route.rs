@@ -14,7 +14,7 @@ use crate::{TaskIn, st};
 pub const TIERS: [&str; 3] = ["fast", "balanced", "deep"];
 
 /// Tags that put a floor of `balanced` under a task.
-const FLOOR_TAGS: &[&str] = &[
+pub const FLOOR_TAGS: &[&str] = &[
     "security",
     "auth",
     "money",
@@ -88,6 +88,31 @@ fn holds(path: &Path, text: &str) -> bool {
     std::fs::read(path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(text))
 }
 
+/// Lines in the working-tree file at `path`, for a named file the index
+/// doesn't hold (new, untracked, under `.ktesio/`, not synced yet). A file
+/// with a NUL byte in its first block is binary: no lines.
+fn lines_on_disk(path: &Path) -> i64 {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let mut buf = [0u8; 64 * 1024];
+    let (mut lines, mut last, mut first) = (0i64, b'\n', true);
+    loop {
+        let n = match f.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if first && buf[..n.min(8192)].contains(&0) {
+            return 0;
+        }
+        first = false;
+        lines += buf[..n].iter().filter(|c| **c == b'\n').count() as i64;
+        last = buf[n - 1];
+    }
+    lines + i64::from(last != b'\n')
+}
+
 pub fn signals(
     root: &Path,
     store: &Store,
@@ -146,7 +171,7 @@ pub fn signals(
     }
     // A path that adds no touched file still counts as one: a new file, a
     // file the index does not hold, or a folder nothing narrows.
-    let other = pats
+    let other: Vec<&&str> = pats
         .iter()
         .filter(|f| {
             if narrowed {
@@ -155,9 +180,21 @@ pub fn signals(
                 !all.iter().any(|(_, p, _)| p == *f)
             }
         })
-        .count();
-    s.files = touched.len() + other;
+        .collect();
+    s.files = touched.len() + other.len();
     s.lines = touched.iter().map(|x| x.2).sum();
+    // Such a path that is a file in the working tree is sized from disk.
+    for f in other {
+        let p = root.join(f);
+        let inside = !Path::new(f).has_root() && !Path::new(f).is_absolute();
+        if inside
+            && !f.split('/').any(|c| c == "..")
+            && p.is_file()
+            && (!narrowed || holds(&p, &t.matching))
+        {
+            s.lines += lines_on_disk(&p);
+        }
+    }
     {
         // Modules outside the change that use it, each counted once.
         let ids: HashSet<i64> = touched.iter().map(|x| x.0).collect();
@@ -288,7 +325,10 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     };
     if large {
         score += 2;
-        why.push(format!("large: {} files, {} lines", s.files, s.lines));
+        why.push(match s.lines {
+            0 => format!("large: {} files", s.files),
+            n => format!("large: {} files, {n} lines", s.files),
+        });
     } else if medium {
         score += 1;
         why.push(format!("medium: {} files", s.files));

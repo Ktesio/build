@@ -27,6 +27,10 @@ pub struct Ran {
     pub ms: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cached: bool,
+    /// Stopped at the timeout: it did not finish, so it neither passed
+    /// nor failed on its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timeout: bool,
 }
 
 /// The repo's own checks, cheapest first, from its build files.
@@ -424,10 +428,11 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
     CargoScope::Packages(names)
 }
 
-/// Run `cmd` through `sh` in `root` with `[verify]`'s environment:
-/// (ok, ms, stdout and stderr together). A command past its timeout is
-/// killed, with its process group when it has its own, and fails.
-pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(bool, u64, String)> {
+/// Run `cmd` through `sh` in `root` with `[verify]`'s environment: what
+/// ran, and its stdout and stderr together. A command past its timeout is
+/// killed, with its process group when it has its own, and fails with
+/// `timeout` set.
+pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let t0 = Instant::now();
     let mut c = Command::new("sh");
     c.arg("-c")
@@ -502,7 +507,15 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(bool, u64, String)
             false
         }
     };
-    Ok((ok, ms, text))
+    let ran = Ran {
+        cmd: cmd.to_string(),
+        ok,
+        ms,
+        cached: false,
+        timeout: status.is_none(),
+        ..Default::default()
+    };
+    Ok((ran, text))
 }
 
 #[cfg(test)]
@@ -554,8 +567,8 @@ mod tests {
             None
         );
         let d = std::env::temp_dir();
-        let (ok, _, out) = run_cmd(&d, "ktb-no-such-tool-xyz --version", &secs(5)).unwrap();
-        assert!(!ok);
+        let (r, out) = run_cmd(&d, "ktb-no-such-tool-xyz --version", &secs(5)).unwrap();
+        assert!(!r.ok && !r.timeout);
         assert_eq!(
             missing_tool("ktb-no-such-tool-xyz --version", &out).as_deref(),
             Some("ktb-no-such-tool-xyz"),
@@ -629,12 +642,13 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
     #[test]
     fn runs_and_times_out() {
         let d = std::env::temp_dir();
-        let (ok, _, out) = run_cmd(&d, "echo hi; echo oops >&2", &secs(5)).unwrap();
-        assert!(ok);
+        let (r, out) = run_cmd(&d, "echo hi; echo oops >&2", &secs(5)).unwrap();
+        assert!(r.ok && !r.timeout);
         assert!(out.contains("hi") && out.contains("oops"));
-        assert!(!run_cmd(&d, "exit 3", &secs(5)).unwrap().0);
-        let (ok, ms, out) = run_cmd(&d, "sleep 5", &secs(1)).unwrap();
-        assert!(!ok && ms < 3000 && out.contains("timed out"));
+        let (r, _) = run_cmd(&d, "exit 3", &secs(5)).unwrap();
+        assert!(!r.ok && !r.timeout);
+        let (r, out) = run_cmd(&d, "sleep 5", &secs(1)).unwrap();
+        assert!(!r.ok && r.timeout && r.ms < 3000 && out.contains("timed out"));
     }
 
     /// int-e4tm0h#ac3: `[verify] env` reaches the command, and `detach`
@@ -644,20 +658,20 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         let d = std::env::temp_dir();
         let mut v = secs(5);
         v.env.insert("KTB_SETTING".into(), "on".into());
-        let (ok, _, out) = run_cmd(&d, "echo $KTB_SETTING", &v).unwrap();
-        assert!(ok && out.trim() == "on", "{out}");
+        let (r, out) = run_cmd(&d, "echo $KTB_SETTING", &v).unwrap();
+        assert!(r.ok && out.trim() == "on", "{out}");
         let own_group = r#"test "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$""#;
-        assert!(run_cmd(&d, own_group, &v).unwrap().0);
+        assert!(run_cmd(&d, own_group, &v).unwrap().0.ok);
         v.detach = false;
-        assert!(!run_cmd(&d, own_group, &v).unwrap().0);
+        assert!(!run_cmd(&d, own_group, &v).unwrap().0.ok);
         // A child left running with the pipe open doesn't hold verify up.
         let t0 = Instant::now();
-        let (ok, _, out) = run_cmd(&d, "echo up; sleep 5 & exit 0", &secs(30)).unwrap();
-        assert!(ok && out.contains("up") && t0.elapsed() < Duration::from_secs(3));
+        let (r, out) = run_cmd(&d, "echo up; sleep 5 & exit 0", &secs(30)).unwrap();
+        assert!(r.ok && out.contains("up") && t0.elapsed() < Duration::from_secs(3));
         // Not detached, a timeout still returns, with what was printed.
         v.timeout_s = 1;
-        let (ok, ms, out) = run_cmd(&d, "echo started; sleep 5 & wait", &v).unwrap();
-        assert!(!ok && ms < 3000, "{ms}");
+        let (r, out) = run_cmd(&d, "echo started; sleep 5 & wait", &v).unwrap();
+        assert!(!r.ok && r.timeout && r.ms < 3000, "{}", r.ms);
         assert!(
             out.contains("started") && out.contains("timed out"),
             "{out}"

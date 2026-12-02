@@ -22,6 +22,13 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 const RRF_K: f64 = 60.0;
+/// bm25 weights of `rec_fts`'s columns: a word in a record's title, id or
+/// subject counts eight times one in its body. A title names what the record
+/// is about; a body also names everything it touches.
+const REC_BM25: &str = "bm25(rec_fts, 8.0, 1.0)";
+/// Question words: a record search drops them, since every question has one
+/// and a title holding "how" says nothing about the topic.
+const QUESTION: &[&str] = &["how", "what", "why", "who", "which", "where", "does"];
 const MAX_SEED_FILES: usize = 24;
 /// Symbol lines listed per file before the rest are only named.
 const FILE_SYMS: usize = 40;
@@ -137,13 +144,11 @@ fn fts(store: &Store, table: &str, q: &str, k: usize) -> Result<Vec<i64>> {
 /// superseded record keeps its place in the text ranking, so the order of
 /// the others stays what it was, but it is never an answer.
 fn fts_records(store: &Store, q: &str, k: usize) -> Result<Vec<(i64, bool)>> {
-    let mut st = store
-        .conn
-        .prepare_cached(
-            "SELECT rec_fts.rowid, recs.active FROM rec_fts JOIN recs ON recs.rid = rec_fts.rowid
-             WHERE rec_fts MATCH ?1 ORDER BY bm25(rec_fts) LIMIT ?2",
-        )
-        .map_err(st_err)?;
+    let sql = format!(
+        "SELECT rec_fts.rowid, recs.active FROM rec_fts JOIN recs ON recs.rid = rec_fts.rowid
+         WHERE rec_fts MATCH ?1 ORDER BY {REC_BM25} LIMIT ?2"
+    );
+    let mut st = store.conn.prepare_cached(&sql).map_err(st_err)?;
     let rows = st
         .query_map(params![q, k as i64], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(st_err)?;
@@ -184,7 +189,7 @@ pub fn search_records(
 ) -> Result<Vec<i64>> {
     let mut lists = Vec::new();
     let mut past = Vec::new();
-    if let Some(q) = fts_query(text, 16) {
+    if let Some(q) = fts_query(&without_questions(text), 16) {
         let hits = fts_records(store, &q, k * 2)?;
         past.extend(hits.iter().filter(|h| !h.1).map(|h| h.0));
         lists.push(hits.into_iter().map(|h| h.0).collect());
@@ -205,6 +210,14 @@ pub fn search_records(
         .filter(|id| !past.contains(id))
         .take(k)
         .collect())
+}
+
+/// `text` without its question words, for a record search.
+fn without_questions(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !QUESTION.contains(&w.to_lowercase().as_str()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Ids of active records matching `text`, best first.
@@ -927,6 +940,14 @@ mod tests {
         );
         assert_eq!(n, ["Make", "parseConfig", "Config::load", "HttpClient"]);
         assert_eq!(f, ["src/config.rs", "lib.rs"]);
+    }
+
+    #[test]
+    fn record_search_drops_question_words() {
+        assert_eq!(
+            without_questions("How does the cache work? Why, WHO knows"),
+            "the cache work knows"
+        );
     }
 
     #[test]
