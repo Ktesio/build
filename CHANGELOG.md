@@ -2,6 +2,20 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.20] - 2026-12-02
+
+Nothing is rewritten on upgrade: existing records gain a commit pin and a section digest only when their document next changes.
+
+### Added
+
+- `ktb import` names each record's document as `path at <commit>`, the first `--source-ref REV` (new, repeatable) or `HEAD` whose file holds the text it read, so `git show <commit>:./<path>` finds it after the document is deleted. A document no commit holds keeps its plain path and is listed in `unpinned`. The pin is not part of the record's hash. (#169, closes #167)
+- When a story's own file takes over its record, the dry run lists the lines of its epics-file section that no record holds in `changes.text_dropped`, printed as `drops epics text:`. (#170, closes #168)
+
+### Fixed
+
+- An edit to a story's section of an epics file makes the story and its epic `changed`, named in `changes.section`, and `ktb check` warns until the next import. (#170, closes #168)
+- A ledger entry over 1,800 bytes keeps every dated status line from its middle, up to 4,000 bytes. (#170, refs #149)
+
 ## [0.0.19] - 2026-12-02
 
 `ktb update` no longer writes a repo's installed skills and agents: it replaces the binary, says when the repo is behind, and names `ktb init` to run on the branch that should carry the files (`ktb update --init` keeps the old refresh). A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: ledger entries longer than 600 bytes come back `changed` once, now hashed whole and keyed by their opening, and later imports are idempotent again.
@@ -319,6 +333,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.20]: https://github.com/Ktesio/build/releases/tag/v0.0.20
 [0.0.19]: https://github.com/Ktesio/build/releases/tag/v0.0.19
 [0.0.18]: https://github.com/Ktesio/build/releases/tag/v0.0.18
 [0.0.17]: https://github.com/Ktesio/build/releases/tag/v0.0.17
