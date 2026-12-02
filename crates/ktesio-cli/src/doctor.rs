@@ -2,11 +2,11 @@
 //! prints the yes / partial / no matrix with the fallback in effect.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
-use ktesio_model::{Config, Kind, Repo, Result, VERSION, est_tokens};
+use ktesio_model::{Config, Kind, Repo, Result, VERSION, est_tokens, newer, ver};
 use serde::Serialize;
 use serde_json::json;
 
@@ -236,7 +236,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         }
     }
     k.push(match env.which(hosts::MCP_CMD) {
-        Some(p) => row("on PATH", State::Yes, p.display().to_string(), ""),
+        Some(p) => path_row(&p, &env),
         None => row(
             "on PATH",
             State::No,
@@ -563,6 +563,159 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
         detail,
         "run /ktb-migrate, then remove or disable them",
     )
+}
+
+/// The `on PATH` row for the `ktb` hosts start (`first`): its version, the
+/// latest release the update check last saw (its cache; no network here),
+/// and a newer `ktb` it shadows, later on PATH or installed by mise.
+fn path_row(first: &Path, env: &Env) -> Cap {
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.canonicalize().ok());
+    // Only absolute paths are asked: a relative PATH entry names whatever
+    // folder doctor runs in. A mise shim must not install a missing version.
+    let version_of = |p: &Path, secs: u64| -> Option<String> {
+        if me.is_some() && p.canonicalize().ok() == me {
+            return Some(VERSION.to_string());
+        }
+        if !p.is_absolute() {
+            return None;
+        }
+        let quiet = [("MISE_NOT_FOUND_AUTO_INSTALL", "0")];
+        let line = hosts::version_with(p, Duration::from_secs(secs), &quiet)?;
+        let v = line.strip_prefix("ktb ")?.trim();
+        ver(v).is_some().then(|| v.to_string())
+    };
+    let Some(v) = version_of(first, 5) else {
+        return row("on PATH", State::Yes, first.display().to_string(), "");
+    };
+    let mut how = format!("{}, ktb {v}", first.display());
+    // The newest copy that loses to `first`: later on PATH, or in mise's
+    // installs. Only a few PATH copies are asked, each with `--version`.
+    // A `first` from mise (a shim, an install) that runs a version mise
+    // holds runs the one mise is set to, maybe an older one pinned on
+    // purpose. A shim with no version set runs the next `ktb` on PATH.
+    let data = mise_data();
+    let installs = data.as_deref().map(mise_installs).unwrap_or_default();
+    // Under mise's folder (a shim), or a link to one of its installs, as
+    // `ktb update` tells them apart.
+    let in_mise = data.as_ref().is_some_and(|d| first.starts_with(d))
+        || first
+            .canonicalize()
+            .is_ok_and(|c| crate::update::from_mise(&c));
+    let from_mise = in_mise && installs.iter().any(|(w, _)| *w == v);
+    let mut shadowed: Option<(String, PathBuf, bool)> = None;
+    let later = env
+        .which_all(hosts::MCP_CMD)
+        .into_iter()
+        .filter(|p| p != first)
+        .take(3);
+    let found = later
+        .filter_map(|p| Some((version_of(&p, 2)?, p, false)))
+        .chain(
+            installs
+                .into_iter()
+                .filter(|_| !from_mise)
+                .map(|(v, p)| (v, p, true)),
+        );
+    for (w, p, mise) in found {
+        if newer(&w, &v) && shadowed.as_ref().is_none_or(|(s, ..)| newer(&w, s)) {
+            shadowed = Some((w, p, mise));
+        }
+    }
+    let latest = crate::update::cached_latest().filter(|l| newer(l, &v));
+    if let Some(l) = &latest {
+        how.push_str(&format!("; ktb {l} is out"));
+        if from_mise {
+            how.push_str(", mise sets this version");
+        }
+    }
+    let Some((w, p, mise)) = shadowed else {
+        return match latest {
+            // As the daily line: a version mise sets is someone's choice.
+            Some(_) if !from_mise => row("on PATH", State::Partial, how, "run `ktb update`"),
+            _ => row("on PATH", State::Yes, how, ""),
+        };
+    };
+    how.push_str(&format!(
+        "; it comes first and shadows ktb {w} at {}",
+        p.display()
+    ));
+    let fallback = if mise && in_mise {
+        format!("set mise's version: `mise use -g {}@{w}`", mise_tool(&p))
+    } else if mise {
+        format!(
+            "remove {}, or put mise's shims before it on PATH and run `mise use -g {}@{w}`",
+            first.display(),
+            mise_tool(&p)
+        )
+    } else {
+        format!(
+            "remove {}, or put {} before it on PATH",
+            first.display(),
+            p.parent().unwrap_or(&p).display()
+        )
+    };
+    row("on PATH", State::Partial, how, fallback)
+}
+
+/// mise's data folder: `$MISE_DATA_DIR`, else `$XDG_DATA_HOME/mise`, else
+/// `~/.local/share/mise`.
+fn mise_data() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    if let Some(d) = var("MISE_DATA_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    if let Some(x) = var("XDG_DATA_HOME") {
+        return Some(PathBuf::from(x).join("mise"));
+    }
+    Some(PathBuf::from(var("HOME")?).join(".local/share/mise"))
+}
+
+/// Each `ktb` mise installed (`installs/<tool>/<version>/ktb`, any tool
+/// whose folder names ktesio-build), whether or not a version is set.
+fn mise_installs(data: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for tool in fs::read_dir(data.join("installs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if !tool.file_name().to_string_lossy().contains("ktesio-build") {
+            continue;
+        }
+        for e in fs::read_dir(tool.path()).into_iter().flatten().flatten() {
+            let v = e.file_name().to_string_lossy().into_owned();
+            let bin = ["ktb", "bin/ktb"]
+                .iter()
+                .map(|b| e.path().join(b))
+                .find(|b| b.is_file());
+            if let Some(bin) = bin.filter(|_| ver(&v).is_some()) {
+                out.push((v, bin));
+            }
+        }
+    }
+    out
+}
+
+/// The tool name mise knows a ktb install by, from the `short` line of its
+/// `.mise.backend.toml`; `github:Ktesio/build` when that can't be read.
+fn mise_tool(bin: &Path) -> String {
+    bin.ancestors()
+        .take(4)
+        .map(|d| d.join(".mise.backend.toml"))
+        .find(|f| f.is_file())
+        .and_then(|f| fs::read_to_string(f).ok())
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                let v = l.strip_prefix("short")?.trim().strip_prefix('=')?.trim();
+                let v = v.trim_matches('"');
+                v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":/-_.@".contains(&b))
+                    .then(|| v.to_string())
+            })
+        })
+        .unwrap_or_else(|| "github:Ktesio/build".into())
 }
 
 /// Run the MCP server in-process: initialize, list tools, call status.

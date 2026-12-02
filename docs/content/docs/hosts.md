@@ -122,7 +122,7 @@ Ktesio Build 0.0.17  /home/you/your-repo
   yes     config              ktesio.toml, hosts: claude, codex
   yes     rules               AGENTS.md block is current
   yes     installed files     what ktb 0.0.17 installs
-  yes     on PATH             /home/you/.cargo/bin/ktb
+  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.17
 
 Codex
   tiers   fast default/low · balanced default/medium · deep default/high
@@ -144,7 +144,7 @@ Rows for Ktesio Build itself:
 | `rules conflict` | shown when `AGENTS.md` or `CLAUDE.md` also has a BMAD or SpecKit workflow block |
 | `other workflows` | BMAD or SpecKit folders, skills, commands or Claude Code plugins that compete with the `ktb` skills, and the folders an import would read BMAD documents from |
 | `old names` | shown when `kb-*` files from before the rename are left |
-| `on PATH` | where `ktb` is. Hosts start the MCP server as `ktb mcp`, so it must be on PATH |
+| `on PATH` | where `ktb` is and its version. Hosts start the MCP server as `ktb mcp`, so it must be on PATH. `partial` when it is older than the latest release the daily update check last saw (run `ktb update`; doctor reads that check's cache and fetches nothing), or when a newer `ktb` later on PATH or in mise's installs loses to it: the row names both and how to use the newer one. A version mise is set to counts as chosen |
 | `mcp server` | an in-process test: initialize, list the tools, call `status` |
 | `index` | files, symbols, edges and vectors in the index, and the commit it was synced at |
 | `embeddings` | the model and its dimensions, or why search runs without one |
