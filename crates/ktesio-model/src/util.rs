@@ -291,11 +291,16 @@ pub fn title_given_up(title: &str) -> Option<String> {
 /// (`(APPLIED in 6.3`, `— APPLIED in 7.1`), or `not deferred` between such
 /// a sign and a closing bracket or stop (`, not deferred)`). Not `applied`
 /// in lower case, nor a phrase (`NOT APPLIED`, `PARTIALLY APPLIED`, `TO BE
-/// APPLIED`), nor a sentence that says something is not deferred.
+/// APPLIED`), nor a sentence that says something is not deferred. A
+/// `CLOSED`, `RESOLVED` or `LANDED` whose own sentence says part of the
+/// entry stays open (`RESOLVED for 13.3; it stays open for 13.5`) closes
+/// it only in part, so it does not count.
 pub fn closed_mark(s: &str) -> bool {
-    if ["CLOSED", "RESOLVED", "LANDED", "✅"]
-        .iter()
-        .any(|k| s.contains(k))
+    if s.contains('✅')
+        || ["CLOSED", "RESOLVED", "LANDED"].iter().any(|k| {
+            s.match_indices(k)
+                .any(|(i, m)| !open_in_part(&s[i + m.len()..]))
+        })
     {
         return true;
     }
@@ -316,6 +321,25 @@ pub fn closed_mark(s: &str) -> bool {
             && set_off(&l[..i])
             && (after.is_empty() || after.starts_with([')', ']', '.', ',', ';']))
     })
+}
+
+/// Whether the sentence that `after` (the text after a close mark) ends
+/// says part of the entry stays open: `stays open`, `remains open`, `still
+/// open`, `left open` or `open for`, before its first full stop.
+fn open_in_part(after: &str) -> bool {
+    let end = after.find(". ").unwrap_or(after.len());
+    let l = after[..end].to_ascii_lowercase();
+    [
+        "stays open",
+        "stay open",
+        "remains open",
+        "remain open",
+        "still open",
+        "left open",
+        "open for",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
 }
 
 /// Token estimate used for budgets: bytes / 3.5, rounded up. Conservative
@@ -472,6 +496,26 @@ mod tests {
             "not deferred work, see the notes",
         ] {
             assert!(!closed_mark(s), "{s}");
+        }
+    }
+
+    /// int-n84m8s#ac5: a close mark whose own sentence keeps part of the
+    /// entry open does not close it; one that leaves the rest elsewhere does.
+    #[test]
+    fn closed_in_part() {
+        for s in [
+            "Purge reach. RESOLVED for HACR-13.3 (one pass); the entry stays open for HACR-13.5.",
+            "Token checks — CLOSED for the web plane, still open for the worker.",
+            "LANDED in 7.1 for reads, writes remain open",
+        ] {
+            assert!(!closed_mark(s), "{s}");
+        }
+        for s in [
+            "Scan bar. RESOLVED 2026-10-21: it scans every file except tests.",
+            "DPIA. CLOSED 2026-11-17: the assessment is written. What stays open moves to its own entries.",
+            "RESOLVED for 13.3; stays open for 13.5. RESOLVED for 13.5 in PR 42.",
+        ] {
+            assert!(closed_mark(s), "{s}");
         }
     }
 

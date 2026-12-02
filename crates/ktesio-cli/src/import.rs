@@ -58,9 +58,36 @@ pub struct Item {
     /// a story's section in an epics file, once the story has a file.
     #[serde(skip)]
     was: Vec<String>,
+    /// The location an older import keyed this ledger entry by, when its
+    /// record there (live, or given up) is this entry's: the record this
+    /// one rewrites or keeps.
+    #[serde(skip)]
+    legacy: String,
     /// What a `changed` item changes in the record it supersedes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
+}
+
+impl Item {
+    fn new(kind: Kind, title: String, body: String, source: String, tags: Vec<String>) -> Item {
+        Item {
+            kind,
+            title,
+            source,
+            state: "new",
+            id: String::new(),
+            old: String::new(),
+            body,
+            tags,
+            replaces: Vec::new(),
+            parts: Vec::new(),
+            revives: Vec::new(),
+            retires: Vec::new(),
+            was: Vec::new(),
+            legacy: String::new(),
+            changes: None,
+        }
+    }
 }
 
 /// How a rewrite differs from the record it supersedes. A link is an id,
@@ -748,15 +775,96 @@ fn ledger_entries(s: &Section) -> Vec<(String, usize, bool)> {
     entries
 }
 
-/// A ledger entry's source key. Paragraphs are keyed apart from list
-/// entries, so a new one never shifts an entry's `~n`.
-fn entry_key(it: &str, para: bool) -> String {
+/// The source key imports up to 0.0.18 gave a ledger entry: its first 37
+/// characters, so entries that open alike shared it and `~n` told them
+/// apart by position. Read only to find the records they wrote.
+fn legacy_key(it: &str, para: bool) -> String {
     let it = it.replace("~~", "");
     if para {
         format!("p/{}", clip(&it, 40))
     } else {
         clip(&it, 40)
     }
+}
+
+/// What names the ledger entry at body index `i`, whatever is added to it
+/// later: the first sentence of its first line, or a `source_spec:` line
+/// whole with the first sentence of the entry's `summary:` line, compared
+/// loosely and without a closing stop, so striking it out, ticking its
+/// box, or adding a status line after it or on the same line after a full
+/// stop leaves it as it was. Lines are joined by a newline; the last one
+/// says what the entry is.
+fn entry_identity(lines: &[String], i: usize) -> String {
+    entry_opening(lines, i).to_lowercase()
+}
+
+/// [`entry_identity`] with its case kept.
+fn entry_opening(lines: &[String], i: usize) -> String {
+    let opening = |s: &str| {
+        let l = plain(s);
+        sentence(&l)
+            .trim_end_matches(['.', ',', ';', ':', ' '])
+            .to_string()
+    };
+    let first = lines[i].trim();
+    let first = unbox(marker(first).unwrap_or(first));
+    if !first.starts_with("source_spec:") {
+        return opening(first);
+    }
+    let summary = lines[i + 1..]
+        .iter()
+        .map(|l| l.trim())
+        .take_while(|l| !l.is_empty() && marker(l).is_none())
+        .find_map(|l| l.strip_prefix("summary:"))
+        .map_or(String::new(), opening);
+    format!("{}\n{summary}", plain(first))
+}
+
+/// A ledger entry's source key: the start of what its [`entry_identity`]
+/// says it is, then a hash of that identity, so an entry keeps its key
+/// wherever it moves in the ledger, whatever is inserted before it and
+/// whatever is added after its opening. Only entries of one identity share
+/// a key, and `~n` tells those apart. Paragraphs are keyed apart from list
+/// entries (`p/`).
+fn entry_key(lines: &[String], i: usize, para: bool) -> String {
+    let opening = entry_opening(lines, i);
+    let h = xxh3_64(opening.to_lowercase().as_bytes()) as u32;
+    let p = if para { "p/" } else { "" };
+    let what = opening.lines().last().unwrap_or("");
+    format!("{p}{} {h:08x}", clip(what, 44))
+}
+
+/// A ledger entry's lead: the `summary:` of a `source_spec: … summary: …`
+/// entry, else its text.
+fn entry_lead(it: &str) -> &str {
+    it.split_once("summary:").map_or(it, |x| x.1.trim())
+}
+
+/// How much of a ledger entry a record keeps whole; a longer one keeps its
+/// head and its tail, where status lines are added.
+const ENTRY_MAX: usize = BODY_MAX;
+
+/// A ledger entry's text for its record: whole up to [`ENTRY_MAX`], else
+/// its head and its tail around a note of what was left out.
+fn entry_text(it: &str, src: &str) -> String {
+    let it = it.trim();
+    if it.len() <= ENTRY_MAX {
+        return it.to_string();
+    }
+    let mut h = 1_200;
+    while !it.is_char_boundary(h) {
+        h -= 1;
+    }
+    let mut t = it.len() - 500;
+    while !it.is_char_boundary(t) {
+        t += 1;
+    }
+    format!(
+        "{} […] {}\n({} bytes left out here; the whole entry is in {src})",
+        it[..h].trim_end(),
+        it[t..].trim_start(),
+        t - h
+    )
 }
 
 /// Whether `text` names the file `path` as a whole path: not as the end
@@ -773,14 +881,16 @@ fn names_path(text: &str, path: &str) -> bool {
 /// Text compared loosely: no emphasis or code marks, one space between
 /// words, lower case.
 fn loose(s: &str) -> String {
+    plain(s).to_lowercase()
+}
+
+/// Text without emphasis or code marks, one space between words.
+fn plain(s: &str) -> String {
     let s: String = s
         .chars()
         .filter(|c| !matches!(c, '`' | '*' | '~'))
         .collect();
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What tells a ledger entry at body index `i` apart: its bold lead and
@@ -1976,6 +2086,49 @@ struct Ctx<'a> {
     /// The checks of each live imported intent (its parts' with them), by
     /// source location: what a rewrite keeps the numbers of.
     priors: std::collections::HashMap<String, Prior>,
+    /// Records of ledger entries and their history decisions, live or
+    /// not: what an entry keyed the old way is found by.
+    ledger: Vec<LedgerRec>,
+}
+
+/// A record an import wrote for a deferred-work entry (or the history
+/// decision over one): its location, that location's key without `~n`,
+/// its hash, and whether it is live.
+struct LedgerRec {
+    id: String,
+    loc: String,
+    path: String,
+    key: String,
+    hash: String,
+    live: bool,
+    /// Superseded by a history decision: the entry was given up.
+    dropped: bool,
+    body: String,
+    supersedes: Vec<String>,
+}
+
+/// A deferred-work entry as [`Ctx::deferred`] reads it: where it is, what
+/// its record says, and how imports up to 0.0.18 keyed and hashed it.
+struct Entry {
+    /// Section index and body index.
+    sec: usize,
+    at: usize,
+    title: String,
+    mark: Option<String>,
+    word: &'static str,
+    key: String,
+    body: String,
+    /// The whole entry as hashed: every byte of it counts.
+    hashed: String,
+    /// Not cut by the old 600-byte limit, so its old hash proves it unchanged.
+    whole: bool,
+    /// Its [`entry_identity`], up to 200 characters.
+    head: String,
+    old_key: String,
+    old_body: String,
+    old_hash: String,
+    /// Index in [`Ctx::ledger`] of the record an older import wrote for it.
+    old: Option<usize>,
 }
 
 /// A live intent written by hand: its id, the story number its title opens
@@ -2043,6 +2196,7 @@ impl<'a> Ctx<'a> {
             live_locs: Default::default(),
             matched: Vec::new(),
             priors: Default::default(),
+            ledger: Vec::new(),
         }
     }
 
@@ -2056,6 +2210,42 @@ impl<'a> Ctx<'a> {
         let heads = ktesio_model::heads(records);
         let by_id: BTreeMap<&str, &Record> =
             records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+        let dropped: std::collections::BTreeSet<&str> = records
+            .iter()
+            .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
+            .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+            .collect();
+        for r in records {
+            let tags = &r.meta.tags;
+            let (l, hash) = r
+                .meta
+                .source
+                .rsplit_once('#')
+                .unwrap_or((&r.meta.source, ""));
+            let Some((path, key)) = l.split_once('@') else {
+                continue;
+            };
+            let entry = tags.iter().any(|t| t == "deferred")
+                || tags.iter().any(|t| t == "history") && key.starts_with("dropped/");
+            if !entry {
+                continue;
+            }
+            let key = match key.rsplit_once('~') {
+                Some((k, n)) if n.parse::<usize>().is_ok() => k,
+                _ => key,
+            };
+            self.ledger.push(LedgerRec {
+                id: r.meta.id.clone(),
+                loc: l.to_string(),
+                path: path.to_string(),
+                key: key.to_string(),
+                hash: hash.to_string(),
+                live: !gone.contains(r.meta.id.as_str()),
+                dropped: dropped.contains(r.meta.id.as_str()),
+                body: r.body.clone(),
+                supersedes: r.meta.supersedes.clone(),
+            });
+        }
         for r in records
             .iter()
             .filter(|r| !gone.contains(r.meta.id.as_str()))
@@ -2227,22 +2417,13 @@ impl<'a> Ctx<'a> {
         if *n > 1 {
             at = format!("{at}~{n}");
         }
-        self.out.push(Item {
+        self.out.push(Item::new(
             kind,
             title,
-            source: format!("{at}#{:08x}", h as u32),
-            state: "new",
-            id: String::new(),
-            old: String::new(),
             body,
+            format!("{at}#{:08x}", h as u32),
             tags,
-            replaces: Vec::new(),
-            parts: Vec::new(),
-            revives: Vec::new(),
-            retires: Vec::new(),
-            was: Vec::new(),
-            changes: None,
-        });
+        ));
     }
 
     /// The intent for a spec-like document, and its part intents when the
@@ -2795,53 +2976,199 @@ impl<'a> Ctx<'a> {
         };
         let src = self.rel(p);
         let doc = Doc::parse(&text);
-        let hands = self.hand_entries(&src, &doc);
-        for (s, hands) in doc.secs.iter().zip(hands) {
+        let mut entries: Vec<Entry> = Vec::new();
+        for (n, s) in doc.secs.iter().enumerate() {
             for (it, i, para) in ledger_entries(s) {
                 let closed = it.starts_with("~~") || closed_mark(&it);
                 let it = it.replace("~~", "");
-                let from = if s.head.is_empty() {
-                    String::new()
-                } else {
-                    format!("\nDeferred from: {}", s.head)
+                // A `## Deferred from: …` section says its label itself.
+                let said = s
+                    .head
+                    .get(..14)
+                    .is_some_and(|h| h.eq_ignore_ascii_case("deferred from:"));
+                let (from, from_old) = match (s.head.is_empty(), said) {
+                    (true, _) => (String::new(), String::new()),
+                    (false, true) => (
+                        format!("\n{}", s.head),
+                        format!("\nDeferred from: {}", s.head),
+                    ),
+                    (false, false) => {
+                        let f = format!("\nDeferred from: {}", s.head);
+                        (f.clone(), f)
+                    }
                 };
                 // Ledger entries written as `source_spec: … summary: …`
                 // are titled by their summary.
-                let lead = it
-                    .split_once("summary:")
-                    .map_or(it.as_str(), |x| x.1.trim());
+                let lead = entry_lead(&it);
                 let title = clip(&format!("Deferred: {}", sentence(lead)), 110);
                 // Its title's own mark (`SUPERSEDED …`, `MOVED to …`) wins
                 // over a done marker, as a story heading's does, by the rule
                 // `check` reads titles with.
                 let mark = title_given_up(&title);
-                let (status, word) = if mark.is_some() {
-                    ("status-dropped", "dropped")
+                let word = if mark.is_some() {
+                    "dropped"
                 } else if closed {
-                    ("status-done", "done")
+                    "done"
                 } else {
-                    ("status-open", "open")
+                    "open"
                 };
-                let key = entry_key(&it, para);
-                if let Some(id) = hands.get(&i) {
-                    self.matched.push(Matched {
-                        story: format!("{src}@{}", clip(&key, 60)),
-                        id: id.clone(),
-                    });
-                    continue;
+                let key = entry_key(&s.body, i, para);
+                let tail = format!("Status: {word}\nSource: {src}");
+                // As imports up to 0.0.18 wrote it: cut at 600 bytes, hashed
+                // after the cut.
+                let old_key = legacy_key(&it, para);
+                let old_body = format!("{}\n{from_old}\n{tail}", clip(&it, 600));
+                let old_hash = xxh3_64(format!("{old_key}\0{old_body}").as_bytes()) as u32;
+                entries.push(Entry {
+                    sec: n,
+                    at: i,
+                    body: format!("{}\n{from}\n{tail}", entry_text(&it, &src)),
+                    hashed: format!("{it}\n{from}\n{tail}"),
+                    whole: clip(&it, 600) == it.trim(),
+                    head: entry_identity(&s.body, i).chars().take(200).collect(),
+                    title,
+                    mark,
+                    word,
+                    key,
+                    old_key,
+                    old_body,
+                    old_hash: format!("{old_hash:08x}"),
+                    old: None,
+                });
+            }
+        }
+        self.find_legacy(&src, &mut entries);
+        let held: std::collections::BTreeSet<(usize, usize)> = entries
+            .iter()
+            .filter(|e| e.old.is_some())
+            .map(|e| (e.sec, e.at))
+            .collect();
+        let hands = self.hand_entries(&src, &doc, &held);
+        for e in entries {
+            let tags = vec![
+                "bmad".to_string(),
+                "deferred".to_string(),
+                format!("status-{}", e.word),
+            ];
+            if let Some(id) = hands[e.sec].get(&e.at) {
+                self.matched.push(Matched {
+                    story: format!("{src}@{}", clip(&e.key, 60)),
+                    id: id.clone(),
+                });
+                continue;
+            }
+            let start = self.out.len();
+            // An entry an older import wrote and that reads as it did then
+            // keeps that record's location and hash: it stays `same`.
+            let kept = e.old.as_ref().filter(|_| e.whole).and_then(|n| {
+                let r = &self.ledger[*n];
+                (r.hash == e.old_hash).then(|| r.loc.clone())
+            });
+            let key = match &kept {
+                Some(at) => {
+                    self.out.push(Item::new(
+                        Kind::Intent,
+                        e.title.clone(),
+                        e.old_body.clone(),
+                        format!("{at}#{}", e.old_hash),
+                        tags,
+                    ));
+                    e.old_key.clone()
                 }
-                let start = self.out.len();
-                self.push_tags(
-                    Kind::Intent,
-                    title.clone(),
-                    format!("{}\n{from}\nStatus: {word}\nSource: {src}", clip(&it, 600)),
-                    &src,
-                    &key,
-                    vec!["bmad".into(), "deferred".into(), status.into()],
-                );
-                if let Some(m) = mark {
-                    self.history(start, &src, &format!("dropped/{key}"), &title, &m);
+                None => {
+                    self.push_keyed(
+                        Kind::Intent,
+                        e.title.clone(),
+                        e.body.clone(),
+                        &src,
+                        &e.key,
+                        tags,
+                        "",
+                        Some(&e.hashed),
+                    );
+                    // Live, or superseded by its own history decision: the
+                    // import reads a given-up entry's record there too.
+                    if let Some(r) = e
+                        .old
+                        .map(|n| &self.ledger[n])
+                        .filter(|r| r.live || r.dropped)
+                        && let Some(it) = self.out.last_mut()
+                    {
+                        it.legacy = r.loc.clone();
+                    }
+                    e.key.clone()
                 }
+            };
+            let Some(m) = e.mark else {
+                continue;
+            };
+            let n = self.out.len();
+            self.history(start, &src, &format!("dropped/{key}"), &e.title, &m);
+            // Its history decision: the old one where the entry kept its
+            // record and the decision reads as it did, else a rewrite of it.
+            let old = e.old.map(|o| self.ledger[o].id.clone());
+            let Some(h) = self.out.get_mut(n) else {
+                continue;
+            };
+            let hash = h.source.rsplit_once('#').map_or("", |x| x.1).to_string();
+            let prev = self.ledger.iter().find(|r| {
+                r.path == src
+                    && r.key.starts_with("dropped/")
+                    && old.as_ref().is_some_and(|o| r.supersedes.contains(o))
+            });
+            match prev {
+                Some(r) if kept.is_some() && r.hash == hash => {
+                    h.source = format!("{}#{hash}", r.loc);
+                }
+                Some(r) if r.live => h.legacy = r.loc.clone(),
+                _ => {}
+            }
+        }
+    }
+
+    /// The record an older import wrote for each ledger entry of `src`,
+    /// claimed once: first the one whose hash the entry gives as those
+    /// imports hashed it, then, for an entry that changed since, the one
+    /// record under its old key, live or given up, whose text holds the
+    /// entry's opening.
+    fn find_legacy(&self, src: &str, entries: &mut [Entry]) {
+        let mut claimed = std::collections::BTreeSet::new();
+        for e in entries.iter_mut() {
+            e.old = self.ledger.iter().position(|r| {
+                (r.live || r.dropped)
+                    && r.path == src
+                    && r.key == e.old_key
+                    && r.hash == e.old_hash
+                    && !claimed.contains(&r.id)
+            });
+            if let Some(n) = e.old {
+                claimed.insert(self.ledger[n].id.clone());
+            }
+        }
+        let open: Vec<Vec<usize>> = entries
+            .iter()
+            .map(|e| {
+                if e.old.is_some() || e.head.is_empty() {
+                    return Vec::new();
+                }
+                (0..self.ledger.len())
+                    .filter(|&n| {
+                        let r = &self.ledger[n];
+                        let body = loose(&r.body);
+                        (r.live || r.dropped)
+                            && r.path == src
+                            && r.key == e.old_key
+                            && !claimed.contains(&r.id)
+                            && e.head.lines().all(|l| body.contains(l))
+                    })
+                    .collect()
+            })
+            .collect();
+        for (k, e) in entries.iter_mut().enumerate() {
+            if let [n] = open[k][..]
+                && open.iter().filter(|o| o.contains(&n)).count() == 1
+            {
+                e.old = Some(n);
             }
         }
     }
@@ -3149,8 +3476,14 @@ impl<'a> Ctx<'a> {
     /// whose `ref` or body names `src`, and whose title or body holds the
     /// entry's bold lead or its first line ([`entry_texts`]). An entry two
     /// intents stand for, or one of two entries an intent stands for, is
-    /// imported as before, as is one an earlier import's record still holds.
-    fn hand_entries(&self, src: &str, doc: &Doc) -> Vec<BTreeMap<usize, String>> {
+    /// imported as before, as is one an earlier import's record still holds
+    /// (`held`, by section and body index, for records keyed the old way).
+    fn hand_entries(
+        &self,
+        src: &str,
+        doc: &Doc,
+        held: &std::collections::BTreeSet<(usize, usize)>,
+    ) -> Vec<BTreeMap<usize, String>> {
         let mut out = vec![BTreeMap::new(); doc.secs.len()];
         let named: Vec<(&Hand, String)> = self
             .hand
@@ -3171,14 +3504,18 @@ impl<'a> Ctx<'a> {
             .iter()
             .enumerate()
             .flat_map(|(n, s)| {
-                ledger_entries(s).into_iter().map(move |(it, i, para)| {
-                    (n, i, format!("{src}@{}", clip(&entry_key(&it, para), 60)))
+                ledger_entries(s).into_iter().map(move |(_, i, para)| {
+                    let key = entry_key(&s.body, i, para);
+                    (n, i, format!("{src}@{}", clip(&key, 60)))
                 })
             })
             .collect();
         let mut found: Vec<(usize, usize, &str)> = Vec::new();
         for &(n, i, ref at) in &entries {
-            if self.live_locs.contains(at) || entries.iter().filter(|e| &e.2 == at).count() > 1 {
+            if self.live_locs.contains(at)
+                || held.contains(&(n, i))
+                || entries.iter().filter(|e| &e.2 == at).count() > 1
+            {
                 continue;
             }
             let texts = entry_texts(&doc.secs[n].body, i);
@@ -5295,14 +5632,27 @@ pub fn import(
         .filter(|r| dropped_ids.contains(r.meta.id.as_str()))
         .map(|r| (loc(&r.meta.source), r))
         .collect();
-    let dropped_now: std::collections::BTreeSet<String> = items
+    // With the location an older import keyed each one by (`legacy`).
+    let mut dropped_now: std::collections::BTreeSet<String> = items
         .iter()
         .filter(|i| i.tags.iter().any(|t| t == "history"))
         .flat_map(|i| i.replaces.iter().cloned())
         .collect();
+    for it in items.iter().filter(|i| !i.legacy.is_empty()) {
+        if dropped_now.contains(loc(&it.source)) {
+            dropped_now.insert(it.legacy.clone());
+        }
+    }
     let mut taken = std::collections::BTreeSet::new();
     for it in &mut items {
-        if let Some(r) = by_loc.get(loc(&it.source)) {
+        let at = |l: &str| settled.contains_key(l) || by_loc.contains_key(l);
+        let l = if at(loc(&it.source)) || it.legacy.is_empty() {
+            loc(&it.source).to_string()
+        } else {
+            it.legacy.clone()
+        };
+        let l = l.as_str();
+        if let Some(r) = by_loc.get(l) {
             taken.insert(r.meta.id.clone());
             if r.meta.source == it.source {
                 it.state = "same";
@@ -5311,8 +5661,7 @@ pub fn import(
                 it.state = "changed";
                 it.old = r.meta.id.clone();
             }
-        } else if let Some(r) = settled.get(loc(&it.source)) {
-            let l = loc(&it.source);
+        } else if let Some(r) = settled.get(l) {
             if let Some(d) = was_dropped.get(l).filter(|_| !dropped_now.contains(l)) {
                 it.state = "changed";
                 it.old = d.meta.id.clone();
@@ -5333,7 +5682,10 @@ pub fn import(
     let mut done = None;
     let mut closed_locs = std::collections::BTreeSet::new();
     for it in items.iter_mut().filter(|i| i.state == "changed") {
-        let Some(r) = by_loc.get(loc(&it.source)) else {
+        let Some(r) = by_loc
+            .get(loc(&it.source))
+            .or_else(|| by_loc.get(it.legacy.as_str()))
+        else {
             continue;
         };
         let Some(how) = closed_already(it, r, &mut done, &repo.root, &records) else {
@@ -5583,6 +5935,7 @@ pub fn import(
             revives: Vec::new(),
             retires: Vec::new(),
             was: Vec::new(),
+            legacy: String::new(),
             changes: None,
         });
     }
@@ -5865,8 +6218,15 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         let mut seen = std::collections::BTreeSet::new();
         let mut items = std::mem::take(&mut c.out);
         items.retain(|i| seen.insert(i.source.clone()));
+        // A ledger entry keyed the old way is read against its old record.
+        let find = |it: &Item| {
+            by_loc
+                .get(loc(&it.source))
+                .or_else(|| by_loc.get(it.legacy.as_str()))
+                .copied()
+        };
         for it in &mut items {
-            if let Some(r) = by_loc.get(loc(&it.source)) {
+            if let Some(r) = find(it) {
                 if r.meta.source == it.source {
                     it.state = "same";
                     it.id = r.meta.id.clone();
@@ -5879,10 +6239,10 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         // Only the hash differs: `import` leaves the record as it is.
         keep_same(&mut items, &by_loc, &heads);
         for it in items.iter().filter(|i| i.state == "changed") {
-            let l = loc(&it.source);
-            let Some(r) = by_loc.get(l) else {
+            let Some(r) = find(it) else {
                 continue;
             };
+            let l = loc(&r.meta.source);
             if closed_already(it, r, &mut done, &repo.root, records).is_some() {
                 continue;
             }

@@ -95,10 +95,14 @@ A BMAD deferred-work entry becomes an intent tagged `deferred`. A paragraph is n
 
 An entry's state comes from the entry itself:
 
-- **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅. `APPLIED` in capitals and `not deferred` close it too when a bracket, dash or comma sets them off, as in `(APPLIED in 6.3, not deferred)`. A phrase such as `NOT APPLIED` does not.
+- **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅. `APPLIED` in capitals and `not deferred` close it too when a bracket, dash or comma sets them off, as in `(APPLIED in 6.3, not deferred)`. A phrase such as `NOT APPLIED` does not, nor a mark whose own sentence keeps part of the entry open, as in `RESOLVED for 13.3; it stays open for 13.5` (`stays open`, `remains open`, `still open`, `left open`, `open for`).
 - **History:** the title's mark says the work was given up or moved elsewhere, such as `SUPERSEDED …` or `MOVED to 6.9`. The entry arrives as a dropped story does, superseded by its own `history` decision. This mark wins over a done marker.
 
 A re-import does not reopen closed work. When the ledger marks an entry given up and its record is already done, the record stays as it is. A record tagged `status-dropped` gets only the `history` decision. An open one is superseded as before.
+
+An entry is known by its opening: the first sentence of its first line, or its `source_spec:` line with the first sentence of its `summary:`. Entries inserted, moved or removed around it leave its record alone; only entries that open the same are told apart by their order. A line added anywhere in an entry is a change. Its record holds the entry whole up to 1,800 bytes; a longer one keeps its first 1,200 bytes and its last 500, where status lines go, and names the ledger for the rest. A section headed `Deferred from: …` gives its heading as the entry's `Deferred from:` line.
+
+Records that ktb 0.0.18 or earlier keyed by position are found again by what they hold. One whose entry reads as it did stays `same` under its id. One whose entry changed, or ran past the 600 bytes those versions kept, is rewritten once with its whole text, and `ktb check` warns `source-changed` for it until then.
 
 [Epics](#epics) lists the marks a title can carry.
 
