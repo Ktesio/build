@@ -100,7 +100,7 @@ An entry's state comes from the entry itself:
 
 A re-import does not reopen closed work. When the ledger marks an entry given up and its record is already done, the record stays as it is. A record tagged `status-dropped` gets only the `history` decision. An open one is superseded as before.
 
-An entry is known by its opening: the first sentence of its first line, or its `source_spec:` line with the first sentence of its `summary:`. Entries inserted, moved or removed around it leave its record alone; only entries that open the same are told apart by their order. A line added anywhere in an entry is a change. Its record holds the entry whole up to 1,800 bytes; a longer one keeps its first 1,200 bytes and its last 500, where status lines go, and names the ledger for the rest. A section headed `Deferred from: …` gives its heading as the entry's `Deferred from:` line.
+An entry is known by its opening: the first sentence of its first line, or its `source_spec:` line with the first sentence of its `summary:`. Entries inserted, moved or removed around it leave its record alone; only entries that open the same are told apart by their order. A line added anywhere in an entry is a change. Its record holds the entry whole up to 1,800 bytes; a longer one keeps its first 1,200 bytes, its last 500, and every dated status line between them, and names the ledger for the rest. A dated status line opens a line or sentence with a capitalised word and an ISO date (`UPDATED 2026-11-12 …`, `**BUILT 2026-09-01 in …**`) and runs to the next one; up to 4,000 bytes of them are kept, the latest that fit. A record cut the older way keeps its text until its entry changes. A section headed `Deferred from: …` gives its heading as the entry's `Deferred from:` line.
 
 Records that ktb 0.0.18 or earlier keyed by position are found again by what they hold. One whose entry reads as it did stays `same` under its id. One whose entry changed, or ran past the 600 bytes those versions kept, is rewritten once with its whole text, and `ktb check` warns `source-changed` for it until then.
 
@@ -122,6 +122,11 @@ Each `## Epic N:` section of an epics file becomes an intent that `depends_on` e
   - a `Status:`, `Resolution:` or `Resolved` line before its first sub-heading.
 
 Story sections are not part of the epic's own text. A tracker key whose story is only a section counts as matched.
+
+A story read from its own file still has its section in the epics file, and no record holds that text. So that an edit there is not lost without a word:
+
+- When the story's file takes over the record its section, or an intent written by hand, gave it, the item's `changes.text_dropped` lists each line of the section that neither record holds, such as a moved `Depends on:` or an amendment. Carry what still matters into a record by hand.
+- Later, the story's `source` carries a digest of its section after its hash (`path#hash.digest`), and its epic's a digest of those. An edit to the section makes the story and its epic `changed`, with `changes.section` naming the section, and `ktb check` warns `source-changed` until the import. Records written before digests stay `same`, and show such an edit from their next rewrite.
 
 ### Story folders
 
@@ -184,8 +189,10 @@ For each `changed` item, the dry run and the import give `changes`: what differs
 | `body` | set when the text outside the checks differs |
 | `lines` | set when only line numbers moved |
 | `numbers` | set when only `acN` numbers moved, as when an older import numbered each part from `ac1` |
+| `section` | the epics-file section, `path@heading`, whose text changed under a story read from its own file |
+| `text_dropped` | when a story's file takes over its record, the section's lines that neither record holds; not cut at five |
 
-Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs, then one `drops check:` line for each check the rewrite no longer has.
+Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs, then one `drops check:` line for each check the rewrite no longer has and one `drops epics text:` line for each line in `text_dropped`.
 
 ## Re-import and sources
 

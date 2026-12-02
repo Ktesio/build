@@ -63,6 +63,17 @@ pub struct Item {
     /// one rewrites or keeps.
     #[serde(skip)]
     legacy: String,
+    /// For a story read from its own file, the epics-file section it stands
+    /// in for (`path@heading`) and that section's lines; their digest
+    /// follows the hash in `source` after a `.`.
+    #[serde(skip)]
+    section: String,
+    #[serde(skip)]
+    section_lines: Vec<String>,
+    /// Lines of that section that neither the record this one takes over
+    /// nor this one holds.
+    #[serde(skip)]
+    unheld: Vec<String>,
     /// What a `changed` item changes in the record it supersedes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
@@ -85,6 +96,9 @@ impl Item {
             retires: Vec::new(),
             was: Vec::new(),
             legacy: String::new(),
+            section: String::new(),
+            section_lines: Vec::new(),
+            unheld: Vec::new(),
             changes: None,
         }
     }
@@ -133,6 +147,15 @@ pub struct Changes {
     pub tags_added: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags_removed: Vec<String>,
+    /// The epics-file section (`path@heading`) of a story read from its own
+    /// file whose text changed: no record holds that text.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    /// When a story's file takes over its record: the lines of its
+    /// epics-file section that neither record holds, which the import
+    /// leaves in that file alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text_dropped: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub more: BTreeMap<&'static str, usize>,
 }
@@ -206,6 +229,9 @@ impl Changes {
                 )
             ));
         }
+        if !self.section.is_empty() {
+            v.push(format!("epics section {}", self.section));
+        }
         if self.title {
             v.push("title".into());
         }
@@ -234,6 +260,11 @@ impl Changes {
         if let Some(m) = self.more.get("checks_removed") {
             v.push(format!("drops {m} more"));
         }
+        v.extend(
+            self.text_dropped
+                .iter()
+                .map(|t| format!("drops epics text: {t}")),
+        );
         v
     }
 }
@@ -855,8 +886,14 @@ fn entry_lead(it: &str) -> &str {
 /// head and its tail, where status lines are added.
 const ENTRY_MAX: usize = BODY_MAX;
 
+/// How many bytes of dated status lines from between its head and its tail
+/// a long entry's record keeps at most, the latest first: with the head and
+/// tail, well inside a record's 8 KB.
+const STATUS_MAX: usize = 4_000;
+
 /// A ledger entry's text for its record: whole up to [`ENTRY_MAX`], else
-/// its head and its tail around a note of what was left out.
+/// its head, every dated status line between ([`status_starts`], each up
+/// to the next), and its tail, with a note of what was left out.
 fn entry_text(it: &str, src: &str) -> String {
     let it = it.trim();
     if it.len() <= ENTRY_MAX {
@@ -870,12 +907,69 @@ fn entry_text(it: &str, src: &str) -> String {
     while !it.is_char_boundary(t) {
         t += 1;
     }
-    format!(
-        "{} […] {}\n({} bytes left out here; the whole entry is in {src})",
-        it[..h].trim_end(),
-        it[t..].trim_start(),
-        t - h
-    )
+    let starts = status_starts(it);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut room = STATUS_MAX;
+    for (k, &s) in starts.iter().enumerate().rev() {
+        let e = starts.get(k + 1).copied().unwrap_or(it.len());
+        let (a, b) = (s.max(h), e.min(t));
+        if a >= b {
+            continue;
+        }
+        if b - a > room {
+            continue;
+        }
+        room -= b - a;
+        spans.push((a, b));
+    }
+    spans.reverse();
+    let mut kept = vec![(0, h)];
+    kept.extend(spans);
+    kept.push((t, it.len()));
+    let mut out = String::new();
+    let mut left = 0;
+    let mut end = 0;
+    for (a, b) in kept {
+        if a > end {
+            out = format!("{} […] {}", out.trim_end(), it[a..b].trim_start());
+            left += a - end;
+        } else {
+            out.push_str(&it[a..b]);
+        }
+        end = b;
+    }
+    format!("{out}\n({left} bytes left out here; the whole entry is in {src})")
+}
+
+/// Where a dated status line opens in a ledger entry: a capitalised word
+/// and an ISO date (`UPDATED 2026-11-12`, `**BUILT 2026-09-01 in …`) at
+/// the start of a line or a sentence.
+fn status_starts(t: &str) -> Vec<usize> {
+    let date = |s: &str| {
+        let b = s.as_bytes();
+        b.len() >= 10
+            && b[..10].iter().enumerate().all(|(i, c)| {
+                matches!(i, 4 | 7) == (*c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+            })
+    };
+    let mut v = Vec::new();
+    for (i, c) in t.char_indices() {
+        if !c.is_ascii_uppercase() {
+            continue;
+        }
+        let before = t[..i].trim_end_matches([' ', '\t', '*', '_']);
+        // A line's start, or a sentence's after its stop and a space.
+        let line = before.is_empty() || before.ends_with('\n');
+        let sentence = before.ends_with(['.', '!', '?']) && before.len() < i;
+        if !line && !sentence {
+            continue;
+        }
+        let word = t[i..].bytes().take_while(u8::is_ascii_alphabetic).count();
+        if word >= 3 && t[i + word..].strip_prefix(' ').is_some_and(date) {
+            v.push(i);
+        }
+    }
+    v
 }
 
 /// Whether `text` names the file `path` as a whole path: not as the end
@@ -3363,6 +3457,8 @@ impl<'a> Ctx<'a> {
         let mut taken_over = std::collections::BTreeSet::new();
         for e in std::mem::take(&mut self.epics) {
             let mut deps = Vec::new();
+            // The digests of its stories' sections that no record reads.
+            let mut digests: Vec<String> = Vec::new();
             for st in &e.stories {
                 let stem = |i: &Item| -> String {
                     Path::new(loc(&i.source))
@@ -3471,6 +3567,30 @@ impl<'a> Ctx<'a> {
                         let h = xxh3_64(format!("{h}\0{v}").as_bytes()) as u32;
                         it.source = format!("{l}#{h:08x}");
                     }
+                    // Its section's text, which no other record reads; a
+                    // story two epics files write takes both sections.
+                    let lines: Vec<String> = st
+                        .lines
+                        .iter()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    let d = xxh3_64(format!("{}\n{}", st.head, lines.join("\n")).as_bytes());
+                    let d = format!("{:08x}", d as u32);
+                    digests.push(d.clone());
+                    let (base, had) = section_digest(&it.source);
+                    let (base, had) = (base.to_string(), had.map(str::to_string));
+                    it.source = match had {
+                        None => format!("{base}.{d}"),
+                        Some(h) => {
+                            let both = xxh3_64(format!("{h} {d}").as_bytes()) as u32;
+                            format!("{base}.{both:08x}")
+                        }
+                    };
+                    if it.section.is_empty() {
+                        it.section = section.clone();
+                    }
+                    it.section_lines.extend(lines);
                     let l = loc(&it.source).to_string();
                     if found {
                         self.untracked.retain(|f| *f != l);
@@ -3490,6 +3610,16 @@ impl<'a> Ctx<'a> {
                 e.tags.clone(),
                 &deps,
             );
+            // Its source then changes with theirs, in the same `.digest`.
+            if let Some(it) = self
+                .out
+                .last_mut()
+                .filter(|i| !digests.is_empty() && i.tags.iter().any(|t| t == "epic"))
+            {
+                let d = xxh3_64(digests.join(" ").as_bytes()) as u32;
+                it.source = format!("{}.{d:08x}", it.source);
+                it.section = format!("{}@{}", e.src, clip(&e.key, 60));
+            }
         }
     }
 
@@ -5335,6 +5465,7 @@ fn same_record(
     };
     // A `(line N)` that moved says nothing new either: the document shifted.
     if r.meta.kind != it.kind
+        || section_moved(&r.meta.source, &it.source)
         || r.meta.title != title
         || unlined(&r.body) != unlined(&body)
         || !it.revives.is_empty()
@@ -5366,6 +5497,32 @@ fn live_links(r: &Record, heads: &Heads) -> std::collections::BTreeSet<String> {
 /// `rel:id` with `id` read as its live head.
 fn live_link(l: &str, heads: &Heads) -> String {
     ktesio_model::follow(l, heads)
+}
+
+/// A `source` without the digest of its story's epics-file section, and
+/// that digest (`path#hash.digest`).
+fn section_digest(source: &str) -> (&str, Option<&str>) {
+    match source.rsplit_once('#').and_then(|(_, h)| h.split_once('.')) {
+        Some((_, d)) => (&source[..source.len() - d.len() - 1], Some(d)),
+        None => (source, None),
+    }
+}
+
+/// Whether a record's `source` is the item's: the same, or alike but for
+/// a section digest one of them lacks (a record written before digests,
+/// a story no epics file writes any more).
+fn same_source(record: &str, item: &str) -> bool {
+    let ((r, rd), (i, id)) = (section_digest(record), section_digest(item));
+    record == item || (r == i && (rd.is_none() || id.is_none()))
+}
+
+/// Whether both name a section digest and they differ: the story's
+/// epics-file text changed.
+fn section_moved(record: &str, item: &str) -> bool {
+    matches!(
+        (section_digest(record).1, section_digest(item).1),
+        (Some(a), Some(b)) if a != b
+    )
 }
 
 /// The body a record of `it` gets: a title too long to fit opens it.
@@ -5503,6 +5660,10 @@ fn describe_changes(
             .collect();
         c.revives = it.revives.clone();
         c.retires = it.retires.clone();
+        if section_moved(&r.meta.source, &it.source) {
+            c.section = it.section.clone();
+        }
+        c.text_dropped = std::mem::take(&mut it.unheld);
         if loc(&r.meta.source) != loc(&it.source) {
             c.moved = loc(&r.meta.source).to_string();
         }
@@ -5755,7 +5916,7 @@ pub fn import(
         let l = l.as_str();
         if let Some(r) = by_loc.get(l) {
             taken.insert(r.meta.id.clone());
-            if r.meta.source == it.source {
+            if same_source(&r.meta.source, &it.source) {
                 it.state = "same";
                 it.id = r.meta.id.clone();
             } else {
@@ -5827,6 +5988,19 @@ pub fn import(
         taken.insert(r.meta.id.clone());
         it.state = "changed";
         it.old = r.meta.id.clone();
+        // Its epics-file section's lines that neither record holds; a
+        // label such as `**Acceptance Criteria:**` says nothing.
+        let held = loose(&format!("{}\n{}", r.body, it.body));
+        it.unheld = it
+            .section_lines
+            .iter()
+            .filter(|l| {
+                let t = loose(l.trim_start_matches(['>', '-', '*', '#', ' ']));
+                let label = t.ends_with(':') && t.split(' ').count() <= 3;
+                t.len() >= 12 && !label && !held.contains(&t)
+            })
+            .map(|l| clip(l, 100))
+            .collect();
         for id in r
             .meta
             .links
@@ -6042,6 +6216,9 @@ pub fn import(
             retires: Vec::new(),
             was: Vec::new(),
             legacy: String::new(),
+            section: String::new(),
+            section_lines: Vec::new(),
+            unheld: Vec::new(),
             changes: None,
         });
     }
@@ -6374,7 +6551,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         };
         for it in &mut items {
             if let Some(r) = find(it) {
-                if r.meta.source == it.source {
+                if same_source(&r.meta.source, &it.source) {
                     it.state = "same";
                     it.id = r.meta.id.clone();
                 } else {
@@ -6415,6 +6592,16 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-rm0p4w#ac4: a dated status opens a line, indented or not, or a
+    /// sentence; a date in brackets, after a lower-case word or with no
+    /// space after the stop does not.
+    #[test]
+    fn dated_status_lines_open_lines_and_sentences() {
+        let t = "Lead.\nUPDATED 2026-09-03 a. RULED 2026-09-04 b (2026-09-05) of 2026-09-06.\n  **BUILT 2026-09-07 c.**x.SEEN 2026-09-08 Ab 2026-09-09";
+        let at: Vec<&str> = status_starts(t).iter().map(|&i| &t[i..i + 4]).collect();
+        assert_eq!(at, ["UPDA", "RULE", "BUIL"]);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("kt-import-{name}-{}", std::process::id()));
