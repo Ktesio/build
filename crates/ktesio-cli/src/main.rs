@@ -461,8 +461,14 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 }
                 if !out.matched.is_empty() {
                     s.push_str(&format!(
-                        "matched {} epics-file stories to intents written by hand (see --json)\n",
+                        "matched {} epics-file stories, deferred entries and document parts to intents written by hand (see --json)\n",
                         out.matched.len()
+                    ));
+                }
+                if out.checks_cut > 0 {
+                    s.push_str(&format!(
+                        "cut {} checks too long for one record; each names its line\n",
+                        out.checks_cut
                     ));
                 }
                 if !out.kept.is_empty() {
