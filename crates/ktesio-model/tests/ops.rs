@@ -147,6 +147,13 @@ fn record_validation_errors() {
                 links: vec!["blocks:int-aaaaaa".into()],
                 ..args(Kind::Decision, "Bad rel")
             },
+            "unknown relation \"blocks\"",
+        ),
+        (
+            RecordArgs {
+                links: vec!["blocks".into()],
+                ..args(Kind::Decision, "Bad link")
+            },
             "must be rel:id",
         ),
         (

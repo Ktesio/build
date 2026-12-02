@@ -22,6 +22,7 @@ Commands
   ktb record KIND --title T [--link REL:ID].. [--supersedes ID].. [--fresh]
              [--path P].. [--tag T].. [--subject S] [--ref R] [--source S]
              [--confidence 0-1 --leash N] [--check CMD --severity S]  < body
+                           REL: implements depends_on touches verified_by
   ktb record intent --supersedes ID --state open|in-progress|on-hold|done
                            restate an intent with that status: status
                            counts done as done and never builds on-hold
