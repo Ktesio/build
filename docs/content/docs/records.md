@@ -100,6 +100,8 @@ Risk tags change routing, the guard and review:
 | `data` | yes | yes | no |
 | `dependency`, `contract` | no | yes | no |
 
+A record's tags reach every task whose files its `paths` cover, except the floor of a task the plan calls `docs` or `chore`: see [Routing](@/docs/routing.md#risk-tags-set-a-floor).
+
 When a call is hard to undo, the guard asks sooner, and an assumption it does make gets a short leash. See [Routing](@/docs/routing.md#risk-tags-set-a-floor), [the guard](@/docs/planning.md#the-guard-the-cost-of-being-wrong) and [Review lenses](@/docs/verification.md#review-lenses).
 
 Two more tags are read: `copy` on a call means the guard always asks, and `hot` on a task adds the performance lens.
