@@ -2,6 +2,22 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.21] - 2026-12-02
+
+A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: most deferral records come back `changed` once, to link the spec or story they came from, and a grouped ledger entry comes back as one intent per item. A story check that opened with a dated label comes back `changed` with the label left out, under the same number.
+
+### Added
+
+- The import reply lists in `tracker.conflicts` each story whose own file and tracker row name different states. The file still wins; the line says which side to fix. (#182, closes #172)
+- Each deferral links its spec, story or PRD intent with `touches:`: the file its `source_spec:` names, else the one document its section heading names. `ktb recall --from <story>` lists the story's deferrals. (#184, closes #175)
+
+### Fixed
+
+- A check whose paragraph opens with a bold dated label (`**AMENDED 2026-08-17 (…):** The writer…`) takes the requirement after the label; an earlier import's check keeps its number. (#183, closes #173)
+- A ledger entry that groups several items becomes one intent per item, each with its own status, so resolving one item no longer closes the rest. (#184, closes #176)
+- A status line separated from its entry by a blank line, indented under it or opening with a status word and a date, attaches to that entry; one with no entry before it is listed in `orphans`. (#184, closes #177)
+- `ktb record --link` names the accepted relations when it refuses one, and the closest one for a near miss; `ktb record --help` lists them. (#178, closes #174)
+
 ## [0.0.20] - 2026-12-02
 
 Nothing is rewritten on upgrade: existing records gain a commit pin and a section digest only when their document next changes.
@@ -333,6 +349,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.21]: https://github.com/Ktesio/build/releases/tag/v0.0.21
 [0.0.20]: https://github.com/Ktesio/build/releases/tag/v0.0.20
 [0.0.19]: https://github.com/Ktesio/build/releases/tag/v0.0.19
 [0.0.18]: https://github.com/Ktesio/build/releases/tag/v0.0.18
