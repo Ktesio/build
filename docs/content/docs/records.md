@@ -75,6 +75,8 @@ A record written with `supersedes` keeps what ties the old one to the repo. For 
 
 `--fresh` (`fresh: true` in a tool call) writes only what was given. It only matters with `supersedes`. Title, body, tags, links and subject are never copied.
 
+The reply's `inherited` lists what was taken, as `{"ref": "LIN-7", "paths": ["src/a.rs"]}`, and a terminal prints it on one line. It is left out when nothing was taken. If the new record is about something else, write it with `--ref ""` (`"ref": ""`): it then has no `ref`, and `source` and `paths` still carry. A `ref` left out (or `null`) carries.
+
 So the record that replaces an imported one is still found by its `source`, and the next `ktb import` reads it as that document's record: unchanged while the file is, superseded when the file changes.
 
 ### Links

@@ -79,7 +79,7 @@ pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Re
             tags,
             subject: r.meta.subject.clone(),
             source: r.meta.source.clone(),
-            tracker: r.meta.tracker.clone(),
+            tracker: Some(r.meta.tracker.clone()),
             ..Default::default()
         },
     )

@@ -107,7 +107,7 @@ Writes one record and prints its id and path. `KIND` is one of the seven kinds. 
 
 - `--title` is required. One line.
 - `--link` adds an edge as `REL:ID`. Repeat.
-- `--supersedes` names a record this one replaces. Repeat. The new record takes `source`, `ref` and `paths` from the old ones unless you set them.
+- `--supersedes` names a record this one replaces. Repeat. The new record takes `source`, `ref` and `paths` from the old ones unless you set them, and the reply's `inherited` lists what it took. `--ref ""` writes no `ref`.
 - `--fresh` writes only what you gave, taking nothing from the superseded records.
 - `--path` names a file, folder or glob the record applies to. Repeat.
 - `--tag` adds a tag. Repeat.

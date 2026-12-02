@@ -181,7 +181,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let subject = a.value("subject")?.unwrap_or_default();
             let a_check = a.value("check")?.unwrap_or_default();
             let a_sev = a.value("severity")?.unwrap_or_default();
-            let a_ref = a.value("ref")?.unwrap_or_default();
+            let a_ref = a.value("ref")?;
             let source = a.value("source")?.unwrap_or_default();
             let fresh = a.flag("fresh");
             let confidence = a
@@ -237,7 +237,31 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 } else {
                     String::new()
                 };
-                format!("{}  {}\n{cut}", out.id, out.path)
+                let i = &out.inherited;
+                let mut took = Vec::new();
+                if !i.tracker.is_empty() {
+                    took.push(format!("ref {}", i.tracker));
+                }
+                if !i.source.is_empty() {
+                    took.push(format!("source {}", i.source));
+                }
+                if !i.paths.is_empty() {
+                    took.push(format!("paths {}", i.paths.join(", ")));
+                }
+                let took = if took.is_empty() {
+                    String::new()
+                } else {
+                    let drop = if i.tracker.is_empty() {
+                        "`--fresh` drops it"
+                    } else {
+                        "`--ref \"\"` drops the ref, `--fresh` all of it"
+                    };
+                    format!(
+                        "took from what it supersedes: {} ({drop})\n",
+                        took.join("; ")
+                    )
+                };
+                format!("{}  {}\n{cut}{took}", out.id, out.path)
             })?;
             0
         }
