@@ -243,6 +243,7 @@ Over MCP, the `digest` tool does both, with `accept` or `reject` and the assumpt
 
 ```text
 ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
+           [--source-ref REV]...
 ```
 
 Turns BMAD or SpecKit documents into records.
@@ -252,6 +253,7 @@ Turns BMAD or SpecKit documents into records.
 - `--cleanup` also removes the framework's scaffolding and its rules block.
 - `--force` imports a checkout that is behind its upstream branch, or with a `ktb` older than the one `.ktesio/installed` names. Without it, `import` stops with exit 3 before it writes anything.
 - `--only PATH` imports only the documents under that file or folder. Repeat it for more paths. It exits 2 for a path with no document, or with `--cleanup`.
+- `--source-ref REV` names a commit that holds the documents, such as the tag of an archive they were restored from. Each record it writes names its document `at <commit>`: the first `--source-ref`, then `HEAD`, whose file holds the text read. Repeat it for more commits. It exits 2 for a rev that is no commit.
 
 See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 

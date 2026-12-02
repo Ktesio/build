@@ -357,6 +357,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let cleanup = a.flag("cleanup");
             let force = a.flag("force");
             let only = a.values("only")?;
+            let refs = a.values("source-ref")?;
             a.done()?;
             let repo = Repo::discover(&cwd)?;
             let from = match from {
@@ -389,7 +390,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     import::newer_say(v)
                 )));
             }
-            let mut out = import::import(&repo, &from, dry, cleanup, &only)?;
+            let mut out = import::import(&repo, &from, dry, cleanup, &only, &refs)?;
             out.behind = behind;
             out.newer = newer;
             if !dry {
@@ -501,6 +502,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     s.push_str(&format!(
                         "lines moved, records kept (text no record holds changed): {}\n",
                         out.lines_moved.join(" ")
+                    ));
+                }
+                if !out.unpinned.is_empty() {
+                    s.push_str(&format!(
+                        "named without a commit (no commit holds the text read): {}\n",
+                        out.unpinned.join(" ")
                     ));
                 }
                 if !out.matched.is_empty() {

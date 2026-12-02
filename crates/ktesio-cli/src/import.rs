@@ -268,6 +268,11 @@ pub struct ImportOut {
     /// holds (a dated note, say): their records stay as they are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lines_moved: Vec<String>,
+    /// Documents whose new or changed records name them by path alone: no
+    /// `--source-ref` commit nor `HEAD` holds the text read (uncommitted,
+    /// edited, or outside git), so no `at <commit>` pins it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unpinned: Vec<String>,
     /// Records left `same` whose status tag is not the one their document
     /// gives, as when a restatement kept the importer's `source`: nothing
     /// is rewritten, so restate the record or fix the document.
@@ -5312,6 +5317,168 @@ fn loc(source: &str) -> &str {
     source.rsplit_once('#').map_or(source, |x| x.0)
 }
 
+/// A body's `Source:` or `Full text:` line as its label, the document it
+/// names (with any ` at <commit>`) and what follows (` (line N)`).
+fn pointer(l: &str) -> Option<(&str, &str, &str)> {
+    let label = ["Source: ", "Full text: "]
+        .into_iter()
+        .find(|p| l.starts_with(p))?;
+    let rest = &l[label.len()..];
+    let (path, tail) = rest
+        .find(" (line ")
+        .map_or((rest, ""), |i| rest.split_at(i));
+    (!path.is_empty()).then_some((label, path, tail))
+}
+
+/// `path at <commit>` (12 hex digits, as [`pins`] gives) read as `path`,
+/// with the commit.
+fn pinned(path: &str) -> (&str, Option<&str>) {
+    match path.rsplit_once(" at ") {
+        Some((p, c)) if c.len() == 12 && c.bytes().all(|b| b.is_ascii_hexdigit()) => (p, Some(c)),
+        _ => (path, None),
+    }
+}
+
+/// The document a `source` names: its path, without `@key` or `#hash`.
+fn source_path(source: &str) -> &str {
+    let l = loc(source);
+    l.split_once('@').map_or(l, |x| x.0)
+}
+
+/// `body` with each pointer line that names `path`, the record's own
+/// document, followed by ` at <commit>` from `pins`. A line the
+/// document's own text gave is left alone.
+fn pin(body: &str, path: &str, pins: &BTreeMap<String, String>) -> String {
+    let Some(c) = pins.get(path) else {
+        return body.to_string();
+    };
+    map_pointers(body, |p| (p == path).then(|| format!("{p} at {c}")))
+}
+
+/// `body` with its pointer lines to `path`, its own document, not pinned:
+/// a pin is no part of the text a record is compared by.
+fn unpin(body: &str, path: &str) -> String {
+    if path.is_empty() || !body.contains(" at ") {
+        return body.to_string();
+    }
+    map_pointers(body, |p| match pinned(p) {
+        (p, Some(_)) if p == path => Some(p.to_string()),
+        _ => None,
+    })
+}
+
+fn map_pointers(body: &str, f: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(body.len() + 32);
+    for (n, l) in body.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        match pointer(l).and_then(|(label, path, tail)| Some((label, f(path)?, tail))) {
+            Some((label, path, tail)) => {
+                out.push_str(label);
+                out.push_str(&path);
+                out.push_str(tail);
+            }
+            None => out.push_str(l),
+        }
+    }
+    out
+}
+
+/// Each `--source-ref` as the commit it names.
+fn source_refs(root: &Path, refs: &[String]) -> Result<Vec<String>> {
+    refs.iter()
+        .map(|r| {
+            if r.starts_with('-') {
+                return Err(Error::usage(format!("--source-ref {r}: not a commit")));
+            }
+            ktesio_model::git(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{r}^{{commit}}"),
+                ],
+            )
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::usage(format!("--source-ref {r}: no such commit here")))
+        })
+        .collect()
+}
+
+/// The commit, as 12 hex digits, that pins each document of `paths` (in
+/// the repo): the first of `commits`, then `HEAD`, whose file holds the
+/// text the import read. A document none holds, and any outside git, has
+/// none.
+fn pins(
+    root: &Path,
+    paths: &std::collections::BTreeSet<String>,
+    commits: &[String],
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if paths.is_empty() {
+        return out;
+    }
+    let mut commits = commits.to_vec();
+    if let Some(h) = ktesio_model::git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    {
+        commits.push(h.trim().to_string());
+    }
+    let files: Vec<&str> = paths.iter().map(String::as_str).collect();
+    // The blob each file would be, one path a line on stdin: no limit on
+    // how many.
+    let blobs = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["hash-object", "--stdin-paths"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()
+        .and_then(|mut c| {
+            let mut stdin = c.stdin.take()?;
+            let list: String = files.iter().map(|f| format!("{f}\n")).collect();
+            // Read while writing: a long list fills the pipe both ways.
+            let writer = std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(list.as_bytes());
+            });
+            let o = c.wait_with_output().ok()?;
+            let _ = writer.join();
+            o.status
+                .success()
+                .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        });
+    let Some(blobs) = blobs else {
+        return out;
+    };
+    let read: BTreeMap<&str, &str> = files.iter().copied().zip(blobs.lines()).collect();
+    for c in commits.iter().filter(|c| c.len() >= 12) {
+        // The whole tree under this folder, read once per commit.
+        let Some(tree) = ktesio_model::git(root, &["ls-tree", "-r", "-z", c.as_str()]) else {
+            continue;
+        };
+        for e in tree.split('\0') {
+            // `<mode> <type> <blob>\t<path>`
+            let Some((meta, path)) = e.split_once('\t') else {
+                continue;
+            };
+            if meta
+                .split(' ')
+                .nth(2)
+                .is_some_and(|b| read.get(path) == Some(&b))
+            {
+                out.entry(path.to_string())
+                    .or_insert_with(|| c[..12].to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Whether `it` would be written as the live record `r` already reads:
 /// kind, title and body (a title too long to fit cut as `record` cuts it),
 /// tags and links (its parts' ids, from `id_of`; any other link differs),
@@ -5632,14 +5799,22 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads
 
 /// Import the documents of `from`; with `only` (files or folders), only
 /// those under it.
+/// Each written record's document is pinned to the first of `refs`
+/// (`--source-ref`), then `HEAD`, that holds the text read.
 pub fn import(
     repo: &Repo,
     from: &str,
     dry_run: bool,
     cleanup: bool,
     only: &[String],
+    refs: &[String],
 ) -> Result<ImportOut> {
-    let (records, _) = repo.load(&Kind::ALL)?;
+    let commits = source_refs(&repo.root, refs)?;
+    let (mut records, _) = repo.load(&Kind::ALL)?;
+    // Records are compared without their pins, which no hash reads.
+    for r in &mut records {
+        r.body = unpin(&r.body, source_path(&r.meta.source));
+    }
     let mut c = Ctx::new(&repo.root).knowing(&records);
     let scaffolding = match from {
         "speckit" => speckit(&mut c),
@@ -6088,6 +6263,21 @@ pub fn import(
             })
         })
         .collect();
+    // The documents the records to write point at, each pinned to the
+    // commit that holds the text read, when one does.
+    let pointed: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.state != "same")
+        .map(|i| (source_path(&i.source), &i.body))
+        .filter(|(p, b)| !p.is_empty() && b.lines().filter_map(pointer).any(|l| l.1 == *p))
+        .map(|(p, _)| p.to_string())
+        .filter(|p| repo.root.join(p).is_file())
+        .collect();
+    let pins = pins(&repo.root, &pointed, &commits);
+    let unpinned: Vec<String> = pointed
+        .into_iter()
+        .filter(|p| !pins.contains_key(p))
+        .collect();
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
@@ -6148,7 +6338,7 @@ pub fn import(
                 RecordArgs {
                     kind: it.kind,
                     title: it.title.clone(),
-                    body: it.body.clone(),
+                    body: pin(&it.body, source_path(&it.source), &pins),
                     links,
                     supersedes,
                     tags: it.tags.clone(),
@@ -6252,6 +6442,7 @@ pub fn import(
         skipped: std::mem::take(&mut c.skipped),
         stale,
         lines_moved,
+        unpinned,
         state_drift,
         matched: std::mem::take(&mut c.matched),
         scaffolding,
@@ -6318,6 +6509,16 @@ fn closed_already(
 /// reported, nor is a dropped document made live again: `import` handles
 /// those.
 pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> {
+    // Compared without their pins, as `import` compares them.
+    let records: Vec<Record> = records
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.body = unpin(&r.body, source_path(&r.meta.source));
+            r
+        })
+        .collect();
+    let records = &records[..];
     let gone: std::collections::BTreeSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -6498,7 +6699,7 @@ mod tests {
         }
         write(&root, "_bmad-output/planning-artifacts/prd.md", &prd);
         let repo = Repo::new(root.clone());
-        let out = import(&repo, "bmad", false, false, &[]).unwrap();
+        let out = import(&repo, "bmad", false, false, &[], &[]).unwrap();
         let parts: Vec<&Item> = out
             .items
             .iter()
@@ -6539,7 +6740,7 @@ mod tests {
         }
         // Nothing changes on a second run; one edited requirement
         // supersedes its part and the parent that links it.
-        let again = import(&repo, "bmad", false, false, &[]).unwrap();
+        let again = import(&repo, "bmad", false, false, &[], &[]).unwrap();
         assert!(
             again.items.iter().all(|i| i.state == "same"),
             "{:?}",
@@ -6550,7 +6751,7 @@ mod tests {
             "_bmad-output/planning-artifacts/prd.md",
             &prd.replace("### FR-7: Rule 7", "### FR-7: Rule seven"),
         );
-        let third = import(&repo, "bmad", false, false, &[]).unwrap();
+        let third = import(&repo, "bmad", false, false, &[], &[]).unwrap();
         assert_eq!(third.counts["intent:new"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["intent:same"], 31, "{:?}", third.counts);
@@ -6586,7 +6787,7 @@ mod tests {
             "# Feature Specification: New sync\n\n**Status**: Draft\n\n## Summary\n\nPush on change.\n\n## Clarifications\n\n- Q: Which store? → A: Postgres\n",
         );
         let repo = Repo::new(root.clone());
-        let out = import(&repo, "speckit", false, false, &[]).unwrap();
+        let out = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert_eq!(out.by_type["history"], 1, "{:?}", out.by_type);
         let (recs, _) = repo.load(&Kind::ALL).unwrap();
         let gone: std::collections::BTreeSet<&str> = recs
@@ -6616,7 +6817,7 @@ mod tests {
                 .contains("is marked Superseded in specs/001-old/spec.md")
         );
         // A second run leaves it all settled.
-        let again = import(&repo, "speckit", false, false, &[]).unwrap();
+        let again = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert!(
             again.items.iter().all(|i| i.state == "same"),
             "{:?}",
@@ -6629,7 +6830,7 @@ mod tests {
             "specs/001-old/spec.md",
             &old.replace("Superseded", "Draft"),
         );
-        let third = import(&repo, "speckit", false, false, &[]).unwrap();
+        let third = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert_eq!(third.counts["intent:changed"], 1, "{:?}", third.counts);
         assert_eq!(third.counts["decision:changed"], 3, "{:?}", third.counts);
         assert!(third.stale.is_empty(), "{:?}", third.stale);
@@ -6643,7 +6844,7 @@ mod tests {
             "the revived intent ends the history record: {:?}",
             intent.meta.supersedes
         );
-        let fourth = import(&repo, "speckit", false, false, &[]).unwrap();
+        let fourth = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert!(
             fourth.items.iter().all(|i| i.state == "same"),
             "{:?}",
@@ -6657,7 +6858,7 @@ mod tests {
             "specs/001-old/spec.md",
             &old.replace("every minute", "every hour"),
         );
-        let fifth = import(&repo, "speckit", false, false, &[]).unwrap();
+        let fifth = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert_eq!(fifth.counts["intent:changed"], 1, "{:?}", fifth.counts);
         assert_eq!(fifth.counts["decision:changed"], 1, "{:?}", fifth.counts);
         let (recs, _) = repo.load(&Kind::ALL).unwrap();
@@ -6681,9 +6882,9 @@ mod tests {
             &old.replace("every minute", "every hour")
                 .replace("Superseded", "Draft"),
         );
-        let sixth = import(&repo, "speckit", false, false, &[]).unwrap();
+        let sixth = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert_eq!(sixth.counts["intent:changed"], 1, "{:?}", sixth.counts);
-        let seventh = import(&repo, "speckit", false, false, &[]).unwrap();
+        let seventh = import(&repo, "speckit", false, false, &[], &[]).unwrap();
         assert!(
             seventh.items.iter().all(|i| i.state == "same"),
             "{:?}",
