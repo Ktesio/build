@@ -101,6 +101,7 @@ Pass `tokens` with what the host reported for the task, or 0 when the task neede
 - `pass`
 - `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool takes no timeout: set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
+- in each `ran[]` entry, also: `why` it ran (`the task's check`, `[verify] commands`, a rule, a coverage floor, a control, or found in the build files), and on a failed check `failed` (the tests its output names as failing) and `infra: true` when the machine failed, not the code
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit
 - `left_out`: changes in the tree that aren't the task's, so its commit leaves them out: files its `files` don't cover, records its slice didn't write, untracked files from before the slice. `git add` one that is the task's work and verify again. A record is the slice's when it links the slice's intent, a task or an assumption, or has a path under the task's files; a slice review's fix to a file no done task names needs `git add` too.
 - `sha`: the commit
