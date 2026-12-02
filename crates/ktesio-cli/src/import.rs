@@ -1311,6 +1311,68 @@ fn provenance(l: &str) -> bool {
     )
 }
 
+/// Paragraph `p`, cleaned, without the dated bold label its first line
+/// `raw` opens with when the requirement follows it in the same paragraph:
+/// `**AMENDED 2026-08-17 (review, BLOCKER):** The writer …` is `The writer
+/// …`, and so is `**DECIDED 2026-08-18 (owner). AMENDED later.** The
+/// writer …`. The label is a word and an ISO date, then anything up to the
+/// bold's end. A label of the word and date alone is [`provenance`]'s.
+fn undated(raw: &str, p: &str) -> String {
+    let t = raw.trim();
+    let t = unbox(marker(t).unwrap_or(t));
+    let label = t
+        .strip_prefix("**")
+        .and_then(|r| r.split_once("**"))
+        .map(|x| x.0)
+        .filter(|label| {
+            let mut w = label.split_whitespace();
+            let word = w.next().unwrap_or("");
+            let date = w.next().unwrap_or("");
+            let d = date.trim_end_matches([':', '.', ',', ';']).as_bytes();
+            // `(see **FR-2**)` would end the bold early: leave it.
+            label.matches('(').count() == label.matches(')').count()
+                && word.len() >= 3
+                && word.chars().all(|c| c.is_ascii_alphabetic())
+                && word.starts_with(|c: char| c.is_ascii_uppercase())
+                && d.len() == 10
+                && d.iter().enumerate().all(|(i, c)| {
+                    matches!(i, 4 | 7) == (*c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+                })
+        });
+    let rest = label
+        .map(clean)
+        .and_then(|l| p.strip_prefix(l.as_str()))
+        .map(|r| r.trim_start_matches([':', '.', ',', ';', ' ', '—', '–']));
+    rest.unwrap_or(p).to_string()
+}
+
+/// A check an older import wrote with a dated label after its heading,
+/// `Title — AMENDED 2026-08-17 (gate): The writer …`, as it reads without
+/// the label: `Title — The writer …`. The label is taken to end at its
+/// first `: ` or `. `.
+fn undated_text(t: &str) -> Option<String> {
+    let (head, rest) = t.split_once(" — ")?;
+    let w = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let dated = w >= 3
+        && rest.starts_with(|c: char| c.is_ascii_uppercase())
+        && status_date(rest[w..].strip_prefix(' ')?);
+    if !dated {
+        return None;
+    }
+    let end = [": ", ". "].iter().filter_map(|s| rest.find(s)).min()?;
+    let after = rest[end + 2..].trim();
+    (!after.is_empty()).then(|| format!("{head} — {after}"))
+}
+
+/// Whether `s` opens with an ISO date, `2026-08-17`.
+fn status_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10
+        && b[..10].iter().enumerate().all(|(i, c)| {
+            matches!(i, 4 | 7) == (*c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+        })
+}
+
 /// An acceptance title the story itself withdraws: struck through
 /// (`~~…~~`), opening with the word `Superseded` or `Withdrawn`, or opening
 /// with a bracketed note that says so, such as `(superseded framing, kept
@@ -1606,12 +1668,13 @@ fn checks(secs: &[Section], story: bool) -> Vec<Check> {
             req = None;
         }
         // A heading's statement: its first paragraph that is not a dated
-        // provenance note.
+        // provenance note, without a dated label that opens it.
         let first = |body: &[String]| {
             paragraphs(body)
                 .into_iter()
-                .find(|p| !provenance(&body[p.1]))
-                .map(|p| p.0)
+                .filter(|p| !provenance(&body[p.1]))
+                .map(|p| undated(&body[p.1], &p.0))
+                .find(|p| !p.is_empty())
                 .unwrap_or_default()
         };
         if let Some(a) = ac_label(&s.head).filter(|_| counts(si)) {
@@ -1833,6 +1896,11 @@ impl Prior {
             };
             self.used.insert(n);
             self.by_text.entry(loose(t)).or_insert(n);
+            // As imports up to 0.0.20 wrote it: a dated label after the
+            // heading, which [`undated`] now leaves out.
+            if let Some(u) = undated_text(t) {
+                self.by_text.entry(loose(&u)).or_insert(n);
+            }
             // Imports up to 0.0.16 cut a check at 240 bytes, keeping 234 to 237.
             if let Some(head) = t
                 .strip_suffix("...")
