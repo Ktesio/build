@@ -149,8 +149,11 @@ The reply lists what needs a look:
 | `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
 | `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
+| `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status` and the `tracker`'s word. The file's own status is the one imported |
 
 Statuses still come from the tracker. When `tracker.merged` names a story, update the tracker, or restate the intent with `ktb record intent --supersedes ID --state done`.
+
+When `tracker.conflicts` names a file, fix the stale word: the file's `Status:` line or front matter, or the tracker row. Or restate the intent with `ktb record intent --supersedes ID --state done`.
 
 ## An old checkout
 

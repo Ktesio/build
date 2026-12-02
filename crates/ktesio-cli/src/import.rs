@@ -383,6 +383,19 @@ pub struct Tracker {
     /// HEAD names: the tracker may be behind the code.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<Merged>,
+    /// Documents whose own status says another state than their tracker
+    /// row: the document's word is the one imported.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<StatusConflict>,
+}
+
+/// A document's own status and its tracker row's, when they name
+/// different states.
+#[derive(Debug, Serialize)]
+pub struct StatusConflict {
+    pub file: String,
+    pub file_status: String,
+    pub tracker: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -2179,6 +2192,8 @@ struct Ctx<'a> {
     tracker_file: String,
     used_keys: std::collections::BTreeSet<String>,
     untracked: Vec<String>,
+    /// Documents whose own status and tracker row disagree.
+    conflicts: Vec<StatusConflict>,
     skipped: Vec<String>,
     kept: Vec<String>,
     folders: Vec<String>,
@@ -2312,6 +2327,7 @@ impl<'a> Ctx<'a> {
             tracker_file: String::new(),
             used_keys: Default::default(),
             untracked: Vec::new(),
+            conflicts: Vec::new(),
             skipped: Vec::new(),
             kept: Vec::new(),
             folders: Vec::new(),
@@ -2724,6 +2740,18 @@ impl<'a> Ctx<'a> {
             .filter(|_| stem == "spec")
             .unwrap_or(stem);
         let status = if own_wins {
+            // The file's own word wins; one the tracker's row contradicts
+            // is named, so a stale one can be fixed by hand.
+            if let (Some(own), Some(row)) = (doc.status(), status.as_deref())
+                && let (Some(a), Some(b)) = (norm_status(&own), norm_status(row))
+                && a != b
+            {
+                self.conflicts.push(StatusConflict {
+                    file: src.clone(),
+                    file_status: clip(&own, 40),
+                    tracker: row.to_string(),
+                });
+            }
             doc.status().or(status)
         } else {
             status.or_else(|| doc.status())
@@ -6557,6 +6585,7 @@ pub fn import(
             .collect(),
         files_without_key: std::mem::take(&mut c.untracked),
         merged: merged_open(&repo.root, &c.tracker, &c.tracker_file),
+        conflicts: std::mem::take(&mut c.conflicts),
     });
     // Records from an earlier import of files now skipped as non-stories.
     let skipped_names: std::collections::BTreeSet<&std::ffi::OsStr> = c

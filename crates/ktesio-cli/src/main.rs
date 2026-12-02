@@ -472,6 +472,19 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                                 .join(", ")
                         ));
                     }
+                    if !t.conflicts.is_empty() {
+                        s.push_str(&format!(
+                            "status conflicts (the file's own status is imported; fix the stale one): {}\n",
+                            t.conflicts
+                                .iter()
+                                .map(|c| format!(
+                                    "{} says {}, tracker says {}",
+                                    c.file, c.file_status, c.tracker
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ));
+                    }
                 }
                 if !out.skipped.is_empty() {
                     s.push_str(&format!(
