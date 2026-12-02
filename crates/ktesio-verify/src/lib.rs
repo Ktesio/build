@@ -1121,6 +1121,12 @@ pub fn verify(
         }
     }
 
+    // A task the plan gave kind `check` only proves something (every lane
+    // after a merge): with nothing of its own changed, its checks are its
+    // work, the repo's tests run in full, and it is done with no commit.
+    let check_only =
+        planned.is_some() && t.kind == "check" && files.is_empty() && unnamed.is_empty();
+
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
     if !t.check.trim().is_empty() && !(records_only && follow_up) {
@@ -1134,9 +1140,13 @@ pub fn verify(
         Vec::new()
     } else {
         // A detected workspace-wide cargo test runs only for the crates the
-        // change touches and their dependents.
+        // change touches and their dependents; for a check task, for all.
         let mut v = detect_commands(&repo.root);
-        if let Some(i) = v.iter().position(|c| c == "cargo test --quiet") {
+        if let Some(i) = v
+            .iter()
+            .position(|c| c == "cargo test --quiet")
+            .filter(|_| !check_only)
+        {
             match run::cargo_scope(&repo.root, &files) {
                 run::CargoScope::Full => {}
                 run::CargoScope::Skip => {
@@ -1380,6 +1390,7 @@ pub fn verify(
     if failure.is_empty()
         && planned.is_some()
         && !follow_up
+        && !check_only
         && (files.is_empty() || (records_only && !records_task))
     {
         failure = if unnamed.is_empty() {
@@ -1532,6 +1543,10 @@ pub fn verify(
                     params![asm, t.id],
                 )
                 .map_err(st)?;
+        }
+        if check_only {
+            out.flags
+                .push("check task: its checks passed, nothing to commit".into());
         }
         out.next = "done".into();
     } else if out.next != "stop" {

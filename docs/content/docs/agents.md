@@ -77,7 +77,7 @@ The `ktb-build` skill encodes this loop for each host.
 - **`acs`:** the plan intent's acceptance ids that the task satisfies, as `ac1` or `<intent-id>#ac1`. They are stored bare. `plan` refuses an id that names another intent, because the commit would claim this intent's check. Plan that task under its own intent, or, if the work was built before, mark the intent done with `ktb record intent --supersedes ID --state done`.
 - **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/planning.md#checks-are-vetted-not-run). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour.
-- **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone.
+- **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone. Use `check` for a task that only runs checks and changes nothing: verify marks it done without a commit.
 - **`match`:** optional. Literal text that the files to change contain. With it, `files` can list folders, and the task is sized by the files under them that hold the text: `{"goal": "Rewrite the HACR citations in comments", "files": ["src", "tests"], "match": "HACR-", "kind": "docs"}`. Without it, a folder counts as one file of unknown size.
 - **`tokens`:** the tokens spent planning so far, when the host reports them.
 
