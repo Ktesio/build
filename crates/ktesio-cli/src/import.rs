@@ -47,6 +47,10 @@ pub struct Item {
     /// Source locations of the part intents this one depends on.
     #[serde(skip)]
     parts: Vec<String>,
+    /// Source locations of the intents this one `touches`: a deferred
+    /// entry's spec or story.
+    #[serde(skip)]
+    touches: Vec<String>,
     /// Ids of history records this one ends: its document is live again.
     #[serde(skip)]
     revives: Vec<String>,
@@ -92,6 +96,7 @@ impl Item {
             tags,
             replaces: Vec::new(),
             parts: Vec::new(),
+            touches: Vec::new(),
             revives: Vec::new(),
             retires: Vec::new(),
             was: Vec::new(),
@@ -314,6 +319,10 @@ pub struct ImportOut {
     /// depends on that intent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub matched: Vec<Matched>,
+    /// Dated status lines of a deferred-work ledger that no entry holds
+    /// (one before a section's first entry), as `path:line: text`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub orphans: Vec<String>,
     /// Framework scaffolding (agents, commands, templates); removed only with --cleanup.
     pub scaffolding: Vec<String>,
     /// Framework folders cleanup leaves alone: your customisations and files
@@ -822,6 +831,275 @@ fn ledger_entries(s: &Section) -> Vec<(String, usize, bool)> {
     entries
 }
 
+/// Words that open a status line about a ledger entry rather than a new
+/// entry: `RESOLVED 2026-11-16 …`.
+const STATUS_WORDS: &[&str] = &[
+    "RESOLVED",
+    "CLOSED",
+    "LANDED",
+    "APPLIED",
+    "DONE",
+    "FIXED",
+    "MERGED",
+    "SHIPPED",
+    "BUILT",
+    "DEPLOYED",
+    "SETTLED",
+    "UPDATED",
+    "CORRECTED",
+    "AMENDED",
+    "REOPENED",
+    "CHARTERED",
+    "MOVED",
+    "SUPERSEDED",
+    "DROPPED",
+];
+
+/// Whether `t` opens with a dated status: one of [`STATUS_WORDS`] (or, when
+/// `any`, any capitalised word) and an ISO date, after `**`, `_` or `~~`.
+fn status_line(t: &str, any: bool) -> bool {
+    let t = t.trim().trim_start_matches(['*', '_', '~', '>', ' ']);
+    let w = t.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let word = &t[..w];
+    let ok = if any {
+        w >= 3 && word.starts_with(|c: char| c.is_ascii_uppercase())
+    } else {
+        STATUS_WORDS.contains(&word)
+    };
+    // `RESOLVED 2026-…`, or the word alone in bold: `**RESOLVED** 2026-…`.
+    let d = t[w..]
+        .trim_start_matches(['*', '_'])
+        .strip_prefix(' ')
+        .unwrap_or("")
+        .as_bytes();
+    ok && d.len() >= 10
+        && d[..10].iter().enumerate().all(|(i, c)| {
+            matches!(i, 4 | 7) == (*c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+        })
+}
+
+/// A ledger section's entries as records: each [`ledger_entries`] entry,
+/// with the lines after it that belong to it across blank lines, split
+/// when it groups several items. Then the body indices of dated status
+/// lines no entry holds.
+fn ledger_units(s: &Section) -> (Vec<Unit>, Vec<usize>) {
+    let lines = &s.body;
+    let mut entries = ledger_entries(s);
+    // A bold paragraph that is a status line of the entry before it is
+    // that entry's, not one of its own.
+    let first = entries.first().map_or(0, |e| e.1);
+    entries.retain(|e| !(e.2 && e.1 > first && status_line(&lines[e.1], false)));
+    let starts: std::collections::BTreeSet<usize> = entries.iter().map(|e| e.1).collect();
+    let next_start = |i: usize| starts.range(i + 1..).next().copied().unwrap_or(lines.len());
+    let fenced = {
+        let mut f = Fence::default();
+        lines
+            .iter()
+            .map(|l| f.line(l.trim()) != Fenced::Out)
+            .collect::<Vec<bool>>()
+    };
+    // Paragraphs: (first line, end), outside fences; an entry opens one.
+    let mut paras: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim().is_empty() || fenced[i] {
+            i += 1;
+            continue;
+        }
+        let end = (i + 1..lines.len())
+            .find(|&j| lines[j].trim().is_empty() || fenced[j] || starts.contains(&j))
+            .unwrap_or(lines.len());
+        paras.push((i, end));
+        i = end;
+    }
+    let mut orphans = Vec::new();
+    let mut tails: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    // The entry each paragraph after the first entry follows, and whether
+    // only indented lines lie between them.
+    for &(a, b) in &paras {
+        let Some(&owner) = starts.range(..=a).next_back() else {
+            if status_line(&lines[a], false) {
+                orphans.push(a);
+            }
+            continue;
+        };
+        // In the entry's own block: its first paragraph.
+        if paras
+            .iter()
+            .any(|&(x, y)| x <= owner && owner < y && a == x)
+        {
+            continue;
+        }
+        let is_item = entries.iter().any(|e| e.1 == owner && !e.2);
+        let indented = lines[a].starts_with([' ', '\t']);
+        // Indented lines under a list entry continue it, as Markdown reads
+        // a loose list; unbroken by a line at the margin since.
+        let unbroken = (owner..a).all(|j| {
+            lines[j].trim().is_empty()
+                || lines[j].starts_with([' ', '\t'])
+                || paras
+                    .iter()
+                    .any(|&(x, y)| x <= owner && owner < y && x <= j && j < y)
+        });
+        let text: Vec<&str> = lines[a..b].iter().map(|l| l.trim()).collect();
+        if (is_item && indented && unbroken) || status_line(&lines[a], indented) {
+            tails.entry(owner).or_default().push(clean(&text.join(" ")));
+        } else if status_line(&lines[a], false) {
+            orphans.push(a);
+        }
+    }
+    let mut out = Vec::new();
+    for (text, i, para) in entries {
+        let end = (i + 1..next_start(i))
+            .find(|&j| lines[j].trim().is_empty() || fenced[j])
+            .unwrap_or(next_start(i));
+        let tail = tails.remove(&i).unwrap_or_default();
+        out.extend(entry_units(lines, i, end, para, &text, &tail));
+    }
+    (out, orphans)
+}
+
+/// One record of a ledger section: an entry, or one item of an entry that
+/// groups several.
+struct Unit {
+    text: String,
+    /// Body index of its first line.
+    at: usize,
+    para: bool,
+    key: String,
+    /// Its [`entry_identity`].
+    head: String,
+    /// The entry's first item, or the whole entry: the one an older
+    /// import's record of the entry is read against.
+    first: bool,
+    /// For the first item of a split entry: the whole entry's text, which
+    /// an older import keyed and hashed.
+    whole: Option<String>,
+}
+
+/// The records of the ledger entry at body index `i` (its first paragraph
+/// ends at `end`; `text` is that paragraph read, `tail` the lines after it
+/// that are its own): one, or one per item when it groups several. Items
+/// are, for a list entry that is a bold label alone, its nested bullets at
+/// the shallowest depth, each with its lines; else its `summary:` lines,
+/// when it has two or more, each with the lines up to the next. The
+/// entry's tail goes with its last item; the first item keeps the entry's
+/// key.
+fn entry_units(
+    lines: &[String],
+    i: usize,
+    end: usize,
+    para: bool,
+    text: &str,
+    tail: &[String],
+) -> Vec<Unit> {
+    let own = |l: &str| {
+        let t = l.trim();
+        unbox(marker(t).unwrap_or(t)).to_string()
+    };
+    let join = |r: std::ops::Range<usize>| -> String {
+        let v: Vec<String> = lines[r].iter().map(|l| own(l)).collect();
+        clean(&v.join(" "))
+    };
+    let with_tail = |t: String| {
+        if tail.is_empty() {
+            t
+        } else {
+            format!("{t}\n{}", tail.join("\n"))
+        }
+    };
+    let summaries: Vec<usize> = (i..end)
+        .filter(|&j| own(&lines[j]).starts_with("summary:"))
+        .collect();
+    // A bold label alone, `**Review follow-ups:**`.
+    let label = pseudo(&own(&lines[i])).map(plain).unwrap_or_default();
+    let nested: Vec<usize> = if !para && !label.is_empty() {
+        let indent = |j: usize| lines[j].len() - lines[j].trim_start().len();
+        let all: Vec<usize> = (i + 1..end)
+            .filter(|&j| lines[j].starts_with([' ', '\t']) && marker(lines[j].trim()).is_some())
+            .collect();
+        let top = all.iter().map(|&j| indent(j)).min().unwrap_or(0);
+        all.into_iter().filter(|&j| indent(j) == top).collect()
+    } else {
+        Vec::new()
+    };
+    let whole = || {
+        vec![Unit {
+            text: with_tail(text.to_string()),
+            at: i,
+            para,
+            key: entry_key(lines, i, para),
+            head: entry_identity(lines, i).chars().take(200).collect(),
+            first: true,
+            whole: None,
+        }]
+    };
+    // Bullets first: each may hold its own `source_spec:` and `summary:`.
+    let (cuts, label) = if nested.len() >= 2 {
+        (nested, Some(label.trim_end_matches(':').to_string()))
+    } else if summaries.len() >= 2 {
+        (summaries, None)
+    } else {
+        return whole();
+    };
+    let lead = (summaries_head(lines, i, cuts[0]), label);
+    let mut v = Vec::new();
+    for (k, &a) in cuts.iter().enumerate() {
+        let b = cuts.get(k + 1).copied().unwrap_or(end);
+        let body = join(a..b);
+        let t = match &lead {
+            (_, Some(l)) => format!("{l}: {body}"),
+            (h, None) if !h.is_empty() => format!("{h} {body}"),
+            _ => body,
+        };
+        let t = if k + 1 == cuts.len() { with_tail(t) } else { t };
+        let opening = match &lead {
+            (h, None) if h.starts_with("source_spec:") => {
+                let s = own(&lines[a]);
+                let s = s.strip_prefix("summary:").unwrap_or(&s);
+                let s = plain(s);
+                let s = sentence(&s).trim_end_matches(['.', ',', ';', ':', ' ']);
+                format!("{}\n{s}", plain(h))
+            }
+            _ => entry_opening(lines, a),
+        };
+        let (key, head) = if k == 0 {
+            (
+                entry_key(lines, i, para),
+                entry_identity(lines, i).chars().take(200).collect(),
+            )
+        } else {
+            (
+                key_of(&opening, para),
+                opening.to_lowercase().chars().take(200).collect(),
+            )
+        };
+        v.push(Unit {
+            text: t,
+            at: if k == 0 { i } else { a },
+            para,
+            key,
+            head,
+            first: k == 0,
+            whole: (k == 0).then(|| text.to_string()),
+        });
+    }
+    v
+}
+
+/// The lines of a grouped entry before its first item, read as one line:
+/// its `source_spec:` and the like.
+fn summaries_head(lines: &[String], i: usize, first: usize) -> String {
+    let v: Vec<String> = lines[i..first]
+        .iter()
+        .map(|l| {
+            let t = l.trim();
+            unbox(marker(t).unwrap_or(t)).to_string()
+        })
+        .collect();
+    clean(&v.join(" "))
+}
+
 /// The source key imports up to 0.0.18 gave a ledger entry: its first 37
 /// characters, so entries that open alike shared it and `~n` told them
 /// apart by position. Read only to find the records they wrote.
@@ -874,7 +1152,11 @@ fn entry_opening(lines: &[String], i: usize) -> String {
 /// a key, and `~n` tells those apart. Paragraphs are keyed apart from list
 /// entries (`p/`).
 fn entry_key(lines: &[String], i: usize, para: bool) -> String {
-    let opening = entry_opening(lines, i);
+    key_of(&entry_opening(lines, i), para)
+}
+
+/// [`entry_key`] from an entry's opening.
+fn key_of(opening: &str, para: bool) -> String {
     let h = xxh3_64(opening.to_lowercase().as_bytes()) as u32;
     let p = if para { "p/" } else { "" };
     let what = opening.lines().last().unwrap_or("");
@@ -2204,6 +2486,10 @@ struct Ctx<'a> {
     /// Records of ledger entries and their history decisions, live or
     /// not: what an entry keyed the old way is found by.
     ledger: Vec<LedgerRec>,
+    /// Deferred-work ledgers, read once every spec and story is.
+    ledgers: Vec<PathBuf>,
+    /// Dated status lines no ledger entry holds, as `path:line: text`.
+    orphans: Vec<String>,
 }
 
 /// A record an import wrote for a deferred-work entry (or the history
@@ -2244,6 +2530,11 @@ struct Entry {
     old_hash: String,
     /// Index in [`Ctx::ledger`] of the record an older import wrote for it.
     old: Option<usize>,
+    /// The location of the spec or story intent it was deferred from.
+    touch: Option<String>,
+    /// `old_hash` joined by `touch`: the hash of a record an older import
+    /// keyed, once rewritten to link its spec.
+    touched: Option<String>,
 }
 
 /// A live intent written by hand: its id, the story number its title opens
@@ -2323,6 +2614,8 @@ impl<'a> Ctx<'a> {
             matched: Vec::new(),
             priors: Default::default(),
             ledger: Vec::new(),
+            ledgers: Vec::new(),
+            orphans: Vec::new(),
         }
     }
 
@@ -3109,7 +3402,14 @@ impl<'a> Ctx<'a> {
         let doc = Doc::parse(&text);
         let mut entries: Vec<Entry> = Vec::new();
         for (n, s) in doc.secs.iter().enumerate() {
-            for (it, i, para) in ledger_entries(s) {
+            let (units, orphans) = ledger_units(s);
+            self.orphans.extend(
+                orphans
+                    .into_iter()
+                    .map(|i| format!("{src}:{}: {}", s.line + 1 + i, clip(&plain(&s.body[i]), 80))),
+            );
+            for u in units {
+                let (it, i, para) = (u.text, u.at, u.para);
                 let closed = it.starts_with("~~") || closed_mark(&it);
                 let it = it.replace("~~", "");
                 // A `## Deferred from: …` section says its label itself.
@@ -3143,20 +3443,34 @@ impl<'a> Ctx<'a> {
                 } else {
                     "open"
                 };
-                let key = entry_key(&s.body, i, para);
+                let key = u.key;
                 let tail = format!("Status: {word}\nSource: {src}");
                 // As imports up to 0.0.18 wrote it: cut at 600 bytes, hashed
-                // after the cut.
-                let old_key = legacy_key(&it, para);
-                let old_body = format!("{}\n{from_old}\n{tail}", clip(&it, 600));
+                // after the cut. Only an entry's first item had such a record,
+                // of the whole entry.
+                let split = u.whole.is_some();
+                let read = u.whole.map_or_else(|| it.clone(), |w| w.replace("~~", ""));
+                let old_key = if u.first {
+                    legacy_key(&read, para)
+                } else {
+                    String::new()
+                };
+                let old_body = format!("{}\n{from_old}\n{tail}", clip(&read, 600));
                 let old_hash = xxh3_64(format!("{old_key}\0{old_body}").as_bytes()) as u32;
+                let touch = self.spec_of(&it, &s.head);
+                let touched = touch.as_ref().map(|l| {
+                    format!(
+                        "{:08x}",
+                        xxh3_64(format!("{old_hash:08x}\0{l}").as_bytes()) as u32
+                    )
+                });
                 entries.push(Entry {
                     sec: n,
                     at: i,
                     body: format!("{}\n{from}\n{tail}", entry_text(&it, &src)),
                     hashed: format!("{it}\n{from}\n{tail}"),
-                    whole: clip(&it, 600) == it.trim(),
-                    head: entry_identity(&s.body, i).chars().take(200).collect(),
+                    whole: !split && clip(&it, 600) == it.trim(),
+                    head: u.head,
                     title,
                     mark,
                     word,
@@ -3165,6 +3479,8 @@ impl<'a> Ctx<'a> {
                     old_body,
                     old_hash: format!("{old_hash:08x}"),
                     old: None,
+                    touch,
+                    touched,
                 });
             }
         }
@@ -3190,23 +3506,31 @@ impl<'a> Ctx<'a> {
             }
             let start = self.out.len();
             // An entry an older import wrote and that reads as it did then
-            // keeps that record's location and hash: it stays `same`.
+            // keeps that record's location and hash: it stays `same`, unless
+            // it now links its spec.
+            // An entry that now links its spec is rewritten there once, its
+            // hash joined by the link's.
+            let hash = e.touched.as_ref().unwrap_or(&e.old_hash).clone();
             let kept = e.old.as_ref().filter(|_| e.whole).and_then(|n| {
                 let r = &self.ledger[*n];
-                (r.hash == e.old_hash).then(|| r.loc.clone())
+                (r.hash == e.old_hash || r.hash == hash).then(|| r.loc.clone())
             });
             let key = match &kept {
                 Some(at) => {
-                    self.out.push(Item::new(
+                    let mut it = Item::new(
                         Kind::Intent,
                         e.title.clone(),
                         e.old_body.clone(),
-                        format!("{at}#{}", e.old_hash),
+                        format!("{at}#{hash}"),
                         tags,
-                    ));
+                    );
+                    it.touches.extend(e.touch.clone());
+                    self.out.push(it);
                     e.old_key.clone()
                 }
                 None => {
+                    // The spec it touches joins the hash.
+                    let n = self.out.len();
                     self.push_keyed(
                         Kind::Intent,
                         e.title.clone(),
@@ -3214,9 +3538,12 @@ impl<'a> Ctx<'a> {
                         &src,
                         &e.key,
                         tags,
-                        "",
+                        e.touch.as_deref().unwrap_or(""),
                         Some(&e.hashed),
                     );
+                    if let Some(it) = self.out.get_mut(n) {
+                        it.touches.extend(e.touch.clone());
+                    }
                     // Live, or superseded by its own history decision: the
                     // import reads a given-up entry's record there too.
                     if let Some(r) = e
@@ -3257,6 +3584,75 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The location of the spec, story or PRD intent a ledger entry came
+    /// from: the document its `source_spec:` names by path, else the one
+    /// document its section heading names, by file name (`spec-x`,
+    /// `6-8a-spend-guard.md`) or by story number (`HACR-12.2`). Only a
+    /// document read as one live intent counts; two candidates name none.
+    fn spec_of(&self, text: &str, head: &str) -> Option<String> {
+        let docs: Vec<(&str, bool)> = self
+            .out
+            .iter()
+            .filter(|i| {
+                i.kind == Kind::Intent
+                    && !loc(&i.source).contains('@')
+                    && !i.tags.iter().any(|t| {
+                        matches!(
+                            t.as_str(),
+                            "part" | "deferred" | "history" | "status-dropped"
+                        )
+                    })
+            })
+            .map(|i| (loc(&i.source), i.tags.iter().any(|t| t == "story")))
+            .collect();
+        let stem = |d: &str| {
+            Path::new(d)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        if let Some((_, rest)) = text.split_once("source_spec:") {
+            let v = rest.trim_start().trim_start_matches('`');
+            let v = v
+                .split(|c: char| c == '`' || c.is_whitespace())
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("./")
+                .trim_end_matches([',', ';', ':', ')']);
+            // A closing stop after the path: `x.md.`.
+            let v = v
+                .strip_suffix('.')
+                .filter(|p| p.ends_with(".md"))
+                .unwrap_or(v);
+            if v.ends_with(".md") {
+                return docs.iter().find(|d| d.0 == v).map(|d| d.0.to_string());
+            }
+        }
+        if head.is_empty() {
+            return None;
+        }
+        let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
+        let numbers: std::collections::BTreeSet<String> = head
+            .char_indices()
+            .filter(|&(k, c)| c.is_ascii_alphanumeric() && !head[..k].ends_with(part))
+            .filter_map(|(k, _)| story_num(&head[k..]))
+            .collect();
+        let hits: std::collections::BTreeSet<&str> = docs
+            .iter()
+            .filter(|(d, story)| {
+                let s = stem(d);
+                (s.len() >= 8 && s.contains('-') && names_path(head, &s))
+                    || (*story && file_number(&s).is_some_and(|n| numbers.contains(&n)))
+            })
+            .map(|d| d.0)
+            .collect();
+        match hits.into_iter().collect::<Vec<_>>()[..] {
+            [one] => Some(one.to_string()),
+            _ => None,
+        }
+    }
+
     /// The record an older import wrote for each ledger entry of `src`,
     /// claimed once: first the one whose hash the entry gives as those
     /// imports hashed it, then, for an entry that changed since, the one
@@ -3269,7 +3665,7 @@ impl<'a> Ctx<'a> {
                 (r.live || r.dropped)
                     && r.path == src
                     && r.key == e.old_key
-                    && r.hash == e.old_hash
+                    && (r.hash == e.old_hash || e.touched.as_ref() == Some(&r.hash))
                     && !claimed.contains(&r.id)
             });
             if let Some(n) = e.old {
@@ -4962,7 +5358,8 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
         } else if n.starts_with("course-correction") {
             c.change(p, "course-correction");
         } else if n.starts_with("deferred-work") {
-            c.deferred(p);
+            // Read last: an entry links the spec it came from.
+            c.ledgers.push(p.to_path_buf());
         } else {
             return false;
         }
@@ -5048,6 +5445,9 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
         }
     }
     c.epic_stories();
+    for p in std::mem::take(&mut c.ledgers) {
+        c.deferred(&p);
+    }
     for p in adr_files(&root) {
         c.whole_decision(&p, "adr");
     }
@@ -5643,11 +6043,13 @@ fn same_record(
         return false;
     }
     let mut links = BTreeSet::new();
-    for l in &it.parts {
-        let Some(id) = id_of(l) else {
-            return false;
-        };
-        links.insert(format!("depends_on:{id}"));
+    for (rel, ls) in [("depends_on", &it.parts), ("touches", &it.touches)] {
+        for l in ls {
+            let Some(id) = id_of(l) else {
+                return false;
+            };
+            links.insert(format!("{rel}:{id}"));
+        }
     }
     links == live_links(r, heads)
 }
@@ -5797,6 +6199,12 @@ fn describe_changes(
             .iter()
             .filter_map(link)
             .map(|l| format!("depends_on:{l}"))
+            .chain(
+                it.touches
+                    .iter()
+                    .filter_map(link)
+                    .map(|l| format!("touches:{l}")),
+            )
             // A rewrite of an intent written by hand keeps its links.
             .chain(
                 r.meta
@@ -5822,8 +6230,8 @@ fn describe_changes(
             .collect();
         c.relinked = new
             .intersection(&old)
+            .filter(|l| rewritten.contains(l.split_once(':').map_or(l.as_str(), |x| x.1)))
             .map(short)
-            .filter(|id| rewritten.contains(id))
             .collect();
         c.revives = it.revives.clone();
         c.retires = it.retires.clone();
@@ -6018,15 +6426,17 @@ pub fn import(
         };
         items.retain(|i| keep(loc(&i.source)));
         c.matched.retain(|m| keep(&m.story));
+        c.orphans
+            .retain(|o| keep(o.split_once(':').map_or(o.as_str(), |x| x.0)));
         // A link to a document left out that has no record yet would be
         // missing: another hash, so a full import writes the record again.
         let kept: std::collections::BTreeSet<String> =
             items.iter().map(|i| loc(&i.source).to_string()).collect();
         for it in &mut items {
-            let missing = it
-                .parts
-                .iter()
-                .any(|l| !l.starts_with("id:") && !kept.contains(l) && !c.live_locs.contains(l));
+            let missing =
+                it.parts.iter().chain(&it.touches).any(|l| {
+                    !l.starts_with("id:") && !kept.contains(l) && !c.live_locs.contains(l)
+                });
             if missing && let Some((l, h)) = it.source.rsplit_once('#') {
                 let h = xxh3_64(format!("{h}\0partial").as_bytes()) as u32;
                 it.source = format!("{l}#{h:08x}");
@@ -6387,6 +6797,7 @@ pub fn import(
             tags: h.meta.tags.clone(),
             replaces: Vec::new(),
             parts: fresh,
+            touches: Vec::new(),
             revives: Vec::new(),
             retires: Vec::new(),
             was: Vec::new(),
@@ -6459,8 +6870,9 @@ pub fn import(
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
-        // Parts are written before the intent that depends on them, and
-        // superseded records before the one that replaces them.
+        // Parts are written before the intent that depends on them, what a
+        // record touches before it, and superseded records before the one
+        // that replaces them.
         let mut ids: BTreeMap<String, String> = items
             .iter()
             .filter(|i| i.state == "same")
@@ -6468,7 +6880,8 @@ pub fn import(
             .collect();
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by_key(|&i| match &items[i] {
-            it if !it.replaces.is_empty() => 2,
+            it if !it.replaces.is_empty() => 3,
+            it if !it.touches.is_empty() => 2,
             it if !it.parts.is_empty() => 1,
             _ => 0,
         });
@@ -6506,6 +6919,12 @@ pub fn import(
             let mut links = hand.map(|h| h.meta.links.clone()).unwrap_or_default();
             for id in it.parts.iter().filter_map(id_of) {
                 let l = format!("depends_on:{id}");
+                if !links.contains(&l) {
+                    links.push(l);
+                }
+            }
+            for id in it.touches.iter().filter_map(id_of) {
+                let l = format!("touches:{id}");
                 if !links.contains(&l) {
                     links.push(l);
                 }
@@ -6622,6 +7041,7 @@ pub fn import(
         unpinned,
         state_drift,
         matched: std::mem::take(&mut c.matched),
+        orphans: std::mem::take(&mut c.orphans),
         scaffolding,
         kept: std::mem::take(&mut c.kept),
         rules_block,
