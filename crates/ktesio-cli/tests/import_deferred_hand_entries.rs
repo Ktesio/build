@@ -96,9 +96,11 @@ is no Deno runtime in the harness.
 
 **N3 — the port retries twice on a timeout.** The fix was applied to the adapter only.
 
-**R5 — the export queue drops jobs on restart, part one.** First.
+**R5 — the export queue drops jobs on restart,
+part one.** First.
 
-**R5 — the export queue drops jobs on restart, part two.** Second.
+**R5 — the export queue drops jobs on restart,
+part two.** Second.
 
 **K4 — the webhook signer accepts expired keys.** Seen once.
 ";
