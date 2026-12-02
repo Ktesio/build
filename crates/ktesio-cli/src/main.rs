@@ -945,6 +945,12 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
     for f in &v.flags {
         s.push_str(&format!("  flag {f}\n"));
     }
+    if !v.index_error.is_empty() {
+        s.push_str(&format!(
+            "  committed, but the cache was not updated after it: {}; `ktb sync` retries the index\n",
+            v.index_error
+        ));
+    }
     s.push_str(&format!(
         "{} · next {}",
         if v.pass { "pass" } else { "fail" },

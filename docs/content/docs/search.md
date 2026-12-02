@@ -14,7 +14,7 @@ Git is the source of truth. [Records](@/docs/records.md) are Markdown files with
 
 `.ktesio/cache/index.db` is one SQLite file. It is git-ignored and holds two kinds of tables (`dec-c01ssz`).
 
-Index tables are rebuilt from git, and dropped when the schema changes:
+Index tables are rebuilt from git, and dropped when the cache holds another schema than the running `ktb`'s, older or newer. Open checks, and so does every sync, so a `ktb` that has the cache open rebuilds an index another version rewrote meanwhile:
 
 | Table | Holds |
 | --- | --- |
