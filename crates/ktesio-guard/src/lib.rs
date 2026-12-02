@@ -311,6 +311,28 @@ fn groups(tasks: &[TaskIn], deps: &[Vec<usize>]) -> Vec<u32> {
     g
 }
 
+/// Plan's refusal of an intent no record has. Free text (a goal written
+/// where the id goes) gets the command that records it, ready to paste:
+/// quoted for a POSIX shell, stdin closed so it never waits on an open pipe.
+fn unknown_intent(intent: &str) -> String {
+    // One line: a goal over several lines must not print as several.
+    let title = intent.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A record kind's prefix and a dash: a mistyped or missing id, not a
+    // goal ("integrate" is a goal).
+    let id_like = !title.contains(' ')
+        && Kind::from_id(&title).is_some()
+        && title.as_bytes().get(3) == Some(&b'-');
+    if id_like || title.is_empty() {
+        return format!(
+            "unknown intent {title}: pass an intent record id (record one first: `ktb record intent`), or leave intent empty"
+        );
+    }
+    let quoted = format!("'{}'", title.replace('\'', r"'\''"));
+    format!(
+        "unknown intent {title}: intent is a record id, not a goal. Record it first, then plan with the id it prints:\n  ktb record intent --title {quoted} < /dev/null\n(over MCP: the record tool, kind intent), or leave intent empty"
+    )
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -341,6 +363,7 @@ pub fn plan(
         return Err(Error::usage("amend needs the slice whose tasks change"));
     }
     let mut a = a;
+    a.intent = a.intent.trim().to_string();
     if a.intent.is_empty() && !a.slice.is_empty() {
         // A re-plan is about the slice's own intent.
         a.intent = store
@@ -353,10 +376,7 @@ pub fn plan(
             .unwrap_or_default();
     }
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
-        return Err(Error::usage(format!(
-            "unknown intent {}: pass an intent record id (record one first: `ktb record intent`), or leave intent empty",
-            a.intent
-        )));
+        return Err(Error::usage(unknown_intent(&a.intent)));
     }
     // Planning the same tasks again without `slice` (after answering a card,
     // say) re-plans that open slice instead of copying its tasks.

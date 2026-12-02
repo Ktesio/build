@@ -44,6 +44,8 @@ Commands
                            answer a goal run's cap question
   ktb check [--all | --scope touched|all]
                            drift between records and code
+  ktb check --confirm ID [--note T]
+                           a stale record still holds as the code is
   ktb digest [--since D] [--peek]
   ktb accept ASM [--note T]
   ktb reject ASM [--note T] [--revert]

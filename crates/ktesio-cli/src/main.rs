@@ -725,7 +725,28 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let scope = a
                 .value("scope")?
                 .unwrap_or_else(|| if all { "all".into() } else { "touched".into() });
+            let confirm = a.value("confirm")?;
+            let note = a.value("note")?.unwrap_or_default();
             a.done()?;
+            if let Some(id) = confirm {
+                if all || scope != "touched" {
+                    return Err(Error::usage("--confirm takes no --all or --scope"));
+                }
+                let repo = Repo::discover(&cwd)?;
+                let out = ktesio_verify::confirm(&repo, &id, &note)?;
+                emit(json, &out, || {
+                    format!(
+                        "confirmed {} still holds for {}\nwrote {}; commit it with the change\n",
+                        out.id,
+                        out.files.join(", "),
+                        out.path
+                    )
+                })?;
+                return Ok(0);
+            }
+            if !note.is_empty() {
+                return Err(Error::usage("--note goes with --confirm ID"));
+            }
             let (repo, cfg, mut store) = open(&cwd)?;
             let out =
                 ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
