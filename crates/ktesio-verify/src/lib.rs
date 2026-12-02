@@ -6,6 +6,7 @@
 //! reject lists exactly the commits built on it.
 
 mod check;
+mod confirm;
 mod digest;
 mod log;
 mod quiet;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 pub use check::{CheckArgs, CheckOut, Finding, check};
+pub use confirm::{ConfirmOut, confirm};
 pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollback_list};
 pub use run::{Ran, detect_commands, run_cmd};
 
@@ -609,6 +611,32 @@ fn what_changed(files: &[String]) -> String {
     }
 }
 
+/// The message verify writes for a task's commit, before `--message`. A
+/// follow-up that changed only records says so instead of naming the
+/// task's work again.
+fn task_message(
+    repo: &Repo,
+    cfg: &Config,
+    t: &Task,
+    intent_ref: &str,
+    changed: &[String],
+    records_only: bool,
+    follow_up: bool,
+) -> String {
+    if records_only && follow_up {
+        let about = Task {
+            goal: format!("Update records for {}", t.goal.trim()),
+            kind: "docs".into(),
+            acs: Vec::new(),
+            files: Vec::new(),
+            ..t.clone()
+        };
+        commit_message(repo, cfg, &about, intent_ref, changed, false)
+    } else {
+        commit_message(repo, cfg, t, intent_ref, changed, follow_up)
+    }
+}
+
 /// The message for a task's commit. `changed` is what the commit holds;
 /// `follow_up` marks a commit on a task that is already done.
 fn commit_message(
@@ -761,6 +789,46 @@ fn with_message(message: &str, generated: String) -> String {
         .rsplit_once("\n\n")
         .is_some_and(|(_, last)| last.lines().all(is_trailer));
     format!("{message}{}{trailers}\n", if own { "\n" } else { "\n\n" })
+}
+
+/// `why` for the task's own check.
+const TASK_CHECK: &str = "the task's check";
+
+/// Why verify ran `cmd` for task `t`, for the reply.
+fn why_ran(cmd: &str, t: &Task, cfg: &Config, active: &[&ktesio_model::Record]) -> String {
+    if cmd == t.check.trim() {
+        return TASK_CHECK.into();
+    }
+    if cfg.verify.commands.iter().any(|c| c == cmd) {
+        return "[verify] commands".into();
+    }
+    for rule in &cfg.verify.rules {
+        if let Some((lvl, _)) = rule.levels.iter().find(|(_, c)| *c == cmd) {
+            return format!("[[verify.rules]] {} requires {lvl}", rule.path);
+        }
+        if rule.coverage_cmd == cmd {
+            return format!("[[verify.rules]] coverage floor for {}", rule.path);
+        }
+    }
+    if let Some(c) = active
+        .iter()
+        .find(|r| r.meta.kind == Kind::Control && r.meta.check == cmd)
+    {
+        return format!("control {}", c.meta.id);
+    }
+    if cmd.starts_with("cargo test --quiet -p ") {
+        return "found in the repo's build files, for the crates the change touches and their dependents".into();
+    }
+    "found in the repo's build files".into()
+}
+
+/// Mark the check that just failed with what its output says: the tests
+/// that failed, and whether the machine rather than the code failed.
+fn read_failure(ran: &mut [Ran], text: &str) {
+    if let Some(r) = ran.last_mut() {
+        r.infra = run::infra(text).is_some();
+        r.failed = run::failing_tests(text);
+    }
 }
 
 /// Stage the task's change: everything but tool droppings and `stray`.
@@ -1213,7 +1281,7 @@ pub fn verify(
                     ok: true,
                     ms: 0,
                     cached: true,
-                    timeout: false,
+                    ..Default::default()
                 });
                 continue;
             }
@@ -1234,6 +1302,7 @@ pub fn verify(
             } else {
                 failure = log::report(&repo.root, log_name, c, &text);
                 hopeless = run::cannot_pass(c, &text);
+                read_failure(&mut out.ran, &text);
                 break;
             }
         }
@@ -1330,7 +1399,7 @@ pub fn verify(
                     ok: true,
                     ms: 0,
                     cached: true,
-                    timeout: false,
+                    ..Default::default()
                 });
                 continue;
             }
@@ -1357,6 +1426,7 @@ pub fn verify(
                     stopped = out.ran.last().map(|r| timed_out(r, settings.timeout_s));
                 }
                 hopeless = run::cannot_pass(&c.meta.check, &text);
+                read_failure(&mut out.ran, &text);
                 failure = format!(
                     "control {} ({}) failed\n{}",
                     c.meta.id,
@@ -1366,6 +1436,9 @@ pub fn verify(
                 break;
             }
         }
+    }
+    for r in &mut out.ran {
+        r.why = why_ran(&r.cmd, &t, cfg, &active);
     }
     // Flags: contracts and copy touched.
     for r in active.iter().filter(|r| r.meta.kind == Kind::Contract) {
@@ -1422,6 +1495,47 @@ pub fn verify(
         }
         None => failure,
     };
+    if let Some(r) = out.ran.last().filter(|r| !r.ok && !out.pass) {
+        if !r.failed.is_empty() {
+            out.failure
+                .push_str(&format!("\nfailing tests: {}", r.failed.join(", ")));
+        }
+        // A repo-wide check that failed after the task's own check passed
+        // may have failed on the machine or on tests the change never
+        // touched. Verify still holds the commit; say how to make it.
+        // Only a repo command, a rule's level or the like: never the task's
+        // own check, a control or a coverage floor.
+        let own_passed = out.ran.iter().any(|x| x.why == TASK_CHECK && x.ok);
+        if a.commit
+            && (own_passed || r.infra)
+            && r.why != TASK_CHECK
+            && !r.why.starts_with("control ")
+            && !r.why.starts_with("[[verify.rules]] coverage")
+        {
+            let how = if merging {
+                "run `git commit --no-edit --cleanup=strip`".to_string()
+            } else {
+                let intent_ref = repo
+                    .get(&t.intent)
+                    .ok()
+                    .flatten()
+                    .map(|r| r.meta.tracker)
+                    .unwrap_or_default();
+                let msg = with_message(
+                    &a.message,
+                    task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up),
+                );
+                format!(
+                    "stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
+                    msg.trim_end()
+                )
+            };
+            out.failure.push_str(&format!(
+                "\nChecks that passed are cached: verifying again runs only `{}` and the checks after it. As a last resort, when it failed on the machine or on tests this change does not touch, commit the work yourself: {how}",
+                r.cmd
+            ));
+        }
+    }
 
     // Outcome, attempts and next step.
     let attempts = t.attempts + 1;
@@ -1461,18 +1575,8 @@ pub fn verify(
             };
             let msg = if merging {
                 String::new()
-            } else if records_only && follow_up {
-                // Not the task's work again: say what this commit holds.
-                let about = Task {
-                    goal: format!("Update records for {}", t.goal.trim()),
-                    kind: "docs".into(),
-                    acs: Vec::new(),
-                    files: Vec::new(),
-                    ..t.clone()
-                };
-                commit_message(repo, cfg, &about, &intent_ref, &files, false)
             } else {
-                commit_message(repo, cfg, &t, &intent_ref, &files, follow_up)
+                task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up)
             };
             stage(repo, &stray)?;
             let msg = with_message(&a.message, msg);

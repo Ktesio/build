@@ -68,7 +68,7 @@ The `ktb-build` skill encodes this loop for each host.
 }
 ```
 
-- **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. On a re-plan it defaults to the slice's intent.
+- **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. Free text here is refused, and the refusal holds the `ktb record intent --title '...' < /dev/null` command that records it; plan again with the id it prints. On a re-plan it defaults to the slice's intent.
 - **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/planning.md#re-planning).
 - **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
 - **`close`:** with `slice` and nothing else, `{"slice": "slc-…", "close": true}` drops the slice's unfinished tasks, keeps the done ones and closes it. The reply has `status: "closed"` and the dropped ids in `dropped`. On the command line: `ktb plan --close slc-…`.
@@ -101,6 +101,7 @@ Pass `tokens` with what the host reported for the task, or 0 when the task neede
 - `pass`
 - `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool takes no timeout: set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
+- in each `ran[]` entry, also: `why` it ran (`the task's check`, `[verify] commands`, a rule, a coverage floor, a control, or found in the build files), and on a failed check `failed` (the tests its output names as failing) and `infra: true` when the machine failed, not the code
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit
 - `left_out`: changes in the tree that aren't the task's, so its commit leaves them out: files its `files` don't cover, records its slice didn't write, untracked files from before the slice. `git add` one that is the task's work and verify again. A record is the slice's when it links the slice's intent, a task or an assumption, or has a path under the task's files; a slice review's fix to a file no done task names needs `git add` too.
 - `sha`: the commit

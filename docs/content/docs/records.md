@@ -60,7 +60,7 @@ Ids are random, so records made on different branches never collide. A record is
 | `confidence` | assumptions only | 0 to 1. Required on assumptions. |
 | `leash` | assumptions only | The number of tasks that may build on the assumption before it is accepted or rejected. At least 1. Required on assumptions. |
 
-Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record.
+Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record: move a part that stands alone into a record of its own (with the same `paths`, and its own `subject` or none) and link to it with `depends_on`. A pack for the files both cover finds both; a pack of the first record by id brings the part, and `recall --from ID --edge depends_on` lists it. An intent does the same with parts, as a goal does. A record that supersedes another needs only what is true now: the superseded records keep the history, and `recall --from ID --edge supersedes` walks it.
 
 `ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them. See [Drift](#drift).
 
@@ -128,7 +128,7 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `broken-link` | error | a link or a `supersedes` entry names a record that does not exist | supersede the record without the dead link, or restore the missing record |
 | `contradiction` | error | two or more active decisions or contracts share a `subject`, and none `depends_on` the other | supersede the older ones |
 | `dropped` | warn | an active record carries a status tag that says its source marked it superseded, rejected or dropped, or an active intent's title marks it given up (`Story 8.4: Points — SUPERSEDED`, `Deferred: HANDED TO 12.6`) | supersede it with what replaced it, or run `ktb import` again |
-| `source-changed` | warn | an imported record no longer matches the document it came from | run the `ktb import --from ...` the message names, with `--dry-run` first |
+| `source-changed` | warn | an imported record no longer matches the document it came from: the document changed, or this ktb reads it differently. When git can tell, the message says which | run the `ktb import --from ...` the message names, with `--dry-run` first |
 | `cut-checks` | warn | an import before 0.0.5 cut a live intent at 20 checks and left a `(N more in <path>)` line | import the document the message names again |
 | `leash` | warn | an assumption has used its leash | accept or reject it |
 | `gone` | warn | an entry in a record's `paths` matches no file | supersede the record with the new paths |
@@ -138,6 +138,8 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 An intent that is done gets no `dropped` finding, whatever its title or tag says.
 
 A record is never edited to fix a finding. Write a new one with `supersedes`.
+
+A `stale` record that is still true needs no new record. `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml`: each file under the record that changed after it was written, with its git blob id. Commit it with the change. `check` then leaves those files out until one of them changes again. The `check` tool call does not take it; run the command.
 
 `gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both.
 

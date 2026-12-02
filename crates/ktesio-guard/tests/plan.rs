@@ -503,7 +503,8 @@ fn signals_count_dependents_contracts_and_coverage() {
         tags: vec!["money".into()],
         ..Default::default()
     };
-    let r = route(&Config::default(), &four, &s, "feature").unwrap();
+    // A refactor may change what its users call (int-4rf5s5#ac2).
+    let r = route(&Config::default(), &four, &s, "refactor").unwrap();
     assert!(
         r.why.iter().any(|w| w == "4 dependent modules"),
         "{:?}",
