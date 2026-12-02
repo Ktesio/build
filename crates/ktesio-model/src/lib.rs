@@ -30,8 +30,8 @@ pub use progress::{
     done_intents, goal_view, goal_view_skipping, import_source, live_intent, missing_release_files,
 };
 pub use record::{
-    KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render, valid_id,
-    validate,
+    KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,
+    set_status, valid_id, validate,
 };
 pub use util::{
     closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches,

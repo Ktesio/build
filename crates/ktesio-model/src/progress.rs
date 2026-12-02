@@ -624,9 +624,10 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         .filter(|r| r.meta.kind == Kind::Intent)
         .collect();
     let next_of = successors(&all_intents);
-    // An intent restated word for word (another status, the same body) is
-    // the same intent under a new id: what cited or built the old id still
-    // counts. A rewrite with another body starts from nothing.
+    // An intent restated word for word (another status, the same body but
+    // for its own status lines) is the same intent under a new id: what
+    // cited or built the old id still counts. A rewrite with another body
+    // starts from nothing.
     let by_id: HashMap<&str, &Record> = all_intents
         .iter()
         .map(|r| (r.meta.id.as_str(), *r))
@@ -642,7 +643,9 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
                 .iter()
                 .filter_map(|s| by_id.get(s.as_str()))
             {
-                if old.body == r.body && !ids.contains(&old.meta.id.as_str()) {
+                if crate::record::same_but_status(&old.body, &r.body)
+                    && !ids.contains(&old.meta.id.as_str())
+                {
                     ids.push(old.meta.id.as_str());
                 }
             }

@@ -168,7 +168,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "record" if a.has("state") => {
             let out = restate::run(&cwd, &mut a)?;
-            emit(json, &out, || format!("{}  {}\n", out.id, out.path))?;
+            emit(json, &out, || out.human())?;
             0
         }
         "record" => {

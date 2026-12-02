@@ -116,7 +116,7 @@ Writes one record and prints its id and path. `KIND` is one of the seven kinds. 
 - `--source` says where an imported record came from.
 - `--confidence` (0 to 1) and `--leash` (a number of tasks) are required on an assumption.
 - `--check` (a command) and `--severity` (`error` or `warn`) belong to a control.
-- `--state` restates an intent with another status. It needs kind `intent` and exactly one `--supersedes`. The new record keeps everything else, and only `--title` changes it. It reads nothing from stdin: to change the body, record the intent again with `--supersedes` and the body on stdin. See [Status, digest and settling](@/docs/status.md#what-s-left-and-what-s-next).
+- `--state` restates an intent with another status. It needs kind `intent` and exactly one `--supersedes`, and takes only `--title` besides: any other option is refused. The new record keeps everything else, and the body's own status lines (`Status: …`, `**Status:** …` or `**Status**: …` at a line's start, outside code fences) take the new state: the whole value after the label is replaced. It reads nothing from stdin: the reply says `"body": "kept"`, counts the `status_lines` it set, and its `hint` gives the command for another body: record the intent again with `--supersedes`, `--title`, its tags and the body on stdin. See [Status, digest and settling](@/docs/status.md#what-s-left-and-what-s-next).
 
 ### sync
 

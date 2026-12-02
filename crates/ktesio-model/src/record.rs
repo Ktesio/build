@@ -271,6 +271,54 @@ pub fn fit_title(title: &str) -> (String, String) {
     (format!("{}...", line[..e].trim_end()), rest)
 }
 
+/// `body` with each of its own status lines (`Status: x`, `**Status:** x`
+/// or `**Status**: x`, as import and BMAD story files write them; none in
+/// a code fence) set to `state`, and how many there were. The whole value
+/// after the label is replaced: a note there (`in-progress (tasks.md 2/3)`)
+/// was about the old state. An empty `state` blanks them, so two bodies that
+/// differ only in status compare equal.
+pub fn set_status(body: &str, state: &str) -> (String, usize) {
+    let mut out = String::with_capacity(body.len());
+    let mut n = 0;
+    // The fence that is open: only a line opening with the same marker
+    // closes it.
+    let mut fence: Option<&str> = None;
+    for piece in body.split_inclusive('\n') {
+        let line = piece.trim_end_matches(['\n', '\r']);
+        let t = line.trim_start();
+        if let Some(m) = ["```", "~~~"].into_iter().find(|m| t.starts_with(m)) {
+            fence = match fence {
+                None => Some(m),
+                Some(open) if open == m => None,
+                open => open,
+            };
+        }
+        let label = ["Status:", "**Status:**", "**Status**:"]
+            .into_iter()
+            .find(|l| t.starts_with(l));
+        match label {
+            Some(l) if fence.is_none() => {
+                n += 1;
+                out.push_str(&line[..line.len() - t.len()]);
+                out.push_str(l);
+                if !state.is_empty() {
+                    out.push(' ');
+                    out.push_str(state);
+                }
+                out.push_str(&piece[line.len()..]);
+            }
+            _ => out.push_str(piece),
+        }
+    }
+    (out, n)
+}
+
+/// Whether two bodies are the same but for the values of their status
+/// lines ([`set_status`]).
+pub fn same_but_status(a: &str, b: &str) -> bool {
+    a == b || set_status(a, "").0 == set_status(b, "").0
+}
+
 /// How to bring a record under [`MAX_BODY`]: a restatement drops history its
 /// chain keeps, and what stands alone moves to a record this one depends on.
 fn split_hint(meta: &Meta) -> String {
@@ -650,5 +698,34 @@ mod tests {
         assert!(!valid_id("dec-ABC123"));
         assert!(!valid_id("dec-abc12u"));
         assert_eq!(Kind::from_id("asm-000000"), Some(Kind::Assumption));
+    }
+
+    /// int-v51f0b#ac1, int-v51f0b#ac4: only a body's own status lines move.
+    #[test]
+    fn status_lines() {
+        let body = "Why.\nStatus: open\r\n**Status:** backlog\n  **Status**: ready-for-dev\nStatuses: x\nThe Status: y\n```\nStatus: in-code\n```\nac1: a";
+        let (out, n) = set_status(body, "done");
+        assert_eq!(n, 3);
+        assert_eq!(
+            out,
+            "Why.\nStatus: done\r\n**Status:** done\n  **Status**: done\nStatuses: x\nThe Status: y\n```\nStatus: in-code\n```\nac1: a"
+        );
+        assert_eq!(
+            set_status("Why.\nac1: a\n", "done"),
+            ("Why.\nac1: a\n".into(), 0)
+        );
+        assert!(same_but_status("A\nStatus: open\n", "A\nStatus: done\n"));
+        assert!(!same_but_status("A\nStatus: open\n", "B\nStatus: open\n"));
+        assert!(!same_but_status("A\nStatus: open\n", "A\n"));
+        // A `~~~` line inside a backtick fence neither closes nor opens one,
+        // and a note after the old value goes with it.
+        let (out, n) = set_status(
+            "```\n~~~\nStatus: x\n```\nStatus: in-progress (tasks.md 2/3)\n",
+            "done",
+        );
+        assert_eq!(
+            (out.as_str(), n),
+            ("```\n~~~\nStatus: x\n```\nStatus: done\n", 1)
+        );
     }
 }
