@@ -269,6 +269,9 @@ pub struct ImportOut {
     /// The newer ktb `.ktesio/installed` names: it may import otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newer: Option<String>,
+    /// Checks too long for one record, cut with their line.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub checks_cut: usize,
 }
 
 /// Why an import by this ktb may differ from one by ktb `v`, newer.
@@ -1005,7 +1008,10 @@ const AC_HEADS: &[&str] = &[
     "success",
     "outcomes",
 ];
-const AC_MAX: usize = 240;
+/// A check longer than this is cut, with its line: only one that one
+/// record could not hold. Shorter ones are kept whole, and a document's
+/// checks move into more parts instead (see [`SPLIT_AT`]).
+const AC_MAX: usize = 4_000;
 
 fn ac_like(h: &str) -> bool {
     let h = h.to_ascii_lowercase();
@@ -1590,6 +1596,8 @@ struct Prior {
     by_text: std::collections::HashMap<String, u32>,
     by_label: std::collections::HashMap<String, u32>,
     used: std::collections::HashSet<u32>,
+    /// Checks an older import cut (`...`), by the start it kept.
+    cut: Vec<(String, u32)>,
 }
 
 impl Prior {
@@ -1605,6 +1613,13 @@ impl Prior {
             };
             self.used.insert(n);
             self.by_text.entry(loose(t)).or_insert(n);
+            // Imports up to 0.0.16 cut a check at 240 bytes, keeping 234 to 237.
+            if let Some(head) = t
+                .strip_suffix("...")
+                .filter(|h| (230..=237).contains(&h.len()))
+            {
+                self.cut.push((loose(head), n));
+            }
             if let Some(a) = ac_label(t).filter(|a| a.num.is_none()) {
                 self.by_label.entry(a.key).or_insert(n);
             }
@@ -1635,8 +1650,17 @@ fn check_lines(cs: &[&Check], prior: Option<&Prior>) -> Vec<String> {
     let mut ids: Vec<Option<u32>> = texts
         .iter()
         .map(|t| {
+            let l = loose(unline(t));
             prior
-                .and_then(|p| p.by_text.get(&loose(unline(t))).copied())
+                .and_then(|p| {
+                    p.by_text.get(&l).copied().or_else(|| {
+                        // A check an older import cut keeps its number.
+                        p.cut
+                            .iter()
+                            .find(|(h, n)| l.starts_with(h) && !used.contains(n))
+                            .map(|c| c.1)
+                    })
+                })
                 .filter(|n| used.insert(*n))
         })
         .collect();
@@ -1967,8 +1991,8 @@ struct Hand {
 
 #[derive(Debug, Serialize)]
 pub struct Matched {
-    /// `path@heading` of the story section, or `path@key` of the deferred
-    /// entry.
+    /// `path@heading` of the story section or document part, or
+    /// `path@key` of the deferred entry.
     pub story: String,
     pub id: String,
 }
@@ -2266,6 +2290,27 @@ impl<'a> Ctx<'a> {
             .filter(|f| f.len() == parts.len() && f.iter().zip(&parts).all(|(a, b)| a.0 == b.0));
         let mut locs = Vec::new();
         for (k, (head, part)) in parts.iter().enumerate() {
+            // The heading leads, so the 60 bytes a key keeps tell parts apart.
+            let pkey = format!("{head}/{}", clip(key, 20));
+            let at = format!("{src}@{}", clip(&pkey, 60));
+            let hands = if story {
+                Vec::new()
+            } else {
+                self.hand_part(src, &title, head, &at)
+            };
+            if !hands.is_empty() {
+                for (id, dropped) in hands {
+                    let dep = format!("id:{id}");
+                    if !dropped && !locs.contains(&dep) {
+                        locs.push(dep);
+                    }
+                    self.matched.push(Matched {
+                        story: format!("{src}@{head}"),
+                        id,
+                    });
+                }
+                continue;
+            }
             let mut t = tags.clone();
             t.push("part".into());
             let n = self.out.len();
@@ -2274,8 +2319,7 @@ impl<'a> Ctx<'a> {
                 clip(&format!("{title}: {head}"), 110),
                 part.clone(),
                 src,
-                // The heading leads, so the 60 bytes a key keeps tell parts apart.
-                &format!("{head}/{}", clip(key, 20)),
+                &pkey,
                 t,
                 "",
                 first_parts.map(|f| f[k].1.as_str()),
@@ -3207,6 +3251,48 @@ impl<'a> Ctx<'a> {
         found.next().is_none().then(|| (h.id.clone(), h.dropped))
     }
 
+    /// The live intents recorded by hand that stand for part `head` of the
+    /// document `src` titled `title`, as (id, dropped): their `ref` names
+    /// `src` and their title, after the document's title, opens with the
+    /// requirement id the heading opens with (`FR-12`), or, for a heading
+    /// with no id, holds none and names the same kind of section
+    /// (non-functional requirements, success measures). None when an
+    /// imported record is live at `at`.
+    fn hand_part(&self, src: &str, title: &str, head: &str, at: &str) -> Vec<(String, bool)> {
+        if self.hand.is_empty() || self.live_locs.contains(at) {
+            return Vec::new();
+        }
+        let id = part_id(head);
+        let kind = if id.is_none() {
+            match section_kind(head) {
+                Some(k) => Some(k),
+                None => return Vec::new(),
+            }
+        } else {
+            None
+        };
+        self.hand
+            .iter()
+            .filter(|h| {
+                let r = h.tracker.split(['#', '@']).next().unwrap_or("");
+                if r.trim().trim_start_matches("./") != src {
+                    return false;
+                }
+                let t = h.title.strip_prefix(title).unwrap_or(&h.title);
+                let t = t.trim_start_matches([' ', '—', '–', '-', ':']);
+                match id {
+                    Some(id) => part_id(t) == Some(id),
+                    None => {
+                        !t.split([' ', ':', ',', '(', ')', '/'])
+                            .any(|w| part_id(w).is_some())
+                            && section_kind(t) == kind
+                    }
+                }
+            })
+            .map(|h| (h.id.clone(), h.dropped))
+            .collect()
+    }
+
     /// The intent for a story written only in an epics file, split into
     /// parts like any intent past [`SPLIT_AT`]; its location, unless it is
     /// dropped.
@@ -3769,6 +3855,53 @@ fn words(t: &str) -> std::collections::BTreeSet<String> {
         .map(str::to_lowercase)
         .filter(|w| !["story", "the", "and", "for", "with", "from", "into"].contains(&w.as_str()))
         .collect()
+}
+
+/// The requirement id `h` opens with: `FR-12` in `FR-12: Export`, `NFR-3`
+/// in `NFR-3 Speed`, `FR-3.1`, `FR-2b`. Upper-case letters, a hyphen, a
+/// number (dotted or not) and at most one lower-case letter.
+fn part_id(h: &str) -> Option<&str> {
+    let t = h.trim_start();
+    let end = t
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+        .unwrap_or(t.len());
+    let id = t[..end].trim_end_matches('.');
+    let (pre, num) = id.split_once('-')?;
+    let num = num
+        .strip_suffix(|c: char| c.is_ascii_lowercase())
+        .unwrap_or(num);
+    let ok = !pre.is_empty()
+        && pre.bytes().all(|b| b.is_ascii_uppercase())
+        && !num.is_empty()
+        && num
+            .split('.')
+            .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    ok.then_some(id)
+}
+
+/// The kind of section a heading or title names: `nfr` for NFRs or
+/// non-functional requirements, `success` for success metrics, measures
+/// or criteria.
+fn section_kind(t: &str) -> Option<&'static str> {
+    let l = t.to_lowercase();
+    let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).collect();
+    let has = |w: &str| words.contains(&w);
+    if has("nfr")
+        || has("nfrs")
+        || has("nonfunctional")
+        || l.contains("non-functional")
+        || l.contains("non functional")
+    {
+        Some("nfr")
+    } else if has("success")
+        && words.iter().any(|w| {
+            w.starts_with("metric") || w.starts_with("measure") || w.starts_with("criteri")
+        })
+    {
+        Some("success")
+    } else {
+        None
+    }
 }
 
 /// `10-2-` for a title or anchor that opens with a story number:
@@ -4903,6 +5036,14 @@ fn describe_changes(
             .iter()
             .filter_map(link)
             .map(|l| format!("depends_on:{l}"))
+            // A restated hand intent (no `source`) keeps its links.
+            .chain(
+                it.source
+                    .is_empty()
+                    .then(|| live_links(r, heads))
+                    .into_iter()
+                    .flatten(),
+            )
             .collect();
         let old: BTreeSet<String> = live_links(r, heads);
         let short = |l: &String| l.strip_prefix("depends_on:").unwrap_or(l).to_string();
@@ -5391,6 +5532,61 @@ pub fn import(
     // hash (a copy kept by hand after its links were changed) stays: it is
     // `same`.
     let heads = ktesio_model::heads(&records);
+    // A document whose record an intent recorded by hand superseded stays
+    // `same`; when it has new parts, that live intent is restated to depend
+    // on them, keeping all else it holds.
+    let mut restated: Vec<Item> = Vec::new();
+    for it in items
+        .iter()
+        .filter(|i| i.state == "same" && gone.contains(i.id.as_str()))
+    {
+        let fresh: Vec<String> = it
+            .parts
+            .iter()
+            .filter(|l| {
+                items
+                    .iter()
+                    .any(|p| p.state == "new" && loc(&p.source) == *l)
+            })
+            .cloned()
+            .collect();
+        let Some(h) = heads.get(&it.id).and_then(|h| by_id.get(h.as_str())) else {
+            continue;
+        };
+        let dropped = h.meta.tags.iter().any(|t| {
+            t == "history"
+                || t.strip_prefix("status-")
+                    .is_some_and(ktesio_model::status_dropped)
+        });
+        if fresh.is_empty() || h.meta.kind != Kind::Intent || !h.meta.source.is_empty() || dropped {
+            continue;
+        }
+        // Two documents under one head: one restatement takes both.
+        if let Some(r) = restated.iter_mut().find(|r| r.old == h.meta.id) {
+            r.parts.extend(fresh);
+            continue;
+        }
+        if !taken.insert(h.meta.id.clone()) {
+            continue;
+        }
+        restated.push(Item {
+            kind: Kind::Intent,
+            title: h.meta.title.clone(),
+            source: String::new(),
+            state: "changed",
+            id: String::new(),
+            old: h.meta.id.clone(),
+            body: h.body.clone(),
+            tags: h.meta.tags.clone(),
+            replaces: Vec::new(),
+            parts: fresh,
+            revives: Vec::new(),
+            retires: Vec::new(),
+            was: Vec::new(),
+            changes: None,
+        });
+    }
+    items.extend(restated);
     keep_same(&mut items, &by_loc, &heads);
     describe_changes(&mut items, &records, &by_loc, &heads);
     if !dry_run {
@@ -5436,12 +5632,19 @@ pub fn import(
                     supersedes.push(id);
                 }
             }
-            let links: Vec<String> = it
-                .parts
-                .iter()
-                .filter_map(id_of)
-                .map(|id| format!("depends_on:{id}"))
-                .collect();
+            // A restated hand intent (no `source`) keeps its links and subject.
+            let hand = it
+                .source
+                .is_empty()
+                .then(|| by_id.get(it.old.as_str()))
+                .flatten();
+            let mut links = hand.map(|h| h.meta.links.clone()).unwrap_or_default();
+            for id in it.parts.iter().filter_map(id_of) {
+                let l = format!("depends_on:{id}");
+                if !links.contains(&l) {
+                    links.push(l);
+                }
+            }
             let r = ktesio_model::record(
                 repo,
                 RecordArgs {
@@ -5452,6 +5655,7 @@ pub fn import(
                     supersedes,
                     tags: it.tags.clone(),
                     source: it.source.clone(),
+                    subject: hand.map(|h| h.meta.subject.clone()).unwrap_or_default(),
                     ..Default::default()
                 },
             )?;
@@ -5459,6 +5663,7 @@ pub fn import(
             items[i].id = r.id;
         }
     }
+    let checks_cut = items.iter().map(|i| cut_checks(&i.body)).sum();
     let mut counts = BTreeMap::new();
     let mut by_type = BTreeMap::new();
     for it in &items {
@@ -5557,7 +5762,16 @@ pub fn import(
         removed,
         behind: None,
         newer: None,
+        checks_cut,
     })
+}
+
+/// The checks in `body` cut at [`AC_MAX`].
+fn cut_checks(body: &str) -> usize {
+    body.lines()
+        .filter_map(check_text)
+        .filter(|t| t.len() + 6 >= AC_MAX && t.ends_with("..."))
+        .count()
 }
 
 /// How the live record `r` of `it`, a deferred entry its title marks given
@@ -6146,7 +6360,7 @@ mod tests {
     }
 
     /// BMAD stories: hard-wrapped list items keep their continuation
-    /// lines; a check still too long is clipped and cites its line.
+    /// lines; a long check is kept whole.
     #[test]
     fn wrapped_list_items_are_joined() {
         let story = "# Story\n\n## Acceptance Criteria\n\n1. **Given** the tree,\n   **When** reviewed,\n   **Then** three packages are present at exact\n   pins *(AC1)*\n- Given a body, when inspected, then every element\nis enumerated in the one schema literal\n  - and nested detail stays with it\n\nNot part of an item.\n- Given a very long check, when written, then it goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on\n";
@@ -6161,7 +6375,7 @@ mod tests {
             got[1],
             "Given a body, when inspected, then every element is enumerated in the one schema literal and nested detail stays with it"
         );
-        assert!(got[2].ends_with("... (line 14)"), "{}", got[2]);
+        assert!(got[2].ends_with("on and on"), "{}", got[2]);
         assert_eq!(got.len(), 3, "{b}");
     }
 

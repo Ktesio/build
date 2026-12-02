@@ -26,6 +26,10 @@ import argparse, glob, json, os, shutil, statistics, subprocess, sys, tempfile, 
 # potion-base-8M 64% / 91%, 0.752; 89%. potion-base-32M 66% / 84%, 0.732; 91%.
 # potion-retrieval-32M 60% / 83%, 0.693; 84%. potion-base-4M 60% / 90%, 0.716; 86%.
 # No model 48% / 71%. The 8M default stays: the others trade hit@5 for hit@1 or lose both.
+# Measured 2026-12-02, after record search weighed titles over bodies (dec-knhkz7):
+# recall hit@1 69% hit@5 95%, pack hit@5 89%; no model 59%, 76%, 73% (62%, 91%, 89% and
+# 50%, 71%, 73% before). With ten open pull requests' records merged: 67%, 91%, 89%; no
+# model 57%, 76%, 70% (52%, 90% and 50%, 66% before).
 FLOORS = {"recall": {1: 0.62, 5: 0.88}, "pack": {5: 0.80}}
 
 def set_model(path, spec):
