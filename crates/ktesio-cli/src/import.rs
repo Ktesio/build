@@ -237,6 +237,15 @@ pub struct ImportOut {
     /// section its file no longer has; supersede or drop them by hand.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stale: Vec<String>,
+    /// Documents whose lines moved, by text added or removed that no record
+    /// holds (a dated note, say): their records stay as they are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines_moved: Vec<String>,
+    /// Records left `same` whose status tag is not the one their document
+    /// gives, as when a restatement kept the importer's `source`: nothing
+    /// is rewritten, so restate the record or fix the document.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub state_drift: Vec<StateDrift>,
     /// Stories of an epics file, and deferred-work entries, an intent
     /// written by hand already stands for: not imported; a story's epic
     /// depends on that intent.
@@ -438,6 +447,7 @@ fn merged_open(root: &Path, tracker: &BTreeMap<String, String>, file: &str) -> V
 /// The most commit subjects the tracker cross-check reads.
 const MERGE_LOG: usize = 20_000;
 
+#[derive(Clone)]
 struct Section {
     level: usize,
     head: String,
@@ -448,6 +458,7 @@ struct Section {
 }
 
 /// A parsed Markdown file: front matter scalars and heading sections.
+#[derive(Clone)]
 struct Doc {
     fm: BTreeMap<String, String>,
     secs: Vec<Section>,
@@ -1962,6 +1973,11 @@ struct Ctx<'a> {
     skipped: Vec<String>,
     kept: Vec<String>,
     folders: Vec<String>,
+    /// What each spec-like document's intent was made from, by location:
+    /// the document, its title and status, and whether it is a story file.
+    /// A story file that takes over another record numbers its checks again
+    /// against that record's.
+    made_from: std::collections::HashMap<String, (Doc, String, Option<String>, bool)>,
     /// ADRs that say they are superseded: (path, by number).
     superseded_by: Vec<(String, u32)>,
     /// Epics read from an epics file, written once the story files are read.
@@ -1987,6 +2003,16 @@ struct Hand {
     tracker: String,
     dropped: bool,
     body: String,
+}
+
+/// A record whose status tags (`record`) are not the ones its document
+/// gives (`document`), space-separated.
+#[derive(Debug, Serialize)]
+pub struct StateDrift {
+    pub id: String,
+    pub source: String,
+    pub record: String,
+    pub document: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -2037,6 +2063,7 @@ impl<'a> Ctx<'a> {
             skipped: Vec::new(),
             kept: Vec::new(),
             folders: Vec::new(),
+            made_from: Default::default(),
             superseded_by: Vec::new(),
             epics: Vec::new(),
             hand: Vec::new(),
@@ -2430,6 +2457,11 @@ impl<'a> Ctx<'a> {
             tags.push(format!("status-{n}"));
         }
         let title = title_of(&doc, fallback);
+        let story = tags.iter().any(|t| t == "story");
+        self.made_from.insert(
+            src.clone(),
+            (doc.clone(), title.clone(), status.clone(), story),
+        );
         self.intent(&doc, title.clone(), &src, "", status.as_deref(), tags);
         self.clarifications(&doc.secs, text, &src, &first);
         status
@@ -3000,6 +3032,8 @@ impl<'a> Ctx<'a> {
                     .push(e.src.clone());
             }
         }
+        // Story files that took over a record, each once.
+        let mut taken_over = std::collections::BTreeSet::new();
         for e in std::mem::take(&mut self.epics) {
             let mut deps = Vec::new();
             for st in &e.stories {
@@ -3070,6 +3104,31 @@ impl<'a> Ctx<'a> {
                     self.used_keys.insert(k);
                 }
                 let section = format!("{}@{}", e.src, clip(&st.head, 60));
+                // One file with no record yet takes over the record its story
+                // had: its section's, or the live intent written by hand
+                // that stood for it, and numbers its checks against that
+                // record's, as a rewrite of its own record would.
+                if let [n] = files[..]
+                    && !self.live_locs.contains(loc(&self.out[n].source))
+                    && taken_over.insert(n)
+                {
+                    let at = written.get(&st.num).map_or(&[][..], Vec::as_slice);
+                    let hand = self
+                        .hand_story(&e.src, st, at)
+                        .filter(|h| !h.1)
+                        .and_then(|h| self.hand.iter().find(|x| x.id == h.0));
+                    if let Some(h) = hand {
+                        self.out[n].was.push(format!("id:{}", h.id));
+                    }
+                    let hand_prior = hand.map(|h| {
+                        let mut p = Prior::default();
+                        p.add(&h.body);
+                        p
+                    });
+                    if let Some(prior) = hand_prior.as_ref().or(self.priors.get(&section)) {
+                        renumber(&mut self.out, &self.made_from, n, prior);
+                    }
+                }
                 for n in files {
                     let it = &mut self.out[n];
                     if !it.was.contains(&section) {
@@ -3401,6 +3460,40 @@ impl<'a> Ctx<'a> {
         }
         l
     }
+}
+
+/// Number the checks of the story file intent `out[n]` (and its parts)
+/// against `prior`, the record it takes over. Its hash is left as a first
+/// import gives it. When the parts would split otherwise than they did,
+/// nothing changes: a part's body never lands on another part.
+fn renumber(
+    out: &mut [Item],
+    made_from: &std::collections::HashMap<String, (Doc, String, Option<String>, bool)>,
+    n: usize,
+    prior: &Prior,
+) {
+    let src = loc(&out[n].source).to_string();
+    let Some((doc, title, status, story)) = made_from.get(&src) else {
+        return;
+    };
+    let (body, parts) = intent_body(doc, title, &src, status.as_deref(), *story, Some(prior));
+    if parts.len() != out[n].parts.len() {
+        return;
+    }
+    let mut at = Vec::new();
+    for ((head, _), l) in parts.iter().zip(&out[n].parts) {
+        // Where `intent_on` puts a part of a document keyed by its path.
+        let want = format!("{src}@{}", clip(&format!("{head}/"), 60));
+        let same = l == &want || l.strip_prefix(&want).is_some_and(|r| r.starts_with('~'));
+        match out.iter().position(|i| loc(&i.source) == l) {
+            Some(m) if same => at.push(m),
+            _ => return,
+        }
+    }
+    for (m, (_, b)) in at.into_iter().zip(parts) {
+        out[m].body = b;
+    }
+    out[n].body = body;
 }
 
 /// What a story section says of itself when it was given up: its heading's
@@ -4886,9 +4979,10 @@ fn loc(source: &str) -> &str {
 /// kind, title and body (a title too long to fit cut as `record` cuts it),
 /// tags and links (its parts' ids, from `id_of`; any other link differs),
 /// with nothing more to supersede. The `paths` and `ref` a new record takes
-/// from `r` are the same by construction; only the hash in `source` may
-/// differ, and that alone says nothing new. A link of `r` to an older
-/// version of a record reads as one to its live head (`heads`).
+/// from `r` are the same by construction; only the hash in `source` and the
+/// `(line N)` the body names may differ, and those alone say nothing new. A
+/// link of `r` to an older version of a record reads as one to its live
+/// head (`heads`).
 fn same_record(
     it: &Item,
     r: &Record,
@@ -4902,9 +4996,10 @@ fn same_record(
     } else {
         format!("{rest}\n\n{}", it.body.trim())
     };
+    // A `(line N)` that moved says nothing new either: the document shifted.
     if r.meta.kind != it.kind
         || r.meta.title != title
-        || r.body.trim() != body.trim()
+        || unlined(&r.body) != unlined(&body)
         || !it.revives.is_empty()
         || !it.retires.is_empty()
         || !it.replaces.is_empty()
@@ -4944,6 +5039,11 @@ fn written_body(it: &Item) -> String {
     } else {
         format!("{rest}\n\n{}", it.body.trim())
     }
+}
+
+/// `b` trimmed, each line without a closing ` (line N)`.
+fn unlined(b: &str) -> String {
+    b.trim().lines().map(unline).collect::<Vec<_>>().join("\n")
 }
 
 /// `l` without a closing ` (line N)`.
@@ -5036,9 +5136,10 @@ fn describe_changes(
             .iter()
             .filter_map(link)
             .map(|l| format!("depends_on:{l}"))
-            // A restated hand intent (no `source`) keeps its links.
+            // A rewrite of an intent written by hand keeps its links.
             .chain(
-                it.source
+                r.meta
+                    .source
                     .is_empty()
                     .then(|| live_links(r, heads))
                     .into_iter()
@@ -5357,10 +5458,15 @@ pub fn import(
     // file, so its history record ends too (the revive loop below).
     let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     for it in items.iter_mut().filter(|i| i.state == "new") {
+        // A location, or `id:` an intent written by hand the story had.
         let live = it
             .was
             .iter()
-            .filter_map(|l| by_loc.get(l.as_str()))
+            .filter_map(|l| match l.strip_prefix("id:") {
+                Some(id) if !gone.contains(id) => by_id.get(id),
+                Some(_) => None,
+                None => by_loc.get(l.as_str()),
+            })
             .find(|r| !taken.contains(&r.meta.id));
         let r = live.or_else(|| it.was.iter().find_map(|l| was_dropped.get(l.as_str())));
         let Some(r) = r else {
@@ -5589,6 +5695,46 @@ pub fn import(
     items.extend(restated);
     keep_same(&mut items, &by_loc, &heads);
     describe_changes(&mut items, &records, &by_loc, &heads);
+    // Documents whose lines moved under records that stay as they are: text
+    // was added or removed that no record holds.
+    let mut lines_moved: Vec<String> = Vec::new();
+    for it in items.iter().filter(|i| i.state == "same") {
+        let path = loc(&it.source).split('@').next().unwrap_or("");
+        let body = written_body(it);
+        // The live record at its place, not one a later record replaced.
+        if by_loc
+            .get(loc(&it.source))
+            .filter(|r| r.meta.id == it.id)
+            .is_some_and(|r| r.body.trim() != body.trim() && unlined(&r.body) == unlined(&body))
+            && !lines_moved.iter().any(|p| p == path)
+        {
+            lines_moved.push(path.to_string());
+        }
+    }
+    // Live records left `same` whose status is not the one their document
+    // gives: a restatement that kept the importer's `source` and hash.
+    let status = |tags: &[String]| -> String {
+        let mut s: Vec<&str> = tags
+            .iter()
+            .filter(|t| t.starts_with("status-"))
+            .map(String::as_str)
+            .collect();
+        s.sort();
+        s.join(" ")
+    };
+    let state_drift: Vec<StateDrift> = items
+        .iter()
+        .filter(|i| i.state == "same" && !status(&i.tags).is_empty())
+        .filter_map(|it| {
+            let r = by_loc.get(loc(&it.source)).filter(|r| r.meta.id == it.id)?;
+            (status(&r.meta.tags) != status(&it.tags)).then(|| StateDrift {
+                id: it.id.clone(),
+                source: loc(&it.source).to_string(),
+                record: status(&r.meta.tags),
+                document: status(&it.tags),
+            })
+        })
+        .collect();
     if !dry_run {
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
@@ -5632,12 +5778,11 @@ pub fn import(
                     supersedes.push(id);
                 }
             }
-            // A restated hand intent (no `source`) keeps its links and subject.
-            let hand = it
-                .source
-                .is_empty()
-                .then(|| by_id.get(it.old.as_str()))
-                .flatten();
+            // A rewrite of an intent written by hand (no `source`), restated
+            // or taken over by a story's file, keeps its links and subject.
+            let hand = by_id
+                .get(it.old.as_str())
+                .filter(|h| h.meta.source.is_empty());
             let mut links = hand.map(|h| h.meta.links.clone()).unwrap_or_default();
             for id in it.parts.iter().filter_map(id_of) {
                 let l = format!("depends_on:{id}");
@@ -5753,6 +5898,8 @@ pub fn import(
         tracker,
         skipped: std::mem::take(&mut c.skipped),
         stale,
+        lines_moved,
+        state_drift,
         matched: std::mem::take(&mut c.matched),
         scaffolding,
         kept: std::mem::take(&mut c.kept),
