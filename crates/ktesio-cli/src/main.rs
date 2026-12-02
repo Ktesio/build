@@ -68,9 +68,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "update" => {
             let dry = a.flag("dry-run");
+            let init = a.flag("init");
             a.done()?;
-            let out = update::run(dry, &cwd)?;
-            emit(json, &out, || update::human(&out, dry))?;
+            let out = update::run(dry, init, &cwd)?;
+            emit(json, &out, || update::human(&out, dry, init))?;
             0
         }
         "init" => init::run(&cwd, &mut a, json)?,

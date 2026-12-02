@@ -162,13 +162,13 @@ fn a_deleted_codex_entry_stays_deleted() {
         assert!(!r.has_codex(), "{args:?} recreated it");
     }
 
-    // `ktb update` refreshes a repo whose stamp is from another ktb, with
-    // `init --host <ktesio.toml's hosts>`.
+    // `ktb update --init` refreshes a repo whose stamp is from another ktb,
+    // with `init --host <ktesio.toml's hosts>` (int-vg9cj4#ac3).
     let stamp = r.root().join(".ktesio/installed");
     std::fs::write(&stamp, "0.0.1 00000000\n").unwrap();
     for args in [
         &["update", "--dry-run", "--json"][..],
-        &["update", "--json"],
+        &["update", "--init", "--json"],
     ] {
         let v = r.json(args);
         assert_eq!(v["repo"]["stale"], true, "{v}");
