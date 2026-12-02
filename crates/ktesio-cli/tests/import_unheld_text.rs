@@ -143,9 +143,9 @@ fn all_same(v: &Value) -> bool {
         .all(|i| i["state"] == "same")
 }
 
-/// int-rm0p4w#ac1: a story's file that takes over its section's record
-/// lists the section's lines neither record holds: the moved dependency
-/// and the GO edge, not the checks the records keep.
+/// int-rm0p4w#ac1, int-k8bcxp#ac1: a story's file that takes over its
+/// section's record lists the section's lines its own record does not
+/// hold: the moved dependency and the GO edge, not the checks it keeps.
 #[test]
 fn a_takeover_lists_the_section_lines_it_drops() {
     let r = Repo::new("takeover");
@@ -167,11 +167,16 @@ fn a_takeover_lists_the_section_lines_it_drops() {
         dropped.iter().any(|l| l.contains("waits on Story 3.1")),
         "{dropped:?}"
     );
-    // Lines a record holds are not dropped, nor is a label.
+    // Lines the story's record holds are not dropped, nor is a label. The
+    // story line it words otherwise is (int-k8bcxp#ac1).
     assert!(
-        !dropped.iter().any(|l| l.contains("cookie")
-            || l.contains("sign out.")
-            || l.contains("Acceptance Criteria")),
+        !dropped
+            .iter()
+            .any(|l| l.contains("cookie") || l.contains("Acceptance Criteria")),
+        "{dropped:?}"
+    );
+    assert!(
+        dropped.iter().any(|l| l.contains("sign out.")),
         "{dropped:?}"
     );
     assert_eq!(item(&dry, &format!("{EPICS}@Epic 2"))["state"], "changed");
