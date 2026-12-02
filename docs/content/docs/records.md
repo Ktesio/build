@@ -60,7 +60,7 @@ Ids are random, so records made on different branches never collide. A record is
 | `confidence` | assumptions only | 0 to 1. Required on assumptions. |
 | `leash` | assumptions only | The number of tasks that may build on the assumption before it is accepted or rejected. At least 1. Required on assumptions. |
 
-Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record.
+Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record: move a part that stands alone into a record of its own (with the same `paths`, and its own `subject` or none) and link to it with `depends_on`. A pack for the files both cover finds both; a pack of the first record by id brings the part, and `recall --from ID --edge depends_on` lists it. An intent does the same with parts, as a goal does. A record that supersedes another needs only what is true now: the superseded records keep the history, and `recall --from ID --edge supersedes` walks it.
 
 `ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them. See [Drift](#drift).
 
