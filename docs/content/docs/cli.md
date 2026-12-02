@@ -112,7 +112,7 @@ Writes one record and prints its id and path. `KIND` is one of the seven kinds. 
 - `--path` names a file, folder or glob the record applies to. Repeat.
 - `--tag` adds a tag. Repeat.
 - `--subject` is the key for what a decision or contract settles.
-- `--ref` is a tracker reference, such as `LIN-123`.
+- `--ref` is a tracker reference, such as `LIN-123`, or a repo file the record restates, such as `docs/prd.md@FR-56: Refunds`. `check` warns when that file changes.
 - `--source` says where an imported record came from.
 - `--confidence` (0 to 1) and `--leash` (a number of tasks) are required on an assumption.
 - `--check` (a command) and `--severity` (`error` or `warn`) belong to a control.

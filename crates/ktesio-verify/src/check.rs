@@ -1,8 +1,8 @@
 //! Drift between records and code: invalid files, broken links,
 //! contradictions, records marked dropped at their source, imported records
 //! whose document changed, intents an older import cut short, paths that
-//! no longer exist, records whose code changed after they were written, and
-//! spent leashes.
+//! no longer exist, records whose code changed after they were written,
+//! records whose `ref` document changed after them, and spent leashes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -95,6 +95,150 @@ pub(crate) fn leashes(store: &Store, recs: &[&Record]) -> Result<Vec<(String, i6
         v.push((r.meta.id.clone(), used, r.meta.leash.unwrap_or(1) as i64));
     }
     Ok(v)
+}
+
+/// The repo document a `ref` names (`path`, `path@Heading`, `path#anchor`),
+/// when it is a Markdown or text file here, not a symlink; a tracker
+/// reference such as `#45`, or a code file, is none.
+fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
+    let p = r.split(['@', '#']).next()?.trim().replace('\\', "/");
+    let p = p.strip_prefix("./").unwrap_or(&p);
+    let doc = p
+        .rsplit_once('.')
+        .is_some_and(|(_, e)| DOC_EXTS.contains(&e.to_ascii_lowercase().as_str()));
+    let ok = doc
+        && !p.starts_with('/')
+        && !p.contains("://")
+        && !p.split('/').any(|c| c == "..")
+        && std::fs::symlink_metadata(repo.root.join(p)).is_ok_and(|m| m.is_file());
+    ok.then(|| p.to_string())
+}
+
+/// What a `ref` can name as a document.
+const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
+
+/// A Markdown ATX heading (at most 3 spaces in): its level and its text,
+/// folded, without a closing run of `#`.
+fn heading(l: &str) -> Option<(usize, String)> {
+    let t = l.trim_start_matches(' ');
+    if l.len() - t.len() > 3 {
+        return None;
+    }
+    let n = t.bytes().take_while(|&b| b == b'#').count();
+    let rest = &t[n..];
+    if !(1..=6).contains(&n) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return None;
+    }
+    let mut text = rest.trim();
+    let bare = text.trim_end_matches('#');
+    if bare.is_empty() || bare.ends_with([' ', '\t']) {
+        text = bare;
+    }
+    Some((n, fold(text)))
+}
+
+fn fold(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The text under the one heading of `doc` that reads `title`, down to the
+/// next heading at its level or above. None when no heading or several do.
+fn section(doc: &str, title: &str) -> Option<String> {
+    let want = fold(title);
+    if want.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = doc.lines().map(|l| l.trim_end()).collect();
+    // The open code fence: its character and length.
+    let mut fence: Option<(u8, usize)> = None;
+    let heads: Vec<(usize, usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let t = l.trim_start();
+            let c = *t.as_bytes().first()?;
+            let run = t.bytes().take_while(|&b| b == c).count();
+            if (c == b'`' || c == b'~') && run >= 3 {
+                match fence {
+                    None => fence = Some((c, run)),
+                    Some((f, n)) if f == c && run >= n && t[run..].trim().is_empty() => {
+                        fence = None
+                    }
+                    _ => {}
+                }
+                return None;
+            }
+            if fence.is_some() {
+                return None;
+            }
+            heading(l).map(|(n, h)| (i, n, h))
+        })
+        .collect();
+    let mut hits = heads.iter().filter(|h| h.2 == want);
+    let (i, n, _) = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    let end = heads
+        .iter()
+        .find(|h| h.0 > *i && h.1 <= *n)
+        .map_or(lines.len(), |h| h.0);
+    Some(lines[i + 1..end].join("\n").trim().to_string())
+}
+
+/// The records of `by_doc` (document to the records that `ref` it) whose
+/// document changed after the commit that added the record: the section
+/// the `ref` anchor or the record's title names when the document had
+/// exactly one such heading then, else the whole document. A record not
+/// committed, or a document not in that commit, is left out.
+fn ref_changed<'a>(
+    repo: &Repo,
+    by_doc: &BTreeMap<String, Vec<&'a Record>>,
+) -> Vec<(String, Vec<&'a Record>)> {
+    let paths: Vec<&str> = by_doc.values().flatten().map(|r| r.path.as_str()).collect();
+    let added = added_in(repo, &paths);
+    let mut out = Vec::new();
+    for (doc, rs) in by_doc {
+        let Ok(now) = std::fs::read_to_string(repo.root.join(doc)) else {
+            continue;
+        };
+        let now = now.replace("\r\n", "\n");
+        let mut then: BTreeMap<&str, Option<String>> = BTreeMap::new();
+        let mut hit = Vec::new();
+        for r in rs {
+            let Some(c) = added.get(r.path.as_str()) else {
+                continue;
+            };
+            let Some(old) = then
+                .entry(c)
+                .or_insert_with(|| {
+                    git(&repo.root, &["show", &format!("{c}:./{doc}")])
+                        .map(|t| t.replace("\r\n", "\n"))
+                })
+                .as_deref()
+            else {
+                continue;
+            };
+            let anchor = r.meta.tracker.split_once('@').map(|x| x.1);
+            let key = anchor.unwrap_or(r.meta.title.as_str());
+            let moved = match section(old, key) {
+                Some(s) => section(&now, key).as_deref() != Some(s.as_str()),
+                // A section it names that was not there: no answer.
+                None if anchor.is_some() => false,
+                None => old != now,
+            };
+            if moved {
+                hit.push(*r);
+            }
+        }
+        if !hit.is_empty() {
+            out.push((doc.clone(), hit));
+        }
+    }
+    out
 }
 
 pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Result<CheckOut> {
@@ -423,7 +567,77 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             ));
         }
     }
+    // Written by hand from a document named in `ref`: the document, or
+    // the section the record names, changed after the commit that added
+    // the record. By default only for documents changed since `HEAD`.
+    let mut by_doc: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
+    for r in act.iter().filter(|r| {
+        r.meta.source.is_empty()
+            && r.meta.kind != Kind::Question
+            && !r.meta.tags.iter().any(|t| t == "history")
+            && !changed.contains(&r.path)
+    }) {
+        if let Some(doc) = ref_doc(repo, &r.meta.tracker)
+            && (all || changed.contains(&doc))
+            && !is_done(r)
+        {
+            by_doc.entry(doc).or_default().push(*r);
+        }
+    }
+    for (doc, rs) in ref_changed(repo, &by_doc) {
+        let (which, words) = match rs.as_slice() {
+            [r] => (
+                format!("{} ({})", r.meta.id, r.meta.title),
+                ["restates", "its", "it", "was", "is it"],
+            ),
+            _ => {
+                let ids: Vec<&str> = rs.iter().map(|r| r.meta.id.as_str()).collect();
+                let which = if ids.len() <= 3 {
+                    ids.join(", ")
+                } else {
+                    format!("{} and {} more", ids[..3].join(", "), ids.len() - 3)
+                };
+                (which, ["restate", "their", "they", "were", "are they"])
+            }
+        };
+        out.findings.push(f(
+            "ref-changed",
+            "warn",
+            &rs[0].meta.id,
+            format!(
+                "{which} {} {doc} ({} `ref`), which changed after {} {} committed; {} still true?",
+                words[0], words[1], words[2], words[3], words[4]
+            ),
+        ));
+    }
     out.ok = !out.findings.iter().any(|x| x.severity == "error");
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// The commit that added each of the record files `paths`, relative to the
+/// repo, in git calls that fit a command line; a file not committed is
+/// missing.
+fn added_in(repo: &Repo, paths: &[&str]) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    for chunk in paths.chunks(200) {
+        let mut args = vec![
+            "log",
+            "--relative",
+            "--diff-filter=A",
+            "--format=\x01%H",
+            "--name-only",
+            "--",
+        ];
+        args.extend(chunk);
+        let mut at = String::new();
+        for l in git(&repo.root, &args).unwrap_or_default().lines() {
+            if let Some(c) = l.strip_prefix('\x01') {
+                at = c.to_string();
+            } else if !l.is_empty() && !at.is_empty() {
+                m.entry(l.to_string()).or_insert_with(|| at.clone());
+            }
+        }
+    }
+    m
 }
