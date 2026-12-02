@@ -291,6 +291,15 @@ fn split_hint(meta: &Meta) -> String {
     format!("{restated}{rest}")
 }
 
+/// The entry of [`RELS`] an unknown relation nearly spells: the same but
+/// for case or `-`, or one that starts the other (`implement`, `depends`).
+fn closest_rel(rel: &str) -> Option<&'static str> {
+    let g = rel.to_ascii_lowercase().replace('-', "_");
+    RELS.iter()
+        .copied()
+        .find(|r| *r == g || (g.len() >= 4 && (r.starts_with(g.as_str()) || g.starts_with(r))))
+}
+
 /// Format rules, independent of other records.
 pub fn validate(meta: &Meta, body: &str) -> Result<()> {
     let bad = |m: String| Err(Error::usage(format!("{}: {m}", meta.id)));
@@ -321,6 +330,15 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
     for l in &meta.links {
         match l.split_once(':') {
             Some((rel, id)) if RELS.contains(&rel) && valid_id(id) => {}
+            Some((rel, _)) if !rel.is_empty() && !RELS.contains(&rel) => {
+                let near = closest_rel(rel)
+                    .map(|r| format!(" (closest: {r})"))
+                    .unwrap_or_default();
+                return bad(format!(
+                    "link {l:?}: unknown relation {rel:?}{near}; use one of {}",
+                    RELS.join(", ")
+                ));
+            }
             _ => {
                 return bad(format!(
                     "link {l:?} must be rel:id, rel in {}",
