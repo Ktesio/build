@@ -768,19 +768,78 @@ fn commit_message(
     m
 }
 
-/// A line that can stand in a trailer block: `Key: value`.
-fn is_trailer(line: &str) -> bool {
-    line.split_once(": ").is_some_and(|(k, v)| {
-        !k.is_empty()
-            && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && !v.trim().is_empty()
-    })
+/// Whether git reads `line` as a trailer by its separator: a token of
+/// letters, digits and `-`, optional spaces, then `:` (git's
+/// `find_separator`, with the default `trailer.separators`).
+fn has_separator(line: &str) -> bool {
+    let mut spaced = false;
+    for (i, c) in line.bytes().enumerate() {
+        if c == b':' {
+            // A URL (`https://`) is no trailer to git.
+            return i > 0 && !line[i + 1..].starts_with("//");
+        }
+        if !spaced && (c.is_ascii_alphanumeric() || c == b'-') {
+            continue;
+        }
+        if i > 0 && (c == b' ' || c == b'\t') {
+            spaced = true;
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+/// Whether `message` ends in a paragraph git reads as trailers, by git's
+/// own rule (`find_trailer_block_start` in trailer.c): the last paragraph
+/// after the subject's, when every line is a trailer, or when it holds a
+/// line git writes itself (`Signed-off-by: `, `(cherry picked from commit `)
+/// and at least a quarter of its lines are trailers. A line that opens with
+/// a space continues the trailer above it; `#` lines are comments. git's
+/// default settings are assumed (`core.commentChar`, `trailer.*`).
+fn ends_in_trailers(message: &str) -> bool {
+    const GIT_WRITES: [&str; 2] = ["Signed-off-by: ", "(cherry picked from commit "];
+    // git's `isspace`: no form feed or vertical tab.
+    let blank = |l: &str| l.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+    let lines: Vec<&str> = message.lines().collect();
+    // The subject's paragraph never holds trailers.
+    let Some(title) = lines.iter().position(|l| !l.starts_with('#') && blank(l)) else {
+        return false;
+    };
+    let (mut trailers, mut others, mut held) = (0usize, 0usize, 0usize);
+    let (mut git_line, mut seen) = (false, false);
+    for l in lines[title..].iter().rev() {
+        if l.starts_with('#') {
+            others += std::mem::take(&mut held);
+        } else if blank(l) {
+            if seen {
+                others += held;
+                return trailers > 0 && (others == 0 || (git_line && trailers * 3 >= others));
+            }
+        } else {
+            seen = true;
+            if GIT_WRITES.iter().any(|p| l.starts_with(p)) {
+                git_line = true;
+                trailers += 1;
+                held = 0;
+            } else if has_separator(l) {
+                trailers += 1;
+                held = 0;
+            } else if l.starts_with([' ', '\t', '\r']) {
+                held += 1;
+            } else {
+                others += 1 + std::mem::take(&mut held);
+            }
+        }
+    }
+    false
 }
 
 /// The commit message when the caller gave one: their subject and body,
-/// then the trailers verify would have written. Trailers the caller ended
-/// the message with (`Assisted-by:`, say) join that block, since git reads
-/// only the last paragraph as trailers.
+/// then the trailers verify would have written. When the message already
+/// ends in a trailer block (`Co-Authored-By:`, say), verify's trailers
+/// join it after the caller's, since git reads only the last paragraph as
+/// trailers.
 fn with_message(message: &str, generated: String) -> String {
     let message = message.trim();
     if message.is_empty() {
@@ -790,9 +849,7 @@ fn with_message(message: &str, generated: String) -> String {
         .trim_end()
         .rsplit_once("\n\n")
         .map_or("", |(_, t)| t);
-    let own = message
-        .rsplit_once("\n\n")
-        .is_some_and(|(_, last)| last.lines().all(is_trailer));
+    let own = ends_in_trailers(message);
     format!("{message}{}{trailers}\n", if own { "\n" } else { "\n\n" })
 }
 
@@ -1805,6 +1862,75 @@ mod tests {
 
     fn subject_cut(s: &str) -> &str {
         subject_cut_to(s, SUBJECT)
+    }
+
+    /// int-kdeerq#ac1: the trailer-block rule agrees with git's own parser.
+    #[test]
+    fn trailer_blocks_as_git_reads_them() {
+        let cases = [
+            ("Fix a\n\nCo-Authored-By: C <c@x>", true),
+            ("Fix a\n\nWhy.\n\nCo-Authored-By: C\n <c@x>", true),
+            ("Fix a\n\nCloses #1\nSigned-off-by: T <t@x>", true),
+            (
+                "Fix a\n\nOne\nTwo\nThree\nFour\nSigned-off-by: T <t@x>",
+                false,
+            ),
+            ("Fix a\n\nWhy.\n  \n(cherry picked from commit 0a)", true),
+            ("Fix a\n\nKey:value\nOther-Key :value", true),
+            ("Fix a\r\n\r\nCo-Authored-By: C <c@x>", true),
+            ("Fix a\n\nCo-Authored-By: C <c@x>\n# a comment", true),
+            (
+                "Fix a\n\nNote: the line moved\nand the test with it.",
+                false,
+            ),
+            ("Fix a\n\nCo Authored: C", false),
+            ("Fix: a\nKey: value", false),
+            ("Fix: a", false),
+            ("Fix a\n\n: no token", false),
+            ("Fix a\n\n folded with nothing above", false),
+            ("Fix a\n\nOne\nTwo\nThree\nSigned-off-by: T <t@x>", true),
+            ("Fix a\n\nKey: v\n# note\nKey2: v", true),
+            ("Fix a\n\nWhy it moved\n# note\nKey: v", false),
+            ("Fix a\n\nWhy it moved\n folded\nKey: v", false),
+            ("Fix a\n\nReviewed-by:\nKey: v", true),
+            ("Fix a\n\nhttps://x.y/z", false),
+            ("Fix a\n\nCo-Authored-By: C\nhttps://x.y/z", false),
+            ("Fix a\n\nKey:/x\nOther: //x", true),
+            ("Fix a\n\nSee https://x.y/z", false),
+            ("Fix a\n\nKey: v\n\x0c\nKey2: v", false),
+            (
+                "Fix a\n\nWhy.\n\nCo-Authored-By: C <c@x>\nRefs ABC-1",
+                false,
+            ),
+        ];
+        for (m, want) in cases {
+            assert_eq!(ends_in_trailers(m), want, "{m:?}");
+            // Older git reads a URL as a trailer: compare the rest only.
+            if m.contains("://") {
+                continue;
+            }
+            // git joins a trailer it adds to the block it found, or opens
+            // a paragraph of its own.
+            let git = std::process::Command::new("git")
+                .args([
+                    "interpret-trailers",
+                    "--no-divider",
+                    "--trailer",
+                    "X-Probe: 1",
+                ])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .and_then(|mut c| {
+                    use std::io::Write;
+                    c.stdin.take().unwrap().write_all(m.as_bytes())?;
+                    c.wait_with_output()
+                });
+            if let Some(o) = git.ok().filter(|o| o.status.success()) {
+                let joined = !String::from_utf8_lossy(&o.stdout).contains("\n\nX-Probe");
+                assert_eq!(joined, want, "git differs on {m:?}");
+            }
+        }
     }
 
     #[test]
