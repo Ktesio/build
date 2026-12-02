@@ -34,7 +34,7 @@ fn wal(conn: &Connection) -> rusqlite::Result<()> {
     }
 }
 /// Bump when the schema changes; an old cache is dropped and rebuilt.
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -93,7 +93,8 @@ CREATE TABLE recs(
 CREATE TABLE emb(h INTEGER PRIMARY KEY, v BLOB NOT NULL);
 CREATE TABLE packs(key INTEGER PRIMARY KEY, out TEXT NOT NULL);
 CREATE VIRTUAL TABLE sym_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
-CREATE VIRTUAL TABLE rec_fts USING fts5(words, content='', contentless_delete=1, tokenize='unicode61');
+-- head: a record's id, title and subject; words: its body and paths.
+CREATE VIRTUAL TABLE rec_fts USING fts5(head, words, content='', contentless_delete=1, tokenize='unicode61');
 "#;
 
 const INDEX_TABLES: &[&str] = &[

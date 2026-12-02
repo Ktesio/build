@@ -40,7 +40,7 @@ Run state is never dropped, only added to:
 | --- | --- |
 | Exported symbol | name split into words, kind, signature, doc, file stem |
 | File | one summary: path words, doc, up to 24 exported names |
-| Active record | title and the first 600 characters of the body |
+| Active record | title twice, then the first 600 characters of the body without its `acN` checks |
 
 A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again, and a different model gets different keys. Vectors that nothing refers to are dropped at the end of each sync.
 
@@ -64,7 +64,7 @@ The default model is `minishlab/potion-base-8M`. After the one fetch per machine
 
 Search lives in `crates/ktesio-context`. Every query takes the same steps:
 
-1. **Full text.** FTS5 ranks symbol or record words by BM25. Stop words are dropped and the remaining terms are OR-ed.
+1. **Full text.** FTS5 ranks symbol or record words by BM25. Stop words are dropped and the remaining terms are OR-ed. For records, question words (how, what, why, who, which, where, does) are dropped too, and a word in a record's title, id or subject counts eight times one in its body.
 2. **Vector scan**, if a model is loaded. A brute-force integer dot product runs over the stored `i8` vectors and keeps the top k. A hit is dropped when its cosine is 0.25 or less, or when it is more than a band below the best hit.
 3. **Merge.** The ranked lists are merged by reciprocal-rank fusion.
 
@@ -173,6 +173,16 @@ The questions are about this repo's own records, so every new record competes wi
 | no model | 55% | 76% | 70% |
 
 That is why the recall hit@1 floor moved from 70% to 62% (`dec-rtyxms`). Measure both ways before you move a floor.
+
+Record search weighs a title over a body, drops question words and embeds no `acN` checks (`dec-knhkz7`). Measured 2026-12-02, on this repo and with the records of ten more pull requests merged into it:
+
+| | Recall hit@1 | Recall hit@5 | Pack hit@5 |
+| --- | --- | --- | --- |
+| before, this repo | 62% | 91% | 89% |
+| after, this repo | 69% | 95% | 89% |
+| before, ten more PRs | 52% | 90% | 89% |
+| after, ten more PRs | 67% | 91% | 89% |
+| after, no model, this repo | 59% | 76% | 73% |
 
 `--model` compares another model, or `off`, and only reports.
 
