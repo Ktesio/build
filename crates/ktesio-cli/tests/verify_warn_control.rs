@@ -169,7 +169,7 @@ fn failed_warn_control_is_named_in_the_task_commit() {
     let v = r.verify(&[&id]);
     assert_eq!(v["pass"], true, "{v}");
     assert!(flagged(&v, &ctl), "{v}");
-    assert_eq!(r.warn_trailers(), [ctl.clone()]);
+    assert_eq!(r.warn_trailers(), std::slice::from_ref(&ctl));
     let task = r.git(&[
         "log",
         "-1",
