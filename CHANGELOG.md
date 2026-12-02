@@ -2,6 +2,32 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.18] - 2026-12-02
+
+The index rebuilds once after the upgrade, since record search changed its tables; run state is kept. A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: documents with long checks come back `changed` with them whole, and a PRD split into parts by hand comes back `same`.
+
+### Added
+
+- `ktb verify TASK --timeout S`, or `KTESIO_VERIFY_TIMEOUT_S`, sets each check's time limit for one run without editing `ktesio.toml`; `verify merge` takes it too. A check stopped at the limit shows `timeout: true` and says how to give it longer, apart from a failing test. (#142, closes #138)
+- `ktb check --confirm ID [--note T]` records that a stale record still holds for the files flagged, in `.ktesio/confirmed/`; `stale` stays quiet for them until they change again. (#137, closes #128)
+- `ktb check` warns `ref-changed` when the Markdown or text document a hand-written record's `ref` names changed after the record was committed: the section the `ref` or the record's title names, else the whole file. By default only for documents changed since `HEAD`; `--all` looks at every one. (#136, closes #123)
+
+### Changed
+
+- Record search weighs a record's title, id and subject over its body, drops question words (how, what, why, ...), and embeds a record by its title and prose without its `acN` checks. Recall hit@1 on this repo's benchmark goes from 62% to 69%. (#154)
+- `ktb plan` sizes a task by how many files it changes: only six or more make it large, and long files alone make it medium at most. Dependent modules score only for a `refactor`, `rename` or `migration` task or files tagged `public-api` or `schema`. A `docs` or `chore` task takes its floor from `[guard] risk` alone, not from record tags. (#133, #146, closes #120, #141)
+
+### Fixed
+
+- Import keeps each acceptance check whole up to 4,000 bytes, moving a long document's checks into more parts; only a longer check is cut, and the reply counts it in `checks_cut`. A check an earlier import cut keeps its number. (#130, closes #125)
+- Import leaves a PRD part to a live hand-written intent whose `ref` names the PRD and whose title names the part's requirement id or section, and links any new part from the hand parent. (#131, closes #122)
+- When verify's repo-wide command fails after the task's check passed, each entry in `ran` says why it ran, `failed` names the failing tests, and a full disk, an I/O error or a killed process is reported as `infra` with its remedy. The failure says how to commit the held work. (#145, closes #139, #143)
+- `ktb plan` given free text as `intent` prints the `ktb record intent --title '...'` command that records it, ready to paste. (#144, closes #140)
+- `ktb plan` sizes a named file the index doesn't hold (a new file, a record under `.ktesio/`) from the working tree, instead of as 0 lines. (#133, closes #120)
+- A `source-changed` finding says whether the document changed since import or this ktb reads it differently. (#135, closes #124)
+- `ktb doctor` shows the version of the `ktb` on PATH, says when it is behind the latest release, and names a newer install it shadows. (#132, closes #126)
+- A record over the 8 KB body cap is refused with its size and how to split it for its kind. (#134, closes #119)
+
 ## [0.0.17] - 2026-12-01
 
 ### Fixed
@@ -269,6 +295,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.18]: https://github.com/Ktesio/build/releases/tag/v0.0.18
 [0.0.17]: https://github.com/Ktesio/build/releases/tag/v0.0.17
 [0.0.16]: https://github.com/Ktesio/build/releases/tag/v0.0.16
 [0.0.15]: https://github.com/Ktesio/build/releases/tag/v0.0.15
