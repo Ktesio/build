@@ -433,7 +433,8 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
             "INSERT INTO recs(id, kind, title, body, paths, tags, links, active, hash, eh)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL) RETURNING rid",
         )?;
-        let mut ins_fts = tx.prepare_cached("INSERT INTO rec_fts(rowid, words) VALUES(?1, ?2)")?;
+        let mut ins_fts =
+            tx.prepare_cached("INSERT INTO rec_fts(rowid, head, words) VALUES(?1, ?2, ?3)")?;
         for r in &records {
             let m = &r.meta;
             let active = !gone.contains(m.id.as_str());
@@ -477,16 +478,11 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
                 ],
                 |row| row.get(0),
             )?;
+            // Title words weigh more than body words at search time.
             ins_fts.execute(params![
                 rid,
-                format!(
-                    "{} {} {} {} {}",
-                    m.id,
-                    m.title,
-                    m.subject,
-                    r.body,
-                    m.paths.join(" ")
-                )
+                format!("{} {} {}", m.id, m.title, m.subject),
+                format!("{} {}", r.body, m.paths.join(" "))
             ])?;
             out.records += 1;
         }
@@ -542,6 +538,20 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     Ok(out)
 }
 
+/// The text a record's vector is computed from: the title twice, then the
+/// start of the body without its `acN` checks. The vector is a mean over
+/// tokens, so this keeps what the record is about from being drowned out by
+/// a long list of the details its checks name.
+fn rec_text(title: &str, body: &str) -> String {
+    let prose: String = body
+        .lines()
+        .filter(|l| ktesio_model::ac_id(l).is_none())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cut: String = prose.chars().take(600).collect();
+    format!("{title} {title} {cut}")
+}
+
 /// Compute vectors for rows whose text hash has none yet. Returns how many
 /// new vectors were computed.
 fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result<usize> {
@@ -593,11 +603,9 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
         let mut st =
             conn.prepare("SELECT rid, title, body FROM recs WHERE eh IS NULL AND active=1")?;
         let rows = st.query_map([], |r| {
-            let body: String = r.get(2)?;
-            let cut: String = body.chars().take(600).collect();
             Ok((
                 r.get::<_, i64>(0)?,
-                format!("{} {cut}", r.get::<_, String>(1)?),
+                rec_text(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?),
             ))
         })?;
         for row in rows {
@@ -651,5 +659,16 @@ mod tests {
         assert!(skipped("app.min.js", &[]));
         assert!(!skipped("src/lib.rs", &[]));
         assert!(skipped("src/gen/x.rs", &["src/gen".into()]));
+    }
+
+    #[test]
+    fn record_vector_text_leaves_out_checks() {
+        let body = "Why it matters.\nac1: one detail\n- ac2: another\nac: not a check\nMore prose.";
+        assert_eq!(
+            rec_text("A title", body),
+            "A title A title Why it matters.\nac: not a check\nMore prose."
+        );
+        let long = "x".repeat(700);
+        assert_eq!(rec_text("T", &long).len(), "T T ".len() + 600);
     }
 }
