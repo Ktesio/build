@@ -85,6 +85,7 @@ Verify ends each task commit with these trailers:
 | `Ktesio-Intent` | the intent the slice delivers, when it has one |
 | `Ktesio-Checks` | on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...` |
 | `Ktesio-Assumption` | one line for each assumption the task builds on |
+| `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too. See [A test red by design](#a-test-red-by-design) |
 | the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
 
 The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. Don't edit or drop them.
@@ -120,7 +121,7 @@ ktb verify merge --commit
 While a merge is in progress, verify checks the merged tree like any change.
 
 - **Conflicts:** verify fails while one is unresolved. A text file both branches have is resolved once its conflict markers are gone. Any other conflict, such as a binary file or a file one branch deleted, is resolved once you `git add` or `git rm` the path.
-- **On a pass:** it concludes the merge with the message git wrote, adds no trailers and counts no attempt.
+- **On a pass:** it concludes the merge with the message git wrote, adds no trailers but `Ktesio-Warn`, and counts no attempt.
 - **What the commit holds:** what git merged plus every tracked change made since. Untracked files stay out.
 - **Review:** the review lenses cover only the files that differ from both branches: the conflicts you resolved and the files both changed.
 - **Fast-forward:** if git fast-forwards, there is no merge to conclude.
@@ -157,6 +158,19 @@ Verify still holds the commit: the repo's commands are part of what done means. 
 - or, as a last resort when it failed on the machine or on tests the change doesn't touch, commit the work yourself: stage the task's changes (not `left_out`) and run `git commit -F -` with the message `failure` gives, trailers included.
 
 A failing task check, control or coverage floor gets no such path. A commit made this way leaves the task's verify outcome as it was.
+
+### A test red by design
+
+Some tests fail until a step outside the repo happens, such as a build guard that passes once a key is set at deploy time. Verify has no per-run excuse for a failing command. Record the failure instead:
+
+1. Leave that test out of the lane in `[verify] commands`: use the runner's exclude option, or a script that runs the lane without it.
+2. Record a `control` that runs it, with severity `warn`, and say in its body what it waits for: `ktb record control --title "Build guard waits for the site key" --check "npm run test:guard" --severity warn < body`.
+3. While it fails, it doesn't block the commit: verify lists it in `flags` and names it in the commit, a merge's too, as `Ktesio-Warn: <control id>`. Every verify runs it again. Controls run only once the repo's commands pass, so a commit made by hand after a failed lane has no `Ktesio-Warn`.
+4. Once the step is done, supersede the control with one of severity `error`.
+
+### Chained lanes
+
+A test script that chains its suites with `&&` stops at the first failure, and verify sees only that one. List the lanes as separate `[verify] commands` entries instead. Verify still stops at the first lane that fails, but `ran` names it, and the lanes that passed are cached on the next run.
 
 ## Review lenses
 
