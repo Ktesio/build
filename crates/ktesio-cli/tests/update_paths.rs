@@ -814,7 +814,8 @@ mod unix {
         assert!(!shown.contains("Run `ktb update`."), "{shown}");
     }
 
-    /// At a terminal `ktb update` prints a screen, not JSON.
+    /// At a terminal `ktb update` prints a screen, not JSON; with `--init`
+    /// it says what it refreshed (int-vg9cj4#ac3).
     #[test]
     fn update_at_a_terminal_says_what_it_would_do_and_did() {
         let s = Sandbox::new("human");
@@ -824,7 +825,7 @@ mod unix {
         let repo = s.repo(&exe);
         std::fs::write(repo.join(".ktesio/installed"), "0.0.1 00000000\n").unwrap();
 
-        let shown = tty(&s, &repo, &exe, &["update", "--dry-run"], &[]);
+        let shown = tty(&s, &repo, &exe, &["update", "--dry-run", "--init"], &[]);
         assert!(
             shown.contains(&format!(
                 "ktb 9.9.9 is out (you have {VERSION}). `ktb update` would run: replace "
@@ -832,11 +833,11 @@ mod unix {
             "{shown}"
         );
         assert!(
-            shown.contains("`ktb update` would also refresh the skills and agents in"),
+            shown.contains("`ktb update --init` would also refresh the skills and agents in"),
             "{shown}"
         );
 
-        let shown = tty(&s, &repo, &exe, &["update"], &[]);
+        let shown = tty(&s, &repo, &exe, &["update", "--init"], &[]);
         assert!(
             shown.contains(&format!("ktb {VERSION} -> 9.9.9 (binary)")),
             "{shown}"
@@ -869,7 +870,13 @@ mod unix {
 
         // A stale repo under sudo is named, not refreshed.
         std::fs::write(repo.join(".ktesio/installed"), "0.0.1 00000000\n").unwrap();
-        let shown = tty(&s, &repo, &ktb(), &["update"], &[("SUDO_UID", "501")]);
+        let shown = tty(
+            &s,
+            &repo,
+            &ktb(),
+            &["update", "--init"],
+            &[("SUDO_UID", "501")],
+        );
         assert!(
             shown.contains("were not refreshed: ktb is running under sudo"),
             "{shown}"

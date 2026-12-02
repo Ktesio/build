@@ -144,7 +144,7 @@ fn update_says_why_a_repo_was_left_alone() {
     let stamp = repo.join(".ktesio/installed");
     let why = |stamp_text: &str, sudo: bool| {
         std::fs::write(&stamp, stamp_text).unwrap();
-        let mut c = s.cmd(&repo, &ktb(), &["update", "--json"]);
+        let mut c = s.cmd(&repo, &ktb(), &["update", "--init", "--json"]);
         if sudo {
             c.env("SUDO_UID", "501");
         }
@@ -224,13 +224,13 @@ fn a_mise_install_is_left_to_mise() {
     assert_eq!(left, [exe.file_name().unwrap()], "nothing was downloaded");
 
     // At the pinned version nothing is said about the pin, and a stale repo
-    // is refreshed as with any other install.
+    // is refreshed with `--init` as with any other install (int-vg9cj4#ac3).
     s.index(&[env!("CARGO_PKG_VERSION")]);
     let repo = s.0.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     s.json_in(&repo, &exe, &["init", "--host", "claude", "--json"]);
     std::fs::write(repo.join(".ktesio/installed"), "0.0.1 00000000\n").unwrap();
-    let v = s.json_in(&repo, &exe, &["update", "--json"]);
+    let v = s.json_in(&repo, &exe, &["update", "--init", "--json"]);
     assert_eq!(v["update"], false, "{v}");
     assert_eq!(v["method"], "mise", "{v}");
     assert_eq!(v["repo"]["changed"], 1, "{v}");
@@ -285,8 +285,9 @@ fn cargo_installs_update_with_cargo() {
 }
 
 /// A repo set up for claude, with its skills and stamp made out of date.
-/// `update` reports and refreshes it (int-q33ghc#ac2), and the dry run names
-/// the files the real run then changes (int-e7wcqn#ac1, int-e7wcqn#ac2).
+/// `update --init` reports and refreshes it (int-q33ghc#ac2, int-vg9cj4#ac3),
+/// and the dry run names the files the real run then changes
+/// (int-e7wcqn#ac1, int-e7wcqn#ac2).
 #[test]
 fn update_refreshes_the_repo_it_runs_in() {
     let s = Sandbox::new("repo");
@@ -310,7 +311,7 @@ fn update_refreshes_the_repo_it_runs_in() {
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), "old\n");
     assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "0.0.1 00000000\n");
 
-    let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
+    let v = s.json_in(&repo, &ktb(), &["update", "--init", "--json"]);
     assert_eq!(v["repo"]["stale"], true, "{v}");
     assert_eq!(v["repo"]["changed"], dry["repo"]["changed"], "{v}");
     assert_eq!(v["repo"]["files"], dry["repo"]["files"], "{v}");
@@ -326,7 +327,7 @@ fn update_refreshes_the_repo_it_runs_in() {
     assert_eq!(v["repo"]["stale"], false, "{v}");
     assert_eq!(v["repo"]["changed"], 0, "{v}");
     assert!(v["repo"].get("files").is_none(), "{v}");
-    let v = s.json_in(&repo, &ktb(), &["update", "--json"]);
+    let v = s.json_in(&repo, &ktb(), &["update", "--init", "--json"]);
     assert_eq!(v["repo"]["stale"], false, "{v}");
     assert_eq!(v["repo"]["changed"], 0, "{v}");
 
@@ -427,8 +428,8 @@ mod binary {
         assert_eq!(std::fs::read_dir(s.0.join("bin")).unwrap().count(), 1);
     }
 
-    /// The new binary's `init` refreshes the repo; its steps are counted.
-    /// int-q33ghc#ac2
+    /// With `--init`, the new binary's `init` refreshes the repo; its steps
+    /// are counted. int-q33ghc#ac2, int-vg9cj4#ac3
     #[test]
     fn the_new_binary_refreshes_the_repo() {
         let s = Sandbox::new("newrepo");
@@ -438,7 +439,7 @@ mod binary {
         let repo = s.0.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         s.json_in(&repo, &exe, &["init", "--host", "claude", "--json"]);
-        let v = s.json_in(&repo, &exe, &["update", "--json"]);
+        let v = s.json_in(&repo, &exe, &["update", "--init", "--json"]);
         assert_eq!(v["updated"], true, "{v}");
         assert_eq!(v["repo"]["changed"], 1, "{v}");
         assert_eq!(v["repo"]["skipped"], 1, "{v}");

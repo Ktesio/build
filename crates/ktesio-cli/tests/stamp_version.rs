@@ -154,8 +154,8 @@ fn an_init_for_some_hosts_leaves_the_version() {
     assert_eq!(r.stamp_state(&all), "updated");
 }
 
-/// int-qnbw3d#ac1: `ktb update` with nothing newer to install still
-/// refreshes a repo whose stamp names an older ktb.
+/// int-qnbw3d#ac1, int-vg9cj4#ac3: `ktb update --init` with nothing newer
+/// to install still refreshes a repo whose stamp names an older ktb.
 #[test]
 fn update_moves_an_older_version_forward() {
     let r = Repo::new("update");
@@ -168,10 +168,10 @@ fn update_moves_an_older_version_forward() {
     )
     .unwrap();
     r.put(&format!("0.0.1 {h}\n"));
-    let v = r.ok(&["update", "--json"]);
+    let v = r.ok(&["update", "--init", "--json"]);
     assert_eq!(v["repo"]["stale"], true, "{v}");
     assert_eq!(v["repo"]["files"], serde_json::json!([STAMP]), "{v}");
     assert_eq!(r.read(), format!("{VERSION} {h}\n"));
-    let v = r.ok(&["update", "--json"]);
+    let v = r.ok(&["update", "--init", "--json"]);
     assert_eq!(v["repo"]["stale"], false, "{v}");
 }
