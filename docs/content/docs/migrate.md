@@ -93,6 +93,12 @@ Mark the document live again and the next import brings it back. `ktb check` war
 
 A BMAD deferred-work entry becomes an intent tagged `deferred`. A paragraph is not an entry when its bold lead names the list after it by a range, as `**NITS — N1..N6**` does before `- **N1** …`: the list items are the entries.
 
+An entry that groups several items becomes one intent per item: one per nested bullet, at the shallowest depth, under a list entry that is a bold label alone, such as `- **Review follow-ups:**`; else one per `summary:` line when it has two or more (each with the lines up to the next, after the lines they share, such as `source_spec:`). Items written as a loose list, with blank lines between, are not split. Each item has its own state. The first keeps the entry's key; status lines after the last item go with the last.
+
+What follows an entry after a blank line is still the entry's: an indented paragraph under a list entry, and a paragraph at the margin that opens with a status word and an ISO date (`RESOLVED`, `CLOSED`, `LANDED`, `APPLIED`, `DONE`, `FIXED`, `MERGED`, `SHIPPED`, `BUILT`, `DEPLOYED`, `SETTLED`, `UPDATED`, `CORRECTED`, `AMENDED`, `REOPENED`, `CHARTERED`, `MOVED`, `SUPERSEDED` or `DROPPED`), bold or not (`**RESOLVED 2026-11-16:**`, `**RESOLVED** 2026-11-16`), up to the next entry. So a bold paragraph written that way is a status line, not an entry of its own (a record an earlier import made of it is listed in `stale`), and a line such as `DONE 2026-11-01: everything above` closes only the entry right before it. Such a line before a section's first entry belongs to none: the reply lists it in `orphans` as `path:line: text`.
+
+An entry links the spec, story or PRD it was deferred from as `touches:<id>`: the document its `source_spec:` names by path, else the one document its section heading names, by file name (`code review of spec-cart.md`) or story number (`HACR-12.2 build`). A heading that names two, or a `source_spec:` that names no imported document, links none. `ktb recall --from <story id>` then lists the story's deferrals. A `touches` link does not make the deferral wait on its story, as `depends_on` would.
+
 An entry's state comes from the entry itself:
 
 - **Done:** the entry is struck through, or holds `CLOSED`, `RESOLVED`, `LANDED` or ✅. `APPLIED` in capitals and `not deferred` close it too when a bracket, dash or comma sets them off, as in `(APPLIED in 6.3, not deferred)`. A phrase such as `NOT APPLIED` does not, nor a mark whose own sentence keeps part of the entry open, as in `RESOLVED for 13.3; it stays open for 13.5` (`stays open`, `remains open`, `still open`, `left open`, `open for`).
@@ -148,6 +154,7 @@ The reply lists what needs a look:
 | `skipped` | files in story folders that are not stories, such as reviews and runbooks |
 | `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
 | `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
+| `orphans` | dated status lines of a deferred-work ledger that come before any entry of their section, as `path:line: text`. Move each under its entry |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
 | `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status` and the `tracker`'s word. The file's own status is the one imported |
 

@@ -529,6 +529,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         out.matched.len()
                     ));
                 }
+                if !out.orphans.is_empty() {
+                    s.push_str(&format!(
+                        "orphan status lines (no ledger entry holds them): {}\n",
+                        out.orphans.join("; ")
+                    ));
+                }
                 if out.checks_cut > 0 {
                     s.push_str(&format!(
                         "cut {} checks too long for one record; each names its line\n",
