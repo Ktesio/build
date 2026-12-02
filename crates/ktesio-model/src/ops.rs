@@ -436,8 +436,9 @@ pub struct RecordArgs {
     pub subject: String,
     #[serde(default)]
     pub source: String,
+    /// `None` takes it from the superseded records; `Some("")` writes none.
     #[serde(default, rename = "ref")]
-    pub tracker: String,
+    pub tracker: Option<String>,
     #[serde(default)]
     pub check: String,
     #[serde(default)]
@@ -463,6 +464,26 @@ pub struct RecordOut {
     /// Bytes of a title too long to fit that now open the body.
     #[serde(skip_serializing_if = "is_zero")]
     pub moved: usize,
+    /// What a superseding record took from the records it replaces.
+    #[serde(skip_serializing_if = "Inherited::is_empty")]
+    pub inherited: Inherited,
+}
+
+/// Fields `record` filled from the superseded records, as written.
+#[derive(Debug, Default, Serialize)]
+pub struct Inherited {
+    #[serde(rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub tracker: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+}
+
+impl Inherited {
+    pub fn is_empty(&self) -> bool {
+        self.tracker.is_empty() && self.source.is_empty() && self.paths.is_empty()
+    }
 }
 
 fn norm_title(t: &str) -> String {
@@ -478,13 +499,15 @@ fn norm_title(t: &str) -> String {
 /// `source` and `ref` when they hold one value between them (the source
 /// only while no other live record of the kind has it). Only records
 /// of the same kind are read, so a document's source stays on its record
-/// and does not move onto, say, the decision that drops it.
-fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<()> {
+/// and does not move onto, say, the decision that drops it. An empty `ref`
+/// given is kept empty. Returns what was taken, for the reply.
+fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<Inherited> {
+    let mut got = Inherited::default();
     if a.fresh || a.supersedes.is_empty() {
-        return Ok(());
+        return Ok(got);
     }
-    if !a.source.is_empty() && !a.tracker.is_empty() && !a.paths.is_empty() {
-        return Ok(());
+    if !a.source.is_empty() && a.tracker.is_some() && !a.paths.is_empty() {
+        return Ok(got);
     }
     let (all, _) = repo.load(&[a.kind])?;
     // In the order given, so merged paths do not depend on the ids.
@@ -516,10 +539,12 @@ fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<()> {
         });
         if !held {
             a.source = src;
+            got.source = a.source.clone();
         }
     }
-    if a.tracker.is_empty() {
-        a.tracker = one(|r| &r.meta.tracker);
+    if a.tracker.is_none() {
+        got.tracker = one(|r| &r.meta.tracker);
+        a.tracker = Some(got.tracker.clone());
     }
     if a.paths.is_empty() {
         for p in old.iter().flat_map(|r| &r.meta.paths) {
@@ -527,15 +552,16 @@ fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<()> {
                 a.paths.push(p.clone());
             }
         }
+        got.paths = a.paths.clone();
     }
-    Ok(())
+    Ok(got)
 }
 
 pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
         return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
-    carry(repo, &mut a)?;
+    let inherited = carry(repo, &mut a)?;
     // A title too long to fit is cut, never refused: the rest opens the body.
     let (title, rest) = crate::record::fit_title(&a.title);
     let moved = rest.len();
@@ -561,7 +587,7 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
         tags: a.tags,
         subject: a.subject.trim().to_string(),
         source: a.source,
-        tracker: a.tracker,
+        tracker: a.tracker.unwrap_or_default(),
         check: a.check,
         severity: a.severity,
         confidence: a.confidence,
@@ -591,6 +617,7 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
                 path: r.path.clone(),
                 existing: true,
                 moved: 0,
+                inherited: Inherited::default(),
             });
         }
     }
@@ -600,6 +627,7 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
         path: r.path,
         existing: false,
         moved,
+        inherited,
     })
 }
 
@@ -779,7 +807,7 @@ mod tests {
             "Spec",
             RecordArgs {
                 source: "docs/spec.md#0badc0de".into(),
-                tracker: "LIN-1".into(),
+                tracker: Some("LIN-1".into()),
                 paths: vec!["src/a.rs".into()],
                 ..Default::default()
             },
@@ -807,7 +835,7 @@ mod tests {
             RecordArgs {
                 supersedes: vec![b.id.clone()],
                 paths: vec!["src/b.rs".into()],
-                tracker: "LIN-2".into(),
+                tracker: Some("LIN-2".into()),
                 ..Default::default()
             },
         );
@@ -837,7 +865,7 @@ mod tests {
             "Whole",
             RecordArgs {
                 source: "docs/whole.md#00000003".into(),
-                tracker: "LIN-3".into(),
+                tracker: Some("LIN-3".into()),
                 ..Default::default()
             },
         );
