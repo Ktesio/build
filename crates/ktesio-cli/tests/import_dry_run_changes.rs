@@ -233,7 +233,7 @@ fn a_dry_run_says_what_each_rewrite_changes() {
     }
 }
 
-/// int-0hrp2c#ac3: a document that only shifted says so; with `--only`, a
+/// int-0hrp2c#ac3, int-8j5aw6#ac4: a document that only shifted says so; with `--only`, a
 /// part left out and never written is no link.
 #[test]
 fn a_shift_is_line_numbers_and_a_part_left_out_is_no_link() {
@@ -264,11 +264,10 @@ fn a_shift_is_line_numbers_and_a_part_left_out_is_no_link() {
         "--dry-run",
         "--json",
     ]);
-    let story = &item(&dry, "@Story 3.2")["changes"];
-    assert_eq!(story["lines"], true, "{dry}");
-    for k in ["body", "checks_added", "checks_removed", "links_added"] {
-        assert!(story.get(k).is_none(), "{k}: {dry}");
-    }
+    // int-8j5aw6#ac3, int-8j5aw6#ac4: a story whose lines only moved stays
+    // the same, and the reply names its document.
+    assert_eq!(item(&dry, "@Story 3.2")["state"], "same", "{dry}");
+    assert_eq!(dry["lines_moved"][0], epics.as_str(), "{dry}");
     let epic = &item(&dry, "@Epic 3:")["changes"];
     assert!(
         epic.is_object() && epic.get("links_added").is_none(),

@@ -110,7 +110,7 @@ Records that ktb 0.0.18 or earlier keyed by position are found again by what the
 
 Each `## Epic N:` section of an epics file becomes an intent that `depends_on` every `### Story N.M:` inside it.
 
-- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record. A letter or a third part after the number is part of it: `Story 1.2a` and `1-2a-…` are story 1.2a, and `Story 1.2.1` and `1-2-1-…` are story 1.2.1, never 1.2 or 1.21. A file named after the story, by its number and title slug or by its tracker key, is its file too, even when the name reads as a longer number (`Story 1.2: 3-step wizard` and `1-2-3-step-wizard.md`).
+- A story whose number names a story file (`1-2-…`, `story-1.2`, `1.2.story`) or a quick-flow `spec-N-M-…` is that file's intent. A file written later supersedes the section's record, or the live intent written by hand that stood for the story (see [After you update ktb](#after-you-update-ktb)), and keeps that intent's links and subject. When it is the story's one file, its checks keep the numbers that record gave them, and a check it did not have takes a number it never held. An intent written by hand for a story whose file already has a record is left as it is: retire it by hand. A letter or a third part after the number is part of it: `Story 1.2a` and `1-2a-…` are story 1.2a, and `Story 1.2.1` and `1-2-1-…` are story 1.2.1, never 1.2 or 1.21. A file named after the story, by its number and title slug or by its tracker key, is its file too, even when the name reads as a longer number (`Story 1.2: 3-step wizard` and `1-2-3-step-wizard.md`).
 - Any other story becomes an intent from its section, tagged `story`, with the tracker's status for its number and title.
 - Its checks come from its acceptance block, or from its own text before any sub-heading: one per `**Given**` block, else one per bullet with its sub-bullets joined on, else one per paragraph. Each names its line.
 - A dropped story arrives as history, and its epic does not wait on it.
@@ -191,7 +191,7 @@ Each list holds five at most, and `more` counts the rest per list. The text outp
 
 Each record keeps its `source`: the file, the section and a content hash. A re-import skips what it already has and supersedes what changed. So you can keep editing the documents and run `ktb import` again.
 
-A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it.
+A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it. A `(line N)` that moved is no difference either: the record keeps the lines it was written with until something else in it changes. The reply's `lines_moved` names each document whose lines moved under records it kept, because text no record holds, such as a dated note, was added or removed there. It names the document on every import until a change to those records rewrites them with their new lines. The reply's `state_drift` names each record left `same` whose status tag is not the one its document gives (`id`, `source`, `record`, `document`), as when a restatement kept the importer's `source` and hash. Nothing is rewritten for it: restate the record, or fix the document. An intent holds its document's summary and checks, and its `Full text:` names the rest.
 
 - **Symlinks:** the path in `source` is the file's real path in the repo. A document read through a symlink (a `_bmad-output` link to `docs/_bmad`, say) is recorded where git holds it, and the reply's `links` names each symlink as `name -> real path`. A link that leads out of the repo has no such path. Its records keep the link's name, and `links` says `(outside the repo)`.
 - **Moved files:** a file that moved, through a renamed output folder or a removed symlink, supersedes its old record too. A match on the file name alone also needs the same title. If that old record was already superseded, the document stays settled under its new path and is not imported again.
@@ -244,7 +244,7 @@ ktb import --from bmad --dry-run
 
 It may also read fewer checks: a story file's notes and tasks are no longer checks, and a split document's parts are numbered as one list. The dry run lists those rewrites with `checks_removed`, `retires` or `numbers`.
 
-An `epics.md` story with no file of its own is not imported when one live intent you wrote by hand (one with no `source`) already stands for it. The reply lists it in `matched` (`story`, `id`), its epic depends on that intent, and the intent is left as it is.
+An `epics.md` story with no file of its own is not imported when one live intent you wrote by hand (one with no `source`) already stands for it. The reply lists it in `matched` (`story`, `id`), its epic depends on that intent, and the intent is left as it is until the story gets a file of its own, whose intent then supersedes it.
 
 A hand-written intent stands for story `N.M` in one of two ways:
 

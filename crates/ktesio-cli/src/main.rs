@@ -484,6 +484,25 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         out.stale.join(" ")
                     ));
                 }
+                for d in &out.state_drift {
+                    s.push_str(&format!(
+                        "state drift: {} is {} but {} says {}\n",
+                        d.id,
+                        if d.record.is_empty() {
+                            "untagged"
+                        } else {
+                            &d.record
+                        },
+                        d.source,
+                        d.document
+                    ));
+                }
+                if !out.lines_moved.is_empty() {
+                    s.push_str(&format!(
+                        "lines moved, records kept (text no record holds changed): {}\n",
+                        out.lines_moved.join(" ")
+                    ));
+                }
                 if !out.matched.is_empty() {
                     s.push_str(&format!(
                         "matched {} epics-file stories, deferred entries and document parts to intents written by hand (see --json)\n",
