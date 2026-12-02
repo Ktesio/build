@@ -105,6 +105,7 @@ Pass `tokens` with what the host reported for the task, or 0 when the task neede
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit, or a `warn` control that failed (the commit names it as `Ktesio-Warn`)
 - `left_out`: changes in the tree that aren't the task's, so its commit leaves them out: files its `files` don't cover, records its slice didn't write, untracked files from before the slice. `git add` one that is the task's work and verify again. A record is the slice's when it links the slice's intent, a task or an assumption, or has a path under the task's files; a slice review's fix to a file no done task names needs `git add` too.
 - `sha`: the commit
+- `index_error`: set only when the commit landed and updating `.ktesio/cache/index.db` after it failed. `pass` and `sha` stand. An `index:` error is the search index, which `ktb sync` retries; a `state:` error means the outcome or the task's status was not stored
 - `outcome`: the row id, 0 when nothing was counted
 - `review`: `lenses` and `when` (`task` or `slice`). `ux` and `copy` are among them only when a UI file changed outside its comments. See [Review lenses](@/docs/verification.md#review-lenses).
 - `next`

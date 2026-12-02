@@ -215,7 +215,33 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
 }
 
 /// Sync the cache. `full` re-parses every file.
+///
+/// A `ktb` of another version may have rebuilt the index for its own
+/// schema since this one opened the cache: the index is rebuilt for this
+/// build's first, and the write checks again under its lock, starting over
+/// when it changed meanwhile.
 pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<SyncOut> {
+    for _ in 0..3 {
+        store.rebuild_stale()?;
+        match sync_once(repo, cfg, store, full) {
+            Ok(Some(out)) => return Ok(out),
+            Ok(None) => {}
+            // Rebuilt by the other version during a read before the
+            // lock, or after the commit: start over.
+            Err(_) if !ktesio_store::current(&store.conn).unwrap_or(true) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ktesio_store::Error(
+        "index: another ktb version keeps rebuilding .ktesio/cache/index.db for its own schema; \
+         run one ktb version per checkout, then `ktb sync`"
+            .into(),
+    ))
+}
+
+/// One sync; `None` when the index stopped being this build's schema
+/// before the write lock was taken.
+fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<Option<SyncOut>> {
     let t0 = Instant::now();
     let root = &repo.root;
     let mut out = SyncOut::default();
@@ -293,6 +319,9 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     let tx = store
         .conn
         .transaction_with_behavior(ktesio_store::rusqlite::TransactionBehavior::Immediate)?;
+    if !ktesio_store::current(&tx)? {
+        return Ok(None);
+    }
     {
         // mtime-only changes.
         let mut touch = tx.prepare_cached("UPDATE files SET mtime=?2, size=?3 WHERE path=?1")?;
@@ -535,7 +564,7 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     out.symbols = syms;
     out.edges = edges;
     out.ms = t0.elapsed().as_millis() as u64;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// The text a record's vector is computed from: the title twice, then the

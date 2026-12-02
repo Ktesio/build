@@ -104,6 +104,10 @@ pub struct VerifyOut {
     pub left_out: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sha: String,
+    /// The commit landed, then updating the cache after it failed (the
+    /// index or the run state). The pass and `sha` stand.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub index_error: String,
     pub outcome: i64,
     pub review: Review,
     /// What to do next: `done`, `retry` (same tier, failure in context),
@@ -1655,15 +1659,17 @@ pub fn verify(
                 }
             ));
         }
-        for asm in &t.asms {
+        let used = t.asms.iter().try_for_each(|asm| {
             store
                 .conn
                 .execute(
                     "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
                     params![asm, t.id],
                 )
-                .map_err(st)?;
-        }
+                .map(drop)
+                .map_err(st)
+        });
+        after_commit(&mut out, used)?;
         if check_only {
             out.flags
                 .push("check task: its checks passed, nothing to commit".into());
@@ -1694,7 +1700,8 @@ pub fn verify(
                 .into(),
             );
             if !out.sha.is_empty() {
-                ktesio_index::sync(repo, cfg, store, false)?;
+                let synced = ktesio_index::sync(repo, cfg, store, false);
+                after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
             }
         } else if out.next != "stop" {
             out.next = "retry".into();
@@ -1713,7 +1720,7 @@ pub fn verify(
                 .map(|x| x.model.clone())
                 .unwrap_or_default()
         });
-    store
+    let stored = store
         .conn
         .execute(
             "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
@@ -1737,8 +1744,9 @@ pub fn verify(
                 note,
             ],
         )
-        .map_err(st)?;
-    out.outcome = store.conn.last_insert_rowid();
+        .map_err(st)
+        .map(|_| out.outcome = store.conn.last_insert_rowid());
+    after_commit(&mut out, stored)?;
     if !t.id.is_empty() {
         let status = if out.pass {
             "done"
@@ -1748,23 +1756,46 @@ pub fn verify(
             "failed"
         };
         let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
-        store
+        let done = store
             .conn
             .execute(
                 "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
                 params![t.id, attempts as i64, status, new_tier, tokens as i64],
             )
-            .map_err(st)?;
-        if out.pass {
-            // The slice's last task: it stops being open.
-            ktesio_guard::task_done(store, &t.slice)?;
-        }
+            .map_err(st)
+            .and_then(|_| {
+                if out.pass {
+                    // The slice's last task: it stops being open.
+                    ktesio_guard::task_done(store, &t.slice)
+                } else {
+                    Ok(())
+                }
+            });
+        after_commit(&mut out, done)?;
     }
     if out.pass && !out.sha.is_empty() {
-        ktesio_index::sync(repo, cfg, store, false)?;
+        let synced = ktesio_index::sync(repo, cfg, store, false);
+        after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// A step after the commit. Once the commit landed, its failure must not
+/// replace the reply: the caller could not tell the task passed and was
+/// committed. It goes in `index_error` instead. Before a commit it fails
+/// verify as it always did.
+fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
+    match step {
+        Err(e) if !out.sha.is_empty() => {
+            if !out.index_error.is_empty() {
+                out.index_error.push_str("; ");
+            }
+            out.index_error.push_str(&e.to_string());
+            Ok(())
+        }
+        r => r,
+    }
 }
 
 #[cfg(test)]

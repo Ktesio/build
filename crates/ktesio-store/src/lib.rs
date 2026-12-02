@@ -33,7 +33,8 @@ fn wal(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
 }
-/// Bump when the schema changes; an old cache is dropped and rebuilt.
+/// Bump when the schema changes; the index of a cache that holds any other
+/// schema, older or newer, is dropped and rebuilt (see [`Store::rebuild_stale`]).
 const SCHEMA: i64 = 5;
 
 #[derive(Debug)]
@@ -198,12 +199,19 @@ impl Store {
             }
         }
         self.tidy_slices()?;
-        let v: Option<i64> = self
-            .meta("schema")
-            .unwrap_or(None)
-            .and_then(|s| s.parse().ok());
-        if v == Some(SCHEMA) {
-            return Ok(());
+        self.rebuild_stale()?;
+        Ok(())
+    }
+
+    /// Drop and rebuild the index tables when the cache holds another
+    /// schema than this build's, older or newer. State stays. Returns
+    /// whether it rebuilt. Open does this, and so does every sync: a `ktb`
+    /// of another version may rebuild the index for its own schema while
+    /// this one has the cache open (an MCP server and a CLI of different
+    /// versions on one checkout).
+    pub fn rebuild_stale(&mut self) -> Result<bool> {
+        if current(&self.conn)? {
+            return Ok(false);
         }
         // The index is rebuildable: drop it and start over. State stays.
         // Take the write lock first (waiting on another `ktb`), then look
@@ -211,11 +219,8 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let now: Option<String> = tx
-            .query_row("SELECT v FROM meta WHERE k='schema'", [], |r| r.get(0))
-            .optional()?;
-        if now.and_then(|s| s.parse().ok()) == Some(SCHEMA) {
-            return Ok(());
+        if current(&tx)? {
+            return Ok(false);
         }
         for t in INDEX_TABLES {
             tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{t}\";"))?;
@@ -227,7 +232,7 @@ impl Store {
         )?;
         tx.execute("DELETE FROM meta WHERE k IN ('gen', 'synced')", [])?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Once per cache: tidy what earlier builds left in the run state.
@@ -312,6 +317,15 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Whether the index tables on `conn` are this build's schema. Run it
+/// inside a write transaction to know they stay so until it ends.
+pub fn current(conn: &Connection) -> Result<bool> {
+    let v: Option<String> = conn
+        .query_row("SELECT v FROM meta WHERE k='schema'", [], |r| r.get(0))
+        .optional()?;
+    Ok(v.and_then(|s| s.parse().ok()) == Some(SCHEMA))
 }
 
 /// Build an FTS5 MATCH expression from free text: distinct words of 2+
