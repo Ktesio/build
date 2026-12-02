@@ -29,6 +29,25 @@ pub struct Finding {
     pub severity: &'static str,
     pub id: String,
     pub msg: String,
+    /// For the digest's tables, not in the JSON: the changed files a
+    /// `stale` or `ref-changed` finding is about.
+    #[serde(skip)]
+    pub files: Vec<String>,
+    /// For the digest's tables, not in the JSON: the records `msg` names
+    /// with their titles, as (id, title).
+    #[serde(skip)]
+    pub records: Vec<(String, String)>,
+}
+
+impl Finding {
+    /// The same finding, naming these records for the digest.
+    fn of<'a>(mut self, records: impl IntoIterator<Item = &'a Record>) -> Finding {
+        self.records = records
+            .into_iter()
+            .map(|r| (r.meta.id.clone(), r.meta.title.clone()))
+            .collect();
+        self
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -46,6 +65,8 @@ fn f(kind: &'static str, severity: &'static str, id: &str, msg: String) -> Findi
         severity,
         id: id.to_string(),
         msg,
+        files: Vec::new(),
+        records: Vec::new(),
     }
 }
 
@@ -393,29 +414,35 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .filter_map(|t| t.strip_prefix("status-"))
             .find(|w| ktesio_model::status_dropped(w))
         {
-            out.findings.push(f(
-                "dropped",
-                "warn",
-                &r.meta.id,
-                format!(
-                    "{} ({}) is marked {w} at its source but is still active; supersede it with what replaced it, or run `ktb import` again",
-                    r.meta.id, r.meta.title
-                ),
-            ));
+            out.findings.push(
+                f(
+                    "dropped",
+                    "warn",
+                    &r.meta.id,
+                    format!(
+                        "{} ({}) is marked {w} at its source but is still active; supersede it with what replaced it, or run `ktb import` again",
+                        r.meta.id, r.meta.title
+                    ),
+                )
+                .of([*r]),
+            );
         } else if r.meta.kind == Kind::Intent
             && let Some(m) = ktesio_model::title_given_up(&r.meta.title)
         {
             // A hand-written intent says it in its title, as an epics
             // heading does on import.
-            out.findings.push(f(
-                "dropped",
-                "warn",
-                &r.meta.id,
-                format!(
-                    "{} ({}) is marked {m} in its title but is still active; supersede it with what replaced it, or with a history decision",
-                    r.meta.id, r.meta.title
-                ),
-            ));
+            out.findings.push(
+                f(
+                    "dropped",
+                    "warn",
+                    &r.meta.id,
+                    format!(
+                        "{} ({}) is marked {m} in its title but is still active; supersede it with what replaced it, or with a history decision",
+                        r.meta.id, r.meta.title
+                    ),
+                )
+                .of([*r]),
+            );
         }
     }
     // Imports before 0.0.5 kept 20 checks and pointed at the document for
@@ -439,15 +466,18 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .into_iter()
             .find(|k| r.meta.tags.iter().any(|t| t == k))
             .map_or(String::new(), |k| format!(" --from {k}"));
-        out.findings.push(f(
-            "cut-checks",
-            "warn",
-            &r.meta.id,
-            format!(
-                "{} ({}) holds only its first {kept} checks; {n} more are in {src}. `ktb import{from}` of that document restores every check (`--dry-run` first to see what changes)",
-                r.meta.id, r.meta.title
-            ),
-        ));
+        out.findings.push(
+            f(
+                "cut-checks",
+                "warn",
+                &r.meta.id,
+                format!(
+                    "{} ({}) holds only its first {kept} checks; {n} more are in {src}. `ktb import{from}` of that document restores every check (`--dry-run` first to see what changes)",
+                    r.meta.id, r.meta.title
+                ),
+            )
+            .of([*r]),
+        );
     }
     // Imported, then the document was edited: the record holds the old
     // text until the next import supersedes it.
@@ -499,16 +529,22 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             Some(false) => format!(", and that document changed since {it} {was} imported"),
             None => String::new(),
         };
-        out.findings.push(f(
-            "source-changed",
-            "warn",
-            first,
-            format!(
-                "{which} no longer {verb} {}, the document {it} came from{why}; `ktb import --from {}` supersedes {it} (`--dry-run` first to see what changes)",
-                d.path,
-                d.from.join("` or `--from "),
-            ),
-        ));
+        out.findings.push(
+            f(
+                "source-changed",
+                "warn",
+                first,
+                format!(
+                    "{which} no longer {verb} {}, the document {it} came from{why}; `ktb import --from {}` supersedes {it} (`--dry-run` first to see what changes)",
+                    d.path,
+                    d.from.join("` or `--from "),
+                ),
+            )
+            .of(act
+                .iter()
+                .filter(|r| d.ids.len() == 1 && &r.meta.id == first)
+                .copied()),
+        );
     }
     for (id, used, leash) in leashes(store, &act)? {
         if used >= leash {
@@ -625,7 +661,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             } else {
                 String::new()
             };
-            out.findings.push(f(
+            let mut stale = f(
                 "stale",
                 "warn",
                 &r.meta.id,
@@ -635,7 +671,10 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                     r.meta.title,
                     shown.join(", ")
                 ),
-            ));
+            )
+            .of([*r]);
+            stale.files = hit;
+            out.findings.push(stale);
         }
     }
     // Written by hand from a document named in `ref`: the document, or
@@ -671,7 +710,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 (which, ["restate", "their", "they", "were", "are they"])
             }
         };
-        out.findings.push(f(
+        let mut moved = f(
             "ref-changed",
             "warn",
             &rs[0].meta.id,
@@ -679,7 +718,10 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 "{which} {} {doc} ({} `ref`), which changed after {} {} committed; {} still true?",
                 words[0], words[1], words[2], words[3], words[4]
             ),
-        ));
+        )
+        .of(rs.iter().copied());
+        moved.files = vec![doc];
+        out.findings.push(moved);
     }
     out.ok = !out.findings.iter().any(|x| x.severity == "error");
     out.ms = t0.elapsed().as_millis() as u64;

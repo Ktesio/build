@@ -147,7 +147,7 @@ A `stale` record that is still true needs no new record. `ktb check --confirm <i
 
 `ref-changed` compares the file a `ref` names with its text in the commit that added the record: the section after `@` in the `ref`, else the one heading that reads as the record's title, else the whole file. A heading after `@` that the file did not have then gives no finding. Headings in code blocks do not count, and a symlink is not followed. One finding per file names its records. By default it looks at files changed since `HEAD`, with `--all` at every file a record names. Imported records (they have `source-changed`), done intents, `history` records and records not yet committed are left out.
 
-`ktb digest` lists the same findings as its drift lines, except `leash`, which it shows with the assumptions to settle. [Check for drift](@/docs/status.md#check-for-drift) covers the command, and the `ktb-check` skill works through the findings with you.
+`ktb digest` lists the same findings in its drift tables, except `leash`, which it shows with the assumptions to settle. [Check for drift](@/docs/status.md#check-for-drift) covers the command, and the `ktb-check` skill works through the findings with you.
 
 ## Generated files
 

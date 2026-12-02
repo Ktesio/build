@@ -8,6 +8,7 @@
 mod check;
 mod confirm;
 mod digest;
+mod digest_text;
 mod log;
 mod quiet;
 mod rules;

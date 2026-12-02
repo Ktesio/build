@@ -9,7 +9,8 @@ use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::check::{CheckArgs, active, check, leashes};
+use crate::check::{CheckArgs, Finding, active, check, leashes};
+use crate::digest_text::{Start, render};
 use crate::{now, st};
 
 const DIGEST_KEY: &str = "digest_at";
@@ -170,12 +171,12 @@ pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
 
 pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Result<DigestOut> {
     let t0 = Instant::now();
-    let since = match &a.since {
-        Some(s) => parse_since(s)?,
-        None => store
-            .meta(DIGEST_KEY)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(now() - WEEK),
+    let (since, start) = match &a.since {
+        Some(s) => (parse_since(s)?, Start::Flag),
+        None => match store.meta(DIGEST_KEY)?.and_then(|v| v.parse().ok()) {
+            Some(mark) => (mark, Start::Mark),
+            None => (now() - WEEK, Start::Week),
+        },
     };
     let mut out = DigestOut {
         since,
@@ -190,12 +191,13 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             scope: "touched".into(),
         },
     )?;
-    out.drift = drift
+    // A spent leash shows with the assumptions to settle.
+    let drift: Vec<Finding> = drift
         .findings
-        .iter()
+        .into_iter()
         .filter(|f| f.kind != "leash")
-        .map(|f| f.msg.clone())
         .collect();
+    out.drift = drift.iter().map(|f| f.msg.clone()).collect();
     let (records, _) = repo.load(&Kind::ALL)?;
     let act = active(&records);
     for (id, used, leash) in leashes(store, &act)? {
@@ -295,76 +297,12 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             out.learn.push(row.map_err(st)?);
         }
     }
-    out.text = render(&out);
+    out.text = render(&out, &drift, start);
     if !a.peek {
         store.set_meta(DIGEST_KEY, &now().to_string())?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
-}
-
-fn render(d: &DigestOut) -> String {
-    let mut s = String::new();
-    s.push_str(&format!("Built: {} commit(s)\n", d.built.len()));
-    for b in d.built.iter().take(10) {
-        s.push_str(&format!("  {} {}\n", b.sha, b.subject));
-    }
-    if d.built.len() > 10 {
-        s.push_str(&format!("  ... {} more\n", d.built.len() - 10));
-    }
-    if !d.waiting.is_empty() {
-        s.push_str("Assumptions to settle (accept or reject):\n");
-        for w in &d.waiting {
-            s.push_str(&format!(
-                "  {} {} (conf {:.1}, leash {}/{}, {} commit(s))\n",
-                w.id, w.title, w.confidence, w.used, w.leash, w.commits
-            ));
-        }
-    }
-    if !d.drift.is_empty() {
-        s.push_str("Drift:\n");
-        for x in d.drift.iter().take(5) {
-            s.push_str(&format!("  {x}\n"));
-        }
-    }
-    if !d.questions.is_empty() {
-        s.push_str("Open questions:\n");
-        for (id, t) in d.questions.iter().take(5) {
-            s.push_str(&format!("  {id} {t}\n"));
-        }
-    }
-    if !d.learn.is_empty() {
-        s.push_str("To learn from (ktb-learn):\n");
-        for l in &d.learn {
-            s.push_str(&format!(
-                "  {} at {}, {}x: {}\n",
-                l.kind, l.tier, l.times, l.failure
-            ));
-        }
-    }
-    if !d.cost.is_empty() {
-        s.push_str("Cost by tier:\n");
-        for c in &d.cost {
-            let est = match c.estimated_tasks {
-                0 => String::new(),
-                n if n == c.tasks => " (all estimated: no count reported)".into(),
-                n => format!(
-                    " ({} estimated for {n} task(s) with no count reported)",
-                    c.estimated_tokens
-                ),
-            };
-            s.push_str(&format!(
-                "  {:<9} {} task(s), {} first try, {} tokens{est}\n",
-                c.tier, c.tasks, c.first_try, c.tokens
-            ));
-        }
-        s.push_str(&format!(
-            "  planning {:.0}%, rolled back {:.0}%\n",
-            d.planning_share * 100.0,
-            d.wasted_share * 100.0
-        ));
-    }
-    s
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

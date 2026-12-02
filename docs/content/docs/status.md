@@ -114,25 +114,70 @@ Markers and skipped tests count in code only: docs folders, Markdown and text fi
 
 | Section | Shows |
 | --- | --- |
-| Built | the commits that carry a `Ktesio-Task` trailer |
-| Assumptions to settle | each open assumption, with its confidence, how much of its leash is used and how many commits are built on it. The most used come first |
+| Built | the commits that carry a `Ktesio-Task` trailer, 10 at most |
+| Assumptions | each open assumption, with its confidence, how much of its leash is used and how many commits are built on it. The most used come first, 10 at most |
 | Drift | what `ktb check` finds in its default scope. See [Check for drift](#check-for-drift) |
-| Open questions | the `question` records waiting for a person |
-| To learn from | failures that repeat: tasks that needed a retry, an escalation or a stop, grouped by kind, tier and what failed. The `ktb-learn` skill turns them into lessons or controls |
-| Cost by tier | tokens per tier, with the planning and rolled-back shares. See [What digest reports](@/docs/budgets.md#what-digest-reports) |
+| Open questions | the `question` records waiting for a person, 5 at most |
+| To learn from | failed attempts: tasks that needed a retry, an escalation or a stop, grouped by kind, tier and what failed. The `ktb-learn` skill turns them into lessons or controls |
+| Cost | tokens per tier, with the planning and rolled-back shares. See [What digest reports](@/docs/budgets.md#what-digest-reports) |
+| Suggested actions | what to do next, 5 at most |
 
-An example:
+The text is Markdown, the same in a terminal and in the `text` field of the JSON reply. Each section opens with a bold line that holds its count, then a table. The columns are padded to one width, so the tables read in a terminal as they are. A section with nothing in it is left out. The first line is always there: it says the period.
+
+An example (ids are examples):
 
 ```text
-Built: 2 commit(s)
-  3f2a9c1 feat: add transfer fees
-  8b04e7d feat: show the fee on the receipt
-Assumptions to settle (accept or reject):
-  asm-7q1x0d Fees are charged to the sender (conf 0.6, leash 2/2, 2 commit(s))
-Cost by tier (estimates):
-  balanced  2 task(s), 2 first try, 50000 tokens
-  planning 0%, rolled back 0%
+**Built** · 2 commits in the last week
+
+| Commit    | Subject                     |
+| --------- | --------------------------- |
+| `106172c` | Show the fee on the receipt |
+| `bff5285` | Add transfer fees           |
+
+**Assumptions** · 1 to settle: accept or reject it
+
+| Assumption   | Says                           | Confidence | Leash used | Commits |
+| ------------ | ------------------------------ | ---------: | ---------: | ------: |
+| `asm-z4exhh` | Fees are charged to the sender |        60% |        2/2 |       2 |
+
+**Drift** · 2 records cover files that changed. Are they still true?
+
+| Changed file        | Record       | Says                              |
+| ------------------- | ------------ | --------------------------------- |
+| `src/pay/ledger.rs` | `dec-p977bj` | Fees round half up to whole cents |
+|                     | `dec-w089rw` | The ledger posts in minor units   |
+
+**Cost** · 50,000 tokens in 2 tasks; planning 0%, rolled back 0%
+
+| Tier | Tasks | First try | Tokens |
+| ---- | ----: | --------: | -----: |
+| fast |     2 |         2 | 50,000 |
+
+**Suggested actions**
+
+1. Settle `asm-z4exhh`: its leash is spent (2/2), so tasks built on it pause. `ktb accept asm-z4exhh` if it holds, `ktb reject asm-z4exhh --note "why"` if not (`--revert` undoes its 2 commits).
+2. Run the `ktb-check` skill on the 2 records over changed files: it confirms each one that still holds (`ktb check --confirm <id>`) and supersedes each that does not (`ktb record <kind> --title "…" --supersedes <id>`).
 ```
+
+How the tables are filled:
+
+- **Cells.** Ids, paths and commands are in backticks. A commit subject over 72 characters, or a record title over 56, is cut on a clause or a whole phrase and ends in `…`. The JSON fields hold the full text.
+- **Drift.** `stale` and `ref-changed` findings share one table, grouped by the files that changed: a file shows once, with the records over it below. A record over several changed files shows the first and `+N more`. Other findings get a second table with their kind, errors first. The tables show 8 records and 5 other findings.
+- **Cut lists.** A list cut short ends with a line such as `… 27 more:` and the command that lists the rest: a `git log` for commits, `ktb recall --kind assumption` or `--kind question`, `ktb check` for drift.
+
+Suggested actions are worked out from the digest alone, in this order:
+
+| When the digest holds | It suggests |
+| --- | --- |
+| an assumption whose leash is spent | `ktb accept` or `ktb reject` for it, since tasks built on it pause |
+| drift | the `ktb-check` skill, with `ktb check --confirm` and `ktb record ... --supersedes` |
+| open questions | recording each answer as a decision that supersedes the question |
+| failed attempts to learn from | the `ktb-learn` skill |
+| open assumptions, none with a spent leash | `ktb accept` or `ktb reject` when you know |
+| 10% or more of the tokens rolled back | settling assumptions sooner, or a lower `[guard] leash` |
+| more than 50% of the tokens spent planning | `ktb report` |
+
+With none of these, one line says nothing needs you and names `ktb status`.
 
 Two flags:
 
