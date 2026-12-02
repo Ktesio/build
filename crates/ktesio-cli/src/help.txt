@@ -52,6 +52,7 @@ Commands
                            settle an assumption; reject lists or reverts
                            the commits built on it
   ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
+             [--source-ref REV]...
   ktb report               cost per merged change, release over release
   ktb share                write this clone's routing outcomes for teammates
   ktb update [--dry-run] [--init]
