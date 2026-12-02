@@ -17,10 +17,10 @@ Ktesio Build runs each task on the cheapest tier that passes reliably: `fast`, `
 
 | Signal | Score |
 | --- | --- |
-| 6 or more files, or 3,000 or more lines in them | +2 |
-| 3 to 5 files, or 1,200 or more lines in them | +1 |
-| 12 or more modules outside the change use the touched files | +2 |
-| 4 to 11 such modules | +1 |
+| 6 or more files | +2 |
+| 3 to 5 files, or fewer files with 3,000 or more lines in them | +1 |
+| 12 or more modules outside the change use the touched files, and the task may change what they use | +2 |
+| 4 to 11 such modules, on the same condition | +1 |
 | an active contract covers a touched file | +1 |
 | fewer than half of the touched code files have a test | +1 |
 | the task kind is `migration` | +2 |
@@ -31,8 +31,8 @@ A score of 0 or less is `fast`. A score of 1 to 3 is `balanced`. A score of 4 or
 
 How the signals are counted:
 
-- **Files and lines:** the files named exactly, and the whole length of each as indexed, or as the working tree has it for a named file the index doesn't hold (a new file, a record under `.ktesio/`). With `match`, the files under the listed folders that hold that text.
-- **Dependents:** modules outside the change that use a touched file, each counted once.
+- **Files and lines:** the files named exactly, and the whole length of each as indexed, or as the working tree has it for a named file the index doesn't hold (a new file, a record under `.ktesio/`). With `match`, the files under the listed folders that hold that text. The plan can't know how much of a file a task changes, so the file count sets the size: long files make a task `medium` at most, and only from 3,000 lines.
+- **Dependents:** modules outside the change that use a touched file, each counted once. They score only when the task may change what they use: a `refactor`, `rename` or `migration` task, or one tagged `public-api` or `schema` (by `[guard] risk` or by a record whose `paths` cover its files, as for [risk tags](#risk-tags-set-a-floor)). For any other kind, `why` gives the count and says it wasn't scored.
 - **Tests:** a code file has a test when a test file's path contains its file stem. A Rust file always counts, because its unit tests live in the file. A `test` task skips this signal.
 - **Kind:** the `kind` the plan gives, or one inferred from the goal text. See [Plan input](@/docs/agents.md#plan-input).
 
@@ -107,9 +107,12 @@ Every verified attempt is stored as an outcome: task kind, tier, pass, first try
 
 A learned tier also replaces a cached triage verdict for that kind.
 
+Until a kind has outcomes, `why` says so, for example `no feature outcomes recorded yet`. Commits made without `verify` teach the router nothing. Run state belongs to one checkout, so a new worktree or clone starts with no outcomes of its own: share them as in [Teams](#teams).
+
 `why` shows what the router learned. Example lines:
 
 ```text
+no feature outcomes recorded yet
 learned: docs passes first try at fast
 learned: feature often fails at fast
 probing one tier down
