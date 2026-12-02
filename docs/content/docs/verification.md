@@ -66,6 +66,7 @@ Everything else stays out, tracked or new. Verify lists it in `left_out`, with a
 - **A file the task needed and didn't name:** `git add` it and verify again. On a done task that makes a follow-up commit.
 - **Follow-ups:** a follow-up covers the files of every done task in the slice, so the fixes from a slice review go in on the slice's last task.
 - **No changes:** a task whose changes are all outside its `files` fails with "no changes" and names them.
+- **Check tasks:** a task planned with kind `check` proves something, such as every lane passing after a merge. With nothing changed it passes on its checks and is done without a commit, and `flags` says so. A detected `cargo test` runs for the whole workspace, and a check that already passed on this tree is cached. A change in files it doesn't name still fails, and a task of any other kind that changes nothing fails.
 - **Checks see the whole tree:** a task that needs a file it left unstaged still passes. Read `left_out`.
 - **No `files`:** a task with no `files` commits every change.
 - **Other sessions:** verify stages only the task's paths, so a file another session writes while the checks run stays out. A commit that fails leaves the index as it was.
