@@ -120,20 +120,22 @@ fn is_zero(n: &usize) -> bool {
 pub fn acs_of(body: &str) -> Vec<String> {
     let mut v = Vec::new();
     for l in body.lines() {
-        let l = l.trim_start_matches(|c: char| c.is_whitespace() || c == '-' || c == '*');
-        let Some((head, _)) = l.split_once(':') else {
-            continue;
-        };
-        let head = head.trim().to_string();
-        if head.len() > 2
-            && head.starts_with("ac")
-            && head[2..].bytes().all(|b| b.is_ascii_digit())
-            && !v.contains(&head)
-        {
-            v.push(head);
+        if let Some(head) = ac_id(l) {
+            if !v.iter().any(|x| x == head) {
+                v.push(head.to_string());
+            }
         }
     }
     v
+}
+
+/// The `acN` id a line of an intent body opens with, if it is a check.
+pub fn ac_id(line: &str) -> Option<&str> {
+    let l = line.trim_start_matches(|c: char| c.is_whitespace() || c == '-' || c == '*');
+    let (head, _) = l.split_once(':')?;
+    let head = head.trim();
+    (head.len() > 2 && head.starts_with("ac") && head[2..].bytes().all(|b| b.is_ascii_digit()))
+        .then_some(head)
 }
 
 /// The bare `acN` of an acceptance id given as `acN`, `int-x#acN` or a
