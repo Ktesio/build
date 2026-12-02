@@ -738,7 +738,17 @@ fn plan_run_and_digest_at_a_terminal() {
     );
     let (code, out) = s.tty(&["digest", "--peek"], "");
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("Fees round down"), "{out}");
+    // The same Markdown as the JSON `text`, its tables padded for the terminal.
+    assert!(
+        out.contains("**Assumptions** · ") && out.contains("| Assumption   | Says "),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with(&format!("| `{asm}` | Fees round down "))),
+        "{out}"
+    );
+    assert!(out.contains("**Suggested actions**"), "{out}");
     let (code, out) = s.tty(&["accept", &asm, "--note", "checked"], "");
     assert_eq!(code, 0, "{out}");
     // Accepting writes the decision that settles it.

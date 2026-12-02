@@ -349,14 +349,22 @@ fn failures_retry_escalate_and_stop_and_the_digest_learns_from_them() {
     assert_eq!(d["estimated"], true, "{d}");
     assert!(d["planning_share"].as_f64().unwrap() > 0.0, "{d}");
     let text = d["text"].as_str().unwrap();
-    assert!(text.contains("To learn from (ktb-learn):\n"), "{text}");
+    assert!(text.contains("**To learn from** · "), "{text}");
     assert!(text.contains("boom-line"), "{text}");
-    assert!(text.contains("Cost by tier:\n"), "{text}");
+    assert!(text.contains("**Cost** · "), "{text}");
     assert!(
-        text.contains(" tokens (all estimated: no count reported)\n"),
+        text.lines()
+            .any(|l| l.starts_with("| deep ") && l.contains("| all ")),
         "{text}"
     );
-    assert!(text.contains("planning "), "{text}");
+    assert!(
+        text.contains(
+            "\nEstimated: the tier's default figure, for tasks with no count reported.\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("; planning "), "{text}");
+    assert!(text.contains(". Run the `ktb-learn` skill: "), "{text}");
 }
 
 /// The digest lists commits with trailers (ten, then a count), open
@@ -391,11 +399,20 @@ fn digest_lists_built_work_questions_and_drift() {
         "invalid file is drift: {d}"
     );
     let text = d["text"].as_str().unwrap();
-    assert!(text.starts_with("Built: 11 commit(s)\n"), "{text}");
-    assert!(text.contains("  ... 1 more\n"), "{text}");
-    assert!(text.contains("Drift:\n"), "{text}");
     assert!(
-        text.contains(&format!("Open questions:\n  {q} Which page size")),
+        text.starts_with("**Built** · 11 commits since 2000-01-01\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\n… 1 more: `git log --oneline -F --grep=Ktesio-Task: --since='@946684800 +0000'`\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("**Drift** · 1 finding to fix\n"), "{text}");
+    assert!(
+        text.contains("**Open questions** · 1 waiting for an answer\n")
+            && text.contains(&format!("| `{q}` | Which page size")),
         "{text}"
     );
 
@@ -484,12 +501,16 @@ fn spent_leash_pauses_until_the_assumption_is_rejected() {
         "fullest leash first: {d}"
     );
     assert_eq!(w[1]["id"], other.as_str(), "{d}");
+    let text = d["text"].as_str().unwrap();
     assert!(
-        d["text"]
-            .as_str()
-            .unwrap()
-            .contains("Assumptions to settle (accept or reject):\n"),
-        "{d}"
+        text.contains("**Assumptions** · 2 to settle: accept or reject each\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "1. Settle `{asm}`: its leash is spent (1/1), so tasks built on it pause."
+        )),
+        "{text}"
     );
     assert!(
         !d["drift"].to_string().contains("leash"),

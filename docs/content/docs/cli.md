@@ -220,7 +220,7 @@ Finds drift between records and code: invalid files, broken links, contradiction
 ktb digest [--since D] [--peek]
 ```
 
-Prints one screen: the commits built, the assumptions to settle, drift, open questions, and tokens by tier.
+Prints one screen: the commits built, the assumptions to settle, drift, open questions, tokens by tier, and suggested actions. It is Markdown with padded tables, the same text as the reply's `text` field. See [Digest](@/docs/status.md#digest).
 
 - `--since` takes a date as `YYYY-MM-DD`, or unix seconds. The default is the last digest, or a week when there is none.
 - `--peek` shows the digest without moving the "last digest" mark.

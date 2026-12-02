@@ -57,17 +57,23 @@ Ktesio Build's own prompt cost has ceilings too, checked in CI by `crates/ktesio
 | `cost` | one row per tier: `tier`, `tasks`, `first_try` and `tokens`. `tasks` counts verified attempts on that tier, and `first_try` the ones that passed first time |
 | `planning_share` | planning tokens over all tokens. Planning tokens are what the host passed to `plan` as `tokens` |
 | `wasted_share` | tokens spent on work that was later rolled back, over all tokens. Work is rolled back when you reject the assumption it was built on |
-| `estimated` | true when any count is an estimate. The text then says `(estimates)` |
+| `estimated` | true when any count is an estimate. The table in `text` then has an `Estimated` column |
 | `estimated_tasks`, `estimated_tokens` | on each tier's row: how many of its attempts, and how many of its tokens, are estimates |
 
-"All tokens" is the task tokens plus the planning tokens. An example of the lines in `text`:
+"All tokens" is the task tokens plus the planning tokens. An example of the section in `text`:
 
 ```text
-Cost by tier (estimates):
-  fast      3 task(s), 3 first try, 24000 tokens
-  balanced  3 task(s), 2 first try, 75000 tokens
-  planning 4%, rolled back 0%
+**Cost** · 99,000 tokens in 6 tasks; planning 4%, rolled back 0%
+
+| Tier     | Tasks | First try | Tokens | Estimated         |
+| -------- | ----: | --------: | -----: | ----------------- |
+| fast     |     3 |         3 | 24,000 | all               |
+| balanced |     3 |         2 | 75,000 | 25,000 for 1 task |
+
+Estimated: the tier's default figure, for tasks with no count reported.
 ```
+
+`all` means every attempt on that tier is an estimate. When no count is an estimate, the column and the line under the table are left out.
 
 The rest of the digest is in [Status, digest and settling](@/docs/status.md#digest).
 

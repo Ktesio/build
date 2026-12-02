@@ -186,30 +186,36 @@ fn a_task_no_model_ran_for_counts_no_tokens() {
     assert_eq!(est_tokens, tokens + adr_tokens, "{d}");
     assert_eq!(d["estimated"], true);
     let text = d["text"].as_str().unwrap();
-    assert!(text.contains("Cost by tier:\n"), "{text}");
+    assert!(text.contains("**Cost** · "), "{text}");
     // Each row names its own estimated part, from its JSON numbers.
     for c in cost {
         let line = text
             .lines()
-            .find(|l| {
-                l.trim_start()
-                    .starts_with(&format!("{} ", c["tier"].as_str().unwrap()))
-            })
+            .find(|l| l.starts_with(&format!("| {} ", c["tier"].as_str().unwrap())))
             .unwrap_or_else(|| panic!("no row for {c}: {text}"));
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
         let (n, all) = (
             c["estimated_tasks"].as_i64().unwrap(),
             c["tasks"].as_i64().unwrap(),
         );
         let want = match n {
-            0 => format!("{} tokens", c["tokens"]),
-            n if n == all => format!("{} tokens (all estimated: no count reported)", c["tokens"]),
-            n => format!(
-                "{} tokens ({} estimated for {n} task(s) with no count reported)",
-                c["tokens"], c["estimated_tokens"]
-            ),
+            0 => String::new(),
+            n if n == all => "all".to_string(),
+            1 => format!("{} for 1 task", thousands(&c["estimated_tokens"])),
+            n => format!("{} for {n} tasks", thousands(&c["estimated_tokens"])),
         };
-        assert!(line.ends_with(&want), "{line:?} should end {want:?}");
+        assert_eq!(
+            (cells[4], cells[5]),
+            (thousands(&c["tokens"]).as_str(), want.as_str()),
+            "{line:?}"
+        );
     }
+    assert!(
+        text.contains(
+            "\nEstimated: the tier's default figure, for tasks with no count reported.\n"
+        ),
+        "{text}"
+    );
     // The chore's tier counts it at 0.
     let chore_row = cost
         .iter()
@@ -217,6 +223,19 @@ fn a_task_no_model_ran_for_counts_no_tokens() {
         .unwrap();
     assert!(chore_row["tasks"].as_i64().unwrap() >= 1, "{chore_row}");
     let _ = code_tier;
+}
+
+/// A JSON count as the digest's tables print it: `57250` as `57,250`.
+fn thousands(n: &Value) -> String {
+    let d = n.as_i64().unwrap().to_string();
+    let mut s = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            s.push(',');
+        }
+        s.push(c);
+    }
+    s
 }
 
 #[test]
@@ -242,6 +261,9 @@ fn a_digest_of_counted_work_marks_no_estimate() {
     assert_eq!(d["estimated"], false, "{d}");
     assert_eq!(d["cost"][0]["estimated_tasks"], 0, "{d}");
     let text = d["text"].as_str().unwrap();
-    assert!(text.contains(" 1234 tokens\n"), "{text}");
-    assert!(!text.contains("estimated"), "{text}");
+    assert!(
+        text.contains("**Cost** · 1,234 tokens in 1 task; "),
+        "{text}"
+    );
+    assert!(!text.to_lowercase().contains("estimated"), "{text}");
 }
