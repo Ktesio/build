@@ -72,9 +72,9 @@ To change a status tag, restate the intent:
 ktb record intent --supersedes int-… --state on-hold
 ```
 
-`--state` takes `open`, `in-progress`, `on-hold` or `done`. The command writes the same intent (title, body, links, paths, ref, source and other tags) with that status tag, under a new id. A tool call does the same by recording the intent again with `supersedes` and the tag.
+`--state` takes `open`, `in-progress`, `on-hold` or `done`. The command writes the same intent (title, body, links, paths, ref, source and other tags) with that status tag, under a new id. The body's own status lines (`Status: open`, `**Status:** backlog`, `**Status**: …`) take the new state, so the record does not contradict itself. The whole value is replaced, including a note after the old word. It reads no body from stdin, and its reply says so: to give the intent another body, record it again with `--supersedes`, `--title`, its tags and the body on stdin. A tool call does the same by recording the intent again with `supersedes` and the tag.
 
-A restated intent is the same intent. While its body is unchanged, the tests and trailers that cite the old id still count for it, and a `depends_on` link to the old id follows to it, so a goal keeps its part. A rewrite with another body starts from nothing.
+A restated intent is the same intent. While its body is unchanged but for its status lines, the tests and trailers that cite the old id still count for it, and a `depends_on` link to the old id follows to it, so a goal keeps its part. A rewrite with another body starts from nothing.
 
 Three things to know:
 
