@@ -30,9 +30,10 @@ Commands
                            the context a task needs, cut to the tier budget
   ktb plan [--file F]      plan a slice from JSON (stdin): tiers, asks, groups
   ktb plan --close SLICE   drop a slice's unfinished tasks and close it
-  ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
+  ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N] [--timeout S]
                            tests, checks, controls; commit with trailers
-                           (--message, -m: your commit message; - = stdin)
+                           (--message, -m: your commit message; - = stdin;
+                           --timeout: seconds per check, this verify only)
   ktb run [SLICE|TASK] [--host H] [--dry-run]
                            run planned tasks headless on their tiers:
                            verify, retry, escalate, stop a branch
@@ -43,6 +44,8 @@ Commands
                            answer a goal run's cap question
   ktb check [--all | --scope touched|all]
                            drift between records and code
+  ktb check --confirm ID [--note T]
+                           a stale record still holds as the code is
   ktb digest [--since D] [--peek]
   ktb accept ASM [--note T]
   ktb reject ASM [--note T] [--revert]

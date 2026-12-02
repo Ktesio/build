@@ -112,7 +112,7 @@ Writes one record and prints its id and path. `KIND` is one of the seven kinds. 
 - `--path` names a file, folder or glob the record applies to. Repeat.
 - `--tag` adds a tag. Repeat.
 - `--subject` is the key for what a decision or contract settles.
-- `--ref` is a tracker reference, such as `LIN-123`.
+- `--ref` is a tracker reference, such as `LIN-123`, or a repo file the record restates, such as `docs/prd.md@FR-56: Refunds`. `check` warns when that file changes.
 - `--source` says where an imported record came from.
 - `--confidence` (0 to 1) and `--leash` (a number of tasks) are required on an assumption.
 - `--check` (a command) and `--severity` (`error` or `warn`) belong to a control.
@@ -161,7 +161,7 @@ See [Planning and the guard](@/docs/planning.md).
 ### verify
 
 ```text
-ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N]
+ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N] [--timeout S]
 ```
 
 Runs the task's check, the repo's tests, the per-path rules and the controls. `TASK` is a task id, free text, or `merge` while a merge is in progress. It exits 1 when a check fails.
@@ -170,6 +170,7 @@ Runs the task's check, the repo's tests, the per-path rules and the controls. `T
 - `--tracked` is for free-text verify in a tree with untracked files: it commits tracked and staged changes and leaves other untracked files alone.
 - `--message` (or `-m`) sets your own commit message. `--message -` reads it from stdin. It needs `--commit`.
 - `--tokens` passes the tokens the host reported for the attempt, so the outcome isn't an estimate.
+- `--timeout` gives each check S seconds in this verify, over `[verify] timeout_s`. It is never written to the repo, so `--commit` doesn't commit it. `KTESIO_VERIFY_TIMEOUT_S` does the same for every verify in its environment, such as the MCP server's.
 
 See [Verification and review](@/docs/verification.md).
 
@@ -204,12 +205,14 @@ See [Headless and goal runs](@/docs/run.md).
 
 ```text
 ktb check [--all | --scope touched|all]
+ktb check --confirm ID [--note T]
 ```
 
 Finds drift between records and code: invalid files, broken links, contradictions, dropped records, changed sources, missing paths, stale records and spent leashes. It exits 1 when a finding is an error.
 
 - `--all` checks every record against git history. Without it, `check` looks at the records that cover changed files, plus the cheap whole-repo checks.
 - `--scope` takes `touched` (the default) or `all`. `--scope all` is the same as `--all`, and it is the name the MCP `check` tool uses.
+- `--confirm ID` says a `stale` record still holds for the code as it is. It writes `.ktesio/confirmed/<ID>.toml` with each file under the record that `check` names (changed in the working tree, or committed after the record's `created` day) and its git blob id, and `check` leaves those files out until they change again. Commit the file. `--note` says why. The MCP tool does not take it. See [Drift](@/docs/records.md#drift).
 
 ### digest
 

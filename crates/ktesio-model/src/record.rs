@@ -271,6 +271,26 @@ pub fn fit_title(title: &str) -> (String, String) {
     (format!("{}...", line[..e].trim_end()), rest)
 }
 
+/// How to bring a record under [`MAX_BODY`]: a restatement drops history its
+/// chain keeps, and what stands alone moves to a record this one depends on.
+fn split_hint(meta: &Meta) -> String {
+    let restated = if meta.supersedes.is_empty() {
+        ""
+    } else {
+        "A restatement needs only what is true now: the records it supersedes keep the history. "
+    };
+    let rest = match meta.kind {
+        Kind::Intent => {
+            "Move sections and their checks into intents this one links with depends_on, as a goal holds its parts.".to_string()
+        }
+        k => format!(
+            "Move a part that stands alone into its own {} with the same paths, and link this one to it with depends_on.",
+            k.as_str()
+        ),
+    };
+    format!("{restated}{rest}")
+}
+
 /// Format rules, independent of other records.
 pub fn validate(meta: &Meta, body: &str) -> Result<()> {
     let bad = |m: String| Err(Error::usage(format!("{}: {m}", meta.id)));
@@ -292,7 +312,11 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
         return bad(format!("title must be one line of 1..={MAX_TITLE} bytes"));
     }
     if body.len() > MAX_BODY {
-        return bad(format!("body over {MAX_BODY} bytes; split the record"));
+        return bad(format!(
+            "body over {MAX_BODY} bytes ({} bytes). {}",
+            body.len(),
+            split_hint(meta)
+        ));
     }
     for l in &meta.links {
         match l.split_once(':') {

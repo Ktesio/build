@@ -6,6 +6,7 @@
 //! reject lists exactly the commits built on it.
 
 mod check;
+mod confirm;
 mod digest;
 mod log;
 mod quiet;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 pub use check::{CheckArgs, CheckOut, Finding, check};
+pub use confirm::{ConfirmOut, confirm};
 pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollback_list};
 pub use run::{Ran, detect_commands, run_cmd};
 
@@ -59,6 +61,10 @@ pub struct VerifyArgs {
     /// Cost in US dollars, when the host reports it.
     #[serde(default)]
     pub usd: Option<f64>,
+    /// Seconds each check may run in this verify only, over
+    /// [`TIMEOUT_ENV`] and `[verify] timeout_s`. Never written anywhere.
+    #[serde(default)]
+    pub timeout: Option<u64>,
     /// Headless runs only: how long the host attempt took.
     #[serde(skip)]
     pub ms: Option<u64>,
@@ -892,6 +898,50 @@ fn unresolved(repo: &Repo) -> Vec<String> {
         .collect()
 }
 
+/// Seconds each check may run, for one process (a busy machine, the MCP
+/// server's environment), over `[verify] timeout_s`.
+pub const TIMEOUT_ENV: &str = "KTESIO_VERIFY_TIMEOUT_S";
+
+/// [`TIMEOUT_ENV`]'s seconds, if set. A value that is not seconds above 0
+/// is refused: `ktb run` asks before it starts a host, so no attempt is
+/// spent before the refusal.
+pub fn env_timeout() -> Result<Option<u64>> {
+    match std::env::var(TIMEOUT_ENV) {
+        Ok(s) if !s.trim().is_empty() => s
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .map(Some)
+            .ok_or_else(|| Error::usage(format!("{TIMEOUT_ENV} takes seconds above 0, not {s:?}"))),
+        _ => Ok(None),
+    }
+}
+
+/// `[verify]` for this verify: its check timeout is `timeout` (the
+/// `--timeout` flag), else [`TIMEOUT_ENV`], else `[verify] timeout_s`.
+fn this_run(cfg: &ktesio_model::Verify, timeout: Option<u64>) -> Result<ktesio_model::Verify> {
+    let env = env_timeout()?;
+    if timeout == Some(0) {
+        return Err(Error::usage("--timeout takes seconds above 0"));
+    }
+    let mut v = cfg.clone();
+    if let Some(s) = timeout.or(env) {
+        v.timeout_s = s;
+    }
+    Ok(v)
+}
+
+/// What a failure says first when its check was stopped at the timeout
+/// rather than failed by its own output.
+fn timed_out(r: &Ran, secs: u64) -> String {
+    format!(
+        "timed out: `{}` was stopped after {} s, before it finished: it did not fail on its own output, though it still counts as an attempt. On a busy machine verify again with `--timeout SECONDS` (command line) or {TIMEOUT_ENV} in ktb's environment (an MCP server needs a restart); `[verify] timeout_s` sets the repo's default.",
+        r.cmd,
+        secs.max(1)
+    )
+}
+
 pub fn verify(
     repo: &Repo,
     cfg: &Config,
@@ -900,6 +950,8 @@ pub fn verify(
     mut a: VerifyArgs,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
+    // Before anything runs, so a bad value is refused with nothing done.
+    let settings = this_run(&cfg.verify, a.timeout)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
     let planned = if is_id {
         ktesio_guard::task(store, &a.task)?
@@ -1054,6 +1106,8 @@ pub fn verify(
     let mut failure = String::new();
     // Why no attempt can make a failed check pass (a missing tool, say).
     let mut hopeless: Option<String> = None;
+    // The check stopped at the timeout, when that is what failed.
+    let mut stopped: Option<String> = None;
     // A task that cut the managed rules block out of AGENTS.md fails here,
     // before any command runs.
     if let Some(why) = rules::lost_block(repo, &files) {
@@ -1151,16 +1205,16 @@ pub fn verify(
                     ok: true,
                     ms: 0,
                     cached: true,
+                    timeout: false,
                 });
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, c, &cfg.verify)?;
-            out.ran.push(Ran {
-                cmd: c.clone(),
-                ok,
-                ms,
-                cached: false,
-            });
+            let (ran, text) = run_cmd(&repo.root, c, &settings)?;
+            let ok = ran.ok;
+            if ran.timeout {
+                stopped = Some(timed_out(&ran, settings.timeout_s));
+            }
+            out.ran.push(ran);
             if ok {
                 store
                     .conn
@@ -1189,13 +1243,14 @@ pub fn verify(
             {
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, &rule.coverage_cmd, &cfg.verify)?;
-            out.ran.push(Ran {
-                cmd: rule.coverage_cmd.clone(),
-                ok,
-                ms,
-                cached: false,
-            });
+            let (ran, text) = run_cmd(&repo.root, &rule.coverage_cmd, &settings)?;
+            if ran.timeout {
+                stopped = Some(timed_out(&ran, settings.timeout_s));
+                out.ran.push(ran);
+                failure = format!("{}: coverage command timed out", rule.path);
+                break;
+            }
+            out.ran.push(ran);
             let pct = text
                 .split(|c: char| c.is_whitespace())
                 .filter_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<f64>().ok()))
@@ -1267,16 +1322,13 @@ pub fn verify(
                     ok: true,
                     ms: 0,
                     cached: true,
+                    timeout: false,
                 });
                 continue;
             }
-            let (ok, ms, text) = run_cmd(&repo.root, &c.meta.check, &cfg.verify)?;
-            out.ran.push(Ran {
-                cmd: c.meta.check.clone(),
-                ok,
-                ms,
-                cached: false,
-            });
+            let (ran, text) = run_cmd(&repo.root, &c.meta.check, &settings)?;
+            let (ok, timeout) = (ran.ok, ran.timeout);
+            out.ran.push(ran);
             if ok {
                 store
                     .conn
@@ -1287,10 +1339,15 @@ pub fn verify(
                     .map_err(st)?;
             } else if c.meta.severity == "warn" {
                 out.flags.push(format!(
-                    "control {} ({}) failed (warn)",
-                    c.meta.id, c.meta.title
+                    "control {} ({}) {} (warn)",
+                    c.meta.id,
+                    c.meta.title,
+                    if timeout { "timed out" } else { "failed" }
                 ));
             } else {
+                if timeout {
+                    stopped = out.ran.last().map(|r| timed_out(r, settings.timeout_s));
+                }
                 hopeless = run::cannot_pass(&c.meta.check, &text);
                 failure = format!(
                     "control {} ({}) failed\n{}",
@@ -1335,6 +1392,9 @@ pub fn verify(
                 unnamed_flag(&unnamed, false)
             )
         };
+    }
+    if let (Some(why), false) = (&stopped, failure.is_empty()) {
+        failure = format!("{why}\n{failure}");
     }
     out.pass = failure.is_empty();
     // What failed, in one line, for the learn step.

@@ -167,6 +167,13 @@ fn fetch_latest() -> Result<String> {
     Ok(latest)
 }
 
+/// The latest version the last check found, from the cache only: no
+/// network. None before the first check.
+pub fn cached_latest() -> Option<String> {
+    let c = Cache::load(&cache_file()?);
+    ver(&c.latest).is_some().then_some(c.latest)
+}
+
 /// The background child: refresh the cache, print nothing.
 pub fn background() -> u8 {
     let _ = fetch_latest();
@@ -287,6 +294,11 @@ fn method(exe: &Path, cargo_bin: Option<&Path>, mise: Option<&Path>) -> Method {
     } else {
         Method::Binary
     }
+}
+
+/// Whether the binary at canonical path `exe` is one mise installed.
+pub fn from_mise(exe: &Path) -> bool {
+    method(exe, None, mise_installs().as_deref()) == Method::Mise
 }
 
 /// `$MISE_DATA_DIR/installs`, when mise's data folder was moved; the

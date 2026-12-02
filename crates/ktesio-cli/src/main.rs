@@ -461,8 +461,14 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 }
                 if !out.matched.is_empty() {
                     s.push_str(&format!(
-                        "matched {} epics-file stories to intents written by hand (see --json)\n",
+                        "matched {} epics-file stories, deferred entries and document parts to intents written by hand (see --json)\n",
                         out.matched.len()
+                    ));
+                }
+                if out.checks_cut > 0 {
+                    s.push_str(&format!(
+                        "cut {} checks too long for one record; each names its line\n",
+                        out.checks_cut
                     ));
                 }
                 if !out.kept.is_empty() {
@@ -642,6 +648,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         .map_err(|_| Error::usage("--tokens takes a number"))
                 })
                 .transpose()?;
+            let timeout = a
+                .value("timeout")?
+                .map(|n| {
+                    n.parse()
+                        .map_err(|_| Error::usage("--timeout takes a number of seconds"))
+                })
+                .transpose()?;
             let message = match a.value("message")? {
                 // `-`: the message is on stdin, with no shell quoting.
                 Some(m) if m == "-" => {
@@ -661,7 +674,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let task = a.rest()?.join(" ");
             if task.trim().is_empty() {
                 return Err(Error::usage(
-                    "usage: ktb verify <task-id or text> [--commit [--tracked] [--message TEXT]]",
+                    "usage: ktb verify <task-id or text> [--commit [--tracked] [--message TEXT]] [--timeout S]",
                 ));
             }
             let (repo, cfg, mut store) = open(&cwd)?;
@@ -676,6 +689,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     tracked,
                     tokens,
                     message,
+                    timeout,
                     ..Default::default()
                 },
             )?;
@@ -687,7 +701,28 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let scope = a
                 .value("scope")?
                 .unwrap_or_else(|| if all { "all".into() } else { "touched".into() });
+            let confirm = a.value("confirm")?;
+            let note = a.value("note")?.unwrap_or_default();
             a.done()?;
+            if let Some(id) = confirm {
+                if all || scope != "touched" {
+                    return Err(Error::usage("--confirm takes no --all or --scope"));
+                }
+                let repo = Repo::discover(&cwd)?;
+                let out = ktesio_verify::confirm(&repo, &id, &note)?;
+                emit(json, &out, || {
+                    format!(
+                        "confirmed {} still holds for {}\nwrote {}; commit it with the change\n",
+                        out.id,
+                        out.files.join(", "),
+                        out.path
+                    )
+                })?;
+                return Ok(0);
+            }
+            if !note.is_empty() {
+                return Err(Error::usage("--note goes with --confirm ID"));
+            }
             let (repo, cfg, mut store) = open(&cwd)?;
             let out =
                 ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
@@ -825,7 +860,11 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
         let c = if r.cached { " (cached)" } else { "" };
         s.push_str(&format!(
             "  {} {} {} ms{c}\n",
-            if r.ok { "ok  " } else { "FAIL" },
+            match (r.ok, r.timeout) {
+                (true, _) => "ok  ",
+                (false, true) => "TIME",
+                (false, false) => "FAIL",
+            },
             r.cmd,
             r.ms
         ));

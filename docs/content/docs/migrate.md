@@ -57,9 +57,9 @@ A BMAD story file takes its checks from its acceptance criteria only: a heading 
 
 `### FR-1 …` requirement headings (also `NFR`, `REQ` and `SC`) are checks: the heading and its first paragraph. So is each bullet in the requirement's body, as `FR-1: …`, and each quoted `> *(Amended …)*` note, as `FR-1: Amendment: …` with its line. Bullets under a label of notes, such as `**Out of scope:**`, and bullets in a code fence are not checks.
 
-Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check over 240 characters is cut and names its line.
+Every check is kept, and a source `AC<n>` keeps its number, so `AC0` is `ac0`. A check is kept whole, however long: a long document moves its checks into more parts instead. Only a check one record could not hold (over 4,000 bytes) is cut and names its line, and the reply counts those in `checks_cut`.
 
-A re-import that rewrites a record keeps that record's numbers, its parts' included: a check whose text matches one of its checks (ignoring case, emphasis, code marks and `(line N)`), or a lettered check whose id opens one of them, keeps that check's number, and any other new check takes a number the record never held. So a check added to a record by hand, or cited as `int-…#acN`, keeps its number when the importer starts reading it.
+A re-import that rewrites a record keeps that record's numbers, its parts' included: a check whose text matches one of its checks (ignoring case, emphasis, code marks and `(line N)`), or a lettered check whose id opens one of them, keeps that check's number, and any other new check takes a number the record never held. So a check added to a record by hand, or cited as `int-…#acN`, keeps its number when the importer starts reading it. A check that ktb 0.0.16 or earlier cut at 240 bytes keeps its number when it comes back whole.
 
 ### Large documents
 
@@ -193,7 +193,7 @@ A record that import would write exactly as the live one reads (kind, title, bod
 - **Moved files:** a file that moved, through a renamed output folder or a removed symlink, supersedes its old record too. A match on the file name alone also needs the same title. If that old record was already superseded, the document stays settled under its new path and is not imported again.
 - **Records you replaced:** a record that supersedes an imported one keeps its `source`, so the next import reads it as that document's record. See [Superseding](@/docs/records.md#superseding).
 
-Between imports, a record keeps the text it was imported with. `ktb check` reads the documents again the same way, writing nothing, and warns `source-changed` for each one whose records no longer match it. A hash alone is no difference. The finding names the records and the `ktb import --from ...` that supersedes them. It is one finding per document, in both scopes, and a document or section that no longer exists gives none. `ktb digest` lists it with its other drift lines.
+Between imports, a record keeps the text it was imported with. `ktb check` reads the documents again the same way, writing nothing, and warns `source-changed` for each one whose records no longer match it. A hash alone is no difference. The finding names the records and the `ktb import --from ...` that supersedes them. When git shows the document as it was in the commit that added the records, the finding says the document is unchanged and that this ktb reads it differently, as after an upgrade. When the document differs from that commit, it says the document changed. Records not yet committed, or a shallow clone, leave git without an answer, and the finding says neither. It is one finding per document, in both scopes, and a document or section that no longer exists gives none. `ktb digest` lists it with its other drift lines.
 
 ## Clean up the old framework
 
@@ -250,6 +250,10 @@ A hand-written intent stands for story `N.M` in one of two ways:
 A title or `ref` that names another number, or a `ref` to another file, rules the intent out. Unless the `ref` names the epics file, no other epics file may write the same number. A story with two such intents is imported as before.
 
 Copies an earlier import made stay that import's records. Retire them with one decision tagged `history` that supersedes each, and the next import moves each epic onto the hand-written intent.
+
+A PRD's part (a requirement's section, see above) is left the same way to live hand-written intents whose `ref` names the PRD: those whose title, after the PRD's title, opens with the requirement id the part's heading opens with (`FR-12`), or, for a heading with no id that names NFRs, non-functional requirements or success measures, those whose title names the same and holds no requirement id. The reply lists each in `matched` as `path@heading`, and the PRD's intent depends on them. A part an earlier import wrote stays its record: to drop such copies, retire them with one decision tagged `history` that supersedes each, and the next import leaves their parts to the hand-written intents.
+
+A PRD whose own record a hand-written intent superseded stays settled under it. Parts no intent stands for are still imported, and that hand-written intent, unless dropped, is restated to depend on them, keeping its title, body, tags, `ref`, `subject` and links. The dry run lists the restatement as `changed`, with no `source`.
 
 A deferred-work entry is left to a hand-written intent the same way. The intent stands for the entry when its `ref` or body names the ledger file and its title or body holds the entry's bold lead or first line, of at least four words. The reply lists the entry in `matched` as `path@key`. With two such intents for one entry, or one intent for two entries, the entry is imported as before.
 
