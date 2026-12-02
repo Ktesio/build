@@ -1362,7 +1362,10 @@ pub fn verify(
             );
         }
     }
-    // Controls in scope.
+    // Controls in scope. A warn control that fails is reported, and named
+    // in the commit's `Ktesio-Warn` trailers: an accepted failure (a test
+    // red until a deploy step) is recorded, never passed in silence.
+    let mut warned: Vec<String> = Vec::new();
     if failure.is_empty() {
         for c in active
             .iter()
@@ -1405,6 +1408,7 @@ pub fn verify(
                     )
                     .map_err(st)?;
             } else if c.meta.severity == "warn" {
+                warned.push(c.meta.id.clone());
                 out.flags.push(format!(
                     "control {} ({}) {} (warn)",
                     c.meta.id,
@@ -1565,7 +1569,12 @@ pub fn verify(
             let msg = if merging {
                 String::new()
             } else {
-                task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up)
+                let mut m =
+                    task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up);
+                for id in &warned {
+                    m.push_str(&format!("Ktesio-Warn: {id}\n"));
+                }
+                m
             };
             stage(repo, &stray)?;
             let msg = with_message(&a.message, msg);
@@ -1575,10 +1584,17 @@ pub fn verify(
             } else {
                 &["commit", "-q", "-F", "-"]
             };
+            // A merge keeps git's message, so its trailers go on by git.
+            let warn: Vec<String> = warned
+                .iter()
+                .filter(|_| merging)
+                .map(|id| format!("--trailer=Ktesio-Warn: {id}"))
+                .collect();
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
                 .args(how)
+                .args(&warn)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
