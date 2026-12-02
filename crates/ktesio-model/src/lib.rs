@@ -26,7 +26,7 @@ pub use ops::{
     record, search_window, status,
 };
 pub use progress::{
-    CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, ac_bare, acs_of,
+    CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, ac_bare, ac_id, acs_of,
     done_intents, goal_view, goal_view_skipping, import_source, live_intent, missing_release_files,
 };
 pub use record::{

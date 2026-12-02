@@ -512,6 +512,75 @@ fn record_search_finds_active_records_by_text() {
     assert_eq!(sum["vectors"], 0, "the model is off");
 }
 
+#[test]
+fn record_search_ranks_a_title_match_over_body_mentions() {
+    let mut c = Ctx::empty("title-weight", "");
+    let r = c.dir.clone();
+    rec(
+        &r,
+        "dec-aaaaaa",
+        "decision",
+        "Retry on a busy database",
+        "",
+        "The store waits on a lock held by another process.",
+    );
+    rec(
+        &r,
+        "dec-bbbbbb",
+        "decision",
+        "Pause handling",
+        "",
+        "retry, then retry",
+    );
+    rec(
+        &r,
+        "dec-cccccc",
+        "decision",
+        "How records are split",
+        "",
+        "Parts link.",
+    );
+    rec(
+        &r,
+        "dec-dddddd",
+        "decision",
+        "Index rebuild",
+        "",
+        "The cache is rebuilt when the schema changes.",
+    );
+    // Enough other records that the searched words are rare (BM25 gives a
+    // word in half the records no weight).
+    for (i, t) in [
+        "Logging",
+        "Colours",
+        "Tabs",
+        "Exit codes",
+        "Paging",
+        "Help text",
+    ]
+    .iter()
+    .enumerate()
+    {
+        rec(
+            &r,
+            &format!("dec-e{i}e{i}e{i}"),
+            "decision",
+            t,
+            "",
+            "Unrelated.",
+        );
+    }
+    c.pack("x", &[], &[], Some("fast"));
+    let top = |q: &str| recall_text(&c.store, None, q, 5).unwrap();
+    // The body that repeats the word is shorter, so one bag of words
+    // would rank it first; the title says what the record is about.
+    assert_eq!(top("retry")[0], "dec-aaaaaa", "{:?}", top("retry"));
+    // "how" in a title is no topic: the record about the cache comes first.
+    let ids = top("how is the cache rebuilt");
+    assert_eq!(ids[0], "dec-dddddd", "{ids:?}");
+    assert!(!ids.contains(&"dec-cccccc".to_string()), "{ids:?}");
+}
+
 /// A tiny WordPiece model folder (the format `ktesio_embed::convert_dir` reads).
 fn tiny_model(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
