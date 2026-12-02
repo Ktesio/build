@@ -139,6 +139,8 @@ An intent that is done gets no `dropped` finding, whatever its title or tag says
 
 A record is never edited to fix a finding. Write a new one with `supersedes`.
 
+A `stale` record that is still true needs no new record. `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml`: each file under the record that changed after it was written, with its git blob id. Commit it with the change. `check` then leaves those files out until one of them changes again. The `check` tool call does not take it; run the command.
+
 `gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both.
 
 `ref-changed` compares the file a `ref` names with its text in the commit that added the record: the section after `@` in the `ref`, else the one heading that reads as the record's title, else the whole file. A heading after `@` that the file did not have then gives no finding. Headings in code blocks do not count, and a symlink is not followed. One finding per file names its records. By default it looks at files changed since `HEAD`, with `--all` at every file a record names. Imported records (they have `source-changed`), done intents, `history` records and records not yet committed are left out.
