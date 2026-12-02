@@ -2,6 +2,30 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.19] - 2026-12-02
+
+`ktb update` no longer writes a repo's installed skills and agents: it replaces the binary, says when the repo is behind, and names `ktb init` to run on the branch that should carry the files (`ktb update --init` keeps the old refresh). A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: ledger entries longer than 600 bytes come back `changed` once, now hashed whole and keyed by their opening, and later imports are idempotent again.
+
+### Added
+
+- `ktb update --init` runs the new binary's `init` in the repo, as plain `ktb update` used to. (#160, closes #159)
+- A plan task of kind `check` that changes nothing passes on its checks, is marked done and commits nothing. (#162, closes #153)
+- A commit names each failing `warn` control in a `Ktesio-Warn:` trailer, merge commits included, so a test red by design is recorded as a warn control rather than excused by hand. (#163, closes #158)
+- The import reply lists `lines_moved` (documents whose checks moved only in their `(line N)`) and `state_drift` (records left `same` whose status tags differ from the document's). (#165, closes #150, #157)
+
+### Changed
+
+- `ktb update` replaces only the binary. In a Ktesio Build repo it runs `init --dry-run`, lists the files that are behind in `repo.files`, and sets `repo.next` to `ktb init`. (#160, closes #159)
+- A ledger entry's key is its opening sentence plus a hash, not its position, so an entry inserted mid-file leaves the others `same`; its hash covers the whole entry, and bodies are kept whole up to 1,800 bytes, then the first 1,200 and last 500. Records written by earlier imports are found by content. (#164, closes #147, #149)
+- A story's own file takes over the live intent written by hand for it, keeping its links, subject and check numbers, instead of adding a second intent. (#165, closes #148)
+
+### Fixed
+
+- `record --supersedes` lists in `inherited` the `ref`, `source` and `paths` it carried from the record it replaces, and `--ref ""` drops the ref. (#161, closes #152)
+- A ledger entry resolved only in part ("RESOLVED for A … stays open for B") stays open. (#164, closes #156)
+- A `## Deferred from: …` heading is used as written, without a second "Deferred from:". (#164, closes #151)
+- A check whose only change is its `(line N)` reads `same`, in import and in `check`. (#165, closes #150)
+
 ## [0.0.18] - 2026-12-02
 
 The index rebuilds once after the upgrade, since record search changed its tables; run state is kept. A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: documents with long checks come back `changed` with them whole, and a PRD split into parts by hand comes back `same`.
@@ -295,6 +319,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.19]: https://github.com/Ktesio/build/releases/tag/v0.0.19
 [0.0.18]: https://github.com/Ktesio/build/releases/tag/v0.0.18
 [0.0.17]: https://github.com/Ktesio/build/releases/tag/v0.0.17
 [0.0.16]: https://github.com/Ktesio/build/releases/tag/v0.0.16
