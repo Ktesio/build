@@ -2,6 +2,17 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.22] - 2026-12-02
+
+### Changed
+
+- `ktb digest` text is Markdown: tables for built commits, assumptions, drift (grouped by changed file), open questions, failures to learn from and cost, each headed with its count and what it asks, and a last section of up to five suggested actions drawn from what the digest holds. Long subjects and titles are cut at a phrase. The JSON fields are unchanged. (#189)
+- `ktb record intent --supersedes ID --state S` still reads nothing from stdin and keeps the old body, but sets that body's own `Status:` lines to the new state, and the reply says `"body":"kept"` with the command that records a new body. Other options are refused with that command named. (#188, closes #186)
+
+### Fixed
+
+- Once `ktb verify --commit` has committed, a later failure updating the cache (an index another ktb version rebuilt meanwhile, or run state) goes in `index_error`; the reply keeps `pass`, the commit and exit 0. Every index sync checks the schema again, not only when the cache is opened. (#190, closes #187)
+
 ## [0.0.21] - 2026-12-02
 
 A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: most deferral records come back `changed` once, to link the spec or story they came from, and a grouped ledger entry comes back as one intent per item. A story check that opened with a dated label comes back `changed` with the label left out, under the same number.
@@ -349,6 +360,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.22]: https://github.com/Ktesio/build/releases/tag/v0.0.22
 [0.0.21]: https://github.com/Ktesio/build/releases/tag/v0.0.21
 [0.0.20]: https://github.com/Ktesio/build/releases/tag/v0.0.20
 [0.0.19]: https://github.com/Ktesio/build/releases/tag/v0.0.19
