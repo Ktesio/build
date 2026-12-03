@@ -156,11 +156,23 @@ The reply lists what needs a look:
 | `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
 | `orphans` | dated status lines of a deferred-work ledger that come before any entry of their section, as `path:line: text`. Move each under its entry |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
-| `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status` and the `tracker`'s word. The file's own status is the one imported |
+| `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status`, the `tracker`'s word and `kept: "file"`: the file's own status is the one imported. A document whose records hold a state set by hand that it does not give is listed too, with `kept: "hand"`, the `hand` state and the record `ids` |
 
 Statuses still come from the tracker. When `tracker.merged` names a story, update the tracker, or restate the intent with `ktb record intent --supersedes ID --state done`.
 
 When `tracker.conflicts` names a file, fix the stale word: the file's `Status:` line or front matter, or the tracker row. Or restate the intent with `ktb record intent --supersedes ID --state done`.
+
+### A state set by hand
+
+A state set by hand sticks. When the file can't be fixed, as when the documents are imported from an archive with `--source-ref`, restate the intent with `ktb record intent --supersedes ID --state S`. On an imported intent that writes the tag `state-by-hand`. Every later import keeps that state while the document still gives the state it gave before the restatement:
+
+- A record left `same` is not rewritten.
+- A record whose document text changed is rewritten with the document's other changes. It keeps the hand status tag, its `Status:` lines set to that state, and `state-by-hand`.
+- `tracker.conflicts` lists the document with `kept: "hand"`. A terminal prints one `states set by hand kept` line. With no tracker, the record is in `state_drift` with `kept: "hand"`.
+
+A restatement made before the tag counts too: one that kept the importer's `source`, hash and all, with another status.
+
+When the document later gives a new state (another word in the file, or in the tracker row when the file has none), that new word wins. The record takes it and loses `state-by-hand`, since the document made a new statement. When the document comes to give the hand state, nothing is listed. To hand the state back to the file, restate the intent with the state the file gives; its next new word then wins.
 
 ## An old checkout
 
@@ -208,7 +220,7 @@ Each list holds five at most, and `more` counts the rest per list. The text outp
 
 Each record keeps its `source`: the file, the section and a content hash. A re-import skips what it already has and supersedes what changed. So you can keep editing the documents and run `ktb import` again.
 
-A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it. A `(line N)` that moved is no difference either: the record keeps the lines it was written with until something else in it changes. The reply's `lines_moved` names each document whose lines moved under records it kept, because text no record holds, such as a dated note, was added or removed there. It names the document on every import until a change to those records rewrites them with their new lines. The reply's `state_drift` names each record left `same` whose status tag is not the one its document gives (`id`, `source`, `record`, `document`), as when a restatement kept the importer's `source` and hash. Nothing is rewritten for it: restate the record, or fix the document. An intent holds its document's summary and checks, and its `Full text:` names the rest.
+A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it. A `(line N)` that moved is no difference either: the record keeps the lines it was written with until something else in it changes. The reply's `lines_moved` names each document whose lines moved under records it kept, because text no record holds, such as a dated note, was added or removed there. It names the document on every import until a change to those records rewrites them with their new lines. The reply's `state_drift` names each record left `same` whose status tag is not the one its document gives (`id`, `source`, `record`, `document`), as when a restatement kept the importer's `source` and hash. Nothing is rewritten for it: restate the record, or fix the document. A state set by hand that the import keeps is not drift: it is listed in `tracker.conflicts`, or here with `kept: "hand"` when no tracker was read. See [A state set by hand](#a-state-set-by-hand). An intent holds its document's summary and checks, and its `Full text:` names the rest.
 
 - **Pinned to a commit:** a record's `Full text:` or `Source:` line names its document `at <commit>` (12 hex digits) when that commit's file holds the text the import read, so `git show <commit>:./<path>`, run where `ktesio.toml` is, prints it after the document is deleted or its branch is merged. The commit is the first `--source-ref` that holds it, else `HEAD`. Only the lines naming the record's own document are pinned: a `Source:` line in the document's text stays as written. A document no such commit holds (not committed, edited since, or outside git) is named by path alone, and the reply's `unpinned` lists it: commit it, or pass the commit it came from, before the import that writes it. Keep that commit reachable: a squash merge drops a branch's commits. The pin is no part of the hash, so a re-import over records written before rewrites none, and a record keeps its pin, or its plain path, until its document changes.
 

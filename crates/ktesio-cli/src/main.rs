@@ -472,14 +472,39 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                                 .join(", ")
                         ));
                     }
-                    if !t.conflicts.is_empty() {
+                    let (hand, file): (Vec<_>, Vec<_>) =
+                        t.conflicts.iter().partition(|c| c.kept == "hand");
+                    if !file.is_empty() {
                         s.push_str(&format!(
                             "status conflicts (the file's own status is imported; fix the stale one): {}\n",
-                            t.conflicts
-                                .iter()
+                            file.iter()
                                 .map(|c| format!(
                                     "{} says {}, tracker says {}",
                                     c.file, c.file_status, c.tracker
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ));
+                    }
+                    if !hand.is_empty() {
+                        s.push_str(&format!(
+                            "states set by hand kept (a new status in the file wins): {}\n",
+                            hand.iter()
+                                .map(|c| format!(
+                                    "{} {} ({}; file says {}, tracker says {})",
+                                    c.file,
+                                    c.hand,
+                                    c.ids.join(" "),
+                                    if c.file_status.is_empty() {
+                                        "nothing"
+                                    } else {
+                                        &c.file_status
+                                    },
+                                    if c.tracker.is_empty() {
+                                        "nothing"
+                                    } else {
+                                        &c.tracker
+                                    },
                                 ))
                                 .collect::<Vec<_>>()
                                 .join("; ")
@@ -500,7 +525,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 }
                 for d in &out.state_drift {
                     s.push_str(&format!(
-                        "state drift: {} is {} but {} says {}\n",
+                        "{}: {} is {} but {} says {}\n",
+                        if d.kept.is_some() {
+                            "state set by hand kept"
+                        } else {
+                            "state drift"
+                        },
                         d.id,
                         if d.record.is_empty() {
                             "untagged"
