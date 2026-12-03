@@ -41,7 +41,7 @@ pub struct Finding {
 
 impl Finding {
     /// The same finding, naming these records for the digest.
-    fn of<'a>(mut self, records: impl IntoIterator<Item = &'a Record>) -> Finding {
+    pub(crate) fn of<'a>(mut self, records: impl IntoIterator<Item = &'a Record>) -> Finding {
         self.records = records
             .into_iter()
             .map(|r| (r.meta.id.clone(), r.meta.title.clone()))
@@ -59,7 +59,7 @@ pub struct CheckOut {
     pub ms: u64,
 }
 
-fn f(kind: &'static str, severity: &'static str, id: &str, msg: String) -> Finding {
+pub(crate) fn f(kind: &'static str, severity: &'static str, id: &str, msg: String) -> Finding {
     Finding {
         kind,
         severity,
@@ -162,7 +162,7 @@ pub(crate) fn leashes(store: &Store, recs: &[&Record]) -> Result<Vec<(String, i6
 /// The repo document a `ref` names (`path`, `path@Heading`, `path#anchor`),
 /// when it is a Markdown or text file here, not a symlink; a tracker
 /// reference such as `#45`, or a code file, is none.
-fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
+pub(crate) fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
     let p = r.split(['@', '#']).next()?.trim().replace('\\', "/");
     let p = p.strip_prefix("./").unwrap_or(&p);
     let doc = p
@@ -177,7 +177,7 @@ fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
 }
 
 /// What a `ref` can name as a document.
-const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
+pub(crate) const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
 
 /// A Markdown ATX heading (at most 3 spaces in): its level and its text,
 /// folded, without a closing run of `#`.
@@ -607,6 +607,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     } else {
         BTreeMap::new()
     };
+    let mut adds = Adds::default();
     for r in with_paths {
         let covers_changed: Vec<&String> = changed
             .iter()
@@ -652,6 +653,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         }
         hit.sort();
         hit.dedup();
+        drop_new_records(repo, r, &mut hit, &mut adds);
         // Confirmed still true for these files as they are now.
         crate::confirm::drop_confirmed(repo, &r.meta.id, &mut hit);
         if !hit.is_empty() {
@@ -723,9 +725,97 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         moved.files = vec![doc];
         out.findings.push(moved);
     }
+    out.findings.extend(crate::citations::stale_citations(
+        repo, cfg, &records, &changed, all,
+    ));
     out.ok = !out.findings.iter().any(|x| x.severity == "error");
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// A record's own file: `.ktesio/<kind folder>/<prefix>-<id>.md`.
+fn is_record_file(p: &str) -> bool {
+    p.strip_prefix(".ktesio/")
+        .and_then(|p| p.split_once('/'))
+        .is_some_and(|(dir, name)| {
+            Kind::ALL.iter().any(|k| {
+                k.dir() == dir
+                    && name
+                        .strip_prefix(k.prefix())
+                        .and_then(|n| n.strip_prefix('-'))
+                        .and_then(|n| n.strip_suffix(".md"))
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+            })
+        })
+}
+
+/// What [`drop_new_records`] reads from git, once per `check`: each
+/// record file's newest adding commit, and for each adding commit of a
+/// covering record, the commits on `HEAD` that it does not reach.
+#[derive(Default)]
+pub(crate) struct Adds {
+    added: Option<BTreeMap<String, String>>,
+    since: BTreeMap<String, Option<BTreeSet<String>>>,
+}
+
+/// Drop from `hit`, the changed files under `r`, the record files that are
+/// new since `r`: not committed, or added in the commit that added `r` or
+/// in one that commit does not reach (a later one, or one merged from a
+/// branch since), `r`'s own file included. Such a record is no change to
+/// what a record over its folder says, whatever is done to it after; an
+/// edit or a deletion of a record that `r`'s commit already had still
+/// counts. When git cannot tell (`r` not committed), nothing is dropped.
+pub(crate) fn drop_new_records(repo: &Repo, r: &Record, hit: &mut Vec<String>, adds: &mut Adds) {
+    if !hit.iter().any(|p| is_record_file(p)) {
+        return;
+    }
+    let added = adds.added.get_or_insert_with(|| {
+        let mut m = BTreeMap::new();
+        let log = git(
+            &repo.root,
+            &[
+                "log",
+                "--topo-order",
+                "--no-renames",
+                "--diff-filter=A",
+                "--format=\x01%H",
+                "-z",
+                "--name-only",
+                "--",
+                ".ktesio/",
+            ],
+        );
+        let mut at = String::new();
+        for t in log.unwrap_or_default().split('\0') {
+            let t = t.trim_start_matches('\n');
+            if let Some(c) = t.strip_prefix('\x01') {
+                at = c.to_string();
+            } else if is_record_file(t) && !at.is_empty() {
+                m.entry(t.to_string()).or_insert_with(|| at.clone());
+            }
+        }
+        m
+    });
+    let Some(mine) = added.get(&r.path).cloned() else {
+        return;
+    };
+    let Some(after) = adds
+        .since
+        .entry(mine.clone())
+        .or_insert_with(|| {
+            git(&repo.root, &["rev-list", &format!("{mine}..HEAD")])
+                .map(|o| o.lines().map(str::to_string).collect())
+        })
+        .as_ref()
+    else {
+        return;
+    };
+    hit.retain(|p| {
+        !is_record_file(p)
+            || added
+                .get(p)
+                .is_some_and(|c| *c != mine && !after.contains(c))
+    });
 }
 
 /// The commit that added each of the record files `paths`, relative to the

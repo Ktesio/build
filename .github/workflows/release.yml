@@ -163,12 +163,14 @@ jobs:
           cat *.sha256 | sort -k2 > SHA256SUMS
           rm *.sha256
           cat SHA256SUMS
-      # Build provenance, checkable with `gh attestation verify`. GitHub
+      # Build provenance for every file the release uploads, the archives and
+      # SHA256SUMS, checkable with `gh attestation verify <file> --repo
+      # Ktesio/build`. The attestation of SHA256SUMS is its signature. GitHub
       # offers attestations on public repositories (and on Enterprise plans).
       - if: needs.meta.outputs.release == 'true' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/ktb-*
+          subject-path: dist/*
       - name: Publish
         if: needs.meta.outputs.release == 'true'
         env:
