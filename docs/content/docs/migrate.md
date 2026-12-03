@@ -131,8 +131,9 @@ Story sections are not part of the epic's own text. A tracker key whose story is
 
 A story read from its own file still has its section in the epics file, and no record holds that text. So that an edit there is not lost without a word:
 
-- When the story's file takes over the record its section, or an intent written by hand, gave it, the item's `changes.text_dropped` lists each line of the section that neither record holds, such as a moved `Depends on:` or an amendment. Carry what still matters into a record by hand.
+- When the story's file takes over the record its section, or an intent written by hand, gave it, the item's `changes.text_dropped` lists each line of the section that the file's own record does not hold, such as a moved `Depends on:` or an amendment. Of the old record only its checks count, as the reply lists those as kept or removed: a line only an intent you copied from the section held is listed too. Carry what still matters into a record by hand.
 - Later, the story's `source` carries a digest of its section after its hash (`path#hash.digest`), and its epic's a digest of those. An edit to the section makes the story and its epic `changed`, with `changes.section` naming the section, and `ktb check` warns `source-changed` until the import. Records written before digests stay `same`, and show such an edit from their next rewrite.
+- A story an intent written by hand stands for (see below) adds its section's digest to its epic's, after an `h`. The import never rewrites that intent, so an edit to the section makes the epic `changed`: update the intent by hand. An epic written before this part stays `same` until its next rewrite.
 
 ### Story folders
 
@@ -212,7 +213,7 @@ For each `changed` item, the dry run and the import give `changes`: what differs
 | `lines` | set when only line numbers moved |
 | `numbers` | set when only `acN` numbers moved, as when an older import numbered each part from `ac1` |
 | `section` | the epics-file section, `path@heading`, whose text changed under a story read from its own file |
-| `text_dropped` | when a story's file takes over its record, the section's lines that neither record holds; not cut at five |
+| `text_dropped` | when a story's file takes over its record, the section's lines its own record does not hold, other than the old record's checks; not cut at five |
 
 Each list holds five at most, and `more` counts the rest per list. The text output gives the changes in one line under the item, or `source hash only` when nothing else differs, then one `drops check:` line for each check the rewrite no longer has and one `drops epics text:` line for each line in `text_dropped`.
 

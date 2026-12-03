@@ -74,8 +74,8 @@ pub struct Item {
     section: String,
     #[serde(skip)]
     section_lines: Vec<String>,
-    /// Lines of that section that neither the record this one takes over
-    /// nor this one holds.
+    /// Lines of that section this one does not hold, nor a check of the
+    /// record it takes over.
     #[serde(skip)]
     unheld: Vec<String>,
     /// What a `changed` item changes in the record it supersedes.
@@ -157,8 +157,8 @@ pub struct Changes {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub section: String,
     /// When a story's file takes over its record: the lines of its
-    /// epics-file section that neither record holds, which the import
-    /// leaves in that file alone.
+    /// epics-file section its own record does not hold (nor the old
+    /// record's checks), which the import leaves in that file alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub text_dropped: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -3987,8 +3987,11 @@ impl<'a> Ctx<'a> {
         let mut taken_over = std::collections::BTreeSet::new();
         for e in std::mem::take(&mut self.epics) {
             let mut deps = Vec::new();
-            // The digests of its stories' sections that no record reads.
+            // The digests of its stories' sections that no record reads:
+            // those read from their own file, and those an intent written
+            // by hand stands for.
             let mut digests: Vec<String> = Vec::new();
+            let mut hand_digests: Vec<String> = Vec::new();
             for st in &e.stories {
                 let stem = |i: &Item| -> String {
                     Path::new(loc(&i.source))
@@ -4019,6 +4022,8 @@ impl<'a> Ctx<'a> {
                         if let Some(k) = self.section_key(st) {
                             self.used_keys.insert(k);
                         }
+                        // No record reads its section: its epic's does.
+                        hand_digests.push(section_hash(st).0);
                         // `id:` names a record, not a source location.
                         if !dropped {
                             deps.push(format!("id:{id}"));
@@ -4099,14 +4104,7 @@ impl<'a> Ctx<'a> {
                     }
                     // Its section's text, which no other record reads; a
                     // story two epics files write takes both sections.
-                    let lines: Vec<String> = st
-                        .lines
-                        .iter()
-                        .map(|l| l.trim().to_string())
-                        .filter(|l| !l.is_empty())
-                        .collect();
-                    let d = xxh3_64(format!("{}\n{}", st.head, lines.join("\n")).as_bytes());
-                    let d = format!("{:08x}", d as u32);
+                    let (d, lines) = section_hash(st);
                     digests.push(d.clone());
                     let (base, had) = section_digest(&it.source);
                     let (base, had) = (base.to_string(), had.map(str::to_string));
@@ -4140,14 +4138,26 @@ impl<'a> Ctx<'a> {
                 e.tags.clone(),
                 &deps,
             );
-            // Its source then changes with theirs, in the same `.digest`.
-            if let Some(it) = self
-                .out
-                .last_mut()
-                .filter(|i| !digests.is_empty() && i.tags.iter().any(|t| t == "epic"))
-            {
-                let d = xxh3_64(digests.join(" ").as_bytes()) as u32;
-                it.source = format!("{}.{d:08x}", it.source);
+            // Its source then changes with theirs, in the same `.digest`;
+            // the hand-matched stories' digest follows an `h`, which a
+            // record written before it lacks ([`digests_agree`]).
+            if let Some(it) = self.out.last_mut().filter(|i| {
+                !(digests.is_empty() && hand_digests.is_empty())
+                    && i.tags.iter().any(|t| t == "epic")
+            }) {
+                let join =
+                    |ds: &[String]| format!("{:08x}", xxh3_64(ds.join(" ").as_bytes()) as u32);
+                let files = if digests.is_empty() {
+                    String::new()
+                } else {
+                    join(&digests)
+                };
+                let hand = if hand_digests.is_empty() {
+                    String::new()
+                } else {
+                    format!("h{}", join(&hand_digests))
+                };
+                it.source = format!("{}.{files}{hand}", it.source);
                 it.section = format!("{}@{}", e.src, clip(&e.key, 60));
             }
         }
@@ -6251,12 +6261,40 @@ fn section_digest(source: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// A story section's digest (its heading and trimmed lines), and those lines.
+fn section_hash(st: &StorySec) -> (String, Vec<String>) {
+    let lines: Vec<String> = st
+        .lines
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let d = xxh3_64(format!("{}\n{}", st.head, lines.join("\n")).as_bytes());
+    (format!("{:08x}", d as u32), lines)
+}
+
+/// Whether two section digests say the same: equal, or an epic's alike
+/// but for the `h` part (its hand-matched stories') one of them lacks.
+fn digests_agree(a: &str, b: &str) -> bool {
+    let split = |d: &str| match d.split_once('h') {
+        Some((f, h)) => (f.to_string(), Some(h.to_string())),
+        None => (d.to_string(), None),
+    };
+    let ((af, ah), (bf, bh)) = (split(a), split(b));
+    af == bf && (ah.is_none() || bh.is_none() || ah == bh)
+}
+
 /// Whether a record's `source` is the item's: the same, or alike but for
 /// a section digest one of them lacks (a record written before digests,
-/// a story no epics file writes any more).
+/// a story no epics file writes any more), or part of one ([`digests_agree`]).
 fn same_source(record: &str, item: &str) -> bool {
     let ((r, rd), (i, id)) = (section_digest(record), section_digest(item));
-    record == item || (r == i && (rd.is_none() || id.is_none()))
+    record == item
+        || (r == i
+            && match (rd, id) {
+                (Some(a), Some(b)) => digests_agree(a, b),
+                _ => true,
+            })
 }
 
 /// Whether both name a section digest and they differ: the story's
@@ -6264,7 +6302,7 @@ fn same_source(record: &str, item: &str) -> bool {
 fn section_moved(record: &str, item: &str) -> bool {
     matches!(
         (section_digest(record).1, section_digest(item).1),
-        (Some(a), Some(b)) if a != b
+        (Some(a), Some(b)) if !digests_agree(a, b)
     )
 }
 
@@ -6729,6 +6767,14 @@ pub fn import(
     // Its parts go with it; a section that was dropped is revived by the
     // file, so its history record ends too (the revive loop below).
     let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+    let live_heads = ktesio_model::heads(&records);
+    // The text of each part this import writes, by place: a story file's
+    // record holds its parts' text too.
+    let part_text: BTreeMap<String, String> = items
+        .iter()
+        .filter(|i| i.tags.iter().any(|t| t == "part"))
+        .map(|i| (loc(&i.source).to_string(), i.body.clone()))
+        .collect();
     for it in items.iter_mut().filter(|i| i.state == "new") {
         // A location, or `id:` an intent written by hand the story had.
         let live = it
@@ -6747,9 +6793,33 @@ pub fn import(
         taken.insert(r.meta.id.clone());
         it.state = "changed";
         it.old = r.meta.id.clone();
-        // Its epics-file section's lines that neither record holds; a
-        // label such as `**Acceptance Criteria:**` says nothing.
-        let held = loose(&format!("{}\n{}", r.body, it.body));
+        // Its epics-file section's lines that its own record (and its
+        // parts) will not hold, whatever wrote the record it takes over:
+        // only that record's checks count, as `describe_changes` lists
+        // them as kept or removed (its parts' too, when either side has
+        // checks). Prose that record held goes with it. A label such as
+        // `**Acceptance Criteria:**` says nothing.
+        let mine: Vec<&str> = std::iter::once(it.body.as_str())
+            .chain(
+                it.parts
+                    .iter()
+                    .filter_map(|l| part_text.get(l).map(String::as_str)),
+            )
+            .collect();
+        let mut checks: Vec<&str> = r.body.lines().filter_map(check_text).collect();
+        if !checks.is_empty() || it.body.lines().any(|l| check_text(l).is_some()) {
+            for l in &r.meta.links {
+                let l = live_link(l, &live_heads);
+                if let Some(p) = l
+                    .strip_prefix("depends_on:")
+                    .and_then(|id| by_id.get(id))
+                    .filter(|p| p.meta.tags.iter().any(|t| t == "part"))
+                {
+                    checks.extend(p.body.lines().filter_map(check_text));
+                }
+            }
+        }
+        let held = loose(&format!("{}\n{}", mine.join("\n"), checks.join("\n")));
         it.unheld = it
             .section_lines
             .iter()
