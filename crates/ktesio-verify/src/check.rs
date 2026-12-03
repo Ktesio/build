@@ -41,7 +41,7 @@ pub struct Finding {
 
 impl Finding {
     /// The same finding, naming these records for the digest.
-    fn of<'a>(mut self, records: impl IntoIterator<Item = &'a Record>) -> Finding {
+    pub(crate) fn of<'a>(mut self, records: impl IntoIterator<Item = &'a Record>) -> Finding {
         self.records = records
             .into_iter()
             .map(|r| (r.meta.id.clone(), r.meta.title.clone()))
@@ -59,7 +59,7 @@ pub struct CheckOut {
     pub ms: u64,
 }
 
-fn f(kind: &'static str, severity: &'static str, id: &str, msg: String) -> Finding {
+pub(crate) fn f(kind: &'static str, severity: &'static str, id: &str, msg: String) -> Finding {
     Finding {
         kind,
         severity,
@@ -162,7 +162,7 @@ pub(crate) fn leashes(store: &Store, recs: &[&Record]) -> Result<Vec<(String, i6
 /// The repo document a `ref` names (`path`, `path@Heading`, `path#anchor`),
 /// when it is a Markdown or text file here, not a symlink; a tracker
 /// reference such as `#45`, or a code file, is none.
-fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
+pub(crate) fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
     let p = r.split(['@', '#']).next()?.trim().replace('\\', "/");
     let p = p.strip_prefix("./").unwrap_or(&p);
     let doc = p
@@ -177,7 +177,7 @@ fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
 }
 
 /// What a `ref` can name as a document.
-const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
+pub(crate) const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
 
 /// A Markdown ATX heading (at most 3 spaces in): its level and its text,
 /// folded, without a closing run of `#`.
@@ -725,6 +725,9 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         moved.files = vec![doc];
         out.findings.push(moved);
     }
+    out.findings.extend(crate::citations::stale_citations(
+        repo, cfg, &records, &changed, all,
+    ));
     out.ok = !out.findings.iter().any(|x| x.severity == "error");
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)

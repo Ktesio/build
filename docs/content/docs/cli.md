@@ -208,7 +208,7 @@ ktb check [--all | --scope touched|all]
 ktb check --confirm ID [--note T]
 ```
 
-Finds drift between records and code: invalid files, broken links, contradictions, dropped records, changed sources, missing paths, stale records and spent leashes. It exits 1 when a finding is an error.
+Finds drift between records and code: invalid files, broken links, contradictions, dropped records, changed sources, missing paths, stale records, files citing superseded records and spent leashes. It exits 1 when a finding is an error.
 
 - `--all` checks every record against git history. Without it, `check` looks at the records that cover changed files, plus the cheap whole-repo checks.
 - `--scope` takes `touched` (the default) or `all`. `--scope all` is the same as `--all`, and it is the name the MCP `check` tool uses.

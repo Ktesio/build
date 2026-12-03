@@ -29,6 +29,23 @@ pub struct Config {
     pub run: Run,
     #[serde(default)]
     pub team: Team,
+    #[serde(default, skip_serializing_if = "Check::is_default")]
+    pub check: Check,
+}
+
+/// `[check]`: what `ktb check` leaves alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Check {
+    /// Paths or globs whose citations of superseded records are kept as
+    /// written: no `stale-citation` for them.
+    pub keep_citations: Vec<String>,
+}
+
+impl Check {
+    fn is_default(&self) -> bool {
+        *self == Check::default()
+    }
 }
 
 /// `[team]`: share routing outcomes through git.
