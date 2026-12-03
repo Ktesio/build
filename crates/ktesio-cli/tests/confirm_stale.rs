@@ -197,6 +197,8 @@ fn a_confirmation_is_not_code() {
     let r = Repo::new("confirm-stale-broad");
     // As `ktb init` leaves it: the cache is not committed.
     r.put(".gitignore", ".ktesio/cache/\n");
+    // Not a record: its own file is no change to it (int-dzytge#ac1).
+    r.put(".ktesio/notes.txt", "Kept by hand.\n");
     r.record("decision", "dec-b0rdaa", "2026-01-05", ".ktesio/");
     r.commit("start");
     assert_eq!(ids(&r.stale(&["--all"])), ["dec-b0rdaa"]);
