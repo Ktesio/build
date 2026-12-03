@@ -53,11 +53,11 @@ fn every_published_file_is_attested_before_the_upload() {
     );
     assert!(comment.trim_start().starts_with("# v"), "{}", lines[attest]);
 
-    // The step's own gate: a real release only, like the upload.
-    let gate = lines[attest - 1].trim();
-    assert!(
-        gate.starts_with("- if: needs.meta.outputs.release == 'true'"),
-        "{gate}"
+    // The step's own gate: a real release of a public repository, so pull
+    // requests, which run every job without publishing, attest nothing.
+    assert_eq!(
+        lines[attest - 1].trim(),
+        "- if: needs.meta.outputs.release == 'true' && !github.event.repository.private"
     );
 
     // Its subjects are exactly what the release uploads.
@@ -67,16 +67,25 @@ fn every_published_file_is_attested_before_the_upload() {
         .find_map(|l| l.trim().strip_prefix("subject-path:"))
         .expect("the attestation names its subjects by path")
         .trim();
-    let uploaded = lines[upload]
+    // Every file argument of the upload, up to the quoted flags.
+    let uploaded: Vec<&str> = lines[upload]
         .split("gh release create \"$TAG\" ")
         .nth(1)
-        .and_then(|r| r.split_whitespace().next())
-        .expect("gh release create \"$TAG\" <files>");
-    assert_eq!(subjects, uploaded, "attested and uploaded files differ");
+        .expect("gh release create \"$TAG\" <files>")
+        .split_whitespace()
+        .take_while(|a| !a.starts_with('"') && !a.starts_with('-'))
+        .collect();
+    assert_eq!(uploaded, ["dist/*"], "{}", lines[upload]);
+    assert_eq!(subjects, uploaded[0], "attested and uploaded files differ");
 
     // SHA256SUMS is written into that same folder, so it is attested too.
-    assert!(publish.contains("> SHA256SUMS"), "SHA256SUMS is in dist/");
-    assert_eq!(uploaded, "dist/*");
+    let sums = publish
+        .split("- name: Checksums\n")
+        .nth(1)
+        .expect("the publish job has a Checksums step");
+    let sums = &sums[..sums.find("\n      - ").unwrap_or(sums.len())];
+    assert!(sums.contains("working-directory: dist\n"), "{sums}");
+    assert!(sums.contains("> SHA256SUMS\n"), "{sums}");
 }
 
 /// int-khdqdp#ac1: only the job that attests may mint attestations; the

@@ -54,16 +54,17 @@ You can also download the archive for your platform from [Releases](https://gith
 
 ### Verify a download
 
-Each release archive carries a build provenance attestation: a Sigstore signature saying which repository, workflow and commit built it. Releases after v0.0.22 attest `SHA256SUMS` too. With the [GitHub CLI](https://cli.github.com):
+Each release archive carries a build provenance attestation: a Sigstore signature naming the repository, workflow, branch and commit that built it. Releases after v0.0.22 attest `SHA256SUMS` too; v0.0.22 and earlier attest only the archives. With the [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify ktb-v0.0.22-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build
+gh attestation verify ktb-v0.0.22-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build \
+  --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
-It exits 0 only when the file is unchanged and this repository's release workflow built it. For other install methods:
+It exits 0 when the file is unchanged and the release workflow built it on `main`. With `--repo` alone, any workflow run in the repository passes, a pull request's included. A release made by pushing a tag by hand was built on `refs/tags/vX.Y.Z`: pass that as `--source-ref`. For other install methods:
 
-- **mise**: the `github:` backend checks the attestation itself on `mise install` (setting `github.github_attestations`, on by default; it needs a token in `GITHUB_TOKEN` or `MISE_GITHUB_TOKEN`). `mise lock` keeps the checksums in `mise.lock`.
-- **Homebrew**: the formula pins the checksums of the same archives. To check by hand, `brew fetch ktesio/tap/ktb`, then `gh attestation verify "$(brew --cache ktesio/tap/ktb)" --repo Ktesio/build`.
+- **mise**: the `github:` backend checks the archive's attestation on `mise install` when there is one (setting `github.github_attestations`, on by default).
+- **Homebrew**: the formula pins the checksums of the same archives. To check by hand, run `brew fetch ktesio/tap/ktb`, then the command above on `"$(brew --cache ktesio/tap/ktb)"`.
 - **cargo**: `cargo install` builds from the crates.io source, which the same release workflow publishes through crates.io trusted publishing. There is no binary to attest.
 
 ## Set up a repo
