@@ -212,7 +212,7 @@ Finds drift between records and code: invalid files, broken links, contradiction
 
 - `--all` checks every record against git history. Without it, `check` looks at the records that cover changed files, plus the cheap whole-repo checks.
 - `--scope` takes `touched` (the default) or `all`. `--scope all` is the same as `--all`, and it is the name the MCP `check` tool uses.
-- `--confirm ID` says a `stale` record still holds for the code as it is. It writes `.ktesio/confirmed/<ID>.toml` with each file under the record that `check` names (changed in the working tree, or committed after the record's `created` day) and its git blob id, and `check` leaves those files out until they change again. Commit the file. `--note` says why. The MCP tool does not take it. See [Drift](@/docs/records.md#drift).
+- `--confirm ID` says a `stale` record still holds for the code as it is. It writes `.ktesio/confirmed/<ID>.toml` with each file under the record that `check` names (changed in the working tree, or committed after the record's `created` day) and its git blob id, and `check` leaves those files out until they change again. Records added after it are never listed: a new record is no change to a record over its folder. Commit the file. `--note` says why. The MCP tool does not take it. See [Drift](@/docs/records.md#drift).
 
 ### digest
 

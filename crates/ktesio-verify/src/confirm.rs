@@ -144,6 +144,8 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
     }
     files.sort();
     files.dedup();
+    // New records are no change to it, as `check` reads them.
+    crate::check::drop_new_records(repo, r, &mut files, &mut Default::default());
     if files.is_empty() {
         return Err(Error::usage(format!(
             "nothing under {id} changed after it was written; there is no `stale` to confirm"
