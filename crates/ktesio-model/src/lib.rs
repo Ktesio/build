@@ -35,7 +35,7 @@ pub use record::{
 };
 pub use util::{
     closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches,
-    status_dropped, title_given_up, today, untracked,
+    resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,
 };
 pub use version::{Ver, newer, ver};
 
