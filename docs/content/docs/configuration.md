@@ -171,6 +171,12 @@ Commit trailers for issue trackers. Everything is off until set.
 | --- | --- | --- |
 | `share` | `false` | refresh `.ktesio/learned/<member>.toml` on each task commit. See [Work as a team](@/docs/teams.md#share-what-routing-learned) |
 
+## `[check]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `keep_citations` | `[]` | paths or globs whose citations of superseded record ids stay as written: `ktb check` gives them no `stale-citation`. See [Drift](@/docs/records.md#drift) |
+
 ## Environment variables
 
 Variables `ktb` reads:

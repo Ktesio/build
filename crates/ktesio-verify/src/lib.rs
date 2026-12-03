@@ -6,6 +6,7 @@
 //! reject lists exactly the commits built on it.
 
 mod check;
+mod citations;
 mod confirm;
 mod digest;
 mod digest_text;
