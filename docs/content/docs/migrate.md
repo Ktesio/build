@@ -156,6 +156,7 @@ The reply lists what needs a look:
 | `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
 | `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
 | `orphans` | dated status lines of a deferred-work ledger that come before any entry of their section, as `path:line: text`. Move each under its entry |
+| `unlinked` | links the records would leave out, as `path@key rel:path@key`: the document linked to is neither imported now nor held by a live record, as with `--only`. A dry run lists the same |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
 | `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status`, the `tracker`'s word and `kept: "file"`: the file's own status is the one imported. A document whose records hold a state set by hand that it does not give is listed too, with `kept: "hand"`, the `hand` state and the record `ids` |
 
@@ -204,7 +205,7 @@ For each `changed` item, the dry run and the import give `changes`: what differs
 | `links_added`, `links_removed` | `depends_on` ids, or `path@key` for a record not written yet |
 | `relinked` | linked records that are rewritten too |
 | `revives` | `history` records the rewrite ends, because the document is live again |
-| `retires` | part intents the rewrite supersedes, because the document no longer has them and no other record depends on them |
+| `retires` | part intents the rewrite supersedes, because the document no longer has them and no other record depends on them, and other live records at its place |
 | `moved` | the old `path@key` |
 | `checks_added`, `checks_removed` | checks, read without `acN:` and `(line N)`; a document whose checks move into or out of parts is compared whole |
 | `tags_added`, `tags_removed` | tags |
@@ -220,6 +221,8 @@ Each list holds five at most, and `more` counts the rest per list. The text outp
 ## Re-import and sources
 
 Each record keeps its `source`: the file, the section and a content hash. A re-import skips what it already has and supersedes what changed. So you can keep editing the documents and run `ktb import` again.
+
+One import settles what its dry run reports: a dry run after it is all `same`. Two branches that each re-imported a document leave two live records at its place; the record that reads as the document does now, else one whose state was set by hand, else the newest, stands for it, and the next rewrite there supersedes the others too (`retires`), so a document that reads the same is rewritten once. `ktb check` reports the place until then. Records are written after those they link to, and a link names the live record at its place, following `supersedes`, as when a hand restatement replaced the imported one.
 
 A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it. A `(line N)` that moved is no difference either: the record keeps the lines it was written with until something else in it changes. The reply's `lines_moved` names each document whose lines moved under records it kept, because text no record holds, such as a dated note, was added or removed there. It names the document on every import until a change to those records rewrites them with their new lines. The reply's `state_drift` names each record left `same` whose status tag is not the one its document gives (`id`, `source`, `record`, `document`), as when a restatement kept the importer's `source` and hash. Nothing is rewritten for it: restate the record, or fix the document. A state set by hand that the import keeps is not drift: it is listed in `tracker.conflicts`, or here with `kept: "hand"` when no tracker was read. See [A state set by hand](#a-state-set-by-hand). An intent holds its document's summary and checks, and its `Full text:` names the rest.
 

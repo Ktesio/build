@@ -553,6 +553,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         out.unpinned.join(" ")
                     ));
                 }
+                if !out.unlinked.is_empty() {
+                    s.push_str(&format!(
+                        "links left out (no record holds the document linked to): {}\n",
+                        out.unlinked.join("; ")
+                    ));
+                }
                 if !out.matched.is_empty() {
                     s.push_str(&format!(
                         "matched {} epics-file stories, deferred entries and document parts to intents written by hand (see --json)\n",
