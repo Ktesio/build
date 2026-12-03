@@ -393,18 +393,30 @@ pub struct Tracker {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<Merged>,
     /// Documents whose own status says another state than their tracker
-    /// row: the document's word is the one imported.
+    /// row: the document's word is the one imported. And documents whose
+    /// records hold a state a person set by hand that the document does
+    /// not give: that state is kept (`kept: "hand"`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<StatusConflict>,
 }
 
 /// A document's own status and its tracker row's, when they name
-/// different states.
+/// different states, or a state set by hand on its records that the
+/// document does not give.
 #[derive(Debug, Serialize)]
 pub struct StatusConflict {
     pub file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub file_status: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub tracker: String,
+    /// The side whose state the records hold: `file`, or `hand`.
+    pub kept: &'static str,
+    /// The state set by hand that is kept, and the records holding it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hand: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2544,6 +2556,8 @@ struct Ctx<'a> {
     untracked: Vec<String>,
     /// Documents whose own status and tracker row disagree.
     conflicts: Vec<StatusConflict>,
+    /// Each spec-like document's own status word and its tracker row's.
+    words: std::collections::HashMap<String, (String, String)>,
     skipped: Vec<String>,
     kept: Vec<String>,
     folders: Vec<String>,
@@ -2639,7 +2653,15 @@ pub struct StateDrift {
     pub source: String,
     pub record: String,
     pub document: String,
+    /// `hand`: a state a person set, which the import keeps (listed here
+    /// when no tracker was read).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<&'static str>,
 }
+
+/// The tag of a record whose state a person set: `record --state` writes
+/// it on an imported intent, and an import that keeps the state keeps it.
+pub const BY_HAND: &str = "state-by-hand";
 
 #[derive(Debug, Serialize)]
 pub struct Matched {
@@ -2687,6 +2709,7 @@ impl<'a> Ctx<'a> {
             used_keys: Default::default(),
             untracked: Vec::new(),
             conflicts: Vec::new(),
+            words: Default::default(),
             skipped: Vec::new(),
             kept: Vec::new(),
             folders: Vec::new(),
@@ -3100,6 +3123,13 @@ impl<'a> Ctx<'a> {
             .and_then(|s| s.to_str())
             .filter(|_| stem == "spec")
             .unwrap_or(stem);
+        self.words.insert(
+            src.clone(),
+            (
+                doc.status().map(|s| clip(&s, 40)).unwrap_or_default(),
+                status.clone().unwrap_or_default(),
+            ),
+        );
         let status = if own_wins {
             // The file's own word wins; one the tracker's row contradicts
             // is named, so a stale one can be fixed by hand.
@@ -3111,6 +3141,9 @@ impl<'a> Ctx<'a> {
                     file: src.clone(),
                     file_status: clip(&own, 40),
                     tracker: row.to_string(),
+                    kept: "file",
+                    hand: String::new(),
+                    ids: Vec::new(),
                 });
             }
             doc.status().or(status)
@@ -6160,6 +6193,110 @@ fn same_record(
     links == live_links(r, heads)
 }
 
+/// The `status-*` tags of `tags`, sorted and space-separated.
+fn status_of(tags: &[String]) -> String {
+    let mut s: Vec<&str> = tags
+        .iter()
+        .filter(|t| t.starts_with("status-"))
+        .map(String::as_str)
+        .collect();
+    s.sort();
+    s.join(" ")
+}
+
+/// Whether a person set the state of `r`, an imported record: it is tagged
+/// [`BY_HAND`], or it supersedes a record at the same `source`, hash and
+/// all, with another status (`record --state` before the tag; the import
+/// never writes a record at the source it supersedes). Then the status
+/// tags its document gave before that (empty: none): those of the newest
+/// record up its line at that place that neither mark covers, which the
+/// import wrote from the document; `None` when the line ends at a tagged
+/// record, so nobody knows.
+fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>> {
+    let mut cur = r;
+    let mut hand = false;
+    for _ in 0..64 {
+        let tagged = cur.meta.tags.iter().any(|t| t == BY_HAND);
+        let prior = cur
+            .meta
+            .supersedes
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()))
+            .find(|p| {
+                p.meta.kind == cur.meta.kind
+                    && !p.meta.source.is_empty()
+                    && loc(&p.meta.source) == loc(&cur.meta.source)
+            });
+        match prior {
+            Some(p) if tagged || p.meta.source == cur.meta.source => {
+                hand |= tagged || status_of(&p.meta.tags) != status_of(&cur.meta.tags);
+                cur = p;
+            }
+            None if tagged => return Some(None),
+            _ => break,
+        }
+    }
+    hand.then(|| Some(status_of(&cur.meta.tags)))
+}
+
+/// A state a person set on an imported intent stays while its document
+/// still gives the state it gave before ([`by_hand`]): a rewrite keeps it
+/// (status tags, status lines and [`BY_HAND`]) and carries the rest. A new
+/// word in the document wins. Returns, for each kept state the document
+/// does not give, the item, that state, the record's status tags and the
+/// document's. A record matched at another place (a story's file taking
+/// over its epics section) takes the document's word.
+fn keep_by_hand(
+    items: &mut [Item],
+    by_id: &BTreeMap<&str, &Record>,
+    gone: &std::collections::BTreeSet<&str>,
+) -> Vec<(usize, String, String, String)> {
+    let mut kept = Vec::new();
+    for (n, it) in items.iter_mut().enumerate() {
+        let id = match it.state {
+            "same" => &it.id,
+            "changed" => &it.old,
+            _ => continue,
+        };
+        // At the item's place, or the place an older import keyed it by.
+        let Some(r) = by_id.get(id.as_str()).filter(|r| {
+            r.meta.kind == Kind::Intent
+                && !gone.contains(r.meta.id.as_str())
+                && !r.meta.source.is_empty()
+                && (loc(&r.meta.source) == loc(&it.source) || loc(&r.meta.source) == it.legacy)
+        }) else {
+            continue;
+        };
+        let (hand, now) = (status_of(&r.meta.tags), status_of(&it.tags));
+        if hand.is_empty() || hand == now {
+            continue;
+        }
+        match by_hand(r, by_id) {
+            Some(Some(then)) if then == now => {}
+            Some(None) => {}
+            _ => continue,
+        }
+        let state = hand
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches("status-")
+            .to_string();
+        if it.state == "changed" {
+            it.tags
+                .retain(|t| !t.starts_with("status-") && t != BY_HAND);
+            it.tags
+                .extend(hand.split(' ').map(str::to_string).chain([BY_HAND.into()]));
+            it.body = ktesio_model::set_status(&it.body, &state).0;
+        }
+        // A document that gives no state does not disagree.
+        if !now.is_empty() {
+            kept.push((n, state, hand, now));
+        }
+    }
+    kept
+}
+
 /// Superseded id -> its live head ([`ktesio_model::heads`]).
 type Heads = std::collections::HashMap<String, String>;
 
@@ -6975,6 +7112,7 @@ pub fn import(
         });
     }
     items.extend(restated);
+    let by_hand_kept = keep_by_hand(&mut items, &by_id, &gone);
     keep_same(&mut items, &by_loc, &heads);
     describe_changes(&mut items, &records, &by_loc, &heads);
     // Documents whose lines moved under records that stay as they are: text
@@ -6994,26 +7132,24 @@ pub fn import(
         }
     }
     // Live records left `same` whose status is not the one their document
-    // gives: a restatement that kept the importer's `source` and hash.
-    let status = |tags: &[String]| -> String {
-        let mut s: Vec<&str> = tags
-            .iter()
-            .filter(|t| t.starts_with("status-"))
-            .map(String::as_str)
-            .collect();
-        s.sort();
-        s.join(" ")
-    };
-    let state_drift: Vec<StateDrift> = items
+    // gives, other than a state kept as set by hand: a restatement that
+    // kept the importer's `source` and hash after the document said more.
+    let mut state_drift: Vec<StateDrift> = items
         .iter()
-        .filter(|i| i.state == "same" && !status(&i.tags).is_empty())
-        .filter_map(|it| {
+        .enumerate()
+        .filter(|(n, i)| {
+            i.state == "same"
+                && !status_of(&i.tags).is_empty()
+                && !by_hand_kept.iter().any(|k| k.0 == *n)
+        })
+        .filter_map(|(_, it)| {
             let r = by_loc.get(loc(&it.source)).filter(|r| r.meta.id == it.id)?;
-            (status(&r.meta.tags) != status(&it.tags)).then(|| StateDrift {
+            (status_of(&r.meta.tags) != status_of(&it.tags)).then(|| StateDrift {
                 id: it.id.clone(),
                 source: loc(&it.source).to_string(),
-                record: status(&r.meta.tags),
-                document: status(&it.tags),
+                record: status_of(&r.meta.tags),
+                document: status_of(&it.tags),
+                kept: None,
             })
         })
         .collect();
@@ -7112,6 +7248,54 @@ pub fn import(
             ids.insert(loc(&it.source).to_string(), r.id.clone());
             items[i].id = r.id;
         }
+    }
+    // States kept as set by hand: with the tracker's conflicts, one entry
+    // per document and state, else as state drift.
+    for (n, state, hand, doc) in by_hand_kept {
+        let it = &items[n];
+        let id = if it.id.is_empty() { &it.old } else { &it.id };
+        let file = source_path(&it.source).to_string();
+        if c.tracker_file.is_empty() {
+            state_drift.push(StateDrift {
+                id: id.clone(),
+                source: loc(&it.source).to_string(),
+                record: hand,
+                document: doc,
+                kept: Some("hand"),
+            });
+            continue;
+        }
+        let at = c
+            .conflicts
+            .iter()
+            .position(|x| x.file == file && (x.hand.is_empty() || x.hand == state));
+        let at = at.unwrap_or_else(|| {
+            let (own, row) = c.words.get(&file).cloned().unwrap_or_default();
+            // A document read with no words of its own (an epics section):
+            // the state it gives.
+            let own = if own.is_empty() && row.is_empty() {
+                doc.split(' ')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches("status-")
+                    .to_string()
+            } else {
+                own
+            };
+            c.conflicts.push(StatusConflict {
+                file: file.clone(),
+                file_status: own,
+                tracker: row,
+                kept: "hand",
+                hand: String::new(),
+                ids: Vec::new(),
+            });
+            c.conflicts.len() - 1
+        });
+        let x = &mut c.conflicts[at];
+        x.kept = "hand";
+        x.hand = state;
+        x.ids.push(id.clone());
     }
     let checks_cut = items.iter().map(|i| cut_checks(&i.body)).sum();
     let mut counts = BTreeMap::new();
@@ -7296,6 +7480,7 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         return Vec::new();
     }
     let heads = ktesio_model::heads(records);
+    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let has = |tags: &[&str]| {
         by_loc
             .values()
@@ -7348,7 +7533,9 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
                 }
             }
         }
-        // Only the hash differs: `import` leaves the record as it is.
+        // Only the hash differs, or a state set by hand that `import`
+        // keeps: `import` leaves the record as it is.
+        keep_by_hand(&mut items, &by_id, &gone);
         keep_same(&mut items, &by_loc, &heads);
         for it in items.iter().filter(|i| i.state == "changed") {
             let Some(r) = find(it) else {

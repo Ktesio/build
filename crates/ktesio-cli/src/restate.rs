@@ -107,6 +107,11 @@ pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Re
         .cloned()
         .collect();
     tags.push(format!("status-{state}"));
+    // An imported intent says its state is a person's: a re-import keeps
+    // it while the document gives what it gave before.
+    if !r.meta.source.is_empty() && !tags.iter().any(|t| t == crate::import::BY_HAND) {
+        tags.push(crate::import::BY_HAND.to_string());
+    }
     let (body, status_lines) = ktesio_model::set_status(&r.body, state);
     let out = ktesio_model::record(
         repo,
