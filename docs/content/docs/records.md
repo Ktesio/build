@@ -110,7 +110,7 @@ Two more tags are read: `copy` on a call means the guard always asks, and `hot` 
 
 ### Status tags
 
-`status` reads three tags on an intent: `status-done` (done), `status-on-hold` (held: never built next) and `status-in-progress` (doing). `ktb import` writes them from the source tracker, along with `status-open` and `status-dropped`. `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with another one, keeping its body with the body's own `Status:` lines set to match. On an imported intent (one with a `source`) it also writes the tag `state-by-hand`, and a re-import keeps that state until the document gives a new one. See [A state set by hand](@/docs/migrate.md#a-state-set-by-hand). See [Intent states](@/docs/status.md#intent-states).
+`status` reads three tags on an intent: `status-done` (done), `status-on-hold` (held: never built next) and `status-in-progress` (doing). `ktb import` writes them from the source tracker, along with `status-open` and `status-dropped`. `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with another one, keeping its body with the body's own `Status:` lines set to match. On an imported intent (one with a `source`) it also writes the tag `state-by-hand`, and a re-import keeps that state until the document gives a new one ([A state set by hand](@/docs/migrate.md#a-state-set-by-hand)). See [Intent states](@/docs/status.md#intent-states).
 
 ### Body
 

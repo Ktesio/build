@@ -458,3 +458,145 @@ fn a_hand_written_intent_gets_no_mark() {
     assert!(tags(&rec).contains("status-done"), "{rec}");
     assert!(!rec.contains("state-by-hand"), "{rec}");
 }
+
+/// int-x4fk09#ac2, int-x4fk09#ac5: a story whose file gives no state
+/// keeps the hand state through a rewrite, unnamed; when the file then
+/// gives a state, that word wins.
+#[test]
+fn a_file_that_gave_no_state_keeps_the_hand_state_until_it_gives_one() {
+    let r = Repo::new("import-hand-state-none");
+    let login = format!("{IA}/1-1-login.md");
+    let plain = |checks: &str| format!("# Story 1.1: Login\n\n## Acceptance Criteria\n\n{checks}");
+    r.put(&login, &plain("1. A user signs in.\n"));
+    let out = r.import();
+    let id = item(&out, &login)["id"].as_str().unwrap().to_string();
+    assert!(
+        !tags(&r.record(&id)).contains("status-"),
+        "{}",
+        r.record(&id)
+    );
+    r.restate(&id, "done");
+    r.put(
+        &login,
+        &plain("1. A user signs in.\n2. A wrong password is refused.\n"),
+    );
+    let out = r.import();
+    assert!(out["state_drift"].is_null(), "{out}");
+    let rec = r.live(&login);
+    assert!(tags(&rec).contains("status-done"), "{rec}");
+    assert!(tags(&rec).contains("\"state-by-hand\""), "{rec}");
+    assert!(rec.contains("A wrong password is refused."), "{rec}");
+    assert!(all_same(&r.dry()));
+    // The file now says it is in review: a new statement.
+    r.put(
+        &login,
+        "# Story 1.1: Login\n\nStatus: review\n\n## Acceptance Criteria\n\n1. A user signs in.\n2. A wrong password is refused.\n",
+    );
+    r.import();
+    let rec = r.live(&login);
+    assert!(tags(&rec).contains("status-in-progress"), "{rec}");
+    assert!(!tags(&rec).contains("state-by-hand"), "{rec}");
+    assert!(all_same(&r.dry()));
+}
+
+/// int-x4fk09#ac5: with no word in the file, a new tracker row is the
+/// document's new state and wins over the hand state.
+#[test]
+fn a_new_tracker_row_wins_when_the_file_has_no_word() {
+    let r = Repo::new("import-hand-state-row");
+    let login = format!("{IA}/1-1-login.md");
+    r.put(
+        &format!("{IA}/sprint-status.yaml"),
+        "development_status:\n  1-1-login: ready-for-dev\n",
+    );
+    r.put(
+        &login,
+        "# Story 1.1: Login\n\n## Acceptance Criteria\n\n1. A user signs in.\n",
+    );
+    let out = r.import();
+    let id = item(&out, &login)["id"].as_str().unwrap().to_string();
+    r.restate(&id, "done");
+    let dry = r.dry();
+    assert!(all_same(&dry), "{dry}");
+    assert_eq!(dry["tracker"]["conflicts"][0]["kept"], "hand", "{dry}");
+    assert_eq!(
+        dry["tracker"]["conflicts"][0]["tracker"], "ready-for-dev",
+        "{dry}"
+    );
+    r.put(
+        &format!("{IA}/sprint-status.yaml"),
+        "development_status:\n  1-1-login: review\n",
+    );
+    r.import();
+    let rec = r.live(&login);
+    assert!(tags(&rec).contains("status-in-progress"), "{rec}");
+    assert!(!tags(&rec).contains("state-by-hand"), "{rec}");
+    assert!(r.dry()["tracker"].get("conflicts").is_none());
+}
+
+/// int-x4fk09#ac2: `ktb check` reads a kept hand state as `import` does:
+/// a document whose lines only moved gives no `source-changed`, and one
+/// whose text changed does until the import.
+#[test]
+fn check_reads_a_kept_hand_state_as_import_does() {
+    let (r, id) = imported("import-hand-state-check");
+    let login = format!("{IA}/1-1-login.md");
+    r.restate(&id, "done");
+    // Lines added above the checks: only their `(line N)` moves.
+    r.put(
+        &login,
+        "# Story 1.1: Login\n\n\n\nStatus: ready-for-dev\n\n## Acceptance Criteria\n\n1. A user signs in.\n",
+    );
+    let check = r.json(&["check", "--all", "--json"]);
+    assert!(!check.to_string().contains("source-changed"), "{check}");
+    assert!(all_same(&r.dry()));
+    r.put(
+        &login,
+        &story(
+            "ready-for-dev",
+            "1.1: Login",
+            &["A user signs in.", "A wrong password is refused."],
+        ),
+    );
+    let check = r.json(&["check", "--all", "--json"]);
+    assert!(check.to_string().contains("source-changed"), "{check}");
+    r.import();
+    let check = r.json(&["check", "--all", "--json"]);
+    assert!(!check.to_string().contains("source-changed"), "{check}");
+    assert!(tags(&r.live(&login)).contains("status-done"));
+}
+
+/// int-x4fk09#ac5: restating back to the file's state hands it back: the
+/// next rewrite takes the file's word and drops the mark.
+#[test]
+fn restating_to_the_files_state_hands_it_back() {
+    let (r, id) = imported("import-hand-state-back");
+    let login = format!("{IA}/1-1-login.md");
+    let done = r.restate(&id, "done");
+    let open = r.restate(&done, "open");
+    assert!(tags(&r.record(&open)).contains("status-open"));
+    let dry = r.dry();
+    assert!(all_same(&dry), "{dry}");
+    // The file and tracker still disagree; the file's word is the record's.
+    let c = dry["tracker"]["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["file"] == login.as_str())
+        .cloned()
+        .unwrap_or_else(|| panic!("{dry}"));
+    assert_eq!(c["kept"], "file", "{dry}");
+    r.put(
+        &login,
+        &story(
+            "ready-for-dev",
+            "1.1: Login",
+            &["A user signs in.", "A wrong password is refused."],
+        ),
+    );
+    r.import();
+    let rec = r.live(&login);
+    assert!(tags(&rec).contains("status-open"), "{rec}");
+    assert!(!tags(&rec).contains("state-by-hand"), "{rec}");
+    assert!(all_same(&r.dry()));
+}
