@@ -85,7 +85,7 @@ Verify ends each task commit with these trailers:
 | `Ktesio-Intent` | the intent the slice delivers, when it has one |
 | `Ktesio-Checks` | on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...` |
 | `Ktesio-Assumption` | one line for each assumption the task builds on |
-| `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too. See [A test red by design](#a-test-red-by-design) |
+| `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too, in the trailer block git's message ends with. See [A test red by design](#a-test-red-by-design) |
 | the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
 
 The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. Don't edit or drop them.
@@ -98,7 +98,7 @@ A revert made by `ktb reject --revert` carries `Ktesio-Rejected` and `Ktesio-Dec
 ktb verify tsk-… --commit --message "fix(pay): round fees half up"
 ```
 
-`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added, in one block with any trailers your message ends with, such as `Assisted-by:`. A message needs `--commit`, and a merge keeps the message git wrote.
+`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added. When git reads your message's last paragraph as trailers (such as `Co-Authored-By:`, by `git interpret-trailers` rules), they join that block after yours. Otherwise they start a paragraph of their own. A message needs `--commit`, and a merge keeps the message git wrote.
 
 ## Records-only commits
 
