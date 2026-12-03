@@ -4,9 +4,17 @@
 //! (initialize, ping, tools/list, tools/call) is small, and skipping an async
 //! runtime keeps the binary small and the cold start in single-digit
 //! milliseconds. Stores are opened lazily on the first tool call.
+//!
+//! A host may start the server in another checkout than the one the session
+//! works in (Claude Code starts project servers in the main checkout of a
+//! git worktree). When the client answers `roots/list`, every tool call asks
+//! it first and acts on the checkout of the first root it names.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use ktesio_model::{self as model, Config, Error, Repo};
 use ktesio_store::Store;
@@ -34,6 +42,11 @@ pub const SWITCHED: &str = "Rules changed: the {framework} block in {file} is go
 /// `ktb update` alone does not help, and the `ktb` on PATH may already be new.
 pub const OUTLIVED: &str = "skills and agents here are from ktb {theirs}; this session's ktesio server is ktb {ours}. If `ktb --version` is older than {theirs}, run `ktb update`. Then restart the session: a server keeps its version's instructions and tools until the session ends.";
 
+/// Added to the first reply, and to every `status`, once a client that
+/// offered roots left `roots/list` unanswered: the calls act on the server's
+/// own folder, which may not be the session's.
+pub const NO_ROOTS: &str = "The client did not answer roots/list, so this call acted on {root}, where this ktesio server started. If the session works in another checkout (a git worktree), run `ktb <tool> --json` there.";
+
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tool definitions, kept terse: they sit in every host session's context.
@@ -50,10 +63,24 @@ pub const TOOLS: &str = r#"[
 {"name":"digest","description":"One screen since the last digest: commits built, assumptions to settle, drift, questions, cost by tier. With accept or reject (an assumption id), settles it; reject lists or reverts its commits.","inputSchema":{"type":"object","properties":{"since":{"type":"string"},"peek":{"type":"boolean"},"accept":{"type":"string"},"reject":{"type":"string"},"note":{"type":"string"},"revert":{"type":"boolean"}}}}
 ]"#;
 
+/// How long a tool call waits for the client's `roots/list` answer.
+const ROOTS_WAIT: Duration = Duration::from_secs(3);
+
 /// Session state: the repo is found and its config read on first use.
 pub struct Server {
     cwd: PathBuf,
     client: Option<String>,
+    /// The client said at `initialize` that it answers `roots/list`.
+    roots: bool,
+    /// It has answered at least once.
+    answered: bool,
+    /// The folders of its last answer, in its order.
+    session: Vec<PathBuf>,
+    /// It offered roots and never answered: [`NO_ROOTS`] is due (false) or
+    /// was said (true).
+    unanswered: Option<bool>,
+    /// The folder `repo` was found from.
+    at: PathBuf,
     repo: Option<(Repo, Config)>,
     store: Option<Store>,
     /// The framework block (framework, file) the session started under.
@@ -65,8 +92,13 @@ pub struct Server {
 impl Server {
     pub fn new(cwd: PathBuf) -> Self {
         Server {
+            at: cwd.clone(),
             cwd,
             client: None,
+            roots: false,
+            answered: false,
+            session: Vec::new(),
+            unanswered: None,
             repo: None,
             store: None,
             deferred: None,
@@ -74,13 +106,70 @@ impl Server {
         }
     }
 
+    /// Where tool calls act: the first root the client named that lies in a
+    /// checkout (a Ktesio Build repo or any git work tree), else the folder
+    /// the server started in. A root in a git checkout with no ktesio.toml
+    /// still wins, so its calls fail as `ktb` run there would rather than
+    /// write to another checkout.
+    fn start(&self) -> PathBuf {
+        self.session
+            .iter()
+            .find(|d| {
+                d.ancestors()
+                    .any(|a| a.join(model::CONFIG_FILE).is_file() || a.join(".git").exists())
+            })
+            .cloned()
+            .unwrap_or_else(|| self.cwd.clone())
+    }
+
     fn repo(&mut self) -> model::Result<&(Repo, Config)> {
+        let start = self.start();
+        if start != self.at {
+            (self.repo, self.store, self.at) = (None, None, start.clone());
+        }
         if self.repo.is_none() {
-            let repo = Repo::discover(&self.cwd)?;
+            let repo = Repo::discover(&start).map_err(|e| {
+                if start == self.cwd {
+                    e
+                } else {
+                    Error::env(format!(
+                        "{} (this session's folder): {}",
+                        start.display(),
+                        e.msg()
+                    ))
+                }
+            })?;
             let cfg = Config::load(&repo.root)?;
             self.repo = Some((repo, cfg));
         }
         Ok(self.repo.as_ref().expect("set above"))
+    }
+
+    /// The serve loop asks the client for its roots before this message.
+    pub fn wants_roots(&self, msg: &Value) -> bool {
+        self.roots && msg.get("method").and_then(Value::as_str) == Some("tools/call")
+    }
+
+    /// Take the client's `roots/list` reply; `None` when none came in time.
+    /// A client that never answers is not asked again.
+    /// One that answered before keeps being asked, and a miss keeps its last
+    /// answer: the server's folder is the one known to be wrong.
+    pub fn take_roots(&mut self, reply: Option<&Value>) {
+        let list = reply.and_then(|r| r.pointer("/result/roots")?.as_array());
+        let Some(list) = list else {
+            // No answer in time, or an error reply.
+            self.roots = self.answered && reply.is_none();
+            if !self.answered {
+                self.unanswered = Some(false);
+            }
+            return;
+        };
+        self.answered = true;
+        self.session = list
+            .iter()
+            .filter_map(|r| r.get("uri").and_then(Value::as_str))
+            .filter_map(file_path)
+            .collect();
     }
 
     /// Host key from the MCP client name, falling back to env markers.
@@ -98,6 +187,12 @@ impl Server {
     /// Handle one JSON-RPC message. `None` for notifications.
     pub fn handle(&mut self, msg: &Value) -> Option<Value> {
         let id = msg.get("id")?.clone();
+        // A reply from the client (a late `roots/list` answer) gets none.
+        if msg.get("method").is_none()
+            && (msg.get("result").is_some() || msg.get("error").is_some())
+        {
+            return None;
+        }
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
@@ -118,7 +213,10 @@ impl Server {
     fn root(&self) -> PathBuf {
         match &self.repo {
             Some((r, _)) => r.root.clone(),
-            None => Repo::discover(&self.cwd).map_or_else(|_| self.cwd.clone(), |r| r.root),
+            None => {
+                let start = self.start();
+                Repo::discover(&start).map_or(start, |r| r.root)
+            }
         }
     }
 
@@ -153,6 +251,7 @@ impl Server {
             .pointer("/clientInfo/name")
             .and_then(Value::as_str)
             .map(str::to_string);
+        self.roots = p.pointer("/capabilities/roots").is_some();
         let asked = p
             .get("protocolVersion")
             .and_then(Value::as_str)
@@ -184,6 +283,14 @@ impl Server {
             (self.rules_note(name), reply["content"].as_array_mut())
         {
             content.push(json!({ "type": "text", "text": note }));
+        }
+        if let (Some(said), Some(content)) = (self.unanswered, reply["content"].as_array_mut()) {
+            if !said || name == "status" {
+                let root = self.root();
+                let note = NO_ROOTS.replace("{root}", &root.display().to_string());
+                content.push(json!({ "type": "text", "text": note }));
+                self.unanswered = Some(true);
+            }
         }
         reply
     }
@@ -344,30 +451,132 @@ pub fn tools() -> Value {
     serde_json::from_str(TOOLS).expect("TOOLS is valid JSON")
 }
 
+/// A `file://` root URI as a path; `None` for any other scheme.
+fn file_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let b = rest.as_bytes();
+    if b.first() != Some(&b'/') {
+        return None;
+    }
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (
+            b[i],
+            b.get(i + 1).copied().and_then(hex),
+            b.get(i + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(h), Some(l)) => {
+                out.push(h << 4 | l);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    let s = String::from_utf8(out).ok()?;
+    // `file:///C:/x` is `C:/x` on Windows.
+    let s = match s.as_bytes() {
+        [b'/', d, b':', ..] if cfg!(windows) && d.is_ascii_alphabetic() => s[1..].to_string(),
+        _ => s,
+    };
+    Some(PathBuf::from(s))
+}
+
+/// The client's lines, read on their own thread so a `roots/list` question
+/// can wait for its answer with a timeout; lines that arrive meanwhile are
+/// held for the main loop.
+struct Lines {
+    rx: Receiver<String>,
+    held: VecDeque<String>,
+    asked: u64,
+}
+
+impl Lines {
+    fn next(&mut self) -> Option<String> {
+        self.held.pop_front().or_else(|| self.rx.recv().ok())
+    }
+
+    /// Ask the client for its roots; its reply, or `None` after [`ROOTS_WAIT`].
+    fn roots(&mut self, out: &mut impl Write) -> std::io::Result<Option<Value>> {
+        self.asked += 1;
+        let id = json!(format!("ktesio-roots-{}", self.asked));
+        send(
+            out,
+            &json!({ "jsonrpc": "2.0", "id": id, "method": "roots/list" }),
+        )?;
+        let deadline = Instant::now() + ROOTS_WAIT;
+        loop {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(wait) {
+                Ok(line) => match serde_json::from_str::<Value>(&line) {
+                    Ok(v) if v.get("method").is_none() && v.get("id") == Some(&id) => {
+                        return Ok(Some(v));
+                    }
+                    _ => self.held.push_back(line),
+                },
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+fn send(out: &mut impl Write, v: &Value) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *out, v)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
 /// Serve until stdin closes.
 pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
     let mut server = Server::new(cwd);
-    let stdin = std::io::stdin().lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = Lines {
+        rx,
+        held: VecDeque::new(),
+        asked: 0,
+    };
     let mut stdout = std::io::stdout().lock();
-    for line in stdin.lines() {
-        let line = line?;
+    while let Some(line) = lines.next() {
         if line.trim().is_empty() {
             continue;
         }
+        let mut handle = |m: &Value, out: &mut std::io::StdoutLock| {
+            if server.wants_roots(m) {
+                let reply = lines.roots(out)?;
+                server.take_roots(reply.as_ref());
+            }
+            Ok::<_, std::io::Error>(server.handle(m))
+        };
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
-                let r: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
+                let mut r = Vec::new();
+                for m in &batch {
+                    r.extend(handle(m, &mut stdout)?);
+                }
                 (!r.is_empty()).then(|| Value::Array(r))
             }
-            Ok(msg) => server.handle(&msg),
+            Ok(msg) => handle(&msg, &mut stdout)?,
             Err(e) => Some(
                 json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }),
             ),
         };
         if let Some(r) = reply {
-            serde_json::to_writer(&mut stdout, &r)?;
-            stdout.write_all(b"\n")?;
-            stdout.flush()?;
+            send(&mut stdout, &r)?;
         }
     }
     Ok(())
@@ -522,6 +731,33 @@ mod tests {
             .handle(&json!({"jsonrpc":"2.0","id":5,"method":"x"}))
             .unwrap();
         assert_eq!(nf["error"]["code"], -32601);
+        // int-rs4tbk#ac5: a reply from the client gets no reply.
+        assert!(
+            s.handle(&json!({"jsonrpc":"2.0","id":"ktesio-roots-9","result":{"roots":[]}}))
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// int-rs4tbk#ac1: root URIs as Claude Code writes them (Node's
+    /// `pathToFileURL`), percent escapes included; other schemes are skipped.
+    #[test]
+    fn file_uris_become_paths() {
+        let p = |u: &str| file_path(u).map(|p| p.to_string_lossy().into_owned());
+        if cfg!(windows) {
+            assert_eq!(p("file:///C:/work%20tree").as_deref(), Some("C:/work tree"));
+            return;
+        }
+        assert_eq!(
+            p("file:///Users/me/Library/Application%20Support/x").as_deref(),
+            Some("/Users/me/Library/Application Support/x")
+        );
+        assert_eq!(
+            p("file://localhost/srv/r%C3%A9po").as_deref(),
+            Some("/srv/répo")
+        );
+        assert_eq!(p("file:///a/100%").as_deref(), Some("/a/100%"));
+        assert_eq!(p("https://example.com/x"), None);
+        assert_eq!(p("file://host/share"), None);
     }
 }
