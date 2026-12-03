@@ -63,6 +63,8 @@ cargo install ktesio-build      # from crates.io, builds from source
 
 Prebuilt binaries cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build this checkout, run `cargo install --path crates/ktesio-cli`.
 
+Release archives carry build provenance attestations, checked with `gh attestation verify <file> --repo Ktesio/build --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main`. [Verify a download](https://build.ktesio.dev/docs/getting-started/#verify-a-download) covers mise, Homebrew and cargo.
+
 `ktb update` installs a newer version the same way. To hold a repo at one version, [pin it with mise](https://build.ktesio.dev/docs/getting-started/#pinning-a-version-for-a-repo).
 
 ## Set up a repo
