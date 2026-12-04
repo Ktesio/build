@@ -190,6 +190,7 @@ One table per intent status, in column order. With none, the built-in `open`, `i
 | `done` | `false` | finished: never next, unblocks dependents, counts in `done` |
 | `active` | `false` | being worked on: `next` resumes it first |
 | `next` | `true` | `false`: never next, and a goal run stops at it |
+| `on` | `{}` | moves out of it, `event = "status"`: `planned`, `committed`, `checks-cited`, `built`, `deps-done`, `slice-closed`, `task-stopped`. See [Moves](@/docs/statuses.md#moves) |
 
 ## Environment variables
 

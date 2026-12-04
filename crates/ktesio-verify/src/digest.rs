@@ -2,6 +2,7 @@
 //! for: accept an assumption (it becomes a decision) or reject it (a
 //! decision records why, and the commits built on it are listed or reverted).
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, git};
@@ -68,6 +69,89 @@ pub struct TierCost {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+pub struct StatusMove {
+    /// The record that holds the new status.
+    pub intent: String,
+    pub title: String,
+    pub from: String,
+    pub to: String,
+    /// The event of a ktb move, or `--state`.
+    pub event: String,
+    pub commit: String,
+    /// `ktb` or `person`.
+    pub by: &'static str,
+}
+
+/// Intent records committed since `since` that changed an intent's status.
+fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Vec<StatusMove> {
+    let mut args = vec!["log".to_string()];
+    args.extend(since_arg(since));
+    args.extend(
+        [
+            "--no-renames",
+            "--diff-filter=A",
+            "--format=%x01%h",
+            "--name-only",
+            "--",
+            ".ktesio/intents",
+        ]
+        .map(String::from),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(log) = git(&repo.root, &args) else {
+        return Vec::new();
+    };
+    let word = |r: &ktesio_model::Record| {
+        r.meta
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("status-"))
+            .map(str::to_string)
+    };
+    // Intents by path and by id, once: the log names one path per line.
+    let mut by_path: HashMap<&str, &ktesio_model::Record> = HashMap::new();
+    let mut by_id: HashMap<&str, &ktesio_model::Record> = HashMap::new();
+    for r in records.iter().filter(|r| r.meta.kind == Kind::Intent) {
+        by_path.entry(r.path.as_str()).or_insert(r);
+        by_id.entry(r.meta.id.as_str()).or_insert(r);
+    }
+    let mut out = Vec::new();
+    let mut at = "";
+    for l in log.lines() {
+        if let Some(c) = l.strip_prefix('\u{1}') {
+            at = c;
+            continue;
+        }
+        let Some(&r) = by_path.get(l) else {
+            continue;
+        };
+        let Some(&old) = r.meta.supersedes.iter().find_map(|s| by_id.get(s.as_str())) else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (word(old), word(r)) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        let (by, event) = match ktesio_model::moved_of(r) {
+            Some((_, e, _)) => ("ktb", e),
+            None => ("person", "--state".to_string()),
+        };
+        out.push(StatusMove {
+            intent: r.meta.id.clone(),
+            title: r.meta.title.clone(),
+            from,
+            to,
+            event,
+            commit: at.to_string(),
+            by,
+        });
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct DigestOut {
     pub since: i64,
     pub built: Vec<Built>,
@@ -87,6 +171,10 @@ pub struct DigestOut {
     /// The repo's `[[status]]` statuses with their counts; none without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub statuses: Option<ktesio_model::StatusTable>,
+    /// Status changes committed since `since`, newest first: ktb's moves
+    /// and a person's `--state`. Only with `[[status]]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<StatusMove>,
     pub text: String,
     pub ms: u64,
 }
@@ -203,6 +291,9 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     out.drift = drift.iter().map(|f| f.msg.clone()).collect();
     let (records, _) = repo.load(&Kind::ALL)?;
     out.statuses = ktesio_model::status_table(&repo.root, &records);
+    if out.statuses.is_some() {
+        out.moves = status_moves(repo, &records, since);
+    }
     let act = active(&records);
     for (id, used, leash) in leashes(store, &act)? {
         let r = act.iter().find(|r| r.meta.id == id).expect("active");

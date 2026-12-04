@@ -340,8 +340,11 @@ impl Server {
             }
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
+                let moved = ktesio_model::sync_moves(repo)?;
                 let store = open_store(&mut self.store, repo)?;
-                serde_json::to_value(ktesio_index::sync(repo, cfg, store, full)?)
+                let mut out = ktesio_index::sync(repo, cfg, store, full)?;
+                out.moved = moved;
+                serde_json::to_value(out)
             }
             "pack" => {
                 let a = serde_json::from_value(args).map_err(bad)?;

@@ -84,6 +84,9 @@ pub struct SyncOut {
     pub synced: Option<String>,
     pub embeddings: String,
     pub ms: u64,
+    /// Status moves `sync` wrote for commits ktb didn't make.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<ktesio_model::Move>,
 }
 
 pub fn skipped(path: &str, extra: &[String]) -> bool {

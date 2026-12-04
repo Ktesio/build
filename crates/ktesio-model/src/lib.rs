@@ -8,6 +8,7 @@
 mod config;
 mod drift;
 mod error;
+mod moves;
 mod ops;
 mod progress;
 mod record;
@@ -22,14 +23,18 @@ pub use config::{
 };
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
+pub use moves::{
+    Due, MOVED_BY_KTB, Move, Seen, any as any_moves, due, moved_line, moved_of, same_intent,
+    strip_moved, sync as sync_moves, write as write_moves, write_into as write_moves_into,
+};
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
     record, search_window, status,
 };
 pub use progress::{
-    CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount, StatusTable,
-    WordCount, ac_bare, ac_id, acs_of, done_and_built, done_intents, goal_view, goal_view_skipping,
-    import_source, live_intent, missing_release_files, status_table,
+    CapAsk, Facts, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount,
+    StatusTable, View, WordCount, ac_bare, ac_id, acs_of, done_and_built, done_intents, facts,
+    goal_view, goal_view_skipping, import_source, live_intent, missing_release_files, status_table,
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,

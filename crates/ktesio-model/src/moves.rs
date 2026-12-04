@@ -1,0 +1,1183 @@
+//! Moves: a status's `on = { <event> = "<status>" }` moves an intent out
+//! of it when a ktb command sees that event happen. Each move is a
+//! restatement like `--state`, marked as ktb's work: tag `moved-by-ktb`
+//! and a last body line `Moved: from -> to on event (ref)`.
+//!
+//! Edge-triggered: an event fires when its condition turns true between two
+//! views a command compares (before and after a commit, the last commit
+//! `sync` saw and HEAD, the records before and after a `--state`), or when
+//! a command does it (`plan` opens a slice, a slice closes, a task stops).
+//! A condition already true when the intent entered its status moves
+//! nothing, and the new status's own moves wait for a later event.
+//!
+//! One writer at a time: moves are written under a lock file in
+//! `.ktesio/cache`, and a move whose intent record is no longer live when
+//! the lock is held (another writer moved or restated it) is dropped, so
+//! two writers in one work tree never fork an intent's chain.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::error::{Error, Result};
+use crate::progress::{Facts, View, facts};
+use crate::record::{Kind, Record, Repo, valid_id};
+use crate::status::{EVENTS, Status, Statuses};
+use crate::util::git;
+
+/// The tag of a record a move wrote.
+pub const MOVED_BY_KTB: &str = "moved-by-ktb";
+
+/// Where `sync` remembers the last HEAD it moved intents for (first line),
+/// then the moves it wrote that are not committed yet, one per line.
+const MARK: &str = ".ktesio/cache/moved";
+/// Held while moves are written: one writer at a time in a work tree.
+const LOCK: &str = ".ktesio/cache/moves.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+/// A lock this old was left by a ktb that died; writing moves takes
+/// milliseconds.
+const LOCK_STALE: Duration = Duration::from_secs(120);
+/// At most this many commits `sync` reads facts at, for intents that entered
+/// their status inside its window; past it, such an intent sees no event.
+const MAX_REVS: usize = 8;
+
+/// One move written.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Move {
+    /// The intent record moved, and the record that moved it.
+    pub from_id: String,
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub event: String,
+    /// The short commit the event came from, or the slice for `plan`;
+    /// empty when not known (a task commit about to be made).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    /// The record file written.
+    pub path: String,
+}
+
+/// A `Moved:` line ktb writes at the end of a body.
+pub fn moved_line(line: &str) -> Option<(&str, &str, &str, &str)> {
+    let rest = line.trim_end().strip_prefix("Moved: ")?;
+    let (from, rest) = rest.split_once(" -> ")?;
+    let (to, rest) = rest.split_once(" on ")?;
+    let (event, at) = match rest.split_once(" (") {
+        Some((e, a)) => (e, a.strip_suffix(')')?),
+        None => (rest, ""),
+    };
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    (word(from) && word(to) && EVENTS.contains(&event)).then_some((from, to, event, at))
+}
+
+fn marked(tags: &[String]) -> bool {
+    tags.iter().any(|t| t == MOVED_BY_KTB)
+}
+
+/// `body` without the `Moved:` line a move wrote: its last non-blank line,
+/// and only when `tags` carry [`MOVED_BY_KTB`]. A `Moved:` line elsewhere,
+/// or in a record a person wrote, is the record's own text.
+pub fn strip_moved(body: &str, tags: &[String]) -> String {
+    if !marked(tags) {
+        return body.to_string();
+    }
+    let pieces: Vec<&str> = body.split_inclusive('\n').collect();
+    let Some(last) = pieces.iter().rposition(|p| !p.trim().is_empty()) else {
+        return body.to_string();
+    };
+    if moved_line(pieces[last].trim_end_matches(['\n', '\r'])).is_none() {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len());
+    for (i, p) in pieces.iter().enumerate() {
+        if i != last {
+            out.push_str(p);
+        }
+    }
+    out
+}
+
+/// Whether two intent records say the same but for their status: their
+/// status lines, and the `Moved:` line of one a move wrote.
+pub fn same_intent(a: &Record, b: &Record) -> bool {
+    crate::record::same_but_status(
+        &strip_moved(&a.body, &a.meta.tags),
+        &strip_moved(&b.body, &b.meta.tags),
+    )
+}
+
+/// The move a record says it is: (from, event, ref), when it carries the
+/// mark, its last non-blank line is a `Moved:` line, and it is tagged with
+/// the status that line moved to.
+pub fn moved_of(r: &Record) -> Option<(String, String, String)> {
+    if !marked(&r.meta.tags) {
+        return None;
+    }
+    let last = r.body.lines().rev().find(|l| !l.trim().is_empty())?;
+    let (from, to, event, at) = moved_line(last)?;
+    r.meta
+        .tags
+        .iter()
+        .any(|t| t.strip_prefix("status-") == Some(to))
+        .then(|| (from.to_string(), event.to_string(), at.to_string()))
+}
+
+/// Whether any status has a move: none, and ktb never writes one.
+pub fn any(statuses: &Statuses) -> bool {
+    statuses.list.iter().any(|s| !s.on.is_empty())
+}
+
+/// The status of `tags` whose moves count: the first defined one with any.
+fn moving<'s>(statuses: &'s Statuses, tags: &'s [String]) -> Option<&'s Status> {
+    statuses.of_tags(tags).find(|s| !s.on.is_empty())
+}
+
+fn fired(e: &str, b: &Facts, a: &Facts) -> bool {
+    match e {
+        "committed" => !b.committed && a.committed,
+        "checks-cited" => !b.cited && a.cited,
+        "built" => !b.built && a.built,
+        "deps-done" => !b.deps_done && a.deps_done,
+        _ => false,
+    }
+}
+
+/// What one command saw: facts before and after, per live intent, and the
+/// events it did itself, per live intent.
+#[derive(Default)]
+pub struct Seen<'a> {
+    pub before: HashMap<String, Facts>,
+    pub after: HashMap<String, Facts>,
+    /// Facts before, for intents that entered their status later than the
+    /// shared `before` (sync reads them at that commit).
+    pub own_before: HashMap<String, Facts>,
+    pub local: Vec<(String, &'a str)>,
+    /// Only these events count (record --state: `deps-done`).
+    pub only: Option<&'a [&'a str]>,
+    /// Intents left alone (for sync: they entered their status after HEAD).
+    pub skip: HashSet<String>,
+}
+
+/// One move due: the live intent `rec`, in status `from`, goes to `to`
+/// because `event` happened.
+#[derive(Clone, Debug)]
+pub struct Due<'r> {
+    pub rec: &'r Record,
+    pub from: String,
+    pub to: String,
+    pub event: String,
+}
+
+/// The moves due: for each live intent whose status lists a fired event,
+/// the first such event in the status's `on` table order. One per intent,
+/// so moves never chain. Of two live records that supersede the same one
+/// (a fork, as two clones can write), only the head [`crate::heads`]
+/// follows is moved.
+pub fn due<'r>(statuses: &Statuses, records: &'r [Record], seen: &Seen) -> Vec<Due<'r>> {
+    let gone: HashSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let heads = crate::record::heads(records);
+    let mut out = Vec::new();
+    for r in records
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
+    {
+        let id = r.meta.id.as_str();
+        if seen.skip.contains(id) {
+            continue;
+        }
+        if r.meta
+            .supersedes
+            .iter()
+            .any(|s| heads.get(s).is_some_and(|h| h != id))
+        {
+            continue;
+        }
+        let Some(s) = moving(statuses, &r.meta.tags) else {
+            continue;
+        };
+        let none = Facts::default();
+        let b = seen
+            .own_before
+            .get(id)
+            .or_else(|| seen.before.get(id))
+            .unwrap_or(&none);
+        let a = seen.after.get(id).unwrap_or(&none);
+        let hit = s.on.iter().find(|(e, to)| {
+            *to != s.name
+                && EVENTS.contains(&e.as_str())
+                && seen.only.is_none_or(|o| o.contains(&e.as_str()))
+                && (fired(e, b, a) || seen.local.iter().any(|(i, l)| i == id && l == e))
+        });
+        if let Some((e, to)) = hit {
+            out.push(Due {
+                rec: r,
+                from: s.name.clone(),
+                to: to.clone(),
+                event: e.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The move-writing lock, held until dropped.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(root: &Path) -> Result<Lock> {
+        Lock::take_within(root, LOCK_WAIT)
+    }
+
+    /// Wait up to `wait` for another writer to finish; a lock older than
+    /// [`LOCK_STALE`] is taken over.
+    fn take_within(root: &Path, wait: Duration) -> Result<Lock> {
+        let p = root.join(LOCK);
+        if let Some(d) = p.parent() {
+            fs::create_dir_all(d)?;
+        }
+        let start = std::time::Instant::now();
+        loop {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Ok(Lock(p));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = fs::metadata(&p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > LOCK_STALE);
+                    if stale {
+                        let _ = fs::remove_file(&p);
+                        continue;
+                    }
+                    if start.elapsed() >= wait {
+                        return Err(Error::env(format!(
+                            "{LOCK}: another ktb is writing status moves; if none is running, remove the file"
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(Error::env(format!("{LOCK}: {e}"))),
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Write each move as a restatement of its intent: the status tag, the
+/// body's status lines, the mark and the `Moved:` line. `commit` names the
+/// commit or slice the event came from, when known.
+pub fn write(repo: &Repo, due: &[Due], commit: &str) -> Result<Vec<Move>> {
+    let mut out = Vec::new();
+    write_into(repo, due, commit, &mut out)?;
+    Ok(out)
+}
+
+/// [`write`], pushing each move to `out` as it is written, so a caller
+/// can undo the ones already on disk when a later one fails.
+///
+/// Under the lock, the records are read again: a move whose intent record
+/// is no longer live, or no longer in the status it moves from, is
+/// dropped. Another writer got there first (a `sync` and a `verify
+/// --commit`, two `sync`s), or this move was written once already.
+pub fn write_into(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> Result<()> {
+    if due.is_empty() {
+        return Ok(());
+    }
+    let _lock = Lock::take(&repo.root)?;
+    write_locked(repo, due, commit, out)
+}
+
+/// [`write_into`] for a caller that holds the lock.
+fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> Result<()> {
+    if due.is_empty() {
+        return Ok(());
+    }
+    let (now, _) = repo.load(&Kind::ALL)?;
+    let mut gone: HashSet<String> = now
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().cloned())
+        .collect();
+    for d in due {
+        let id = &d.rec.meta.id;
+        let from_tag = format!("status-{}", d.from);
+        let Some(r) = now.iter().find(|r| &r.meta.id == id) else {
+            continue;
+        };
+        if gone.contains(id) || !r.meta.tags.contains(&from_tag) {
+            continue;
+        }
+        let mut tags: Vec<String> = r
+            .meta
+            .tags
+            .iter()
+            .filter(|t| !t.starts_with("status-") && *t != MOVED_BY_KTB && *t != "state-by-hand")
+            .cloned()
+            .collect();
+        tags.push(format!("status-{}", d.to));
+        tags.push(MOVED_BY_KTB.to_string());
+        let (mut body, _) = crate::record::set_status(&strip_moved(&r.body, &r.meta.tags), &d.to);
+        if !body.ends_with('\n') {
+            body.push('\n');
+        }
+        let said = if commit.is_empty() {
+            String::new()
+        } else {
+            format!(" ({commit})")
+        };
+        body.push_str(&format!(
+            "Moved: {} -> {} on {}{said}\n",
+            d.from, d.to, d.event
+        ));
+        let w = crate::ops::record(
+            repo,
+            crate::ops::RecordArgs {
+                kind: Kind::Intent,
+                title: r.meta.title.clone(),
+                body,
+                links: r.meta.links.clone(),
+                supersedes: vec![id.clone()],
+                paths: r.meta.paths.clone(),
+                tags,
+                subject: r.meta.subject.clone(),
+                source: r.meta.source.clone(),
+                tracker: Some(r.meta.tracker.clone()),
+                ..Default::default()
+            },
+        )?;
+        gone.insert(id.clone());
+        out.push(Move {
+            from_id: id.clone(),
+            id: w.id,
+            from: d.from.clone(),
+            to: d.to.clone(),
+            event: d.event.clone(),
+            commit: commit.to_string(),
+            path: w.path,
+        });
+    }
+    Ok(())
+}
+
+/// A full commit id: 40 hex digits (64 in a SHA-256 repo).
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A move `sync` wrote that was not committed when it last ran.
+#[derive(Clone, Debug, PartialEq)]
+struct Pending {
+    id: String,
+    from_id: String,
+    from: String,
+    to: String,
+    event: String,
+    commit: String,
+}
+
+impl From<&Move> for Pending {
+    fn from(m: &Move) -> Self {
+        Pending {
+            id: m.id.clone(),
+            from_id: m.from_id.clone(),
+            from: m.from.clone(),
+            to: m.to.clone(),
+            event: m.event.clone(),
+            commit: m.commit.clone(),
+        }
+    }
+}
+
+/// The `sync` mark: the last HEAD it moved for, and its pending moves.
+#[derive(Debug, Default, PartialEq)]
+struct Mark {
+    rev: String,
+    pending: Vec<Pending>,
+}
+
+impl Mark {
+    /// The mark as text; a first line that is no full commit id reads as
+    /// none (a first run), and a malformed pending line is skipped.
+    fn parse(text: &str) -> Mark {
+        let mut lines = text.lines();
+        let rev = lines
+            .next()
+            .map(str::trim)
+            .filter(|s| is_sha(s))
+            .unwrap_or_default()
+            .to_string();
+        let word = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
+        let pending = lines
+            .filter_map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+                [id, from_id, from, to, event, commit]
+                    if valid_id(id)
+                        && valid_id(from_id)
+                        && word(from)
+                        && word(to)
+                        && EVENTS.contains(&event)
+                        && word(commit) =>
+                {
+                    Some(Pending {
+                        id: id.into(),
+                        from_id: from_id.into(),
+                        from: from.into(),
+                        to: to.into(),
+                        event: event.into(),
+                        commit: if commit == "-" { "" } else { commit }.into(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        Mark { rev, pending }
+    }
+
+    fn render(&self) -> String {
+        let mut s = format!("{}\n", self.rev);
+        for p in &self.pending {
+            let c = if p.commit.is_empty() { "-" } else { &p.commit };
+            s.push_str(&format!(
+                "{} {} {} {} {} {c}\n",
+                p.id, p.from_id, p.from, p.to, p.event
+            ));
+        }
+        s
+    }
+
+    fn read(root: &Path) -> Mark {
+        Mark::parse(&fs::read_to_string(root.join(MARK)).unwrap_or_default())
+    }
+
+    /// Best effort: without the mark, the next `sync` reads the window
+    /// again, and the re-check under the lock keeps it from moving twice.
+    fn save(&self, root: &Path) {
+        let p = root.join(MARK);
+        if let Some(d) = p.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        let _ = fs::write(&p, self.render());
+    }
+}
+
+/// Where an intent's status began, for `sync`'s window.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    /// At or before the window's base: the shared facts before.
+    Base,
+    /// At a commit inside the window: facts there.
+    At(String),
+    /// After HEAD (an uncommitted change of status): nothing in the window
+    /// can move it.
+    Skip,
+}
+
+/// Intents grouped by the commit they entered their status at, in first
+/// seen order, for at most `cap` commits; the intents past it, apart.
+fn cap_revs(
+    entries: Vec<(String, String)>,
+    cap: usize,
+) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+    let mut revs: Vec<(String, Vec<String>)> = Vec::new();
+    let mut over = Vec::new();
+    for (id, rev) in entries {
+        if let Some((_, ids)) = revs.iter_mut().find(|(r, _)| *r == rev) {
+            ids.push(id);
+        } else if revs.len() < cap {
+            revs.push((rev, vec![id]));
+        } else {
+            over.push(id);
+        }
+    }
+    (revs, over)
+}
+
+fn names(statuses: &Statuses, tags: &[String]) -> Vec<String> {
+    statuses.of_tags(tags).map(|s| s.name.clone()).collect()
+}
+
+/// What `sync` knows of the tree for its window.
+struct Tree<'a> {
+    root: &'a Path,
+    statuses: &'a Statuses,
+    records: &'a [Record],
+    tracked: HashSet<String>,
+    changed: HashSet<String>,
+    /// Record path -> the latest commit in the window that added it.
+    entered: HashMap<String, String>,
+    /// Moves `sync` wrote earlier: they entered their status at its mark.
+    pending: HashSet<String>,
+}
+
+impl Tree<'_> {
+    /// Where the live intent `r` entered its status. A record not in HEAD
+    /// as it is (edited, or a restatement not committed) is read against
+    /// the record of its chain HEAD holds: the same status there, and it
+    /// entered where that one did; another, and it entered after HEAD.
+    fn entry(&self, r: &Record) -> Entry {
+        let want = names(self.statuses, &r.meta.tags);
+        let mut cur = r;
+        for _ in 0..16 {
+            if self.pending.contains(&cur.meta.id) {
+                return if names(self.statuses, &cur.meta.tags) == want {
+                    Entry::Base
+                } else {
+                    Entry::Skip
+                };
+            }
+            if self.tracked.contains(&cur.path) {
+                let at_head = if self.changed.contains(&cur.path) {
+                    git(self.root, &["show", &format!("HEAD:{}", cur.path)])
+                        .and_then(|t| crate::record::parse(&t).ok())
+                        .map(|(m, _)| names(self.statuses, &m.tags))
+                } else {
+                    Some(names(self.statuses, &cur.meta.tags))
+                };
+                if at_head.as_ref() != Some(&want) {
+                    return Entry::Skip;
+                }
+                return match self.entered.get(&cur.path) {
+                    Some(c) => Entry::At(c.clone()),
+                    None => Entry::Base,
+                };
+            }
+            let Some(prev) = cur
+                .meta
+                .supersedes
+                .first()
+                .and_then(|s| self.records.iter().find(|x| &x.meta.id == s))
+            else {
+                return Entry::Skip;
+            };
+            cur = prev;
+        }
+        Entry::Skip
+    }
+}
+
+fn path_set(out: Option<String>) -> HashSet<String> {
+    out.unwrap_or_default()
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Moves for the events of commits since the last `sync` that moved, up to
+/// HEAD: commits ktb did not make (by hand, a teammate's). Written to the
+/// tree and left for the person or the next task commit; a move of an
+/// earlier run that is gone from the tree uncommitted (`git clean`) is
+/// written again. A first run only marks HEAD. Runs under the move lock.
+pub fn sync(repo: &Repo) -> Result<Vec<Move>> {
+    let statuses = Statuses::try_load(&repo.root)?;
+    if !any(&statuses) {
+        return Ok(Vec::new());
+    }
+    let root = &repo.root;
+    let Some(head) = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
+        .map(|h| h.trim().to_string())
+        .filter(|h| is_sha(h))
+    else {
+        return Ok(Vec::new());
+    };
+    let _lock = Lock::take(root)?;
+    let mark = Mark::read(root);
+    let tracked = path_set(git(root, &["ls-files", "-z", "--", ".ktesio/intents"]));
+    let changed = path_set(git(
+        root,
+        &["diff", "--name-only", "-z", "HEAD", "--", ".ktesio/intents"],
+    ));
+    let (mut records, _) = repo.load(&Kind::ALL)?;
+    let mut moved = Vec::new();
+    // An earlier run's moves: committed ones are settled once this window
+    // is read (they entered their status at the mark, not at the commit
+    // that added them); ones gone from the tree are written again, for the
+    // same event and commit.
+    let mut pending = Vec::new();
+    let mut settled = Vec::new();
+    let mut lost = Vec::new();
+    for p in mark.pending {
+        match records.iter().find(|r| r.meta.id == p.id) {
+            Some(r) if tracked.contains(&r.path) && !changed.contains(&r.path) => {
+                settled.push(p.id)
+            }
+            Some(_) => pending.push(p),
+            None => lost.push(p),
+        }
+    }
+    if !lost.is_empty() {
+        for p in &lost {
+            if let Some(rec) = records.iter().find(|r| r.meta.id == p.from_id) {
+                let d = Due {
+                    rec,
+                    from: p.from.clone(),
+                    to: p.to.clone(),
+                    event: p.event.clone(),
+                };
+                write_locked(repo, std::slice::from_ref(&d), &p.commit, &mut moved)?;
+            }
+        }
+        records = repo.load(&Kind::ALL)?.0;
+    }
+    let finish = |pending: Vec<Pending>, moved: &[Move]| {
+        let mut pending = pending;
+        pending.extend(moved.iter().map(Pending::from));
+        Mark {
+            rev: head.clone(),
+            pending,
+        }
+        .save(root);
+    };
+    if mark.rev == head {
+        finish(pending, &moved);
+        return Ok(moved);
+    }
+    // A first run, or a mark git no longer knows: start from HEAD.
+    let base = (!mark.rev.is_empty())
+        .then(|| git(root, &["merge-base", &mark.rev, &head]))
+        .flatten()
+        .and_then(|b| b.lines().next().map(|l| l.trim().to_string()))
+        .filter(|b| is_sha(b));
+    let Some(base) = base else {
+        finish(pending, &moved);
+        return Ok(moved);
+    };
+    // When each record came in: one added in this window entered its
+    // status at that commit, so only later events move it.
+    let range = format!("{base}..{head}");
+    let mut entered: HashMap<String, String> = HashMap::new();
+    if let Some(log) = git(
+        root,
+        &[
+            "log",
+            "--no-renames",
+            "--diff-filter=A",
+            "--format=%x01%H",
+            "--name-only",
+            &range,
+            "--",
+            ".ktesio/intents",
+        ],
+    ) {
+        let mut at = String::new();
+        for l in log.lines() {
+            if let Some(c) = l.strip_prefix('\u{1}') {
+                at = c.to_string();
+            } else if !l.is_empty() {
+                // Newest first: the first commit seen is the latest add.
+                entered.entry(l.to_string()).or_insert_with(|| at.clone());
+            }
+        }
+    }
+    let tree = Tree {
+        root,
+        statuses: &statuses,
+        records: &records,
+        tracked,
+        changed,
+        entered,
+        pending: pending
+            .iter()
+            .map(|p| p.id.clone())
+            .chain(moved.iter().map(|m| m.id.clone()))
+            .chain(settled)
+            .collect(),
+    };
+    let gone: HashSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let mut seen = Seen {
+        before: facts(root, &records, View::Rev(&base)),
+        after: facts(root, &records, View::Rev(&head)),
+        ..Default::default()
+    };
+    // Facts at a commit inside the window, only for intents whose status
+    // has moves, and for a bounded number of commits.
+    let mut at_rev = Vec::new();
+    for r in records.iter().filter(|r| {
+        r.meta.kind == Kind::Intent
+            && !gone.contains(r.meta.id.as_str())
+            && moving(&statuses, &r.meta.tags).is_some()
+    }) {
+        match tree.entry(r) {
+            Entry::Base => {}
+            Entry::At(c) => at_rev.push((r.meta.id.clone(), c)),
+            Entry::Skip => {
+                seen.skip.insert(r.meta.id.clone());
+            }
+        }
+    }
+    let (revs, over) = cap_revs(at_rev, MAX_REVS);
+    for (rev, ids) in revs {
+        let f = facts(root, &records, View::Rev(&rev));
+        for id in ids {
+            let v = f.get(&id).copied().unwrap_or_default();
+            seen.own_before.insert(id, v);
+        }
+    }
+    for id in over {
+        let v = seen.after.get(&id).copied().unwrap_or_default();
+        seen.own_before.insert(id, v);
+    }
+    let due = due(&statuses, &records, &seen);
+    write_locked(repo, &due, &head[..7], &mut moved)?;
+    finish(pending, &moved);
+    Ok(moved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::parse;
+
+    fn status(name: &str, on: &[(&str, &str)]) -> crate::status::Status {
+        crate::status::Status {
+            name: name.into(),
+            label: String::new(),
+            description: String::new(),
+            aliases: Vec::new(),
+            done: false,
+            active: false,
+            next: true,
+            on: on
+                .iter()
+                .map(|(e, t)| (e.to_string(), t.to_string()))
+                .collect(),
+        }
+    }
+
+    fn table(on: &[(&str, &str)]) -> Statuses {
+        Statuses {
+            list: vec![
+                status("work", on),
+                status("review", &[]),
+                status("other", &[]),
+            ],
+            custom: true,
+        }
+    }
+
+    fn intent(id: &str, tag: &str) -> Record {
+        let text = format!(
+            "+++\nid = \"{id}\"\nkind = \"intent\"\ntitle = \"T\"\ntags = [\"{tag}\"]\n+++\nBody\nStatus: work\n"
+        );
+        let (meta, body) = parse(&text).unwrap();
+        Record {
+            meta,
+            body,
+            path: format!(".ktesio/intents/{id}.md"),
+        }
+    }
+
+    fn facts(built: bool, cited: bool) -> Facts {
+        Facts {
+            built,
+            cited,
+            ..Default::default()
+        }
+    }
+
+    fn seen(b: Facts, a: Facts) -> Seen<'static> {
+        Seen {
+            before: HashMap::from([("int-aaaaaa".to_string(), b)]),
+            after: HashMap::from([("int-aaaaaa".to_string(), a)]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn moved_lines() {
+        assert_eq!(
+            moved_line("Moved: in-progress -> review on built (abc1234)"),
+            Some(("in-progress", "review", "built", "abc1234"))
+        );
+        assert_eq!(
+            moved_line("Moved: a -> b on planned"),
+            Some(("a", "b", "planned", ""))
+        );
+        assert!(moved_line("Moved: the code to src/").is_none());
+        assert!(moved_line("Moved: a -> b on lunch").is_none());
+    }
+
+    #[test]
+    fn strip_moved_takes_only_ktbs_last_line() {
+        let mark = vec![MOVED_BY_KTB.to_string()];
+        // Only the last non-blank line, and only on a marked record.
+        assert_eq!(
+            strip_moved("x\nMoved: a -> b on built (abc)\n\n", &mark),
+            "x\n\n"
+        );
+        assert_eq!(
+            strip_moved("x\nMoved: a -> b on built\ny\n", &mark),
+            "x\nMoved: a -> b on built\ny\n"
+        );
+        assert_eq!(
+            strip_moved("x\nMoved: a -> b on built\n", &[]),
+            "x\nMoved: a -> b on built\n"
+        );
+        assert_eq!(strip_moved("", &mark), "");
+    }
+
+    #[test]
+    fn moved_of_needs_mark_line_and_status() {
+        let mut r = intent("int-aaaaaa", "status-review");
+        r.body
+            .push_str("\nMoved: work -> review on built (abc1234)\n");
+        assert!(moved_of(&r).is_none());
+        r.meta.tags.push(MOVED_BY_KTB.into());
+        assert_eq!(
+            moved_of(&r),
+            Some(("work".into(), "built".into(), "abc1234".into()))
+        );
+        // Tagged with another status than the line moved to: not this move.
+        r.meta.tags[0] = "status-work".into();
+        assert!(moved_of(&r).is_none());
+        // A line that is not the last one is text.
+        r.meta.tags[0] = "status-review".into();
+        r.body.push_str("More text.\n");
+        assert!(moved_of(&r).is_none());
+    }
+
+    #[test]
+    fn same_intent_but_moved_line() {
+        let a = intent("int-aaaaaa", "status-work");
+        let mut b = intent("int-bbbbbb", "status-review");
+        b.body = "Body\nStatus: review\nMoved: work -> review on built (abc)\n".into();
+        // The person's record has no mark: its Moved: line is its text.
+        assert!(!same_intent(&a, &b));
+        b.meta.tags.push(MOVED_BY_KTB.into());
+        assert!(same_intent(&a, &b));
+        b.body = "Other\nMoved: work -> review on built\n".into();
+        assert!(!same_intent(&a, &b));
+    }
+
+    #[test]
+    fn an_event_seen_moves_the_intent() {
+        let st = table(&[("built", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        let d = due(&st, &recs, &seen(facts(false, false), facts(true, false)));
+        assert_eq!(d.len(), 1);
+        assert_eq!(
+            (d[0].from.as_str(), d[0].to.as_str(), d[0].event.as_str()),
+            ("work", "review", "built")
+        );
+    }
+
+    #[test]
+    fn edge_trigger_ignores_a_condition_true_on_entry() {
+        let st = table(&[("built", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        let t = facts(true, true);
+        assert!(due(&st, &recs, &seen(t, t)).is_empty());
+    }
+
+    #[test]
+    fn a_persons_move_back_is_not_undone() {
+        // int-qn0s8w#ac6: built and cited long ago, the person put it back
+        // in `work`: later runs see no change, so nothing moves.
+        let st = table(&[("built", "review"), ("checks-cited", "other")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        let t = facts(true, true);
+        assert!(due(&st, &recs, &seen(t, t)).is_empty());
+        assert!(due(&st, &recs, &seen(t, t)).is_empty());
+    }
+
+    #[test]
+    fn the_first_event_in_table_order_wins() {
+        let both = facts(true, true);
+        let none = Facts::default();
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        let st = table(&[("checks-cited", "other"), ("built", "review")]);
+        let d = due(&st, &recs, &seen(none, both));
+        assert_eq!(
+            (d.len(), d[0].event.as_str(), d[0].to.as_str()),
+            (1, "checks-cited", "other")
+        );
+        let st = table(&[("built", "review"), ("checks-cited", "other")]);
+        let d = due(&st, &recs, &seen(none, both));
+        assert_eq!(
+            (d.len(), d[0].event.as_str(), d[0].to.as_str()),
+            (1, "built", "review")
+        );
+    }
+
+    #[test]
+    fn moves_never_chain() {
+        // `review` has a move on `built` too, but one run moves once.
+        let mut st = table(&[("built", "review")]);
+        st.list[1].on = vec![("built".into(), "other".into())];
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].to, "review");
+    }
+
+    #[test]
+    fn local_events_and_the_only_filter() {
+        let st = table(&[("planned", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        let mut s = Seen::default();
+        s.local.push(("int-aaaaaa".into(), "planned"));
+        assert_eq!(due(&st, &recs, &s).len(), 1);
+        let only = ["deps-done"];
+        s.only = Some(&only);
+        assert!(due(&st, &recs, &s).is_empty());
+    }
+
+    #[test]
+    fn written_move_is_a_marked_restatement() {
+        let dir = std::env::temp_dir().join(format!("ktb-moves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".ktesio/intents")).unwrap();
+        let repo = Repo::new(&dir);
+        let st = table(&[("built", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        std::fs::write(
+            dir.join(&recs[0].path),
+            crate::record::render(&recs[0].meta, &recs[0].body),
+        )
+        .unwrap();
+        let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
+        let m = write(&repo, &d, "abc1234").unwrap();
+        assert_eq!(m.len(), 1);
+        let text = std::fs::read_to_string(dir.join(&m[0].path)).unwrap();
+        let (meta, body) = parse(&text).unwrap();
+        assert!(meta.tags.contains(&"status-review".to_string()));
+        assert!(!meta.tags.contains(&"status-work".to_string()));
+        assert!(meta.tags.contains(&MOVED_BY_KTB.to_string()));
+        assert_eq!(meta.supersedes, vec!["int-aaaaaa".to_string()]);
+        assert!(body.contains("Status: review"));
+        assert_eq!(
+            body.lines().last(),
+            Some("Moved: work -> review on built (abc1234)")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ktb-moves-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".ktesio/intents")).unwrap();
+        dir
+    }
+
+    fn put(dir: &Path, r: &Record) {
+        fs::write(dir.join(&r.path), crate::record::render(&r.meta, &r.body)).unwrap();
+    }
+
+    fn superseding(repo: &Repo, id: &str) -> usize {
+        let (all, _) = repo.load(&Kind::ALL).unwrap();
+        all.iter()
+            .filter(|r| r.meta.supersedes.iter().any(|s| s == id))
+            .count()
+    }
+
+    #[test]
+    fn a_repeated_move_writes_no_second_record() {
+        // A sync and a verify (or two syncs) that both saw the event: the
+        // second finds the intent moved and writes nothing.
+        let dir = tmp("repeat");
+        let repo = Repo::new(&dir);
+        let st = table(&[("built", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        put(&dir, &recs[0]);
+        let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
+        assert_eq!(write(&repo, &d, "abc1234").unwrap().len(), 1);
+        assert!(write(&repo, &d, "abc1234").unwrap().is_empty());
+        assert_eq!(superseding(&repo, "int-aaaaaa"), 1);
+        assert!(!dir.join(LOCK).exists(), "the lock is released");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_writers_never_fork_a_chain() {
+        let dir = tmp("race");
+        let st = table(&[("built", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        put(&dir, &recs[0]);
+        let n: usize = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..6)
+                .map(|_| {
+                    sc.spawn(|| {
+                        let repo = Repo::new(&dir);
+                        let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
+                        write(&repo, &d, "abc1234").unwrap().len()
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).sum()
+        });
+        assert_eq!(n, 1);
+        assert_eq!(superseding(&Repo::new(&dir), "int-aaaaaa"), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_changed_in_place_is_not_moved() {
+        let dir = tmp("in-place");
+        let repo = Repo::new(&dir);
+        let st = table(&[("built", "review")]);
+        let recs = vec![intent("int-aaaaaa", "status-work")];
+        // The file on disk now says `other`: the due list is stale.
+        let mut now = recs[0].clone();
+        now.meta.tags = vec!["status-other".into()];
+        put(&dir, &now);
+        let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
+        assert_eq!(d.len(), 1);
+        assert!(write(&repo, &d, "").unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_forks_head_moves() {
+        let st = table(&[("built", "review")]);
+        let mut a = intent("int-bbbbbb", "status-work");
+        let mut b = intent("int-cccccc", "status-work");
+        a.meta.supersedes = vec!["int-aaaaaa".into()];
+        b.meta.supersedes = vec!["int-aaaaaa".into()];
+        a.meta.created = "2026-12-01".into();
+        b.meta.created = "2026-12-02".into();
+        let recs = vec![intent("int-aaaaaa", "status-work"), a, b];
+        let s = Seen {
+            before: HashMap::from([
+                ("int-bbbbbb".to_string(), Facts::default()),
+                ("int-cccccc".to_string(), Facts::default()),
+            ]),
+            after: HashMap::from([
+                ("int-bbbbbb".to_string(), facts(true, false)),
+                ("int-cccccc".to_string(), facts(true, false)),
+            ]),
+            ..Default::default()
+        };
+        let d = due(&st, &recs, &s);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].rec.meta.id, "int-cccccc");
+    }
+
+    #[test]
+    fn the_lock_waits_and_is_released() {
+        let dir = tmp("lock");
+        let held = Lock::take(&dir).unwrap();
+        let e = Lock::take_within(&dir, Duration::from_millis(60))
+            .err()
+            .unwrap();
+        assert!(e.msg().contains("moves.lock"), "{}", e.msg());
+        drop(held);
+        assert!(!dir.join(LOCK).exists());
+        let again = Lock::take_within(&dir, Duration::ZERO).unwrap();
+        // A lock left by a ktb that died is taken over.
+        std::mem::forget(again);
+        let old = std::time::SystemTime::now() - LOCK_STALE - Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(dir.join(LOCK))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let taken = Lock::take_within(&dir, Duration::ZERO).unwrap();
+        drop(taken);
+        assert!(!dir.join(LOCK).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_mark_is_a_full_sha_and_its_pending_moves() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let m = Mark {
+            rev: sha.into(),
+            pending: vec![
+                Pending {
+                    id: "int-bbbbbb".into(),
+                    from_id: "int-aaaaaa".into(),
+                    from: "work".into(),
+                    to: "review".into(),
+                    event: "built".into(),
+                    commit: "0123456".into(),
+                },
+                Pending {
+                    id: "int-dddddd".into(),
+                    from_id: "int-cccccc".into(),
+                    from: "work".into(),
+                    to: "other".into(),
+                    event: "planned".into(),
+                    commit: String::new(),
+                },
+            ],
+        };
+        assert_eq!(Mark::parse(&m.render()), m);
+        // Not a full sha: read as no mark, never handed to git.
+        for bad in ["--output=x", "0123456", "HEAD", ""] {
+            assert_eq!(Mark::parse(&format!("{bad}\n")).rev, "");
+        }
+        assert!(is_sha(sha) && is_sha(&"a".repeat(64)) && !is_sha(&"g".repeat(40)));
+        // A malformed pending line is skipped.
+        let t = format!("{sha}\nint-bbbbbb int-aaaaaa work review lunch -\nnonsense\n");
+        assert!(Mark::parse(&t).pending.is_empty());
+    }
+
+    #[test]
+    fn revisions_read_are_capped() {
+        let e: Vec<(String, String)> = (0..12)
+            .map(|i| (format!("int-{i}"), format!("rev{}", i % 10)))
+            .collect();
+        let (revs, over) = cap_revs(e, 8);
+        assert_eq!(revs.len(), 8);
+        // int-8 and int-9 would need a ninth and tenth commit: apart;
+        // int-10 and int-11 join rev0 and rev1.
+        assert_eq!(over, ["int-8", "int-9"]);
+        assert_eq!(
+            revs[0],
+            ("rev0".into(), vec!["int-0".into(), "int-10".into()])
+        );
+    }
+
+    #[test]
+    fn a_broken_status_table_is_an_error() {
+        let dir = tmp("config");
+        assert!(!Statuses::try_load(&dir).unwrap().custom);
+        fs::write(
+            dir.join(crate::config::CONFIG_FILE),
+            "[[status]]\nname = \"work\"\non = { lunch = \"work\" }\n",
+        )
+        .unwrap();
+        let e = Statuses::try_load(&dir).unwrap_err();
+        assert!(e.msg().contains("lunch"), "{}", e.msg());
+        // The reader that falls back still does, for status and check.
+        assert!(!Statuses::load(&dir).custom);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_move_names_its_commit() {
+        let m = Move {
+            commit: "abc1234".into(),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["commit"], "abc1234");
+        assert!(v.get("at").is_none());
+    }
+}
