@@ -586,6 +586,17 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         out.orphans.join("; ")
                     ));
                 }
+                if let Some(st) = out.statuses.as_ref().filter(|s| !s.unmatched.is_empty()) {
+                    let w: Vec<String> = st
+                        .unmatched
+                        .iter()
+                        .map(|u| format!("{} x{} ({})", u.word, u.count, u.files.join(", ")))
+                        .collect();
+                    s.push_str(&format!(
+                        "statuses no [[status]] names, left without a status tag: {}\n",
+                        w.join("; ")
+                    ));
+                }
                 if out.checks_cut > 0 {
                     s.push_str(&format!(
                         "cut {} checks too long for one record; each names its line\n",

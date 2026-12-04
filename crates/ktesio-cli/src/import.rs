@@ -358,6 +358,24 @@ pub struct ImportOut {
     /// Checks too long for one record, cut with their line.
     #[serde(skip_serializing_if = "is_zero")]
     pub checks_cut: usize,
+    /// In a repo with `[[status]]`: source words no status names. Their
+    /// records get no status tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statuses: Option<StatusReport>,
+}
+
+/// What import did with the repo's `[[status]]`.
+#[derive(Debug, Serialize)]
+pub struct StatusReport {
+    pub unmatched: Vec<Unmatched>,
+}
+
+/// A source status word no `[[status]]` name or alias matches.
+#[derive(Debug, Serialize)]
+pub struct Unmatched {
+    pub word: String,
+    pub count: usize,
+    pub files: Vec<String>,
 }
 
 /// Why an import by this ktb may differ from one by ktb `v`, newer.
@@ -2433,6 +2451,36 @@ fn intent_body(
     (b, parts)
 }
 
+/// The status a source word names. In a repo with `[[status]]`: a defined
+/// name or alias, read from the word's opening (`Ready for Dev - see #12`
+/// names `ready-for-dev`), longest opening first; none when no status
+/// names it. Without `[[status]]` (and for a dropped mark): [`norm_status`].
+fn state_word(statuses: &ktesio_model::Statuses, raw: &str) -> Option<String> {
+    let norm = norm_status(raw);
+    if !statuses.custom || norm == Some("dropped") {
+        return norm.map(str::to_string);
+    }
+    let words = lead_words(raw);
+    (1..=words.len())
+        .rev()
+        .find_map(|n| statuses.resolve(&words[..n].join(" ")))
+        .map(|s| s.name.clone())
+}
+
+/// The words a status value opens with, up to the first other mark.
+fn lead_words(raw: &str) -> Vec<String> {
+    raw.trim()
+        .trim_matches(['`', '*', '\'', '"', '_'])
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .collect::<String>()
+        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+        .filter(|w| !w.is_empty())
+        .take(6)
+        .map(str::to_lowercase)
+        .collect()
+}
+
 /// `done`, `in-progress`, `on-hold`, `open` or `dropped` from a framework's
 /// status word. `status` reads the first three from the tag (done, doing,
 /// held); a dropped document arrives as history.
@@ -2602,6 +2650,10 @@ struct Ctx<'a> {
     /// BMAD sprint-status.yaml `development_status`: key -> status.
     tracker: BTreeMap<String, String>,
     tracker_file: String,
+    /// The repo's statuses: source words map to their names and aliases.
+    statuses: ktesio_model::Statuses,
+    /// Source words no status names: word -> (times read, files).
+    unmatched: BTreeMap<String, (usize, std::collections::BTreeSet<String>)>,
     used_keys: std::collections::BTreeSet<String>,
     untracked: Vec<String>,
     /// Documents whose own status and tracker row disagree.
@@ -2756,6 +2808,8 @@ impl<'a> Ctx<'a> {
             newest: 0,
             tracker: BTreeMap::new(),
             tracker_file: String::new(),
+            statuses: ktesio_model::Statuses::try_load(root).unwrap_or_default(),
+            unmatched: BTreeMap::new(),
             used_keys: Default::default(),
             untracked: Vec::new(),
             conflicts: Vec::new(),
@@ -2778,6 +2832,22 @@ impl<'a> Ctx<'a> {
 
     /// Note the live records an import or a drift check reads against:
     /// sourced ones by location, hand-written intents for [`Self::hand_story`].
+    /// The status tag word a source word gives ([`state_word`]); in a repo
+    /// with `[[status]]`, a word no status names gives none and is counted
+    /// in `unmatched`, with the file that held it.
+    fn tag_state(&mut self, raw: &str, file: &str) -> Option<String> {
+        let w = state_word(&self.statuses, raw);
+        if w.is_none() && self.statuses.custom {
+            let lead = lead_words(raw).join("-");
+            if !lead.is_empty() {
+                let e = self.unmatched.entry(lead).or_default();
+                e.0 += 1;
+                e.1.insert(file.to_string());
+            }
+        }
+        w
+    }
+
     fn knowing(mut self, records: &[Record]) -> Self {
         let gone: std::collections::BTreeSet<&str> = records
             .iter()
@@ -3184,7 +3254,10 @@ impl<'a> Ctx<'a> {
             // The file's own word wins; one the tracker's row contradicts
             // is named, so a stale one can be fixed by hand.
             if let (Some(own), Some(row)) = (doc.status(), status.as_deref())
-                && let (Some(a), Some(b)) = (norm_status(&own), norm_status(row))
+                && let (Some(a), Some(b)) = (
+                    state_word(&self.statuses, &own),
+                    state_word(&self.statuses, row),
+                )
                 && a != b
             {
                 self.conflicts.push(StatusConflict {
@@ -3205,7 +3278,7 @@ impl<'a> Ctx<'a> {
         if let Some(t) = doc.fm.get("type").and_then(|t| status_tag(t)) {
             tags.push(t.replacen("status-", "type-", 1));
         }
-        if let Some(n) = status.as_deref().and_then(norm_status) {
+        if let Some(n) = status.as_deref().and_then(|s| self.tag_state(s, &src)) {
             tags.push(format!("status-{n}"));
         }
         let title = title_of(&doc, fallback);
@@ -3672,11 +3745,8 @@ impl<'a> Ctx<'a> {
             .collect();
         let hands = self.hand_entries(&src, &doc, &held);
         for e in entries {
-            let tags = vec![
-                "bmad".to_string(),
-                "deferred".to_string(),
-                format!("status-{}", e.word),
-            ];
+            let mut tags = vec!["bmad".to_string(), "deferred".to_string()];
+            tags.extend(self.tag_state(e.word, &src).map(|w| format!("status-{w}")));
             if let Some(id) = hands[e.sec].get(&e.at) {
                 self.matched.push(Matched {
                     story: format!("{src}@{}", clip(&e.key, 60)),
@@ -4000,8 +4070,10 @@ impl<'a> Ctx<'a> {
             let key = format!("epic-{}", n.trim_start_matches('0'));
             let status = self.tracker.get(&key).cloned();
             let mut tags = vec!["bmad".to_string(), "epic".to_string()];
-            if let Some(st) = status.as_deref().and_then(norm_status) {
+            if status.as_deref().and_then(norm_status).is_some() {
                 self.used_keys.insert(key);
+            }
+            if let Some(st) = status.as_deref().and_then(|s| self.tag_state(s, &src)) {
                 tags.push(format!("status-{st}"));
             }
             found += 1;
@@ -4138,13 +4210,23 @@ impl<'a> Ctx<'a> {
                         renumber(&mut self.out, &self.made_from, n, prior);
                     }
                 }
+                // Read once, and only when a file still lacks a status tag
+                // (the others already counted their word).
+                let word = status
+                    .as_deref()
+                    .filter(|_| {
+                        files
+                            .iter()
+                            .any(|&n| !self.out[n].tags.iter().any(|x| x.starts_with("status-")))
+                    })
+                    .and_then(|v| self.tag_state(v, &e.src));
                 for n in files {
                     let it = &mut self.out[n];
                     if !it.was.contains(&section) {
                         it.was.push(section.clone());
                     }
                     if let Some(v) = &status
-                        && let Some(t) = norm_status(v)
+                        && let Some(t) = &word
                         && !it.tags.iter().any(|x| x.starts_with("status-"))
                     {
                         it.tags.push(format!("status-{t}"));
@@ -4427,11 +4509,11 @@ impl<'a> Ctx<'a> {
         let title = clip(strip_prefix_ci(&st.head, &["Story"]), 110);
         let mut tags = vec!["bmad".to_string(), "story".to_string()];
         let norm = if dropped {
-            Some("dropped")
+            Some("dropped".to_string())
         } else {
-            status.as_deref().and_then(norm_status)
+            status.as_deref().and_then(|s| self.tag_state(s, &e.src))
         };
-        if let Some(n) = norm {
+        if let Some(n) = &norm {
             tags.push(format!("status-{n}"));
         }
         let summary = paragraphs(&st.lines)
@@ -4511,7 +4593,7 @@ impl<'a> Ctx<'a> {
         if let Some(it) = self.out.get_mut(n) {
             it.parts = parts.iter().map(|s| loc(s).to_string()).collect();
         }
-        if norm == Some("dropped") {
+        if norm.as_deref() == Some("dropped") {
             let k = format!("dropped/{}", st.head);
             self.history(start, &e.src, &k, &title, status.as_deref().unwrap_or(""));
             return None;
@@ -6842,6 +6924,8 @@ pub fn import(
         _ => return Err(Error::usage("--from takes bmad or speckit")),
     };
     let mut items = std::mem::take(&mut c.out);
+    let statuses = c.statuses.clone();
+    let unmatched = std::mem::take(&mut c.unmatched);
     if items.is_empty() {
         return Err(Error::usage(format!(
             "found no {from} documents to import here"
@@ -7592,6 +7676,16 @@ pub fn import(
         behind: None,
         newer: None,
         checks_cut,
+        statuses: statuses.custom.then_some(StatusReport {
+            unmatched: unmatched
+                .into_iter()
+                .map(|(word, (count, files))| Unmatched {
+                    word,
+                    count,
+                    files: files.into_iter().collect(),
+                })
+                .collect(),
+        }),
     })
 }
 
