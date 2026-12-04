@@ -172,6 +172,13 @@ pub fn due<'r>(statuses: &Statuses, records: &'r [Record], seen: &Seen) -> Vec<D
 /// commit or slice the event came from, when known.
 pub fn write(repo: &Repo, due: &[Due], at: &str) -> Result<Vec<Move>> {
     let mut out = Vec::new();
+    write_into(repo, due, at, &mut out)?;
+    Ok(out)
+}
+
+/// [`write`], pushing each move to `out` as it is written, so a caller
+/// can undo the ones already on disk when a later one fails.
+pub fn write_into(repo: &Repo, due: &[Due], at: &str, out: &mut Vec<Move>) -> Result<()> {
     for Due {
         rec: r,
         from,
@@ -224,7 +231,7 @@ pub fn write(repo: &Repo, due: &[Due], at: &str) -> Result<Vec<Move>> {
             path: w.path,
         });
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Moves for the events of commits since the last `sync` that moved, up to

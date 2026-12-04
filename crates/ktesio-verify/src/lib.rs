@@ -129,15 +129,19 @@ pub struct VerifyOut {
 /// tree against HEAD, and the slice closing when this is its last task),
 /// written and staged so that commit carries them; with the moves `plan`
 /// left in the tree for this task's intent.
+///
+/// Each move is pushed to `written` as it lands, so the caller can remove
+/// the files when a later step fails.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
     t: &Task,
     msg: &str,
-) -> Result<Vec<ktesio_model::Move>> {
+    written: &mut Vec<ktesio_model::Move>,
+) -> Result<()> {
     let statuses = ktesio_model::Statuses::load(&repo.root);
     if !ktesio_model::any_moves(&statuses) {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let root = &repo.root;
     let (records, _) = repo.load(&Kind::ALL)?;
@@ -158,15 +162,15 @@ fn commit_moves(
     }
     let seen = ktesio_model::Seen {
         before: ktesio_model::facts(root, &records, ktesio_model::View::Rev("HEAD")),
-        after: ktesio_model::facts(root, &records, ktesio_model::View::Work { msg }),
+        after: ktesio_model::facts(root, &records, ktesio_model::View::Staged { msg }),
         local,
         ..Default::default()
     };
     let due = ktesio_model::due(&statuses, &records, &seen);
-    let moved = ktesio_model::write_moves(repo, &due, "")?;
+    ktesio_model::write_moves_into(repo, &due, "", written)?;
     // Stage what this wrote, and the moves still in the tree on this
     // task's intent (plan's), down its chain.
-    let mut paths: Vec<String> = moved.iter().map(|m| m.path.clone()).collect();
+    let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
     if !t.intent.is_empty() {
         let (records, _) = repo.load(&Kind::ALL)?;
         let loose: BTreeSet<String> = changed_files(repo)
@@ -194,7 +198,7 @@ fn commit_moves(
         let spec: String = paths.iter().map(|p| format!(":(literal){p}\0")).collect();
         git_paths(repo, &["add", "-A"], &spec)?;
     }
-    Ok(moved)
+    Ok(())
 }
 
 /// The move a task that stopped with its retries spent causes
@@ -1745,8 +1749,15 @@ pub fn verify(
             };
             stage(repo, &stray)?;
             let msg = with_message(&a.message, msg);
-            if !merging {
-                out.moved = commit_moves(repo, store, &t, &msg)?;
+            if !merging && let Err(e) = commit_moves(repo, store, &t, &msg, &mut out.moved) {
+                // Nothing of this attempt stays staged or in the tree.
+                if let Some(tree) = &index {
+                    git(&repo.root, &["read-tree", tree.trim()]);
+                }
+                for m in out.moved.drain(..) {
+                    let _ = std::fs::remove_file(repo.root.join(&m.path));
+                }
+                return Err(e);
             }
             // A merge keeps git's own message, minus its comment lines.
             let how: &[&str] = if merging {

@@ -442,7 +442,15 @@ fn a_failed_commit_rolls_the_moves_back() {
     let pending = p["moved"][0]["path"].as_str().unwrap().to_string();
     r.put("tests/g.rs", "// int-g00001#ac1\n");
     let hook = r.root().join(".git/hooks/pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    let seen = r.dir.join("staged-at-commit.txt");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ngit diff --cached --name-only > '{}'\nexit 1\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -467,8 +475,73 @@ fn a_failed_commit_rolls_the_moves_back() {
         "{}",
         String::from_utf8_lossy(&o.stdout)
     );
+    // The commit was reached with both intent records staged: plan's move
+    // and the built -> review move, so the rollback had something to undo.
+    let at_commit = std::fs::read_to_string(&seen).unwrap();
+    assert!(at_commit.contains(&pending), "{at_commit}");
+    let intents = at_commit
+        .lines()
+        .filter(|l| l.starts_with(".ktesio/intents/"))
+        .count();
+    assert!(intents >= 2, "{at_commit}");
     assert_eq!(tree(), before);
     assert_eq!(r.git(&["diff", "--cached", "--name-only"]), staged);
     assert_eq!(files(), names);
     assert!(r.root().join(&pending).exists());
+}
+
+/// int-qn0s8w#ac6: `plan --close` on a slice already closed fires nothing,
+/// so a person's move back from review stays.
+#[test]
+fn closing_a_closed_slice_moves_nothing() {
+    let r = Repo::new("close-twice", MOVES);
+    r.intent("int-h00001", "2026-12-01", "spec", "");
+    r.commit("records");
+    let p = plan(&r, "int-h00001", "tests/h.rs");
+    let slice = p["slice"].as_str().unwrap().to_string();
+    let c = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert_eq!(c["moved"][0]["to"], "review", "{c}");
+    r.ok(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            "int-h00001",
+            "--state",
+            "spec",
+            "--json",
+        ],
+        "",
+    );
+    let c = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert!(c.get("moved").is_none(), "{c}");
+    assert_eq!(r.status_of("int-h00001"), "spec");
+}
+
+/// int-qn0s8w#ac5: a person's uncommitted edit to a tracked file that
+/// cites the intent's last check is not in the task's commit, so it fires
+/// no move there.
+#[test]
+fn an_unrelated_uncommitted_citation_moves_nothing() {
+    let r = Repo::new(
+        "unrelated",
+        &format!(
+            "{MOVES}\n[[status]]\nname = \"drafting\"\non = {{ checks-cited = \"review\" }}\n"
+        ),
+    );
+    r.put(
+        ".ktesio/intents/int-j00001.md",
+        "+++\nid = \"int-j00001\"\nkind = \"intent\"\ntitle = \"Work int-j00001\"\ncreated = \"2026-12-01\"\ntags = [\"status-drafting\"]\n+++\n\nWhy.\nac1: it works\nac2: it also works\n",
+    );
+    r.put("notes/other.txt", "nothing\n");
+    r.commit("records");
+    // Someone else's edit, not staged and not this task's: it cites ac2.
+    r.put("notes/other.txt", "// int-j00001#ac2\n");
+    let p = plan(&r, "int-j00001", "tests/i.rs");
+    r.put("tests/i.rs", "// int-j00001#ac1\n");
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    let v = r.ok(&["verify", t, "--commit", "--json"], "");
+    assert_eq!(v["pass"], true, "{v}");
+    assert!(v.get("moved").is_none(), "{v}");
+    assert_eq!(r.status_of("int-j00001"), "drafting");
 }

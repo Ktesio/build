@@ -942,7 +942,11 @@ pub fn plan(
     let moved = if replan {
         Vec::new()
     } else {
-        slice_moves(repo, &a.intent, "planned", &slice)?
+        // The slice exists: a failed move is a warning, not a failed plan.
+        slice_moves(repo, &a.intent, "planned", &slice).unwrap_or_else(|e| {
+            warn.push(format!("status move not written: {e}"));
+            Vec::new()
+        })
     };
     Ok(PlanOut {
         slice,
@@ -1020,6 +1024,12 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         [&a.slice],
     )
     .map_err(st)?;
+    // Closing a closed slice is not a second close.
+    let was: String = tx
+        .query_row("SELECT status FROM slices WHERE id=?1", [&a.slice], |r| {
+            r.get(0)
+        })
+        .map_err(st)?;
     tx.execute("UPDATE slices SET status='closed' WHERE id=?1", [&a.slice])
         .map_err(st)?;
     let intent: String = tx
@@ -1028,14 +1038,22 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         })
         .map_err(st)?;
     tx.commit().map_err(st)?;
-    let moved = slice_moves(repo, &intent, "slice-closed", &a.slice)?;
+    let mut warn = Vec::new();
+    let moved = if was == "closed" {
+        Vec::new()
+    } else {
+        slice_moves(repo, &intent, "slice-closed", &a.slice).unwrap_or_else(|e| {
+            warn.push(format!("status move not written: {e}"));
+            Vec::new()
+        })
+    };
     Ok(PlanOut {
         slice: a.slice.clone(),
         tasks: Vec::new(),
         calls: Vec::new(),
         card: String::new(),
         ledger: Vec::new(),
-        warn: Vec::new(),
+        warn,
         dropped,
         status: "closed".into(),
         moved,

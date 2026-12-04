@@ -489,6 +489,15 @@ fn trailers(text: &str, ids: &mut HashSet<String>, claimed: &mut HashSet<String>
 /// Citations in the tracked files of commit `rev` (no tree signals). `None`
 /// when git could not run.
 fn scan_rev(root: &Path, rev: &str) -> Option<(HashSet<String>, Vec<Signal>)> {
+    scan_git(root, &[rev])
+}
+
+/// Citations in what the index holds (what a commit made now would contain).
+fn scan_staged(root: &Path) -> Option<(HashSet<String>, Vec<Signal>)> {
+    scan_git(root, &["--cached"])
+}
+
+fn scan_git(root: &Path, target: &[&str]) -> Option<(HashSet<String>, Vec<Signal>)> {
     let ex: Vec<String> = SKIP.iter().map(|s| format!(":(exclude){s}")).collect();
     let out = std::process::Command::new("git")
         .arg("-C")
@@ -504,7 +513,8 @@ fn scan_rev(root: &Path, rev: &str) -> Option<(HashSet<String>, Vec<Signal>)> {
             "-e",
         ])
         .arg(CITE)
-        .args([rev, "--", "."])
+        .args(target)
+        .args(["--", "."])
         .args(&ex)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -529,6 +539,9 @@ fn scan_rev(root: &Path, rev: &str) -> Option<(HashSet<String>, Vec<Signal>)> {
 pub enum View<'a> {
     /// Tracked files as they are, the log to HEAD, and the trailers in `msg`.
     Work { msg: &'a str },
+    /// As `Work`, but the files as the index holds them: what the commit
+    /// about to be made contains, not a person's uncommitted edits.
+    Staged { msg: &'a str },
     /// The tree and log of a commit.
     Rev(&'a str),
 }
@@ -873,13 +886,14 @@ fn graph_at<'a>(root: &Path, records: &'a [Record], want_signals: bool, view: Vi
     // The grep and the log run at once: the grep is most of the time.
     let rev = match view {
         View::Rev(r) => Some(r),
-        View::Work { .. } => None,
+        View::Work { .. } | View::Staged { .. } => None,
     };
     let (scanned, logged) = std::thread::scope(|s| {
         let log = (!empty).then(|| s.spawn(|| built(root, since, rev)));
-        let scanned = match rev {
-            Some(r) => scan_rev(root, r),
-            None => scan(root, want_signals || empty),
+        let scanned = match (rev, view) {
+            (Some(r), _) => scan_rev(root, r),
+            (None, View::Staged { .. }) => scan_staged(root),
+            (None, _) => scan(root, want_signals || empty),
         };
         let logged = match log {
             Some(h) => h.join().ok().flatten(),
@@ -890,7 +904,7 @@ fn graph_at<'a>(root: &Path, records: &'a [Record], want_signals: bool, view: Vi
     let git_ok = scanned.is_some() && logged.is_some();
     let (mut cited, signals) = scanned.unwrap_or_default();
     let (mut built, mut claimed) = logged.unwrap_or_default();
-    if let View::Work { msg } = view {
+    if let View::Work { msg } | View::Staged { msg } = view {
         // The commit about to be made counts as made.
         trailers(msg, &mut built, &mut claimed);
     }
