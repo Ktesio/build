@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ktesio_model::{
-    Error, Kind, Record, RecordArgs, Repo, Result, closed_mark, given_up, title_given_up,
+    Error, Kind, Record, RecordArgs, Repo, Result, closed_mark, given_up, resolved_label,
+    resolved_line, title_given_up,
 };
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64;
@@ -893,7 +894,7 @@ fn status_line(t: &str, any: bool) -> bool {
     let ok = if any {
         w >= 3 && word.starts_with(|c: char| c.is_ascii_uppercase())
     } else {
-        STATUS_WORDS.contains(&word)
+        STATUS_WORDS.contains(&word) || word == "Resolved"
     };
     // `RESOLVED 2026-…`, or the word alone in bold: `**RESOLVED** 2026-…`.
     let d = t[w..]
@@ -943,6 +944,8 @@ fn ledger_units(s: &Section) -> (Vec<Unit>, Vec<usize>) {
     }
     let mut orphans = Vec::new();
     let mut tails: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    // Where each of those lines lies in the body.
+    let mut tail_at: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
     // The entry each paragraph after the first entry follows, and whether
     // only indented lines lie between them.
     for &(a, b) in &paras {
@@ -973,6 +976,7 @@ fn ledger_units(s: &Section) -> (Vec<Unit>, Vec<usize>) {
         let text: Vec<&str> = lines[a..b].iter().map(|l| l.trim()).collect();
         if (is_item && indented && unbroken) || status_line(&lines[a], indented) {
             tails.entry(owner).or_default().push(clean(&text.join(" ")));
+            tail_at.entry(owner).or_default().push((a, b));
         } else if status_line(&lines[a], false) {
             orphans.push(a);
         }
@@ -983,7 +987,21 @@ fn ledger_units(s: &Section) -> (Vec<Unit>, Vec<usize>) {
             .find(|&j| lines[j].trim().is_empty() || fenced[j])
             .unwrap_or(next_start(i));
         let tail = tails.remove(&i).unwrap_or_default();
-        out.extend(entry_units(lines, i, end, para, &text, &tail));
+        // A `resolved:` line among them, read as in the entry.
+        let tail_resolved = tail_at
+            .remove(&i)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|(a, b)| resolved_in(lines, a..b));
+        out.extend(entry_units(
+            lines,
+            i,
+            end,
+            para,
+            &text,
+            &tail,
+            tail_resolved,
+        ));
     }
     (out, orphans)
 }
@@ -1004,6 +1022,8 @@ struct Unit {
     /// For the first item of a split entry: the whole entry's text, which
     /// an older import keyed and hashed.
     whole: Option<String>,
+    /// It holds a `resolved:` line ([`resolved_in`]).
+    resolved: bool,
 }
 
 /// The records of the ledger entry at body index `i` (its first paragraph
@@ -1021,6 +1041,7 @@ fn entry_units(
     para: bool,
     text: &str,
     tail: &[String],
+    tail_resolved: bool,
 ) -> Vec<Unit> {
     let own = |l: &str| {
         let t = l.trim();
@@ -1061,6 +1082,7 @@ fn entry_units(
             head: entry_identity(lines, i).chars().take(200).collect(),
             first: true,
             whole: None,
+            resolved: resolved_in(lines, i..end) || tail_resolved,
         }]
     };
     // Bullets first: each may hold its own `source_spec:` and `summary:`.
@@ -1111,9 +1133,33 @@ fn entry_units(
             head,
             first: k == 0,
             whole: (k == 0).then(|| text.to_string()),
+            // Lines after a blank line are the last item's, as its status
+            // lines are.
+            resolved: resolved_in(lines, a..b) || (k + 1 == cuts.len() && tail_resolved),
         });
     }
     v
+}
+
+/// Whether lines `r` of a ledger section hold a `resolved:` line
+/// ([`resolved_line`]), each read with the lines that carry it on: up to a
+/// blank line, a list marker or another `key:` label.
+fn resolved_in(lines: &[String], r: std::ops::Range<usize>) -> bool {
+    let label = |l: &str| {
+        let w = l
+            .bytes()
+            .take_while(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-'))
+            .count();
+        w > 0 && l[w..].starts_with(':')
+    };
+    r.clone().filter(|&j| resolved_label(&lines[j])).any(|j| {
+        let on = lines[j + 1..r.end]
+            .iter()
+            .map(|l| l.trim())
+            .take_while(|l| !l.is_empty() && marker(l).is_none() && !label(l));
+        let line: Vec<&str> = std::iter::once(lines[j].trim()).chain(on).collect();
+        resolved_line(&line.join(" "))
+    })
 }
 
 /// The lines of a grouped entry before its first item, read as one line:
@@ -3523,7 +3569,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// The deferred-work ledger: each entry an intent tagged `deferred`,
-    /// done when struck through or marked closed ([`closed_mark`]), and
+    /// done when struck through, marked closed ([`closed_mark`]) or given a
+    /// `resolved:` line ([`resolved_line`]), and
     /// history when its title marks it given up or moved elsewhere. An
     /// entry a live intent written by hand already stands for
     /// ([`Self::hand_entries`]) is left to it and listed in `matched`.
@@ -3543,7 +3590,7 @@ impl<'a> Ctx<'a> {
             );
             for u in units {
                 let (it, i, para) = (u.text, u.at, u.para);
-                let closed = it.starts_with("~~") || closed_mark(&it);
+                let closed = it.starts_with("~~") || closed_mark(&it) || u.resolved;
                 let it = it.replace("~~", "");
                 // A `## Deferred from: …` section says its label itself.
                 let said = s

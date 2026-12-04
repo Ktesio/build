@@ -323,6 +323,100 @@ pub fn closed_mark(s: &str) -> bool {
     })
 }
 
+/// Whether a line of a deferred-work entry, with the lines that carry it
+/// on, marks the entry resolved by its label: `resolved:` in any case,
+/// after a list marker or emphasis, then what landed and an ISO date
+/// (`resolved: PR #232 2026-09-22`), or `Resolved` and the date
+/// (`**Resolved 2026-11-14 by the 24-3 build:**`). Not a longer label
+/// (`resolved-in-part:`), the label with only a date or no date, nor one
+/// whose own sentence keeps part of the entry open, as [`closed_mark`]
+/// reads a `RESOLVED`. A date after today is a plan, and what opens with
+/// `no`, `not`, `once`, `when`, `until`, `pending` or the like has not
+/// landed.
+pub fn resolved_line(s: &str) -> bool {
+    let Some(rest) = after_label(s) else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(['*', '_']);
+    let what = match rest.strip_prefix(':') {
+        Some(r) => r,
+        None if rest.strip_prefix(' ').is_some_and(|r| iso_at(r, 0)) => rest,
+        None => return false,
+    };
+    let what = what.trim_start_matches(['*', '_', ' ']);
+    let now = today();
+    let dated = what
+        .char_indices()
+        .any(|(i, _)| iso_at(what, i) && what[i..i + 10] <= *now);
+    // What landed: a word besides the date, not one that says it has not.
+    let words: Vec<String> = what
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().any(char::is_alphabetic))
+        .map(str::to_lowercase)
+        .collect();
+    let not_yet = words.first().is_some_and(|w| {
+        matches!(
+            w.as_str(),
+            "no" | "not"
+                | "none"
+                | "nothing"
+                | "once"
+                | "when"
+                | "until"
+                | "pending"
+                | "tbd"
+                | "todo"
+        )
+    });
+    dated && !words.is_empty() && !not_yet && !open_in_part(what)
+}
+
+/// Whether `s` opens with the label [`resolved_line`] reads: the word
+/// `resolved` in any case after a list marker or emphasis, then no letter,
+/// digit or `-` (`resolved-in-part:` is another label).
+pub fn resolved_label(s: &str) -> bool {
+    after_label(s).is_some()
+}
+
+/// The text after a line's opening `resolved`, past a list marker (`-`,
+/// `*`, `+`, `1.`, `1)`), emphasis or a quote.
+fn after_label(s: &str) -> Option<&str> {
+    let mut t = s
+        .trim_start()
+        .trim_start_matches(['-', '*', '+', '_', '>', ' ']);
+    let d = t.bytes().take_while(u8::is_ascii_digit).count();
+    if d > 0 {
+        t = t[d..].strip_prefix(['.', ')'])?.trim_start();
+    }
+    let w = t.get(..8).filter(|w| w.eq_ignore_ascii_case("resolved"))?;
+    let rest = &t[w.len()..];
+    (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '-')).then_some(rest)
+}
+
+/// Whether an ISO date (`2026-09-22`, month 1-12, day 1-31) opens
+/// `s[i..]`, not inside a number, a word, a path or a slug
+/// (`docs/2026-09-22-spec.md`).
+fn iso_at(s: &str, i: usize) -> bool {
+    let b = s.as_bytes();
+    let part = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_' | b'.');
+    if i > 0 && part(&b[i - 1]) {
+        return false;
+    }
+    if b.len() < i + 10
+        || !b[i..i + 10].iter().enumerate().all(|(k, c)| {
+            matches!(k, 4 | 7) == (*c == b'-') && (matches!(k, 4 | 7) || c.is_ascii_digit())
+        })
+    {
+        return false;
+    }
+    let num = |a: usize| u32::from(b[a] - b'0') * 10 + u32::from(b[a + 1] - b'0');
+    (1..=12).contains(&num(i + 5))
+        && (1..=31).contains(&num(i + 8))
+        && !b
+            .get(i + 10)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'/'))
+}
+
 /// Whether the sentence that `after` (the text after a close mark) ends
 /// says part of the entry stays open: `stays open`, `remains open`, `still
 /// open`, `left open` or `open for`, before its first full stop.
@@ -516,6 +610,38 @@ mod tests {
             "RESOLVED for 13.3; stays open for 13.5. RESOLVED for 13.5 in PR 42.",
         ] {
             assert!(closed_mark(s), "{s}");
+        }
+    }
+
+    /// int-3j34px#ac1, int-3j34px#ac2: the `resolved:` label and its near
+    /// misses, one line at a time.
+    #[test]
+    fn resolved_lines() {
+        for s in [
+            "  resolved: story 4-3 capped them (PR #12) 2026-09-22",
+            "- RESOLVED: the batch landed 2026-09-22.",
+            "1. resolved: PR #7, 2026-09-22",
+            "**Resolved 2026-11-14 by the 24-3 build:** kept across starts.",
+            "> _resolved_: café menu fixed (2026-09-22)",
+        ] {
+            assert!(resolved_line(s), "{s}");
+        }
+        for s in [
+            "resolved-in-part by story 6-2 (2026-11-12): the listing half.",
+            "resolved-too: story 23-3 2026-11-13",
+            "unresolved: the cap 2026-09-22",
+            "resolvedness: 2026-09-22 a word",
+            "resolved: 2026-09-22",
+            "resolved: once story 6-1 lands",
+            "resolved: no, revisit 2026-09-22",
+            "resolved: see docs/2026-09-22-spec.md",
+            "resolved: build 2026-13-40",
+            "resolved: lands 2999-01-01",
+            "resolved: reads 2026-09-22; writes stay open for 5-2.",
+            "The bug resolved: itself on 2026-09-22.",
+            "résolved: é 2026-09-22",
+        ] {
+            assert!(!resolved_line(s), "{s}");
         }
     }
 
