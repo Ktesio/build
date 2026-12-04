@@ -8,7 +8,7 @@ extra:
 
 This page is for a coding agent, or for someone writing a skill: the tools Ktesio Build gives you, the order to call them in, and the shape of what goes in and comes out.
 
-Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools. Their schemas cost under 1,500 tokens in total, a limit `crates/ktesio-cli/tests/budgets.rs` holds. Each tool has a CLI command with the same name, which takes the same input and prints the same JSON. An agent with only a shell calls `ktb <tool> --json`. `plan` reads its input on stdin. [CLI](@/docs/cli.md) lists the flags of each command, and the commands that have no tool.
+Hosts start Ktesio Build as an MCP server over stdio (`ktb mcp`). The server has nine tools. Their schemas cost under 1,500 tokens in total, a limit `crates/ktesio-cli/tests/budgets.rs` holds. Each tool has a CLI command with the same name, which takes the same input and prints the same JSON. An agent with only a shell calls `ktb <tool> --json`. `plan` reads its input on stdin. Each call acts on the checkout of the client's first MCP root when the client offers roots, else on the folder the server started in: in a git worktree, see [Hosts](@/docs/hosts.md). [CLI](@/docs/cli.md) lists the flags of each command, and the commands that have no tool.
 
 To install Ktesio Build for your user, follow [install.md](https://build.ktesio.dev/install.md). It is written for agents and ends with `ktb init` and `ktb doctor`.
 
