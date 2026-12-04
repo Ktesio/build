@@ -12,6 +12,7 @@ mod ops;
 mod progress;
 mod record;
 mod scan;
+mod status;
 mod util;
 mod version;
 
@@ -26,13 +27,15 @@ pub use ops::{
     record, search_window, status,
 };
 pub use progress::{
-    CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, ac_bare, ac_id, acs_of,
-    done_intents, goal_view, goal_view_skipping, import_source, live_intent, missing_release_files,
+    CapAsk, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount, StatusTable,
+    WordCount, ac_bare, ac_id, acs_of, done_and_built, done_intents, goal_view, goal_view_skipping,
+    import_source, live_intent, missing_release_files, status_table,
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,
     set_status, valid_id, validate,
 };
+pub use status::{Status, Statuses, status_word};
 pub use util::{
     closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches,
     resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,

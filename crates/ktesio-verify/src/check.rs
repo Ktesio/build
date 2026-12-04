@@ -4,7 +4,8 @@
 //! no longer exist, records whose code changed after they were written,
 //! records whose `ref` document changed after them, and spent leashes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use ktesio_model::{Config, Kind, Record, Repo, Result, git, path_matches};
@@ -303,6 +304,97 @@ fn ref_changed<'a>(
     out
 }
 
+/// In a repo with `[[status]]`: status tags that name no status (one
+/// finding per word), and built intents still in a status with no flags.
+/// `built` gives the built intents, computed once for the whole check.
+fn status_findings<'a>(
+    statuses: &ktesio_model::Statuses,
+    act: &[&Record],
+    built: &dyn Fn() -> &'a HashSet<String>,
+    out: &mut Vec<Finding>,
+) {
+    if !statuses.custom {
+        return;
+    }
+    let intents: Vec<&Record> = act
+        .iter()
+        .copied()
+        .filter(|r| r.meta.kind == Kind::Intent)
+        .collect();
+    let mut words: BTreeMap<&str, Vec<&Record>> = BTreeMap::new();
+    for r in &intents {
+        // A dropped mark is not among them: it has its own `dropped` finding.
+        for w in statuses.undefined(&r.meta.tags) {
+            words.entry(w).or_default().push(r);
+        }
+    }
+    let defined = statuses.names().join(", ");
+    for (w, rs) in words {
+        let ids: Vec<&str> = rs.iter().take(3).map(|r| r.meta.id.as_str()).collect();
+        let more = if rs.len() > 3 {
+            format!(" and {} more", rs.len() - 3)
+        } else {
+            String::new()
+        };
+        // Beside a defined status, `--map-status` leaves the word alone.
+        let beside = rs
+            .iter()
+            .filter(|r| statuses.of_tags(&r.meta.tags).next().is_some())
+            .count();
+        let fix = match (beside, rs.len() - beside) {
+            (0, _) => format!("map it: `ktb record intent --map-status {w}=NEW`"),
+            (b, 0) => format!(
+                "{b} carry a defined status too: drop the word with `ktb record intent --supersedes ID --state S`"
+            ),
+            (b, _) => format!(
+                "map it: `ktb record intent --map-status {w}=NEW`; {b} carry a defined status too: `--supersedes ID --state S` drops the word"
+            ),
+        };
+        out.push(
+            f(
+                "status-undefined",
+                "warn",
+                &rs[0].meta.id,
+                format!(
+                    "status-{w} on {} intent(s) ({}{more}) names no status ({defined}), so it is not read; {fix}",
+                    rs.len(),
+                    ids.join(", ")
+                ),
+            )
+            .of(rs.iter().take(3).copied()),
+        );
+    }
+    let idle: Vec<&Record> = intents
+        .into_iter()
+        .filter(|r| {
+            let (done, active, next) = statuses.flags(&r.meta.tags);
+            statuses.of_tags(&r.meta.tags).next().is_some() && !done && !active && next
+        })
+        .collect();
+    if idle.is_empty() {
+        return;
+    }
+    let built = built();
+    for r in idle.into_iter().filter(|r| built.contains(&r.meta.id)) {
+        let s = statuses
+            .of_tags(&r.meta.tags)
+            .next()
+            .map_or("", |s| s.name.as_str());
+        out.push(
+            f(
+                "status-behind",
+                "warn",
+                &r.meta.id,
+                format!(
+                    "{} ({}) is built but still status-{s}; move it on: `ktb record intent --supersedes {} --state NEW`",
+                    r.meta.id, r.meta.title, r.meta.id
+                ),
+            )
+            .of([r]),
+        );
+    }
+}
+
 pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Result<CheckOut> {
     let t0 = Instant::now();
     let all = a.scope == "all";
@@ -381,17 +473,14 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     // Marked superseded, rejected or dropped where it came from, yet active
     // here: nothing replaced it on import, so a person has to. An intent
     // that is done is closed already, as `status` counts it.
-    let mut done: Option<BTreeSet<String>> = None;
-    let mut is_done = |r: &Record| {
+    // Read as progress reads them: from ktesio.toml at the root.
+    let statuses = ktesio_model::Statuses::load(&repo.root);
+    let graph: OnceCell<(HashSet<String>, HashSet<String>)> = OnceCell::new();
+    let flags = || graph.get_or_init(|| ktesio_model::done_and_built(&repo.root, &records));
+    status_findings(&statuses, &act, &|| &flags().1, &mut out.findings);
+    let is_done = |r: &Record| {
         r.meta.kind == Kind::Intent
-            && (r.meta.tags.iter().any(|t| t == "status-done")
-                || done
-                    .get_or_insert_with(|| {
-                        ktesio_model::done_intents(&repo.root, &records)
-                            .into_iter()
-                            .collect()
-                    })
-                    .contains(&r.meta.id))
+            && (statuses.flags(&r.meta.tags).0 || flags().0.contains(&r.meta.id))
     };
     for r in act
         .iter()

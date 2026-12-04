@@ -110,7 +110,7 @@ Two more tags are read: `copy` on a call means the guard always asks, and `hot` 
 
 ### Status tags
 
-`status` reads three tags on an intent: `status-done` (done), `status-on-hold` (held: never built next) and `status-in-progress` (doing). `ktb import` writes them from the source tracker, along with `status-open` and `status-dropped`. `ktb record intent --supersedes ID --state open|in-progress|on-hold|done` restates an intent with another one, keeping its body with the body's own `Status:` lines set to match. On an imported intent (one with a `source`) it also writes the tag `state-by-hand`, and a re-import keeps that state until the document gives a new one ([A state set by hand](@/docs/migrate.md#a-state-set-by-hand)). See [Intent states](@/docs/status.md#intent-states).
+An intent's `status-<name>` tag names one of the repo's statuses: the built-in `open`, `in-progress` (doing), `on-hold` (held: never built next) and `done`, or the ones `[[status]]` in `ktesio.toml` defines. `status` reads a tag through its status's flags, and doesn't read a tag that names no status. See [Status rules](@/docs/statuses.md). `ktb import` writes the tags from the source tracker, along with `status-dropped`. `ktb record intent --supersedes ID --state S` restates an intent with another one, keeping its body with the body's own `Status:` lines set to match. On an imported intent (one with a `source`) it also writes the tag `state-by-hand`, and a re-import keeps that state until the document gives a new one ([A state set by hand](@/docs/migrate.md#a-state-set-by-hand)). See [Intent states](@/docs/status.md#intent-states).
 
 ### Body
 
@@ -137,6 +137,8 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `stale` | warn | code under a decision, contract, control or assumption changed after the record was written | read the record and the diff. Still true: leave it. Not true: supersede it |
 | `ref-changed` | warn | the repo file a record names in `ref`, or its section, changed after the commit that added the record | read the record and the document. Still true: leave it. Not true: supersede it |
 | `stale-citation` | warn | a file outside `.ktesio/` cites a superseded record id; the message names each id, its first line and the live record at the end of its `supersedes` chain | cite the live ids, or list the file in `[check] keep_citations` |
+| `status-undefined` | warn | in a repo with `[[status]]`: live intents carry a `status-<word>` tag that names no status (one finding per word) | map it: `ktb record intent --map-status WORD=NEW`, after a dry run |
+| `status-behind` | warn | in a repo with `[[status]]`: a built intent sits in a status with no flags | restate it with `--state` to where it stands |
 
 An intent that is done gets no `dropped` finding, whatever its title or tag says.
 

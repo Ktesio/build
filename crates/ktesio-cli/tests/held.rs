@@ -316,16 +316,9 @@ fn restating_sets_a_state_and_the_goal_keeps_its_part() {
     );
     assert_eq!(o.status.code(), Some(2));
 
-    // Only an intent that is still current, and only a state.
+    // Only a state, and only an intent. A restated id now resolves to its
+    // live intent (int-qn0s8w#ac2), so `a` is no longer refused here.
     for bad in [
-        vec![
-            "record",
-            "intent",
-            "--supersedes",
-            a.as_str(),
-            "--state",
-            "done",
-        ],
         vec![
             "record",
             "intent",

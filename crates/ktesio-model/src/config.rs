@@ -31,6 +31,11 @@ pub struct Config {
     pub team: Team,
     #[serde(default, skip_serializing_if = "Check::is_default")]
     pub check: Check,
+    /// `[[status]]`: the repo's intent statuses, in column order. None: the
+    /// built-in open, in-progress, on-hold and done. Never written by init,
+    /// so an older ktb only refuses a file a person gave statuses.
+    #[serde(default, rename = "status", skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<crate::status::Status>,
 }
 
 /// `[check]`: what `ktb check` leaves alone.
@@ -301,7 +306,11 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Config> {
-        toml::from_str(text).map_err(|e| Error::env(format!("{CONFIG_FILE}: {}", e.message())))
+        let c: Config = toml::from_str(text)
+            .map_err(|e| Error::env(format!("{CONFIG_FILE}: {}", e.message())))?;
+        crate::status::validate(&c.statuses)
+            .map_err(|e| Error::env(format!("{CONFIG_FILE}: {e}")))?;
+        Ok(c)
     }
 
     /// Text of a fresh config file.

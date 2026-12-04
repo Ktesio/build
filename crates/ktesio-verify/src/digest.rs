@@ -84,6 +84,9 @@ pub struct DigestOut {
     /// Failures worth a lesson or a control: tasks that needed a retry, an
     /// escalation or stopped, grouped by kind, tier and what failed.
     pub learn: Vec<Learn>,
+    /// The repo's `[[status]]` statuses with their counts; none without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statuses: Option<ktesio_model::StatusTable>,
     pub text: String,
     pub ms: u64,
 }
@@ -199,6 +202,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
         .collect();
     out.drift = drift.iter().map(|f| f.msg.clone()).collect();
     let (records, _) = repo.load(&Kind::ALL)?;
+    out.statuses = ktesio_model::status_table(&repo.root, &records);
     let act = active(&records);
     for (id, used, leash) in leashes(store, &act)? {
         let r = act.iter().find(|r| r.meta.id == id).expect("active");

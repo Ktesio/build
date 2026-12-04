@@ -1,9 +1,10 @@
 //! What's left and what's next, derived from committed data only: intents
 //! and their `acN:` checks, tests that cite `<intent-id>#acN`,
-//! `Ktesio-Intent:` commit trailers, and an intent's own `status-done`,
-//! `status-on-hold` or `status-in-progress` tag (what its source tracker,
-//! or a person, said). Local run state only adds a resume hint. Nothing
-//! here is stored outside the records, so every clone gives the same answer.
+//! `Ktesio-Intent:` commit trailers, and an intent's own `status-<name>`
+//! tag (what its source tracker, or a person, said), read through the flags
+//! of the repo's statuses ([`crate::status`]). Local run state only adds a
+//! resume hint. Nothing here is stored outside the records, so every clone
+//! gives the same answer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -11,6 +12,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::record::{Kind, Record};
+use crate::status::{Status, Statuses};
 use crate::util::git;
 
 /// Unfinished intents listed in a `left` reply; `skip` pages to the rest.
@@ -57,8 +59,11 @@ pub struct CapAsk {
 pub struct IntentLeft {
     pub id: String,
     pub title: String,
-    /// todo, doing or held (tagged `status-on-hold`: not built next).
+    /// todo, doing or held (its status has `next = false`: not built next).
     pub state: String,
+    /// Its status, when the repo defines `[[status]]` and the tag names one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub status: String,
     /// Cited checks over all checks, e.g. `1/3`; empty when it has none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub acs: String,
@@ -114,6 +119,40 @@ pub struct Left {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// One status with how many active intents carry it, and how many of those
+/// the built rule finds built.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StatusCount {
+    #[serde(flatten)]
+    pub status: Status,
+    pub count: usize,
+    pub built: usize,
+}
+
+/// A status word on intents that the repo does not define.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WordCount {
+    pub word: String,
+    pub count: usize,
+}
+
+/// `status`'s statuses, for a repo that defines `[[status]]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StatusTable {
+    /// The defined statuses in column order.
+    pub list: Vec<StatusCount>,
+    /// Status tags on active intents that name no defined status: not read
+    /// until `ktb record intent --map-status` maps them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub undefined: Vec<WordCount>,
+    /// Active intents with a defined status and an undefined tag beside it:
+    /// `--map-status` leaves them alone, `--state` settles each.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub both: usize,
+    /// Active intents with no status tag.
+    pub untagged: usize,
 }
 
 /// Acceptance check ids in an intent body: lines like `ac1: ...`.
@@ -458,10 +497,16 @@ struct State<'a> {
     missing: Vec<String>,
     deps: Vec<&'a str>,
     done: bool,
+    /// The built rule holds: its checks are all cited and its dependencies
+    /// are done (with no checks: a commit, or its dependencies done).
+    /// Built work is never built again, whatever its status.
+    built: bool,
     started: bool,
-    /// Tagged `status-on-hold` and not done: nothing builds it, or what
-    /// waits on it, until a record without the tag supersedes it.
+    /// In a status with `next = false` and not done: nothing builds it, or
+    /// what waits on it, until a record in another status supersedes it.
     held: bool,
+    /// Its defined status, if any.
+    status: Option<&'a str>,
 }
 
 /// The active intent a `depends_on` id stands for: itself, or the intent
@@ -488,8 +533,8 @@ pub fn live_intent<'a>(records: &'a [Record], id: &'a str) -> &'a str {
     stands_for(&successors(&intents), id)
 }
 
-/// The active intents `status` counts done: tagged `status-done`, or done
-/// by their cited checks, trailers and dependencies.
+/// The active intents `status` counts done: in a status flagged `done`, or
+/// done by their cited checks, trailers and dependencies.
 pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
     graph(root, records, false)
         .st
@@ -497,6 +542,21 @@ pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
         .filter(|s| s.done)
         .map(|s| s.rec.meta.id.clone())
         .collect()
+}
+
+/// The active intents counted done ([`done_intents`]), and those the built
+/// rule finds built: checks all cited and dependencies done (with no
+/// checks: a commit, or dependencies done), whatever their status says.
+/// One `git grep` and one `git log`.
+pub fn done_and_built(root: &Path, records: &[Record]) -> (HashSet<String>, HashSet<String>) {
+    let g = graph(root, records, false);
+    let of = |f: fn(&State) -> bool| {
+        g.st.iter()
+            .filter(|s| f(s))
+            .map(|s| s.rec.meta.id.clone())
+            .collect()
+    };
+    (of(|s| s.done), of(|s| s.built))
 }
 
 /// Superseded intent id -> the live intent at the end of its chain, as
@@ -587,6 +647,7 @@ struct Graph<'a> {
     empty: bool,
     git_ok: bool,
     signals: Vec<Signal>,
+    statuses: Statuses,
 }
 
 impl Graph<'_> {
@@ -624,6 +685,7 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         .filter(|r| r.meta.kind == Kind::Intent)
         .collect();
     let next_of = successors(&all_intents);
+    let statuses = Statuses::load(root);
     // An intent restated word for word (another status, the same body but
     // for its own status lines) is the same intent under a new id: what
     // cited or built the old id still counts. A rewrite with another body
@@ -710,20 +772,20 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
             .all(|d| done_of.get(d).copied().unwrap_or(false));
         let has_commit = same.iter().any(|i| built.contains(*i));
         // What the intent's source tracker, or a person, said of it.
-        let tagged = |t: &str| r.meta.tags.iter().any(|x| x == t);
-        let done = tagged("status-done")
-            || if acs.is_empty() {
-                if deps.is_empty() {
-                    has_commit
-                } else {
-                    deps_done
-                }
+        let (flag_done, active, next) = statuses.flags(&r.meta.tags);
+        let is_built = if acs.is_empty() {
+            if deps.is_empty() {
+                has_commit
             } else {
-                missing.is_empty() && deps_done
-            };
-        let held = !done && tagged("status-on-hold");
+                deps_done
+            }
+        } else {
+            missing.is_empty() && deps_done
+        };
+        let done = flag_done || is_built;
+        let held = !done && !next;
         let started = done
-            || tagged("status-in-progress")
+            || active
             || has_commit
             || missing.len() < acs.len()
             || deps
@@ -736,8 +798,15 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
             missing,
             deps,
             done,
+            built: is_built,
             started,
             held,
+            status: r
+                .meta
+                .tags
+                .iter()
+                .filter_map(|t| t.strip_prefix("status-"))
+                .find(|w| statuses.get(w).is_some()),
         });
     }
     Graph {
@@ -747,11 +816,74 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         empty,
         git_ok,
         signals,
+        statuses,
     }
 }
 
-pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Option<Left>) {
+/// Counts per status, for a repo that defines `[[status]]`.
+pub fn status_table(root: &Path, records: &[Record]) -> Option<StatusTable> {
+    if !Statuses::load(root).custom {
+        return None;
+    }
+    table_of(&graph(root, records, false))
+}
+
+fn table_of(g: &Graph) -> Option<StatusTable> {
+    if !g.statuses.custom {
+        return None;
+    }
+    let mut t = StatusTable {
+        list: g
+            .statuses
+            .list
+            .iter()
+            .map(|s| StatusCount {
+                status: s.clone(),
+                count: 0,
+                built: 0,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for s in &g.st {
+        let words = g.statuses.undefined(&s.rec.meta.tags);
+        match s.status {
+            Some(n) => {
+                if let Some(c) = t.list.iter_mut().find(|c| c.status.name == n) {
+                    c.count += 1;
+                    c.built += usize::from(s.built);
+                }
+            }
+            None if words.is_empty() => t.untagged += 1,
+            None => {}
+        }
+        // Beside a defined status, an old word is not the intent's status.
+        if s.status.is_some() {
+            t.both += usize::from(!words.is_empty());
+            continue;
+        }
+        for w in words {
+            match t.undefined.iter_mut().find(|u| u.word == w) {
+                Some(u) => u.count += 1,
+                None => t.undefined.push(WordCount {
+                    word: w.to_string(),
+                    count: 1,
+                }),
+            }
+        }
+    }
+    t.undefined
+        .sort_by(|a, b| b.count.cmp(&a.count).then(a.word.cmp(&b.word)));
+    Some(t)
+}
+
+pub fn progress(
+    root: &Path,
+    records: &[Record],
+    a: ProgressArgs,
+) -> (Next, Option<Left>, Option<StatusTable>) {
     let g = graph(root, records, a.left);
+    let table = table_of(&g);
     let Graph {
         st,
         done_of,
@@ -759,6 +891,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         empty,
         git_ok,
         signals,
+        ..
     } = &g;
     let (st, done_of, ids, empty, git_ok) = (st, done_of, ids, *empty, *git_ok);
     let signals = signals.clone();
@@ -773,11 +906,13 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         }
     }
     let held_n = st.iter().filter(|s| s.held).count();
+    // A repo's own statuses may hold work for other reasons than a hold.
+    let on_hold = if g.statuses.custom { "held" } else { "on hold" };
     let settled = if parked.is_empty() {
         format!("all {total} intents done")
     } else {
         format!(
-            "{done_n} of {total} intents done; {held_n} on hold{}",
+            "{done_n} of {total} intents done; {held_n} {on_hold}{}",
             match parked.len() - held_n {
                 0 => String::new(),
                 n => format!(", {n} waiting on them"),
@@ -869,6 +1004,22 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
                 s.id
             ),
         }
+    } else if let Some(t) = table.as_ref().filter(|t| !t.undefined.is_empty()) {
+        let n: usize = t.undefined.iter().map(|u| u.count).sum();
+        let words: Vec<String> = t
+            .undefined
+            .iter()
+            .take(5)
+            .map(|u| format!("status-{} ({})", u.word, u.count))
+            .collect();
+        Next {
+            action: format!("map {n} intent(s) whose status tag ktesio.toml does not define"),
+            cmd: "ktb record intent --map-status".into(),
+            why: format!(
+                "{} name no [[status]], so those intents read as untagged; the dry run lists them, then OLD=NEW pairs and --write restate them",
+                words.join(", ")
+            ),
+        }
     } else if let Some(s) = pick {
         let id = s.rec.meta.id.as_str();
         let mut why = Vec::new();
@@ -898,7 +1049,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
         }
         why.push(format!("{done_n}/{total} intents done"));
         if held_n > 0 {
-            why.push(format!("{held_n} on hold"));
+            why.push(format!("{held_n} {on_hold}"));
         }
         Next {
             action: format!("build: {}", clip(&s.rec.meta.title)),
@@ -989,6 +1140,11 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
                     "todo"
                 }
                 .into(),
+                status: if g.statuses.custom {
+                    s.status.unwrap_or("").to_string()
+                } else {
+                    String::new()
+                },
                 acs: if s.acs.is_empty() {
                     String::new()
                 } else {
@@ -1028,7 +1184,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> (Next, Opti
             import: import.map(str::to_string),
         }
     });
-    (next, left)
+    (next, left, table)
 }
 
 /// One part of a goal to build next.

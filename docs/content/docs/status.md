@@ -43,9 +43,10 @@ The reply also carries the host, the tier models, the last sync and the counts o
 1. Answer a goal run's open cap question (`ktb run --answer ...`). This comes from this clone's run state.
 2. Fix invalid record files (`ktb check`).
 3. Resume the newest open slice that still has planned tasks (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped.
-4. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
-5. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
-6. Once every intent is done or on hold: answer open questions, then settle assumptions, then shape the next goal. `why` says how many are on hold.
+4. In a repo with `[[status]]`: map the status tags it does not define (`ktb record intent --map-status`). See [Status rules](@/docs/statuses.md#renaming-old-tags).
+5. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
+6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
+7. Once every intent is done or on hold: answer open questions, then settle assumptions, then shape the next goal. `why` says how many are on hold (held, in a repo with `[[status]]`).
 
 Build order walks each goal's `depends_on` links in order, parts before the goal.
 
@@ -53,13 +54,13 @@ A repo with no intents, such as a brownfield repo right after `ktb init`, gets `
 
 ## Intent states
 
-An intent's state comes from two things: its `acN` checks, with the tracked tests that cite them as `<intent-id>#acN`, and its own status tag, which says what its source tracker or a person said of it.
+An intent's state comes from two things: its `acN` checks, with the tracked tests that cite them as `<intent-id>#acN`, and its own status tag, which says what its source tracker or a person said of it. The tag is read through its status's flags: the built-in `done`, `on-hold` and `in-progress` below, or the flags of the statuses your repo defines in [Status rules](@/docs/statuses.md).
 
 | State | When |
 | --- | --- |
-| `done` | every check is cited (by a test, or by a commit's `Ktesio-Checks:` trailer) and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done. Or it is tagged `status-done` |
-| `held` | not done and tagged `status-on-hold`. It is never `next`, nor is an intent that waits on it. `left` lists held intents last and counts them in `held` |
-| `doing` | some checks are cited, a commit carries it, a part is done, or it is tagged `status-in-progress` |
+| `done` | every check is cited (by a test, or by a commit's `Ktesio-Checks:` trailer) and every intent it depends on is done. Without checks: a commit carries its `Ktesio-Intent:` trailer, or, for a goal, all its parts are done. Or its status is `done` (flag `done`) |
+| `held` | not done and its status is `on-hold` (flag `next = false`). It is never `next`, nor is an intent that waits on it. `left` lists held intents last and counts them in `held` |
+| `doing` | some checks are cited, a commit carries it, a part is done, or its status is `in-progress` (flag `active`) |
 | `todo` | none of that yet |
 
 `ktb import` writes those tags from the tracker. [Commit trailers](@/docs/verification.md#commit-trailers) says where the trailers come from.
@@ -72,7 +73,7 @@ To change a status tag, restate the intent:
 ktb record intent --supersedes int-… --state on-hold
 ```
 
-`--state` takes `open`, `in-progress`, `on-hold` or `done`. The command writes the same intent (title, body, links, paths, ref, source and other tags) with that status tag, under a new id. On an imported intent it adds the tag `state-by-hand`, so a re-import keeps the state (see [A state set by hand](@/docs/migrate.md#a-state-set-by-hand)). The body's own status lines (`Status: open`, `**Status:** backlog`, `**Status**: …`) take the new state, so the record does not contradict itself. The whole value is replaced, including a note after the old word. It reads no body from stdin, and its reply says so: to give the intent another body, record it again with `--supersedes`, `--title`, its tags and the body on stdin. A tool call does the same by recording the intent again with `supersedes` and the tag.
+`--state` takes `open`, `in-progress`, `on-hold` or `done`, or the names and aliases of the statuses your repo defines. An id that was restated already resolves to its live intent. The command writes the same intent (title, body, links, paths, ref, source and other tags) with that status tag, under a new id. On an imported intent it adds the tag `state-by-hand`, so a re-import keeps the state (see [A state set by hand](@/docs/migrate.md#a-state-set-by-hand)). The body's own status lines (`Status: open`, `**Status:** backlog`, `**Status**: …`) take the new state, so the record does not contradict itself. The whole value is replaced, including a note after the old word. It reads no body from stdin, and its reply says so: to give the intent another body, record it again with `--supersedes`, `--title`, its tags and the body on stdin. A tool call does the same by recording the intent again with `supersedes` and the tag.
 
 A restated intent is the same intent. While its body is unchanged but for its status lines, the tests and trailers that cite the old id still count for it, and a `depends_on` link to the old id follows to it, so a goal keeps its part. A rewrite with another body starts from nothing.
 
@@ -91,6 +92,7 @@ To drop an intent, supersede it with a decision that says why.
 | Field | Holds |
 | --- | --- |
 | `state` | `todo`, `doing` or `held` |
+| `status` | its status, in a repo with `[[status]]` |
 | `acs` | cited checks over all checks, such as `1/3` |
 | `missing` | the checks no tracked test cites yet |
 | `parts` | for a goal: parts done over all parts |

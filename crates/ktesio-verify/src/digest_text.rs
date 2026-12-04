@@ -243,6 +243,59 @@ fn waiting(d: &DigestOut) -> Option<String> {
     ))
 }
 
+/// The repo's statuses: how many active intents each holds and how many of
+/// those the built rule finds built. Only for a repo with `[[status]]`.
+fn statuses(d: &DigestOut) -> Option<String> {
+    let t = d.statuses.as_ref()?;
+    let mut rows: Vec<Vec<String>> = t
+        .list
+        .iter()
+        .map(|c| {
+            let s = &c.status;
+            let label = if s.label.is_empty() || s.label == s.name {
+                code(&s.name)
+            } else {
+                format!("{} ({})", code(&s.name), escape(&s.label))
+            };
+            vec![label, c.count.to_string(), c.built.to_string()]
+        })
+        .collect();
+    for u in &t.undefined {
+        rows.push(vec![
+            format!("{} (undefined)", code(&format!("status-{}", u.word))),
+            u.count.to_string(),
+            String::new(),
+        ]);
+    }
+    if t.untagged > 0 {
+        rows.push(vec![
+            "untagged".into(),
+            t.untagged.to_string(),
+            String::new(),
+        ]);
+    }
+    let n: usize = t.list.iter().map(|c| c.count).sum();
+    let map = if t.undefined.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; map the undefined tags: {}",
+            code("ktb record intent --map-status")
+        )
+    };
+    Some(format!(
+        "**Statuses** · {} in {} {}{map}\n\n{}",
+        count(n, "intent"),
+        t.list.len(),
+        if t.list.len() == 1 {
+            "status"
+        } else {
+            "statuses"
+        },
+        table(&["Status", "Intents", "Built"], &[1, 2], &rows)
+    ))
+}
+
 /// Findings that ask whether records over a changed file still hold.
 fn over_files(f: &Finding) -> bool {
     matches!(f.kind, "stale" | "ref-changed") && !f.files.is_empty() && !f.records.is_empty()
@@ -553,6 +606,7 @@ fn actions(d: &DigestOut, drift: &[Finding]) -> String {
 /// assumptions table shows.
 pub(crate) fn render(d: &DigestOut, drift: &[Finding], start: Start) -> String {
     let mut parts = vec![built(d, start)];
+    parts.extend(statuses(d));
     parts.extend(waiting(d));
     parts.extend(drifted(drift));
     parts.extend(questions(d));

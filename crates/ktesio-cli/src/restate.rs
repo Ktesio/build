@@ -1,19 +1,21 @@
 //! `ktb record intent --supersedes ID --state S`: the same intent with
 //! another status. Records are never edited, so the state changes by a
 //! record that supersedes the old one and differs only in its `status-*`
-//! tag, its body's own status lines (and its id). `status` reads the tag:
-//! `done` is done, `on-hold` is never built next, `in-progress` is doing.
+//! tag, its body's own status lines (and its id). `status` reads the tag
+//! through the flags of the repo's statuses (`[[status]]` in ktesio.toml,
+//! else open, in-progress, on-hold and done).
+//!
+//! `ktb record intent --map-status [OLD=NEW ...] [--write]` restates every
+//! active intent whose tag says OLD: a dry run unless `--write`.
 
 use std::path::Path;
 
-use ktesio_model::{Error, Kind, RecordArgs, RecordOut, Repo, Result};
+use ktesio_model::{
+    Config, Error, Kind, Record, RecordArgs, RecordOut, Repo, Result, Statuses, status_word,
+};
 use serde::Serialize;
 
 use crate::args::Args;
-
-/// The states a person can give an intent. A dropped intent is superseded
-/// by the decision that drops it instead.
-pub const STATES: [&str; 4] = ["open", "in-progress", "on-hold", "done"];
 
 /// The form that takes a new body, for messages.
 const GENERAL: &str = "ktb record intent --supersedes ID --title T --tag ... < body";
@@ -27,6 +29,10 @@ pub struct Restated {
     pub body: &'static str,
     #[serde(skip_serializing_if = "is_zero")]
     pub status_lines: usize,
+    /// The id given, when it was restated already and this record
+    /// supersedes its live intent instead.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resolved_from: String,
     /// How to give the intent another body.
     pub hint: String,
 }
@@ -42,8 +48,16 @@ impl Restated {
             1 => ", its status line set".to_string(),
             n => format!(", its {n} status lines set"),
         };
+        let from = if self.resolved_from.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} was restated already: this supersedes its live intent\n",
+                self.resolved_from
+            )
+        };
         format!(
-            "{}  {}\nbody kept{lines}; {}\n",
+            "{}  {}\n{from}body kept{lines}; {}\n",
             self.out.id, self.out.path, self.hint
         )
     }
@@ -63,42 +77,80 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
             "--state restates an intent: ktb record intent --supersedes ID --state S",
         ));
     }
-    if !STATES.contains(&state.as_str()) {
+    let repo = Repo::discover(cwd)?;
+    let statuses = Statuses::of(&Config::load(&repo.root)?);
+    let Some(status) = statuses.resolve(&state) else {
         return Err(Error::usage(format!(
             "--state takes {}; to drop an intent, supersede it with a decision that says why",
-            STATES.join(", ")
+            statuses.takes()
         )));
-    }
+    };
     let [old] = supersedes.as_slice() else {
         return Err(Error::usage("--state needs one --supersedes ID"));
     };
     // No stdin: the body is the old record's. An agent's shell leaves stdin
     // an open pipe that never closes, so reading it would never return.
-    let repo = Repo::discover(cwd)?;
-    restate(&repo, old, &state, title)
+    let (all, _) = repo.load(&Kind::ALL)?;
+    let live = live_of(&all, old)?;
+    let mut out = restate(&repo, find(&all, live)?, &status.name, title, true)?;
+    if live != old {
+        out.resolved_from = old.clone();
+    }
+    Ok(out)
 }
 
-/// Write the record that supersedes intent `old` with `state`. A title
-/// given replaces the old one; the body's own status lines take `state`;
-/// everything else is kept.
-pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Result<Restated> {
-    // Every kind: a decision may have superseded it (a dropped document).
-    let (all, _) = repo.load(&Kind::ALL)?;
-    let Some(r) = all
-        .iter()
-        .find(|r| r.meta.id == old && r.meta.kind == Kind::Intent)
-    else {
-        return Err(Error::usage(format!("unknown intent {old}")));
-    };
-    if let Some(by) = all
-        .iter()
-        .find(|x| x.meta.supersedes.iter().any(|s| s == old))
-    {
-        return Err(Error::usage(format!(
-            "{old} is superseded by {}; restate that one",
-            by.meta.id
-        )));
+fn find<'a>(all: &'a [Record], id: &str) -> Result<&'a Record> {
+    all.iter()
+        .find(|r| r.meta.id == id && r.meta.kind == Kind::Intent)
+        .ok_or_else(|| Error::usage(format!("unknown intent {id}")))
+}
+
+/// The live intent `old` stands for: itself, or the intent at the end of
+/// its restate chain. Refused when a record of another kind superseded it
+/// (a decision that dropped it), or when the chain forks (a split): the
+/// caller names the part.
+fn live_of<'a>(all: &'a [Record], old: &'a str) -> Result<&'a str> {
+    find(all, old)?;
+    let mut live = old;
+    for _ in 0..64 {
+        let by: Vec<&Record> = all
+            .iter()
+            .filter(|x| x.meta.supersedes.iter().any(|s| s == live))
+            .collect();
+        match by.as_slice() {
+            [] => return Ok(live),
+            [one] if one.meta.kind == Kind::Intent => live = one.meta.id.as_str(),
+            [one] => {
+                return Err(Error::usage(format!(
+                    "{live} is superseded by {} {}; restate an intent that is still current",
+                    one.meta.kind.as_str(),
+                    one.meta.id
+                )));
+            }
+            many => {
+                let ids: Vec<&str> = many.iter().map(|r| r.meta.id.as_str()).collect();
+                return Err(Error::usage(format!(
+                    "{live} is superseded by {}; restate the one you mean",
+                    ids.join(", ")
+                )));
+            }
+        }
     }
+    Err(Error::usage(format!("{old}: its supersedes chain loops")))
+}
+
+/// Write the record that supersedes intent `r` with status `state` (a
+/// defined name). A title given replaces the old one; the body's own status
+/// lines take `state`; everything else is kept. `by_hand` marks an imported
+/// intent's state as a person's (a re-import keeps it while the document
+/// gives what it gave before); a mapping of old words keeps the marks.
+pub fn restate(
+    repo: &Repo,
+    r: &Record,
+    state: &str,
+    title: Option<String>,
+    by_hand: bool,
+) -> Result<Restated> {
     let mut tags: Vec<String> = r
         .meta
         .tags
@@ -107,9 +159,7 @@ pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Re
         .cloned()
         .collect();
     tags.push(format!("status-{state}"));
-    // An imported intent says its state is a person's: a re-import keeps
-    // it while the document gives what it gave before.
-    if !r.meta.source.is_empty() && !tags.iter().any(|t| t == crate::import::BY_HAND) {
+    if by_hand && !r.meta.source.is_empty() && !tags.iter().any(|t| t == crate::import::BY_HAND) {
         tags.push(crate::import::BY_HAND.to_string());
     }
     let (body, status_lines) = ktesio_model::set_status(&r.body, state);
@@ -120,7 +170,7 @@ pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Re
             title: title.unwrap_or_else(|| r.meta.title.clone()),
             body,
             links: r.meta.links.clone(),
-            supersedes: vec![old.to_string()],
+            supersedes: vec![r.meta.id.clone()],
             paths: r.meta.paths.clone(),
             tags: tags.clone(),
             subject: r.meta.subject.clone(),
@@ -138,6 +188,285 @@ pub fn restate(repo: &Repo, old: &str, state: &str, title: Option<String>) -> Re
         out,
         body: "kept",
         status_lines,
+        resolved_from: String::new(),
         hint,
+    })
+}
+
+/// One OLD=NEW pair and the active intents it restates.
+#[derive(Debug, Serialize)]
+pub struct Pair {
+    pub from: String,
+    pub to: String,
+    /// `given` (an OLD=NEW argument) or `alias` (OLD is an alias of NEW).
+    pub by: &'static str,
+    /// How many intents it restates.
+    pub count: usize,
+    /// The first twenty of them, oldest first.
+    pub intents: Vec<String>,
+}
+
+/// A status word on active intents that names no status and no pair maps.
+#[derive(Debug, Serialize)]
+pub struct Unmapped {
+    pub word: String,
+    pub count: usize,
+    /// Up to ten of them.
+    pub intents: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
+}
+
+/// An intent with a defined status tag and an undefined one: left alone.
+#[derive(Debug, Serialize)]
+pub struct Both {
+    pub id: String,
+    pub status: String,
+    pub word: String,
+}
+
+/// What `--map-status` found and, with `--write`, restated.
+#[derive(Debug, Serialize)]
+pub struct Mapped {
+    pub write: bool,
+    pub map: Vec<Pair>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmapped: Vec<Unmapped>,
+    /// Intents that carry a defined status besides an undefined word: not
+    /// restated, so their status stays; `--state` settles each (first 20).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub both: Vec<Both>,
+    /// How many intents are left alone that way.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub both_count: usize,
+    /// How many intents `--write` restated.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub written: usize,
+    /// Old id to new id, for the first 20 intents written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restated: Vec<Moved>,
+    pub next: String,
+}
+
+impl Mapped {
+    pub fn human(&self) -> String {
+        let mut s = String::new();
+        for p in &self.map {
+            s.push_str(&format!(
+                "{} -> {}  {} intent(s){}\n",
+                p.from,
+                p.to,
+                p.count,
+                match (p.by, p.count) {
+                    ("alias", _) => " (alias)".to_string(),
+                    (_, 0) => format!(": no live intent carries status-{}", p.from),
+                    _ => String::new(),
+                }
+            ));
+        }
+        for u in &self.unmapped {
+            s.push_str(&format!(
+                "{}  {} intent(s), no status: give {}=NEW\n",
+                u.word, u.count, u.word
+            ));
+        }
+        for b in &self.both {
+            s.push_str(&format!(
+                "{}  status-{} and status-{}: left alone; restate it with --state\n",
+                b.id, b.status, b.word
+            ));
+        }
+        if self.map.is_empty() && self.unmapped.is_empty() && self.both.is_empty() {
+            s.push_str("every status tag names a defined status\n");
+        }
+        s.push_str(&format!("{}\n", self.next));
+        s
+    }
+}
+
+pub fn map_status(cwd: &Path, a: &mut Args) -> Result<Mapped> {
+    let write = a.flag("write");
+    let rest = a.rest()?;
+    let Some((_, pairs)) = rest.split_first().filter(|(k, _)| k.as_str() == "intent") else {
+        return Err(Error::usage(
+            "usage: ktb record intent --map-status [OLD=NEW ...] [--write]",
+        ));
+    };
+    let repo = Repo::discover(cwd)?;
+    let statuses = Statuses::of(&Config::load(&repo.root)?);
+    let mut given: Vec<(String, String)> = Vec::new();
+    for p in pairs {
+        let Some((old, new)) = p.split_once('=') else {
+            return Err(Error::usage(format!(
+                "--map-status takes OLD=NEW pairs, not {p:?}"
+            )));
+        };
+        let old = status_word(old);
+        let Some(to) = statuses.resolve(new) else {
+            return Err(Error::usage(format!(
+                "{new:?} names no status; NEW takes {}",
+                statuses.takes()
+            )));
+        };
+        if old.is_empty() || old == to.name {
+            return Err(Error::usage(format!("{p:?} maps a status to itself")));
+        }
+        if given.iter().any(|(o, _)| *o == old) {
+            return Err(Error::usage(format!("{old} is mapped twice")));
+        }
+        given.push((old, to.name.clone()));
+    }
+    let (all, _) = repo.load(&Kind::ALL)?;
+    let gone: std::collections::HashSet<&str> = all
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let mut live: Vec<&Record> = all
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
+        .collect();
+    live.sort_by(|a, b| (&a.meta.created, &a.meta.id).cmp(&(&b.meta.created, &b.meta.id)));
+    let mut map: Vec<Pair> = given
+        .iter()
+        .map(|(o, n)| Pair {
+            from: o.clone(),
+            to: n.clone(),
+            by: "given",
+            count: 0,
+            intents: Vec::new(),
+        })
+        .collect();
+    let mut unmapped: Vec<Unmapped> = Vec::new();
+    let mut both: Vec<Both> = Vec::new();
+    let mut both_count = 0;
+    // Each intent is mapped by its first status word that a pair names.
+    let mut todo: Vec<(&Record, String)> = Vec::new();
+    for r in &live {
+        let words: Vec<&str> = r
+            .meta
+            .tags
+            .iter()
+            .filter_map(|t| t.strip_prefix("status-"))
+            .collect();
+        // A defined status beside an undefined word: mapping the word would
+        // drop the status the intent has. Unless a pair names that status.
+        let defined = words.iter().find(|w| statuses.get(w).is_some());
+        let named = defined.is_some_and(|d| given.iter().any(|(o, _)| o == d));
+        if let (Some(d), false) = (defined, named) {
+            if let Some(w) = statuses.undefined(&r.meta.tags).first() {
+                both_count += 1;
+                if both.len() < 20 {
+                    both.push(Both {
+                        id: r.meta.id.clone(),
+                        status: d.to_string(),
+                        word: w.to_string(),
+                    });
+                }
+            }
+            continue;
+        }
+        let mut done = false;
+        for w in &words {
+            let to = match map.iter().position(|p| p.from == *w) {
+                Some(i) => Some(i),
+                None if statuses.get(w).is_none() => statuses.resolve(w).map(|s| {
+                    map.push(Pair {
+                        from: w.to_string(),
+                        to: s.name.clone(),
+                        by: "alias",
+                        count: 0,
+                        intents: Vec::new(),
+                    });
+                    map.len() - 1
+                }),
+                None => None,
+            };
+            if let Some(i) = to {
+                map[i].count += 1;
+                if map[i].intents.len() < 20 {
+                    map[i].intents.push(r.meta.id.clone());
+                }
+                todo.push((r, map[i].to.clone()));
+                done = true;
+                break;
+            }
+        }
+        if done {
+            continue;
+        }
+        for w in statuses.undefined(&r.meta.tags) {
+            match unmapped.iter_mut().find(|u| u.word == *w) {
+                Some(u) => {
+                    u.count += 1;
+                    if u.intents.len() < 10 {
+                        u.intents.push(r.meta.id.clone());
+                    }
+                }
+                None => unmapped.push(Unmapped {
+                    word: w.to_string(),
+                    count: 1,
+                    intents: vec![r.meta.id.clone()],
+                }),
+            }
+        }
+    }
+    let mut restated = Vec::new();
+    let mut written = 0;
+    if write {
+        for (r, to) in &todo {
+            let out = restate(&repo, r, to, None, false).map_err(|e| {
+                Error::env(format!(
+                    "{e}; {written} of {} intent(s) were restated before it: run the dry run again to see what is left",
+                    todo.len()
+                ))
+            })?;
+            written += 1;
+            if restated.len() < 20 {
+                restated.push(Moved {
+                    from: r.meta.id.clone(),
+                    to: out.out.id,
+                });
+            }
+        }
+    }
+    let n = todo.len();
+    let left = if both_count > 0 {
+        format!(
+            "; {both_count} intent(s) under `both` keep their status: drop the old word with `ktb record intent --supersedes ID --state S`"
+        )
+    } else {
+        String::new()
+    };
+    let next = if write && n > 0 {
+        format!("restated {n} intent(s); commit .ktesio/{left}")
+    } else if n == 0 {
+        if unmapped.is_empty() {
+            format!("nothing to map{left}")
+        } else {
+            format!("give OLD=NEW for each word above, then --write{left}")
+        }
+    } else {
+        let args: String = map
+            .iter()
+            .filter(|p| p.by == "given")
+            .map(|p| format!(" {}={}", p.from, p.to))
+            .collect();
+        format!(
+            "dry run: nothing written; after the person's yes, `ktb record intent --map-status{args} --write` restates these {n} intent(s){left}"
+        )
+    };
+    Ok(Mapped {
+        write,
+        map,
+        unmapped,
+        both,
+        both_count,
+        written,
+        restated,
+        next,
     })
 }

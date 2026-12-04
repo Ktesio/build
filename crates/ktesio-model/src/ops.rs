@@ -31,6 +31,9 @@ pub struct StatusOut {
     /// What's left, when asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<crate::progress::Left>,
+    /// The repo's `[[status]]` statuses with their counts; none without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statuses: Option<crate::progress::StatusTable>,
     /// Set when the installed skills and agents don't match this ktb: what to run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<String>,
@@ -91,7 +94,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let (next, left) = crate::progress::progress(
+    let (next, left, statuses) = crate::progress::progress(
         &repo.root,
         &records,
         crate::progress::ProgressArgs {
@@ -120,6 +123,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         open,
         next,
         left,
+        statuses,
         skills: a.skills,
         findings: bad.len(),
         invalid: bad

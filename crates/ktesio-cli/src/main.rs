@@ -171,6 +171,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             emit(json, &out, || out.human())?;
             0
         }
+        "record" if a.has("map-status") => {
+            a.flag("map-status");
+            let out = restate::map_status(&cwd, &mut a)?;
+            emit(json, &out, || out.human())?;
+            0
+        }
         "record" => {
             let title = a
                 .value("title")?
@@ -1112,19 +1118,51 @@ fn human_status(s: &model::StatusOut) -> String {
     if let Some(n) = &s.skills {
         o.push_str(&format!("skills    {n}\n"));
     }
+    if let Some(t) = &s.statuses {
+        let mut cells: Vec<String> = t
+            .list
+            .iter()
+            .map(|c| {
+                let built = if c.built > 0 {
+                    format!(" ({} built)", c.built)
+                } else {
+                    String::new()
+                };
+                format!("{} {}{built}", c.status.name, c.count)
+            })
+            .collect();
+        for u in &t.undefined {
+            cells.push(format!("undefined status-{} {}", u.word, u.count));
+        }
+        if t.both > 0 {
+            cells.push(format!("defined and undefined {}", t.both));
+        }
+        if t.untagged > 0 {
+            cells.push(format!("untagged {}", t.untagged));
+        }
+        o.push_str(&format!("statuses  {}\n", cells.join(" · ")));
+    }
     if let Some(l) = &s.left {
         o.push_str(&format!(
             "left      {} intent(s), {} done{}\n",
             l.total,
             l.done,
             if l.held > 0 {
-                format!(", {} on hold", l.held)
+                let word = if s.statuses.is_some() {
+                    "held"
+                } else {
+                    "on hold"
+                };
+                format!(", {} {word}", l.held)
             } else {
                 String::new()
             }
         ));
         for i in &l.intents {
             let mut extra = Vec::new();
+            if !i.status.is_empty() {
+                extra.push(format!("status {}", i.status));
+            }
             if !i.acs.is_empty() {
                 extra.push(format!("checks {}", i.acs));
             }
