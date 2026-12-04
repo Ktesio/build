@@ -2,6 +2,25 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.23] - 2026-12-04
+
+Restart the host's MCP server after upgrading. A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: records two branches imported apart are retired once, and deferred-work entries with a `resolved:` line come back done.
+
+### Added
+
+- `ktb check` warns `stale-citation` for each tracked file outside `.ktesio/` that cites a superseded record, naming the live record. It skips import sources, dated files, changelogs and globs listed in `[check] keep_citations`; a ktb older than this release refuses a `ktesio.toml` with `[check]`. (#206, closes #199)
+- `SHA256SUMS` is attested with the release archives, and the install guide shows how to verify a download with `gh attestation verify`. (#204, closes #198)
+
+### Fixed
+
+- `ktb mcp` acts on the checkout the session works in, read from the client's MCP roots on each call, not the folder the host started it in; a session in a git worktree no longer writes records or commits into the main checkout. (#210, closes #207)
+- A story state set by hand (`record intent --supersedes ID --state S`, tagged `state-by-hand`) survives re-import while the document still says what it said before; the conflict is listed with `kept: "hand"`. A new status in the document wins. (#202, closes #194)
+- One import settles what its dry run reports: one record stands for each source place, links name their live head, and `unlinked` lists links nothing answers. (#208, closes #200)
+- A deferred-work entry with a trailing `resolved: <what> <date>` line imports as done. (#209, closes #201)
+- A new record file no longer makes a decision whose `paths` cover its folder `stale`, or undoes its `check --confirm`. (#205, closes #196)
+- When a story file takes over an intent written by hand, `text_dropped` lists the epics lines no live record keeps, and an edit to such a story's epics section makes its epic `changed`. (#197, closes #192)
+- `verify --commit` joins its trailers to a message's last trailer block by git's rules, so the caller's trailers and ktb's are all read. (#195, closes #193)
+
 ## [0.0.22] - 2026-12-02
 
 ### Changed
@@ -360,6 +379,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.23]: https://github.com/Ktesio/build/releases/tag/v0.0.23
 [0.0.22]: https://github.com/Ktesio/build/releases/tag/v0.0.22
 [0.0.21]: https://github.com/Ktesio/build/releases/tag/v0.0.21
 [0.0.20]: https://github.com/Ktesio/build/releases/tag/v0.0.20
