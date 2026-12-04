@@ -35,6 +35,10 @@ pub struct Restated {
     pub resolved_from: String,
     /// How to give the intent another body.
     pub hint: String,
+    /// Intents this moved on: dependents whose last dependency it finished
+    /// (`deps-done`), written to the tree.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<ktesio_model::Move>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -56,8 +60,13 @@ impl Restated {
                 self.resolved_from
             )
         };
+        let moved: String = self
+            .moved
+            .iter()
+            .map(|m| format!("moved     {} {} -> {} on {}\n", m.id, m.from, m.to, m.event))
+            .collect();
         format!(
-            "{}  {}\n{from}body kept{lines}; {}\n",
+            "{}  {}\n{from}body kept{lines}; {}\n{moved}",
             self.out.id, self.out.path, self.hint
         )
     }
@@ -92,9 +101,27 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
     // an open pipe that never closes, so reading it would never return.
     let (all, _) = repo.load(&Kind::ALL)?;
     let live = live_of(&all, old)?;
+    // Dependents may move on `deps-done`: what they read before.
+    let deps_moves = statuses
+        .list
+        .iter()
+        .any(|s| s.on.iter().any(|(e, _)| e == "deps-done"));
+    let before = deps_moves
+        .then(|| ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }));
     let mut out = restate(&repo, find(&all, live)?, &status.name, title, true)?;
     if live != old {
         out.resolved_from = old.clone();
+    }
+    if let Some(before) = before {
+        let (all, _) = repo.load(&Kind::ALL)?;
+        let seen = ktesio_model::Seen {
+            after: ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }),
+            before,
+            only: Some(&["deps-done"]),
+            ..Default::default()
+        };
+        let due = ktesio_model::due(&statuses, &all, &seen);
+        out.moved = ktesio_model::write_moves(&repo, &due, &out.out.id)?;
     }
     Ok(out)
 }
@@ -155,14 +182,15 @@ pub fn restate(
         .meta
         .tags
         .iter()
-        .filter(|t| !t.starts_with("status-"))
+        // A person's state, or a rename: no longer a ktb move.
+        .filter(|t| !t.starts_with("status-") && *t != ktesio_model::MOVED_BY_KTB)
         .cloned()
         .collect();
     tags.push(format!("status-{state}"));
     if by_hand && !r.meta.source.is_empty() && !tags.iter().any(|t| t == crate::import::BY_HAND) {
         tags.push(crate::import::BY_HAND.to_string());
     }
-    let (body, status_lines) = ktesio_model::set_status(&r.body, state);
+    let (body, status_lines) = ktesio_model::set_status(&ktesio_model::strip_moved(&r.body), state);
     let out = ktesio_model::record(
         repo,
         RecordArgs {
@@ -190,6 +218,7 @@ pub fn restate(
         status_lines,
         resolved_from: String::new(),
         hint,
+        moved: Vec::new(),
     })
 }
 
