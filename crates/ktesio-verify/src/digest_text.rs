@@ -22,6 +22,8 @@ const STALE: usize = 8;
 const OTHER: usize = 5;
 const QUESTIONS: usize = 5;
 const ACTIONS: usize = 5;
+/// Status changes shown.
+const MOVES: usize = 10;
 /// The longest commit subject shown, in characters.
 const SUBJECT: usize = 72;
 /// The longest record title or message shown: these tables have more columns.
@@ -257,7 +259,13 @@ fn statuses(d: &DigestOut) -> Option<String> {
             } else {
                 format!("{} ({})", code(&s.name), escape(&s.label))
             };
-            vec![label, c.count.to_string(), c.built.to_string()]
+            let moved_in = d.moves.iter().filter(|m| m.to == s.name).count();
+            vec![
+                label,
+                c.count.to_string(),
+                c.built.to_string(),
+                moved_in.to_string(),
+            ]
         })
         .collect();
     for u in &t.undefined {
@@ -265,12 +273,14 @@ fn statuses(d: &DigestOut) -> Option<String> {
             format!("{} (undefined)", code(&format!("status-{}", u.word))),
             u.count.to_string(),
             String::new(),
+            String::new(),
         ]);
     }
     if t.untagged > 0 {
         rows.push(vec![
             "untagged".into(),
             t.untagged.to_string(),
+            String::new(),
             String::new(),
         ]);
     }
@@ -292,7 +302,44 @@ fn statuses(d: &DigestOut) -> Option<String> {
         } else {
             "statuses"
         },
-        table(&["Status", "Intents", "Built"], &[1, 2], &rows)
+        table(
+            &["Status", "Intents", "Built", "Moved in"],
+            &[1, 2, 3],
+            &rows
+        )
+    ))
+}
+
+/// Status changes since the digest start: ktb's moves and a person's.
+fn moves(d: &DigestOut) -> Option<String> {
+    let n = d.moves.len();
+    if d.statuses.is_none() || n == 0 {
+        return None;
+    }
+    let rows: Vec<Vec<String>> = d
+        .moves
+        .iter()
+        .take(MOVES)
+        .map(|m| {
+            vec![
+                format!("{} {}", code(&m.intent), brief(&m.title, TITLE)),
+                format!("{} -> {}", code(&m.from), code(&m.to)),
+                m.event.clone(),
+                code(&m.commit),
+                m.by.to_string(),
+            ]
+        })
+        .collect();
+    let ktb = d.moves.iter().filter(|m| m.by == "ktb").count();
+    Some(format!(
+        "**Moves** · {} since the start, {ktb} by ktb\n\n{}{}",
+        count(n, "status change"),
+        table(
+            &["Intent", "From -> To", "Event", "Commit", "By"],
+            &[],
+            &rows
+        ),
+        more(n.saturating_sub(MOVES), "ktb digest --json (moves)")
     ))
 }
 
@@ -607,6 +654,7 @@ fn actions(d: &DigestOut, drift: &[Finding]) -> String {
 pub(crate) fn render(d: &DigestOut, drift: &[Finding], start: Start) -> String {
     let mut parts = vec![built(d, start)];
     parts.extend(statuses(d));
+    parts.extend(moves(d));
     parts.extend(waiting(d));
     parts.extend(drifted(drift));
     parts.extend(questions(d));

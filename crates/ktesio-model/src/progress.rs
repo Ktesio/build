@@ -64,6 +64,9 @@ pub struct IntentLeft {
     /// Its status, when the repo defines `[[status]]` and the tag names one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
+    /// How ktb moved it into that status, when a `[[status]]` move did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<MovedIn>,
     /// Cited checks over all checks, e.g. `1/3`; empty when it has none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub acs: String,
@@ -129,6 +132,49 @@ pub struct StatusCount {
     pub status: Status,
     pub count: usize,
     pub built: usize,
+}
+
+/// The move that put an intent in its status.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct MovedIn {
+    pub from: String,
+    pub event: String,
+    /// The commit the event came from, or the one that carries the move;
+    /// empty while the move is not committed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+}
+
+fn is_sha(s: &str) -> bool {
+    s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The commit that added each of `paths`, newest first; one `git log`.
+pub(crate) fn added_in(root: &Path, paths: &[&str]) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    if paths.is_empty() {
+        return m;
+    }
+    let mut args = vec![
+        "log",
+        "--no-renames",
+        "--diff-filter=A",
+        "--format=%x01%h",
+        "--name-only",
+        "--",
+    ];
+    args.extend(paths.iter().copied());
+    if let Some(out) = git(root, &args) {
+        let mut at = "";
+        for l in out.lines() {
+            if let Some(c) = l.strip_prefix('\u{1}') {
+                at = c;
+            } else if !l.is_empty() && !at.is_empty() {
+                m.entry(l.to_string()).or_insert_with(|| at.to_string());
+            }
+        }
+    }
+    m
 }
 
 /// A status word on intents that the repo does not define.
@@ -1236,7 +1282,7 @@ pub fn progress(
         // Build order, the ones on hold last: they are not next.
         let mut unfinished: Vec<&State> = st.iter().filter(|s| !s.done && !s.held).collect();
         unfinished.extend(st.iter().filter(|s| s.held));
-        let intents: Vec<IntentLeft> = unfinished
+        let mut intents: Vec<IntentLeft> = unfinished
             .iter()
             .skip(a.skip)
             .take(LEFT_MAX)
@@ -1256,6 +1302,11 @@ pub fn progress(
                 } else {
                     String::new()
                 },
+                moved: crate::moves::moved_of(s.rec).map(|(from, event, at)| MovedIn {
+                    from,
+                    event,
+                    commit: if is_sha(&at) { at } else { String::new() },
+                }),
                 acs: if s.acs.is_empty() {
                     String::new()
                 } else {
@@ -1280,6 +1331,25 @@ pub fn progress(
                     .collect(),
             })
             .collect();
+        // A move made in a commit (verify's) names no commit: the one that
+        // added its record does.
+        let need: Vec<(usize, &str)> = intents
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.moved.as_ref().is_some_and(|m| m.commit.is_empty()))
+            .filter_map(|(k, i)| {
+                st.iter()
+                    .find(|s| s.rec.meta.id == i.id)
+                    .map(|s| (k, s.rec.path.as_str()))
+            })
+            .collect();
+        let paths: Vec<&str> = need.iter().map(|(_, p)| *p).collect();
+        let added = added_in(root, &paths);
+        for (k, p) in need {
+            if let (Some(c), Some(m)) = (added.get(p), intents[k].moved.as_mut()) {
+                m.commit = c.clone();
+            }
+        }
         let total = unfinished.len();
         let shown = intents.len();
         Left {
