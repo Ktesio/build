@@ -19,6 +19,7 @@ label = "In Progress"         # optional; default: the name
 description = "Being built"   # optional
 aliases = ["wip"]             # optional: other words --state and --map-status accept
 active = true                 # flags, below
+on = { built = "review" }     # moves, below
 ```
 
 - `name` uses `a-z`, `0-9` and inner dashes. Two statuses can't share a name, and no alias may repeat a name or another alias. Aliases are compared in lower case, with spaces and underscores read as dashes.
@@ -49,6 +50,41 @@ A status with no flags is waiting work: `next` may start it. A `done` status can
 
 **How `next` chooses.** It looks at the unfinished intents whose dependencies are finished and whose status is neither `done` nor `next = false`, in build order. It resumes the first one that is started: in an `active` status, with a commit that carries it, with a cited check, or with a finished dependency. If none is started, it starts the first one. [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next) lists what comes before building in `next`.
 
+## Events
+
+A ktb command sees an event happen. The events are only what ktb sees today, from data it already has:
+
+| Event | Happens when | Seen by | The move goes into |
+| --- | --- | --- | --- |
+| `planned` | `ktb plan` opens a new slice for the intent (not a re-plan) | `plan` | the tree; the slice's first `verify --commit` carries it |
+| `committed` | a commit carries `Ktesio-Intent: <id>` (or an id in its restate chain) | `verify --commit`, `sync` | that commit, for `verify`; the tree, for `sync` |
+| `checks-cited` | every `acN` is cited by a tracked test or a `Ktesio-Checks:` trailer. Never for an intent with no checks | `verify --commit`, `sync` | as above |
+| `built` | the built rule below becomes true | `verify --commit`, `sync` | as above |
+| `deps-done` | every `depends_on` intent is finished: in a `done` status, or built | `verify --commit`, `sync`, `record --state` | as above; the tree, for `record --state` |
+| `slice-closed` | the slice's last task passes `verify --commit`, or `ktb plan --close` | `verify --commit`, `plan --close` | that commit, or the tree |
+| `task-stopped` | a task of the intent stops with its retries spent | `verify` | the tree |
+
+`verify --commit` compares HEAD with the commit it is about to make: its trailers and the tracked files. `sync` compares the commit it last moved intents for with HEAD, so it catches commits ktb didn't make, such as a hand commit or a teammate's. Its first run only marks HEAD. It writes the moves and leaves them for you, or for the next task commit, to commit.
+
+Not events: a PR opened, a review approved, a merge, a deploy, a live check, or an answered question. ktb sees none of them: it never opens PRs or reads GitHub, and questions don't link to intents. Move an intent for those with `--state` (below).
+
+## Moves
+
+A status lists the events that move an intent out of it, and where to:
+
+```toml
+[[status]]
+name = "in-progress"
+active = true
+on = { built = "review", task-stopped = "blocked" }
+```
+
+- **Edge-triggered.** A move fires when a ktb command sees the event happen while the intent is in that status. A condition that was already true when the intent entered the status moves nothing. So if you move an intent back after its checks were cited, it stays where you put it.
+- **One step per event.** The new status's own moves wait for a later event, so moves never chain. When several events fire at once, the first in the table above wins.
+- **The mark.** Each move restates the intent as `--state` does: the body is kept and its `Status:` lines are set. It adds the tag `moved-by-ktb` and a last body line such as `Moved: in-progress -> review on built (abc1234)`, naming the commit or slice when ktb knows it. A citation of the old id still counts for the moved intent.
+- **A person wins.** `--state` drops the mark and the `Moved:` line. A hand change after an event stays.
+- **Rules.** An event must be one of the seven. A move must lead to another defined status. A move can't lead from a `done` status to one that isn't: only a person moves finished work back. The moves can't form a cycle. A table that breaks a rule is refused, naming the status.
+
 ## Built work is never rebuilt
 
 An intent is built when every `acN` check is cited and every intent it depends on is finished. With no checks, it is built when a commit carries its `Ktesio-Intent:` trailer or, for a goal, when all its parts are finished. This rule is computed from the code and git, as it always was, and it wins over the tag:
@@ -70,6 +106,7 @@ ktb record intent --supersedes int-… --state review
 - `--state` takes a defined name or alias, and refuses any other word with the list.
 - `--supersedes` takes any id in the intent's restate chain and restates the live intent, so a caller that kept an old id still lands on the right record. The reply's `resolved_from` names the id it was given. An intent that a decision superseded (dropped) is refused, and so is a chain that forks (an intent split into parts): the message names the parts, and you restate the one you mean.
 - The command commits nothing: the caller commits `.ktesio/`.
+- When the new status finishes the last dependency of an intent whose status moves on `deps-done`, the reply's `moved` lists that move too.
 
 [Change an intent's state](@/docs/status.md#change-an-intent-s-state) says what the restated record keeps.
 
@@ -94,8 +131,9 @@ ktb record intent --map-status open=ready-for-dev on-hold=backlog --write  # res
 
 In a repo with `[[status]]`:
 
-- `ktb status --json` has `statuses`: `list` gives each status with its fields, its flags, `count` (active intents with that tag) and `built` (how many of those are built). `undefined` lists the undefined words on intents that have no defined status, with their counts; `both` counts intents with a defined status and an undefined word beside it; `untagged` counts intents with no status tag. `ktb status --left` gives each intent its `status`.
-- `ktb digest` shows a Statuses table: Status, Intents, Built.
+- `ktb status --json` has `statuses`: `list` gives each status with its fields, its flags, its `on` moves, `count` (active intents with that tag) and `built` (how many of those are built). `undefined` lists the undefined words and their counts, and `untagged` counts intents with no status tag. `ktb status --left` gives each intent its `status` and, when a move put it there, `moved`: `from`, `event` and `commit`.
+- `ktb digest` shows a Statuses table (Status, Intents, Built, Moved in) and a Moves table of the status changes committed since the digest start: Intent, From -> To, Event, Commit, and By (`ktb` or `person`).
+- The replies of `plan`, `verify`, `sync` and `record --state` list the moves they wrote in `moved`.
 - `ktb check` warns with `status-undefined` for each undefined word, and with `status-behind` for a built intent in a status with no flags.
 
 Without `[[status]]`, none of these show, and `check` gives no status findings.
@@ -121,15 +159,17 @@ description = "Written, not ready to build"
 name = "ready-for-dev"
 label = "Ready for Dev"
 description = "Specced and approved; can be built next"
+on = { planned = "in-progress", committed = "in-progress" }
 [[status]]
 name = "in-progress"
 label = "In Progress"
 description = "Being built"
 active = true
+on = { built = "review" }
 [[status]]
 name = "review"
 description = "PR open, waiting for review or a GO"
-next = false
+next = false                        # moved to merged by a CI step on merge
 [[status]]
 name = "merged"
 description = "Merged; production deploy or apply GO not run yet"
@@ -147,5 +187,6 @@ done = true
 - `next` resumes an intent in In Progress first, then starts the first Ready for Dev or Backlog intent in build order.
 - An intent in Review is never offered: it waits on a person or CI.
 - Merged, Deployed and Done all count as finished, so a story's dependents may start once it merges.
-- Merge, deploy and the live check move a story with `--state` from heronis' CI or by hand.
+- ktb moves a story Ready for Dev -> In Progress when `plan` opens its slice or a commit carries it, and In Progress -> Review when it is built, in the task commit that built it.
+- Merge, deploy and the live check move a story with `--state` from heronis' CI or by hand. Backlog -> Ready for Dev stays a person's approval.
 - Its older records carry `status-open`, `status-on-hold` and so on. A dry run of `--map-status` lists them, and `--write` after the owner's yes maps them.

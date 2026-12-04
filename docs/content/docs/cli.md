@@ -126,6 +126,8 @@ Writes one record and prints its id and path. `KIND` is one of the seven kinds. 
 ktb sync [--full]
 ```
 
+In a repo whose `[[status]]` has moves, `sync` also moves intents for the commits since its last run that ktb didn't make, and lists them in `moved`. See [Status rules](@/docs/statuses.md#events).
+
 Updates the index from changed files and records. The reply counts what changed and lists `affected`: records whose `paths` cover code that changed.
 
 - `--full` parses every file again. Use it only when the index looks wrong.
