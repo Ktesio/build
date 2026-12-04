@@ -309,6 +309,10 @@ pub struct ImportOut {
     /// edited, or outside git), so no `at <commit>` pins it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unpinned: Vec<String>,
+    /// Links its records would leave out, as `place rel:place`: the
+    /// document linked to is neither imported now nor held by a live record.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unlinked: Vec<String>,
     /// Records left `same` whose status tag is not the one their document
     /// gives, as when a restatement kept the importer's `source`: nothing
     /// is rewritten, so restate the record or fix the document.
@@ -6423,11 +6427,12 @@ fn describe_changes(
     let now: BTreeMap<String, Option<String>> = items
         .iter()
         .map(|i| {
-            let id = if i.state == "same" { &i.id } else { &i.old };
-            (
-                loc(&i.source).to_string(),
-                (!id.is_empty()).then(|| id.clone()),
-            )
+            let id = if i.state == "same" {
+                head_of(&i.id, heads)
+            } else {
+                i.old.clone()
+            };
+            (loc(&i.source).to_string(), (!id.is_empty()).then_some(id))
         })
         .collect();
     let rewritten: BTreeSet<String> = items
@@ -6450,7 +6455,7 @@ fn describe_changes(
                 Some(id.clone())
             }
             Some(_) => Some(l.clone()),
-            None => by_loc.get(l.as_str()).map(|r| r.meta.id.clone()),
+            None => by_loc.get(l.as_str()).map(|r| head_of(&r.meta.id, heads)),
         }
     };
     // Each part's body by place, for a document whose checks move into or
@@ -6593,6 +6598,134 @@ fn describe_changes(
     }
 }
 
+/// Live records with a `source`, by the place it names. Two branches that
+/// each import a document leave two records there: the one of the kind
+/// this import reads there, whose `source` is what it reads, else one whose
+/// state was set by hand, else the newest (created, then id, the record
+/// [`ktesio_model::heads`] follows), stands for the place; the other
+/// imported ones are listed by place, for the record written there next to
+/// supersede.
+type Places<'a> = (
+    BTreeMap<&'a str, &'a Record>,
+    BTreeMap<&'a str, Vec<&'a Record>>,
+);
+
+fn places<'a>(live: &[&'a Record], items: &[Item]) -> Places<'a> {
+    let mut read: BTreeMap<&str, (&str, Kind)> = BTreeMap::new();
+    for i in items {
+        read.entry(loc(&i.source)).or_insert((&i.source, i.kind));
+    }
+    let mut all: BTreeMap<&str, Vec<&Record>> = BTreeMap::new();
+    for r in live {
+        all.entry(loc(&r.meta.source)).or_default().push(*r);
+    }
+    let (mut by_loc, mut forks) = (BTreeMap::new(), BTreeMap::new());
+    for (l, v) in all {
+        let rank = |r: &&Record| {
+            let it = read.get(l);
+            (
+                it.is_some_and(|(_, k)| *k == r.meta.kind),
+                it.is_some_and(|(s, _)| same_source(&r.meta.source, s)),
+                r.meta.tags.iter().any(|t| t == BY_HAND),
+                r.meta.created.clone(),
+                r.meta.id.clone(),
+            )
+        };
+        let pick = v.iter().max_by_key(|r| rank(r)).copied();
+        let Some(pick) = pick else {
+            continue;
+        };
+        by_loc.insert(l, pick);
+        let imported = |r: &Record| r.meta.source.contains('#');
+        let others: Vec<&Record> = v
+            .into_iter()
+            .filter(|r| r.meta.id != pick.meta.id && imported(r))
+            .collect();
+        if imported(pick) && !others.is_empty() {
+            forks.insert(l, others);
+        }
+    }
+    (by_loc, forks)
+}
+
+/// The ids of the records at place `l` other than `r`, of kind `kind`
+/// ([`places`]).
+fn forked(forks: &BTreeMap<&str, Vec<&Record>>, l: &str, r: &Record, kind: Kind) -> Vec<String> {
+    forks
+        .get(l)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.meta.id != r.meta.id && f.meta.kind == kind)
+        .map(|f| f.meta.id.clone())
+        .collect()
+}
+
+/// `id`, or the live record it now stands for.
+fn head_of(id: &str, heads: &Heads) -> String {
+    heads.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+/// The order to write `items` in: each after the items at the places it
+/// depends on, touches or replaces, so every link names a record already
+/// written; else (a loop) as listed.
+fn write_order(items: &[Item]) -> Vec<usize> {
+    let at: BTreeMap<&str, usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.state != "same")
+        .map(|(n, i)| (loc(&i.source), n))
+        .collect();
+    let needs = |n: usize| -> Vec<usize> {
+        let i = &items[n];
+        i.parts
+            .iter()
+            .chain(&i.touches)
+            .chain(&i.replaces)
+            .filter_map(|l| at.get(l.as_str()).copied())
+            .filter(|&m| m != n)
+            .collect()
+    };
+    let mut done = vec![false; items.len()];
+    let mut out = Vec::with_capacity(items.len());
+    loop {
+        let before = out.len();
+        for n in 0..items.len() {
+            if !done[n] && needs(n).iter().all(|&m| done[m]) {
+                done[n] = true;
+                out.push(n);
+            }
+        }
+        if out.len() == items.len() {
+            return out;
+        }
+        if out.len() == before {
+            out.extend((0..items.len()).filter(|&n| !done[n]));
+            return out;
+        }
+    }
+}
+
+/// The links a write would leave out, as `place rel:place`: a part or a
+/// touched document that is neither imported now nor held by a live
+/// record. A dry run lists what the write does.
+fn unlinked(items: &[Item], by_loc: &BTreeMap<&str, &Record>) -> Vec<String> {
+    let now: std::collections::BTreeSet<&str> = items.iter().map(|i| loc(&i.source)).collect();
+    let mut out = Vec::new();
+    for it in items.iter().filter(|i| i.state != "same") {
+        for (rel, ls) in [("depends_on", &it.parts), ("touches", &it.touches)] {
+            for l in ls {
+                if !l.starts_with("id:")
+                    && !now.contains(l.as_str())
+                    && !by_loc.contains_key(l.as_str())
+                {
+                    out.push(format!("{} {rel}:{l}", loc(&it.source)));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Turn each `changed` item whose rewrite would differ from its live
 /// record only in the hash ([`same_record`]) into `same`, again until none
 /// turns, as an epic reads its stories' ids: a link to a story that is
@@ -6610,7 +6743,7 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads
                 return Some(id.to_string());
             }
             if let Some(id) = same.get(l) {
-                return Some(id.to_string());
+                return Some(head_of(id, heads));
             }
             // A record this import leaves alone (`--only`).
             (!now.contains(l))
@@ -6723,7 +6856,7 @@ pub fn import(
         .iter()
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
         .collect();
-    let by_loc: BTreeMap<&str, &Record> = live.iter().map(|r| (loc(&r.meta.source), *r)).collect();
+    let (by_loc, forks) = places(&live, &items);
     let dropped_ids: std::collections::BTreeSet<&str> = records
         .iter()
         .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
@@ -6779,6 +6912,17 @@ pub fn import(
                 it.state = "changed";
                 it.old = r.meta.id.clone();
             }
+            // The other records at its place (two branches each imported
+            // it): its rewrite supersedes them too.
+            for f in forked(&forks, l, r, it.kind) {
+                if taken.insert(f.clone()) {
+                    it.retires.push(f);
+                }
+            }
+            if it.state == "same" && !it.retires.is_empty() {
+                it.state = "changed";
+                it.old = std::mem::take(&mut it.id);
+            }
         } else if let Some(r) = settled.get(l) {
             if let Some(d) = was_dropped.get(l).filter(|_| !dropped_now.contains(l)) {
                 it.state = "changed";
@@ -6799,7 +6943,11 @@ pub fn import(
     // either, a dropped one gets only that.
     let mut done = None;
     let mut closed_locs = std::collections::BTreeSet::new();
-    for it in items.iter_mut().filter(|i| i.state == "changed") {
+    // Not over other records at its place: its rewrite retires them.
+    for it in items
+        .iter_mut()
+        .filter(|i| i.state == "changed" && i.retires.is_empty())
+    {
         let Some(r) = by_loc
             .get(loc(&it.source))
             .or_else(|| by_loc.get(it.legacy.as_str()))
@@ -7163,6 +7311,7 @@ pub fn import(
         .map(|(p, _)| p.to_string())
         .filter(|p| repo.root.join(p).is_file())
         .collect();
+    let unlinked = unlinked(&items, &by_loc);
     let pins = pins(&repo.root, &pointed, &commits);
     let unpinned: Vec<String> = pointed
         .into_iter()
@@ -7178,16 +7327,9 @@ pub fn import(
         let mut ids: BTreeMap<String, String> = items
             .iter()
             .filter(|i| i.state == "same")
-            .map(|i| (loc(&i.source).to_string(), i.id.clone()))
+            .map(|i| (loc(&i.source).to_string(), head_of(&i.id, &heads)))
             .collect();
-        let mut order: Vec<usize> = (0..items.len()).collect();
-        order.sort_by_key(|&i| match &items[i] {
-            it if !it.replaces.is_empty() => 3,
-            it if !it.touches.is_empty() => 2,
-            it if !it.parts.is_empty() => 1,
-            _ => 0,
-        });
-        for i in order {
+        for i in write_order(&items) {
             if items[i].state == "same" {
                 continue;
             }
@@ -7198,7 +7340,7 @@ pub fn import(
                 }
                 ids.get(l.as_str())
                     .cloned()
-                    .or_else(|| by_loc.get(l.as_str()).map(|r| r.meta.id.clone()))
+                    .or_else(|| by_loc.get(l.as_str()).map(|r| head_of(&r.meta.id, &heads)))
             };
             let mut supersedes: Vec<String> = it.revives.clone();
             supersedes.extend(it.retires.iter().cloned());
@@ -7390,6 +7532,7 @@ pub fn import(
         stale,
         lines_moved,
         unpinned,
+        unlinked,
         state_drift,
         matched: std::mem::take(&mut c.matched),
         orphans: std::mem::take(&mut c.orphans),
@@ -7471,21 +7614,19 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
-    let by_loc: BTreeMap<&str, &Record> = records
+    let live: Vec<&Record> = records
         .iter()
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
-        .map(|r| (loc(&r.meta.source), r))
         .collect();
-    if by_loc.is_empty() {
+    if live.is_empty() {
         return Vec::new();
     }
-    let heads = ktesio_model::heads(records);
-    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let has = |tags: &[&str]| {
-        by_loc
-            .values()
+        live.iter()
             .any(|r| r.meta.tags.iter().any(|t| tags.contains(&t.as_str())))
     };
+    let heads = ktesio_model::heads(records);
+    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let mut froms: Vec<&'static str> = Vec::new();
     if has(&["speckit", "constitution"]) {
         froms.push("speckit");
@@ -7514,6 +7655,8 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         };
         let mut seen = std::collections::BTreeSet::new();
         let mut items = std::mem::take(&mut c.out);
+        // The record that stands for each place, as `import` reads it.
+        let (by_loc, forks) = places(&live, &items);
         items.retain(|i| seen.insert(i.source.clone()));
         // A ledger entry keyed the old way is read against its old record.
         let find = |it: &Item| {
@@ -7524,7 +7667,10 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         };
         for it in &mut items {
             if let Some(r) = find(it) {
-                if same_source(&r.meta.source, &it.source) {
+                // Other records at its place: `import` rewrites it to
+                // supersede them.
+                it.retires = forked(&forks, loc(&r.meta.source), r, it.kind);
+                if same_source(&r.meta.source, &it.source) && it.retires.is_empty() {
                     it.state = "same";
                     it.id = r.meta.id.clone();
                 } else {
@@ -7542,7 +7688,9 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
                 continue;
             };
             let l = loc(&r.meta.source);
-            if closed_already(it, r, &mut done, &repo.root, records).is_some() {
+            if it.retires.is_empty()
+                && closed_already(it, r, &mut done, &repo.root, records).is_some()
+            {
                 continue;
             }
             let path = l.split('@').next().unwrap_or(l).to_string();
