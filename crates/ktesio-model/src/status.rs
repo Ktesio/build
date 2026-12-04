@@ -8,6 +8,17 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// The events a status's `on` table may name: what ktb sees today.
+pub const EVENTS: [&str; 7] = [
+    "planned",
+    "committed",
+    "checks-cited",
+    "built",
+    "deps-done",
+    "slice-closed",
+    "task-stopped",
+];
+
 use crate::config::Config;
 
 /// One `[[status]]` table.
@@ -33,6 +44,46 @@ pub struct Status {
     /// False: `next` never offers it and a goal run stops at it (held).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub next: bool,
+    /// Moves out of it: event -> the status an intent moves to when a ktb
+    /// command sees that event ([`EVENTS`]). Order-preserving: the first
+    /// event in table order matters later.
+    #[serde(default, with = "on_table", skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<(String, String)>,
+}
+
+/// The `on` inline table, read and written in its own order (the first
+/// event in table order matters later); a `Vec` of pairs, not a map.
+mod on_table {
+    use serde::de::{MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S: Serializer>(v: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(Some(v.len()))?;
+        for (e, t) in v {
+            m.serialize_entry(e, t)?;
+        }
+        m.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Vec<(String, String)>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a table of event = status")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some((k, v)) = a.next_entry::<String, String>()? {
+                    out.push((k, v));
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_map(V)
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -55,6 +106,7 @@ impl Status {
             done,
             active,
             next,
+            on: Vec::new(),
         }
     }
 }
@@ -225,6 +277,53 @@ pub fn validate(list: &[Status]) -> std::result::Result<(), String> {
             seen.push((w, s.name.as_str()));
         }
     }
+    // Moves: known events, defined targets, never from done to not done,
+    // and no cycle.
+    let get = |n: &str| list.iter().find(|s| s.name == n);
+    for s in list {
+        for (e, to) in &s.on {
+            if !EVENTS.contains(&e.as_str()) {
+                return Err(format!(
+                    "[[status]] {}: on {e:?} is no event; events are {}",
+                    s.name,
+                    EVENTS.join(", ")
+                ));
+            }
+            let Some(t) = get(to) else {
+                return Err(format!(
+                    "[[status]] {}: on {e} moves to {to:?}, which is no status",
+                    s.name
+                ));
+            };
+            if t.name == s.name {
+                return Err(format!("[[status]] {}: on {e} moves to itself", s.name));
+            }
+            if s.done && !t.done {
+                return Err(format!(
+                    "[[status]] {}: on {e} moves finished work back to {to}; only a person does that",
+                    s.name
+                ));
+            }
+        }
+    }
+    for s in list {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut todo: Vec<&str> = s.on.iter().map(|(_, t)| t.as_str()).collect();
+        while let Some(n) = todo.pop() {
+            if n == s.name {
+                return Err(format!(
+                    "[[status]] {}: its moves lead back to it, a cycle",
+                    s.name
+                ));
+            }
+            if !seen.contains(&n) {
+                seen.push(n);
+                if let Some(t) = get(n) {
+                    todo.extend(t.on.iter().map(|(_, x)| x.as_str()));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -260,6 +359,20 @@ mod tests {
         let e = validate(&[Status::new("Review", false, false, true)]).unwrap_err();
         assert!(e.contains("Review"), "{e}");
         assert!(validate(&[Status::new("merged", true, true, true)]).is_err());
+        let mut a = Status::new("a", false, false, true);
+        let mut b = Status::new("b", false, false, true);
+        a.on.push(("built".into(), "b".into()));
+        assert!(validate(&[a.clone(), b.clone()]).is_ok());
+        b.on.push(("task-stopped".into(), "a".into()));
+        let e = validate(&[a.clone(), b.clone()]).unwrap_err();
+        assert!(e.contains("cycle") && e.contains("[[status]] a"), "{e}");
+        b.on.clear();
+        a.on.push(("lunch".into(), "b".into()));
+        assert!(
+            validate(&[a.clone(), b.clone()])
+                .unwrap_err()
+                .contains("lunch")
+        );
         assert!(validate(&[Status::new("cancelled", false, false, true)]).is_err());
         let mut d = Status::new("done", true, false, true);
         d.aliases.push("Cancelled".into());
