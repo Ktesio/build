@@ -212,6 +212,34 @@ pub struct PlanOut {
     /// `closed` after `close`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
+    /// The plan's intent, moved to another status by a `[[status]]` move
+    /// (`planned` on a new slice, `slice-closed` on `close`): written to
+    /// the tree, carried by the slice's next task commit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<ktesio_model::Move>,
+}
+
+/// Write the move `event` causes for the live intent of `intent`, if its
+/// status has one. `at` names the slice.
+fn slice_moves(
+    repo: &Repo,
+    intent: &str,
+    event: &'static str,
+    at: &str,
+) -> Result<Vec<ktesio_model::Move>> {
+    let statuses = ktesio_model::Statuses::load(&repo.root);
+    if intent.is_empty() || !ktesio_model::any_moves(&statuses) {
+        return Ok(Vec::new());
+    }
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let live = ktesio_model::live_intent(&records, intent).to_string();
+    let only = [event];
+    let seen = ktesio_model::Seen {
+        local: vec![(live, event)],
+        only: Some(&only),
+        ..Default::default()
+    };
+    ktesio_model::write_moves(repo, &ktesio_model::due(&statuses, &records, &seen), at)
 }
 
 /// Tags `[guard.risk]` in ktesio.toml gives a set of files.
@@ -354,7 +382,7 @@ pub fn plan(
     a: PlanArgs,
 ) -> Result<PlanOut> {
     if a.close {
-        return close(store, &a);
+        return close(repo, store, &a);
     }
     if a.tasks.is_empty() && a.calls.is_empty() {
         return Err(Error::usage("plan needs tasks or calls"));
@@ -910,6 +938,12 @@ pub fn plan(
     // nothing to do leaves it finished.
     settle_slice(&tx, &slice, true)?;
     tx.commit().map_err(st)?;
+    // A new slice for an intent is the `planned` event.
+    let moved = if replan {
+        Vec::new()
+    } else {
+        slice_moves(repo, &a.intent, "planned", &slice)?
+    };
     Ok(PlanOut {
         slice,
         tasks,
@@ -919,6 +953,7 @@ pub fn plan(
         warn,
         dropped,
         status: String::new(),
+        moved,
     })
 }
 
@@ -955,7 +990,7 @@ pub fn task_done(store: &Store, slice: &str) -> Result<()> {
 
 /// `close`: drop a slice's unfinished tasks and close it. Done tasks are
 /// history and stay.
-fn close(store: &Store, a: &PlanArgs) -> Result<PlanOut> {
+fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
     if a.slice.is_empty() {
         return Err(Error::usage("close needs the slice to close"));
     }
@@ -987,7 +1022,13 @@ fn close(store: &Store, a: &PlanArgs) -> Result<PlanOut> {
     .map_err(st)?;
     tx.execute("UPDATE slices SET status='closed' WHERE id=?1", [&a.slice])
         .map_err(st)?;
+    let intent: String = tx
+        .query_row("SELECT intent FROM slices WHERE id=?1", [&a.slice], |r| {
+            r.get(0)
+        })
+        .map_err(st)?;
     tx.commit().map_err(st)?;
+    let moved = slice_moves(repo, &intent, "slice-closed", &a.slice)?;
     Ok(PlanOut {
         slice: a.slice.clone(),
         tasks: Vec::new(),
@@ -997,6 +1038,7 @@ fn close(store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         warn: Vec::new(),
         dropped,
         status: "closed".into(),
+        moved,
     })
 }
 

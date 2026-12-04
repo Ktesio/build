@@ -118,7 +118,100 @@ pub struct VerifyOut {
     pub next: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// Intents moved to another status by what this verify saw (a
+    /// `[[status]]` move): in its commit, or in the tree when it stopped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<ktesio_model::Move>,
     pub ms: u64,
+}
+
+/// The moves the commit about to be made causes (its trailers and the
+/// tree against HEAD, and the slice closing when this is its last task),
+/// written and staged so that commit carries them; with the moves `plan`
+/// left in the tree for this task's intent.
+fn commit_moves(
+    repo: &Repo,
+    store: &Store,
+    t: &Task,
+    msg: &str,
+) -> Result<Vec<ktesio_model::Move>> {
+    let statuses = ktesio_model::Statuses::load(&repo.root);
+    if !ktesio_model::any_moves(&statuses) {
+        return Ok(Vec::new());
+    }
+    let root = &repo.root;
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let mut local = Vec::new();
+    if !t.slice.is_empty() && !t.intent.is_empty() {
+        let open: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM tasks WHERE slice=?1 AND status!='done' AND id!=?2",
+                params![t.slice, t.id],
+                |r| r.get(0),
+            )
+            .map_err(st)?;
+        if open == 0 {
+            let live = ktesio_model::live_intent(&records, &t.intent).to_string();
+            local.push((live, "slice-closed"));
+        }
+    }
+    let seen = ktesio_model::Seen {
+        before: ktesio_model::facts(root, &records, ktesio_model::View::Rev("HEAD")),
+        after: ktesio_model::facts(root, &records, ktesio_model::View::Work { msg }),
+        local,
+        ..Default::default()
+    };
+    let due = ktesio_model::due(&statuses, &records, &seen);
+    let moved = ktesio_model::write_moves(repo, &due, "")?;
+    // Stage what this wrote, and the moves still in the tree on this
+    // task's intent (plan's), down its chain.
+    let mut paths: Vec<String> = moved.iter().map(|m| m.path.clone()).collect();
+    if !t.intent.is_empty() {
+        let (records, _) = repo.load(&Kind::ALL)?;
+        let loose: BTreeSet<String> = changed_files(repo)
+            .into_iter()
+            .filter(|p| p.starts_with(".ktesio/intents/"))
+            .collect();
+        let mut at = ktesio_model::live_intent(&records, &t.intent).to_string();
+        for _ in 0..16 {
+            let Some(r) = records.iter().find(|r| r.meta.id == at) else {
+                break;
+            };
+            if !loose.contains(&r.path) || ktesio_model::moved_of(r).is_none() {
+                break;
+            }
+            paths.push(r.path.clone());
+            match r.meta.supersedes.first() {
+                Some(s) => at = s.clone(),
+                None => break,
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    if !paths.is_empty() {
+        let spec: String = paths.iter().map(|p| format!(":(literal){p}\0")).collect();
+        git_paths(repo, &["add", "-A"], &spec)?;
+    }
+    Ok(moved)
+}
+
+/// The move a task that stopped with its retries spent causes
+/// (`task-stopped`), written to the tree.
+fn stopped_moves(repo: &Repo, intent: &str) -> Result<Vec<ktesio_model::Move>> {
+    let statuses = ktesio_model::Statuses::load(&repo.root);
+    if !ktesio_model::any_moves(&statuses) {
+        return Ok(Vec::new());
+    }
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let live = ktesio_model::live_intent(&records, intent).to_string();
+    let seen = ktesio_model::Seen {
+        local: vec![(live, "task-stopped")],
+        only: Some(&["task-stopped"]),
+        ..Default::default()
+    };
+    ktesio_model::write_moves(repo, &ktesio_model::due(&statuses, &records, &seen), "")
 }
 
 pub(crate) fn now() -> i64 {
@@ -1652,6 +1745,9 @@ pub fn verify(
             };
             stage(repo, &stray)?;
             let msg = with_message(&a.message, msg);
+            if !merging {
+                out.moved = commit_moves(repo, store, &t, &msg)?;
+            }
             // A merge keeps git's own message, minus its comment lines.
             let how: &[&str] = if merging {
                 &["commit", "-q", "--no-edit", "--cleanup=strip"]
@@ -1682,6 +1778,10 @@ pub fn verify(
             if !ok.status.success() {
                 if let Some(tree) = &index {
                     git(&repo.root, &["read-tree", tree.trim()]);
+                }
+                // The moves were for this commit.
+                for m in out.moved.drain(..) {
+                    let _ = std::fs::remove_file(repo.root.join(&m.path));
                 }
                 return Err(Error::env(format!(
                     "git commit failed: {} {}",
@@ -1814,6 +1914,12 @@ pub fn verify(
         } else {
             "failed"
         };
+        if status == "stopped" && !t.intent.is_empty() {
+            match stopped_moves(repo, &t.intent) {
+                Ok(m) => out.moved = m,
+                Err(e) => out.flags.push(format!("status move not written: {e}")),
+            }
+        }
         let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
         let done = store
             .conn
