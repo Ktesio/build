@@ -139,7 +139,7 @@ fn commit_moves(
     msg: &str,
     written: &mut Vec<ktesio_model::Move>,
 ) -> Result<()> {
-    let statuses = ktesio_model::Statuses::load(&repo.root);
+    let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if !ktesio_model::any_moves(&statuses) {
         return Ok(());
     }
@@ -204,7 +204,7 @@ fn commit_moves(
 /// The move a task that stopped with its retries spent causes
 /// (`task-stopped`), written to the tree.
 fn stopped_moves(repo: &Repo, intent: &str) -> Result<Vec<ktesio_model::Move>> {
-    let statuses = ktesio_model::Statuses::load(&repo.root);
+    let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if !ktesio_model::any_moves(&statuses) {
         return Ok(Vec::new());
     }

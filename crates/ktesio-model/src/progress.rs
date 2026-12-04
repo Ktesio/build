@@ -862,9 +862,7 @@ fn graph_at<'a>(root: &Path, records: &'a [Record], want_signals: bool, view: Vi
                 .iter()
                 .filter_map(|s| by_id.get(s.as_str()))
             {
-                if crate::record::same_but_status(&old.body, &r.body)
-                    && !ids.contains(&old.meta.id.as_str())
-                {
+                if crate::moves::same_intent(old, r) && !ids.contains(&old.meta.id.as_str()) {
                     ids.push(old.meta.id.as_str());
                 }
             }

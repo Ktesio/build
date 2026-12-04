@@ -300,7 +300,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 for m in &out.moved {
                     s.push_str(&format!(
                         "moved     {} {} -> {} on {} ({})\n",
-                        m.id, m.from, m.to, m.event, m.at
+                        m.id, m.from, m.to, m.event, m.commit
                     ));
                 }
                 s

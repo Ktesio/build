@@ -330,3 +330,172 @@ fn state_fires_deps_done_on_dependents() {
     assert!(!r.dirty());
     assert_eq!(r.status_of("int-e00002"), "ready-for-dev");
 }
+
+/// Records that supersede `id`, read from the files.
+fn superseding(r: &Repo, id: &str) -> usize {
+    std::fs::read_dir(r.root().join(".ktesio/intents"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .filter(|f| {
+            f.lines()
+                .any(|l| l.starts_with("supersedes = ") && l.contains(&format!("\"{id}\"")))
+        })
+        .count()
+}
+
+/// int-qn0s8w#ac7: two `sync`s at once (two terminals, a hook and a
+/// person) write one move between them, never two records that both
+/// supersede the intent.
+#[test]
+fn concurrent_syncs_write_one_move() {
+    let r = Repo::new("race", MOVES);
+    r.intent("int-f00001", "2026-12-01", "in-progress", "");
+    r.commit("records");
+    r.ok(&["sync", "--json"], "");
+    r.put("tests/f.rs", "// int-f00001#ac1\n");
+    r.commit("cite by hand");
+    let bin = env!("CARGO_BIN_EXE_ktb");
+    let kids: Vec<_> = (0..4)
+        .map(|_| {
+            Command::new(bin)
+                .args(["sync", "--json"])
+                .current_dir(r.root())
+                .env("HOME", r.dir.join("home"))
+                .env("KTESIO_APPS_DIR", &r.dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut moved = 0;
+    for k in kids {
+        let o = k.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        moved += v["moved"].as_array().map_or(0, Vec::len);
+    }
+    assert_eq!(moved, 1);
+    assert_eq!(superseding(&r, "int-f00001"), 1);
+    assert_eq!(r.status_of("int-f00001"), "review");
+    assert!(!r.root().join(".ktesio/cache/moves.lock").exists());
+}
+
+/// int-qn0s8w#ac7: an intent whose record has an uncommitted edit that
+/// keeps its status still moves for the window's event; one whose status
+/// a person changed after HEAD does not (the event came first).
+#[test]
+fn an_uncommitted_edit_keeps_the_event() {
+    let r = Repo::new("edited", MOVES);
+    r.intent("int-g00001", "2026-12-01", "in-progress", "");
+    r.intent("int-g00002", "2026-12-01", "review", "");
+    r.commit("records");
+    r.ok(&["sync", "--json"], "");
+    // An edit of the text, not committed.
+    let p = r.root().join(".ktesio/intents/int-g00001.md");
+    let text = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(&p, text.replace("Why.", "Why, said better.")).unwrap();
+    // A hand move of g00002 into in-progress, not committed.
+    let p2 = r.root().join(".ktesio/intents/int-g00002.md");
+    let text = std::fs::read_to_string(&p2).unwrap();
+    std::fs::write(&p2, text.replace("status-review", "status-in-progress")).unwrap();
+    r.put("tests/g.rs", "// int-g00001#ac1\n// int-g00002#ac1\n");
+    r.git(&["add", "tests"]);
+    r.git(&["commit", "-qm", "cite by hand"]);
+    let s = r.ok(&["sync", "--json"], "");
+    let moved = s["moved"].as_array().unwrap();
+    assert_eq!(moved.len(), 1, "{s}");
+    assert_eq!(moved[0]["from_id"], "int-g00001", "{s}");
+    assert_eq!(moved[0]["to"], "review", "{s}");
+    assert_eq!(r.status_of("int-g00002"), "in-progress");
+}
+
+/// int-qn0s8w#ac7: a move `sync` wrote that a person discarded before
+/// committing it is written again by the next `sync`, for the same event
+/// and commit.
+#[test]
+fn a_discarded_move_is_written_again() {
+    let r = Repo::new("discard", MOVES);
+    r.intent("int-h00001", "2026-12-01", "in-progress", "");
+    r.commit("records");
+    r.ok(&["sync", "--json"], "");
+    r.put("tests/h.rs", "// int-h00001#ac1\n");
+    r.commit("cite by hand");
+    let head = r
+        .git(&["rev-parse", "--short=7", "HEAD"])
+        .trim()
+        .to_string();
+    let s = r.ok(&["sync", "--json"], "");
+    assert_eq!(s["moved"][0]["commit"], head.as_str(), "{s}");
+    let first = s["moved"][0]["id"].as_str().unwrap().to_string();
+    r.git(&["clean", "-fdq", ".ktesio/intents"]);
+    assert_eq!(r.status_of("int-h00001"), "in-progress");
+    // Same HEAD: the move comes back.
+    let s = r.ok(&["sync", "--json"], "");
+    let m = &s["moved"][0];
+    assert_eq!(
+        (m["from_id"].as_str(), m["to"].as_str(), m["event"].as_str()),
+        (Some("int-h00001"), Some("review"), Some("built")),
+        "{s}"
+    );
+    assert_ne!(m["id"], first.as_str());
+    assert!(
+        r.live("int-h00001")["body"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("on built ({head})"))
+    );
+    // Discarded again, then a new commit: it comes back once.
+    r.git(&["clean", "-fdq", ".ktesio/intents"]);
+    r.put("src/c.txt", "three\n");
+    r.commit("more");
+    let s = r.ok(&["sync", "--json"], "");
+    assert_eq!(s["moved"].as_array().map_or(0, Vec::len), 1, "{s}");
+    assert_eq!(superseding(&r, "int-h00001"), 1);
+    // Committed: settled, nothing more.
+    r.commit("moves");
+    let s = r.ok(&["sync", "--json"], "");
+    assert!(s.get("moved").is_none(), "{s}");
+}
+
+/// int-qn0s8w#ac7: a move `sync` wrote and the person committed after
+/// later commits entered its status at that `sync`, so an event between
+/// the two still moves it.
+#[test]
+fn a_committed_sync_move_keeps_its_window() {
+    let r = Repo::new("late-commit", MOVES);
+    r.intent("int-k00001", "2026-12-01", "ready-for-dev", "");
+    r.commit("records");
+    r.ok(&["sync", "--json"], "");
+    r.put("src/k.txt", "k\n");
+    r.git(&["add", "src"]);
+    r.git(&["commit", "-qm", "start\n\nKtesio-Intent: int-k00001"]);
+    let s = r.ok(&["sync", "--json"], "");
+    assert_eq!(s["moved"][0]["to"], "in-progress", "{s}");
+    r.put("tests/k.rs", "// int-k00001#ac1\n");
+    r.git(&["add", "tests"]);
+    r.git(&["commit", "-qm", "cite by hand"]);
+    r.commit("the move");
+    let s = r.ok(&["sync", "--json"], "");
+    let m = &s["moved"][0];
+    assert_eq!(
+        (m["to"].as_str(), m["event"].as_str()),
+        (Some("review"), Some("built")),
+        "{s}"
+    );
+}
+
+/// A mark that is not a commit id is never handed to git: it reads as a
+/// first run.
+#[test]
+fn a_bad_mark_reads_as_a_first_run() {
+    let r = Repo::new("bad-mark", MOVES);
+    r.intent("int-j00001", "2026-12-01", "in-progress", "");
+    r.commit("records");
+    r.put(".ktesio/cache/moved", "--output=/dev/null\n");
+    let s = r.ok(&["sync", "--json"], "");
+    assert!(s.get("moved").is_none(), "{s}");
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let mark = std::fs::read_to_string(r.root().join(".ktesio/cache/moved")).unwrap();
+    assert_eq!(mark.lines().next(), head.lines().next());
+}

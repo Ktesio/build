@@ -172,6 +172,17 @@ impl Statuses {
             .unwrap_or_default()
     }
 
+    /// As [`Statuses::load`], but a `ktesio.toml` that can't be read or is
+    /// invalid is an error, not the built-in four: commands that write
+    /// moves use it, so a broken table is reported instead of read as one
+    /// without moves. No file at all is the built-in four.
+    pub fn try_load(root: &Path) -> crate::error::Result<Statuses> {
+        if !root.join(crate::config::CONFIG_FILE).exists() {
+            return Ok(Statuses::default());
+        }
+        Config::load(root).map(|c| Statuses::of(&c))
+    }
+
     pub fn get(&self, name: &str) -> Option<&Status> {
         self.list.iter().find(|s| s.name == name)
     }

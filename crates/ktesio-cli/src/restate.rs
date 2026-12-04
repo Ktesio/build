@@ -190,7 +190,8 @@ pub fn restate(
     if by_hand && !r.meta.source.is_empty() && !tags.iter().any(|t| t == crate::import::BY_HAND) {
         tags.push(crate::import::BY_HAND.to_string());
     }
-    let (body, status_lines) = ktesio_model::set_status(&ktesio_model::strip_moved(&r.body), state);
+    let (body, status_lines) =
+        ktesio_model::set_status(&ktesio_model::strip_moved(&r.body, &r.meta.tags), state);
     let out = ktesio_model::record(
         repo,
         RecordArgs {

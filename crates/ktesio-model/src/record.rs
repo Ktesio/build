@@ -314,10 +314,11 @@ pub fn set_status(body: &str, state: &str) -> (String, usize) {
 }
 
 /// Whether two bodies are the same but for the values of their status
-/// lines ([`set_status`]) and the `Moved:` line a status move adds.
+/// lines ([`set_status`]). For records, `moves::same_intent` also leaves
+/// out the `Moved:` line a status move adds.
 pub fn same_but_status(a: &str, b: &str) -> bool {
     let norm = |s: &str| {
-        let (s, _) = set_status(&crate::moves::strip_moved(s), "");
+        let (s, _) = set_status(s, "");
         s.trim_end().to_string()
     };
     a == b || norm(a) == norm(b)

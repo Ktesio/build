@@ -227,7 +227,7 @@ fn slice_moves(
     event: &'static str,
     at: &str,
 ) -> Result<Vec<ktesio_model::Move>> {
-    let statuses = ktesio_model::Statuses::load(&repo.root);
+    let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if intent.is_empty() || !ktesio_model::any_moves(&statuses) {
         return Ok(Vec::new());
     }
