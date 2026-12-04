@@ -8,6 +8,7 @@
 mod config;
 mod drift;
 mod error;
+mod moves;
 mod ops;
 mod progress;
 mod record;
@@ -22,6 +23,10 @@ pub use config::{
 };
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
+pub use moves::{
+    Due, MOVED_BY_KTB, Move, Seen, any as any_moves, due, moved_line, moved_of, strip_moved,
+    sync as sync_moves, write as write_moves,
+};
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
     record, search_window, status,
