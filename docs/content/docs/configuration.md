@@ -177,6 +177,20 @@ Commit trailers for issue trackers. Everything is off until set.
 | --- | --- | --- |
 | `keep_citations` | `[]` | paths or globs whose citations of superseded record ids stay as written: `ktb check` gives them no `stale-citation`. See [Drift](@/docs/records.md#drift) |
 
+## `[[status]]`
+
+One table per intent status, in column order. With none, the built-in `open`, `in-progress`, `on-hold` and `done` apply. `ktb init` never writes it, and a `ktb` older than this feature refuses a file that has it. See [Status rules](@/docs/statuses.md).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `name` | required | `a-z`, `0-9` and inner dashes: the tag `status-<name>`, the word `--state` takes |
+| `label` | the name | the name people see |
+| `description` | `""` | what the status means |
+| `aliases` | `[]` | other words `--state` and `--map-status` accept for it |
+| `done` | `false` | finished: never next, unblocks dependents, counts in `done` |
+| `active` | `false` | being worked on: `next` resumes it first |
+| `next` | `true` | `false`: never next, and a goal run stops at it |
+
 ## Environment variables
 
 Variables `ktb` reads:
