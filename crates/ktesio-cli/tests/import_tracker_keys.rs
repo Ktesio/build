@@ -99,7 +99,7 @@ fn a_cut_tracker_key_matches_its_story_file() {
         &format!("{IA}/1-2-sign-out-draft.md"),
         &format!("# Story 1.2 draft\n\n{STORY}"),
     );
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     let t = &out["tracker"];
     // int-v6tc5t#ac1: the cut key and its file match.
     assert_eq!(

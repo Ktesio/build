@@ -370,6 +370,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let from = a.value("from")?;
             let dry = a.flag("dry-run");
             let cleanup = a.flag("cleanup");
+            let no_statuses = a.flag("no-statuses");
             let force = a.flag("force");
             let only = a.values("only")?;
             let refs = a.values("source-ref")?;
@@ -405,7 +406,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     import::newer_say(v)
                 )));
             }
-            let mut out = import::import(&repo, &from, dry, cleanup, &only, &refs)?;
+            let mut out =
+                import::import_with(&repo, &from, dry, cleanup, &only, &refs, !no_statuses)?;
             out.behind = behind;
             out.newer = newer;
             if !dry {
@@ -584,6 +586,18 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     s.push_str(&format!(
                         "orphan status lines (no ledger entry holds them): {}\n",
                         out.orphans.join("; ")
+                    ));
+                }
+                if let Some(st) = out.statuses.as_ref().filter(|s| !s.adopted.is_empty()) {
+                    let w: Vec<String> = st.adopted.iter().map(|a| a.name.clone()).collect();
+                    let verb = if st.written {
+                        "written to ktesio.toml"
+                    } else {
+                        "to write to ktesio.toml (--no-statuses keeps the built-in four)"
+                    };
+                    s.push_str(&format!(
+                        "statuses taken from sprint-status.yaml, {verb}: {}\n",
+                        w.join(", ")
                     ));
                 }
                 if let Some(st) = out.statuses.as_ref().filter(|s| !s.unmatched.is_empty()) {

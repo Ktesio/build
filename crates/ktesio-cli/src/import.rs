@@ -367,7 +367,24 @@ pub struct ImportOut {
 /// What import did with the repo's `[[status]]`.
 #[derive(Debug, Serialize)]
 pub struct StatusReport {
+    /// The statuses a first BMAD import took from sprint-status.yaml's
+    /// `Story Status` legend, in its order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adopted: Vec<Adopted>,
+    /// A real import wrote `adopted` to `ktesio.toml`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
     pub unmatched: Vec<Unmatched>,
+}
+
+/// One status taken from BMAD's legend, with its flags.
+#[derive(Debug, Serialize)]
+pub struct Adopted {
+    pub name: String,
+    pub description: String,
+    pub done: bool,
+    pub active: bool,
+    pub next: bool,
 }
 
 /// A source status word no `[[status]]` name or alias matches.
@@ -2652,6 +2669,10 @@ struct Ctx<'a> {
     tracker_file: String,
     /// The repo's statuses: source words map to their names and aliases.
     statuses: ktesio_model::Statuses,
+    /// A first BMAD import may take the tracker's legend as the statuses.
+    may_adopt: bool,
+    /// The statuses it took, to write to `ktesio.toml`.
+    adopted: Vec<ktesio_model::Status>,
     /// Source words no status names: word -> (times read, files).
     unmatched: BTreeMap<String, (usize, std::collections::BTreeSet<String>)>,
     used_keys: std::collections::BTreeSet<String>,
@@ -2809,6 +2830,8 @@ impl<'a> Ctx<'a> {
             tracker: BTreeMap::new(),
             tracker_file: String::new(),
             statuses: ktesio_model::Statuses::try_load(root).unwrap_or_default(),
+            may_adopt: false,
+            adopted: Vec::new(),
             unmatched: BTreeMap::new(),
             used_keys: Default::default(),
             untracked: Vec::new(),
@@ -5409,6 +5432,124 @@ fn dev_status(text: &str) -> BTreeMap<String, String> {
     m
 }
 
+/// BMAD's documented story statuses, with the descriptions its
+/// sprint-status.yaml template gives, for a tracker without the legend.
+const BMAD_STORY_STATUSES: &[(&str, &str)] = &[
+    ("backlog", "Story only exists in the epic file"),
+    ("ready-for-dev", "Story file created in the stories folder"),
+    (
+        "in-progress",
+        "Developer actively working on implementation",
+    ),
+    ("review", "Ready for code review"),
+    ("done", "Story completed"),
+];
+
+/// The statuses of the `Story Status:` list in sprint-status.yaml's
+/// `STATUS DEFINITIONS` comment block, in file order, or BMAD's documented
+/// five. Flags go by name: `in-progress` is active, `review` is never next,
+/// `done` is done.
+fn story_legend(text: &str) -> Vec<ktesio_model::Status> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut on = false;
+    for l in text.lines() {
+        let Some(c) = l.trim_start().strip_prefix('#') else {
+            if on {
+                break;
+            }
+            continue;
+        };
+        let c = c.trim();
+        if !on {
+            on = c.to_ascii_lowercase().ends_with("story status:");
+            continue;
+        }
+        if c.is_empty() {
+            if found.is_empty() {
+                continue;
+            }
+            break;
+        }
+        let Some(item) = c.strip_prefix('-') else {
+            break;
+        };
+        let (name, desc) = item.split_once(':').unwrap_or((item, ""));
+        let name = name.trim().to_ascii_lowercase();
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+        if valid && !found.iter().any(|(n, _)| *n == name) {
+            found.push((name, desc.trim().to_string()));
+        }
+    }
+    if found.is_empty() {
+        found = BMAD_STORY_STATUSES
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect();
+    }
+    found
+        .into_iter()
+        .map(|(name, description)| ktesio_model::Status {
+            done: name == "done",
+            active: name == "in-progress",
+            next: name != "review",
+            label: String::new(),
+            aliases: Vec::new(),
+            on: Vec::new(),
+            name,
+            description,
+        })
+        .collect()
+}
+
+/// `[[status]]` tables for `list`, appended to the repo's `ktesio.toml`:
+/// the text before them stays as it was, byte for byte.
+fn append_statuses(root: &Path, list: &[ktesio_model::Status]) -> Result<()> {
+    let p = root.join(ktesio_model::CONFIG_FILE);
+    let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+    if !text.is_empty() {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+    }
+    text.push_str("# Statuses taken from BMAD's sprint-status.yaml by `ktb import`.\n");
+    for s in list {
+        text.push_str(&format!("[[status]]\nname = {}\n", toml_str(&s.name)));
+        if !s.description.is_empty() {
+            text.push_str(&format!("description = {}\n", toml_str(&s.description)));
+        }
+        if s.done {
+            text.push_str("done = true\n");
+        }
+        if s.active {
+            text.push_str("active = true\n");
+        }
+        if !s.next {
+            text.push_str("next = false\n");
+        }
+    }
+    std::fs::write(&p, text).map_err(|e| Error::env(format!("{}: {e}", p.display())))
+}
+
+/// A TOML basic string.
+fn toml_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if c.is_control() => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 const ADR_DIRS: &[&str] = &[
     "adr",
     "adrs",
@@ -5609,6 +5750,14 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
     {
         c.tracker = dev_status(&text);
         c.tracker_file = c.rel(&p);
+        if c.may_adopt && !c.statuses.custom && !c.tracker.is_empty() {
+            let list = story_legend(&text);
+            c.statuses = ktesio_model::Statuses {
+                list: list.clone(),
+                custom: true,
+            };
+            c.adopted = list;
+        }
     }
     // v4 keeps docs/; v6 writes the configured output folders.
     let mut docs: Vec<PathBuf> = vec![root.join("docs")];
@@ -6903,6 +7052,7 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads
 /// those under it.
 /// Each written record's document is pinned to the first of `refs`
 /// (`--source-ref`), then `HEAD`, that holds the text read.
+#[cfg(test)]
 pub fn import(
     repo: &Repo,
     from: &str,
@@ -6911,6 +7061,22 @@ pub fn import(
     only: &[String],
     refs: &[String],
 ) -> Result<ImportOut> {
+    import_with(repo, from, dry_run, cleanup, only, refs, true)
+}
+
+/// [`import`]; `adopt` false (`--no-statuses`) keeps a first BMAD import
+/// from taking sprint-status.yaml's story statuses as the repo's `[[status]]`.
+pub fn import_with(
+    repo: &Repo,
+    from: &str,
+    dry_run: bool,
+    cleanup: bool,
+    only: &[String],
+    refs: &[String],
+    adopt: bool,
+) -> Result<ImportOut> {
+    // A table that does not read is an error, not the built-in four.
+    let own = ktesio_model::Statuses::try_load(&repo.root)?;
     let commits = source_refs(&repo.root, refs)?;
     let (mut records, _) = repo.load(&Kind::ALL)?;
     // Records are compared without their pins, which no hash reads.
@@ -6918,6 +7084,15 @@ pub fn import(
         r.body = unpin(&r.body, source_path(&r.meta.source));
     }
     let mut c = Ctx::new(&repo.root).knowing(&records);
+    // A first BMAD import, in a repo with no statuses of its own, takes the
+    // tracker's `Story Status` legend as them; a table already there is
+    // matched against and left as written.
+    c.may_adopt = adopt
+        && from == "bmad"
+        && !own.custom
+        && only.is_empty()
+        && !records.iter().any(|r| !r.meta.source.is_empty());
+    c.statuses = own;
     let scaffolding = match from {
         "speckit" => speckit(&mut c),
         "bmad" => bmad(&mut c),
@@ -6926,6 +7101,8 @@ pub fn import(
     let mut items = std::mem::take(&mut c.out);
     let statuses = c.statuses.clone();
     let unmatched = std::mem::take(&mut c.unmatched);
+    let adopted = std::mem::take(&mut c.adopted);
+    let mut wrote_statuses = false;
     if items.is_empty() {
         return Err(Error::usage(format!(
             "found no {from} documents to import here"
@@ -7452,6 +7629,12 @@ pub fn import(
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
+        // Before any record, so a failed import leaves no tag the config
+        // does not name.
+        if !adopted.is_empty() {
+            append_statuses(&repo.root, &adopted)?;
+            wrote_statuses = true;
+        }
         // Parts are written before the intent that depends on them, what a
         // record touches before it, and superseded records before the one
         // that replaces them.
@@ -7677,6 +7860,17 @@ pub fn import(
         newer: None,
         checks_cut,
         statuses: statuses.custom.then_some(StatusReport {
+            adopted: adopted
+                .iter()
+                .map(|s| Adopted {
+                    name: s.name.clone(),
+                    description: s.description.clone(),
+                    done: s.done,
+                    active: s.active,
+                    next: s.next,
+                })
+                .collect(),
+            written: wrote_statuses,
             unmatched: unmatched
                 .into_iter()
                 .map(|(word, (count, files))| Unmatched {

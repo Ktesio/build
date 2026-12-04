@@ -88,7 +88,7 @@ fn bmad(name: &str, stories: &[(&str, &str)]) -> Sandbox {
         tracker.push_str(&format!("  {key}: {status}\n"));
     }
     put(&r, &format!("{ia}/sprint-status.yaml"), &tracker);
-    s.json(&["import", "--from", "bmad", "--json"], "");
+    s.json(&["import", "--from", "bmad", "--no-statuses", "--json"], "");
     s
 }
 

@@ -67,7 +67,7 @@ impl Repo {
         serde_json::from_slice(&o.stdout).unwrap()
     }
     fn import(&self, extra: &[&str]) -> Value {
-        let mut a = vec!["import", "--from", "bmad"];
+        let mut a = vec!["import", "--from", "bmad", "--no-statuses"];
         a.extend(extra);
         self.json(&a, "")
     }

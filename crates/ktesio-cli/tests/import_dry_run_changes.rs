@@ -150,7 +150,7 @@ fn a_dry_run_says_what_each_rewrite_changes() {
         &format!("{IA}/3-4-export-data.md"),
         "# Story 3.4: Export data\n\n## Acceptance Criteria\n\n1. a zip is offered\n",
     );
-    let first = r.json(&["import", "--from", "bmad", "--json"]);
+    let first = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     let old = |at: &str| item(&first, at)["id"].as_str().unwrap().to_string();
     let (s31, s32) = (old("@Story 3.1"), old("@Story 3.2"));
 
@@ -172,7 +172,14 @@ fn a_dry_run_says_what_each_rewrite_changes() {
         "+++\nid = \"int-hand33\"\nkind = \"intent\"\ntitle = \"3.3: Delete the account\"\ncreated = \"2026-11-29\"\ntags = [\"bmad\", \"story\"]\n+++\n\nac1: kept\n",
     );
 
-    let dry = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+    let dry = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--dry-run",
+        "--json",
+    ]);
     // int-0hrp2c#ac1: links added and removed, a story rewritten under it,
     // its tags, its text.
     let epic = &item(&dry, "@Epic 3:")["changes"];
@@ -215,7 +222,7 @@ fn a_dry_run_says_what_each_rewrite_changes() {
     // int-0hrp2c#ac4: the text output gives one line under each.
     #[cfg(unix)]
     {
-        let text = r.tty(&["import", "--from", "bmad", "--dry-run"]);
+        let text = r.tty(&["import", "--from", "bmad", "--no-statuses", "--dry-run"]);
         for want in [
             format!("links +int-hand33 -{s32}; relinked {s31}"),
             "tags +status-in-progress -status-open; text".to_string(),
@@ -227,7 +234,7 @@ fn a_dry_run_says_what_each_rewrite_changes() {
     }
 
     // The import reports what its dry run did.
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     for at in ["@Epic 3:", "@Story 3.1", "3-4-export-data.md"] {
         assert_eq!(item(&out, at)["changes"], item(&dry, at)["changes"], "{at}");
     }
@@ -245,7 +252,15 @@ fn a_shift_is_line_numbers_and_a_part_left_out_is_no_link() {
         &format!("{IA}/3-4-export-data.md"),
         "# Story 3.4: Export data\n\n## Acceptance Criteria\n\n1. a zip is offered\n",
     );
-    r.json(&["import", "--from", "bmad", "--only", &epics, "--json"]);
+    r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--only",
+        &epics,
+        "--json",
+    ]);
     r.put(
         &epics,
         &before

@@ -146,7 +146,14 @@ fn a_file_and_tracker_row_that_disagree_are_named() {
     );
     // Only the tracker speaks.
     r.put(&format!("{IA}/1-5-export.md"), &story(None, "1.5: Export"));
-    let out = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+    let out = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--dry-run",
+        "--json",
+    ]);
     let c = out["tracker"]["conflicts"]
         .as_array()
         .unwrap_or_else(|| panic!("{out}"));
@@ -178,14 +185,14 @@ fn a_file_and_tracker_row_that_disagree_are_named() {
     );
     #[cfg(unix)]
     {
-        let text = r.tty(&["import", "--from", "bmad", "--dry-run"]);
+        let text = r.tty(&["import", "--from", "bmad", "--no-statuses", "--dry-run"]);
         assert!(
             text.contains("status conflicts (the file's own status is imported; fix the stale one): _bmad-output/implementation-artifacts/1-1-login.md says ready-for-dev, tracker says done; "),
             "{text}"
         );
     }
     // int-4t427x#ac2: the file's own word is the one imported.
-    r.json(&["import", "--from", "bmad", "--json"]);
+    r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     assert!(
         r.tags_of(&format!("{IA}/1-1-login.md"))
             .contains("status-open")
@@ -199,7 +206,14 @@ fn a_file_and_tracker_row_that_disagree_are_named() {
             .contains("status-done")
     );
     // A second import still names them and writes nothing.
-    let again = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+    let again = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--dry-run",
+        "--json",
+    ]);
     assert_eq!(
         again["tracker"]["conflicts"].as_array().map(Vec::len),
         Some(2)
@@ -226,6 +240,13 @@ fn agreeing_words_name_nothing() {
         &format!("{IA}/1-1-login.md"),
         &story(Some("done"), "1.1: Login"),
     );
-    let out = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+    let out = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--dry-run",
+        "--json",
+    ]);
     assert!(out["tracker"].get("conflicts").is_none(), "{out}");
 }

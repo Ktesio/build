@@ -183,7 +183,14 @@ fn a_three_part_story_number_is_its_own() {
     r.hand("int-near61", "HACR-8.6.1: Neutral dashboard extras", "", "");
 
     // int-e371ka#ac1: 8.6 and 8.6.2 go to their intents.
-    let dry = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+    let dry = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--dry-run",
+        "--json",
+    ]);
     let mut matched: Vec<(String, String)> = dry["matched"]
         .as_array()
         .unwrap_or_else(|| panic!("no matched: {dry}"))
@@ -211,7 +218,7 @@ fn a_three_part_story_number_is_its_own() {
         "{dry}"
     );
 
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     // int-e371ka#ac1, int-e371ka#ac2: no copy of a story with a file or an
     // intent; 8.61 has neither.
     for n in [
@@ -255,7 +262,7 @@ fn a_three_part_story_number_is_its_own() {
     // int-e371ka#ac2: the wizard file is story 1.2's, by its tracker key.
     let epic1 = r.read(&format!(".ktesio/intents/{}.md", id_at(&out, "@Epic 1:")));
     assert!(epic1.contains(&format!("depends_on:{f12}")), "{epic1}");
-    let again = r.json(&["import", "--from", "bmad", "--json"]);
+    let again = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     assert!(
         items(&again).iter().all(|i| i["state"] == "same"),
         "{again}"
@@ -281,7 +288,7 @@ fn a_slug_that_opens_with_a_digit_needs_no_tracker() {
             &format!("# {head}\n\n## Acceptance Criteria\n\n1. it works\n"),
         );
     }
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     for n in ["@Story 1.2", "@Story 8.6.1"] {
         assert!(!has(&out, n), "{n}: {out}");
     }
