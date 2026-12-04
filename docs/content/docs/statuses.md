@@ -56,15 +56,19 @@ A ktb command sees an event happen. The events are only what ktb sees today, fro
 
 | Event | Happens when | Seen by | The move goes into |
 | --- | --- | --- | --- |
-| `planned` | `ktb plan` opens a new slice for the intent (not a re-plan) | `plan` | the tree; the slice's first `verify --commit` carries it |
+| `planned` | `ktb plan` opens a new slice for the intent (not a re-plan) | `plan` | the tree; the next `verify --commit` of a task of that intent carries it |
 | `committed` | a commit carries `Ktesio-Intent: <id>` (or an id in its restate chain) | `verify --commit`, `sync` | that commit, for `verify`; the tree, for `sync` |
 | `checks-cited` | every `acN` is cited by a tracked test or a `Ktesio-Checks:` trailer. Never for an intent with no checks | `verify --commit`, `sync` | as above |
 | `built` | the built rule below becomes true | `verify --commit`, `sync` | as above |
-| `deps-done` | every `depends_on` intent is finished: in a `done` status, or built | `verify --commit`, `sync`, `record --state` | as above; the tree, for `record --state` |
-| `slice-closed` | the slice's last task passes `verify --commit`, or `ktb plan --close` | `verify --commit`, `plan --close` | that commit, or the tree |
-| `task-stopped` | a task of the intent stops with its retries spent | `verify` | the tree |
+| `deps-done` | the intent has `depends_on` and finds every one finished: in a `done` status, or built. Never for an intent with none | `verify --commit`, `sync`, `record --state` | as above; the tree, for `record --state` |
+| `slice-closed` | the slice's last task passes `verify --commit`, or `ktb plan --close` closes it | `verify --commit`, `plan --close` | that commit, or the tree |
+| `task-stopped` | `verify` stops a task of the intent (status `stopped`) | `verify` | the tree |
 
-`verify --commit` compares HEAD with the commit it is about to make: its trailers and the tracked files. `sync` compares the commit it last moved intents for with HEAD, so it catches commits ktb didn't make, such as a hand commit or a teammate's. Its first run only marks HEAD. It writes the moves and leaves them for you, or for the next task commit, to commit.
+`verify --commit` compares HEAD with the commit it is about to make: its trailers, and the files as the index holds them, so it reads citations from what it commits, not from uncommitted edits. A merge commit that `verify` makes writes no moves; the next `sync` catches its events. If the commit fails, the moves `verify` wrote for it are removed.
+
+`sync` compares the commit it last moved intents for with HEAD, so it catches commits ktb didn't make, such as a hand commit or a teammate's. Its first run only marks HEAD. It writes the moves and leaves them in the tree, for you or for the next task commit of that intent to commit.
+
+`verify --commit` and `sync` see a dependency finish only through commits: a commit that carries it, or citations that build it. A dependency you move to a `done` status with `--state` fires `deps-done` on the spot, in that command.
 
 Not events: a PR opened, a review approved, a merge, a deploy, a live check, or an answered question. ktb sees none of them: it never opens PRs or reads GitHub, and questions don't link to intents. Move an intent for those with `--state` (below).
 
@@ -80,10 +84,20 @@ on = { built = "review", task-stopped = "blocked" }
 ```
 
 - **Edge-triggered.** A move fires when a ktb command sees the event happen while the intent is in that status. A condition that was already true when the intent entered the status moves nothing. So if you move an intent back after its checks were cited, it stays where you put it.
-- **One step per event.** The new status's own moves wait for a later event, so moves never chain. When several events fire at once, the first in the table above wins.
-- **The mark.** Each move restates the intent as `--state` does: the body is kept and its `Status:` lines are set. It adds the tag `moved-by-ktb` and a last body line such as `Moved: in-progress -> review on built (abc1234)`, naming the commit or slice when ktb knows it. A citation of the old id still counts for the moved intent.
+- **One step per event.** The new status's own moves wait for a later event, so moves never chain. When several events fire at once, the first one listed in the status's own `on` wins.
+- **The mark.** Each move restates the intent as `--state` does: the body is kept and its `Status:` lines are set. It adds the tag `moved-by-ktb` and a last body line such as `Moved: in-progress -> review on built (abc1234)`, naming in parentheses the commit, slice or record that the entry's `commit` gives (below), when there is one. A citation of the old id still counts for the moved intent.
 - **A person wins.** `--state` drops the mark and the `Moved:` line. A hand change after an event stays.
 - **Rules.** An event must be one of the seven. A move must lead to another defined status. A move can't lead from a `done` status to one that isn't: only a person moves finished work back. The moves can't form a cycle. A table that breaks a rule is refused, naming the status.
+
+## How moves are written
+
+- **One writer at a time.** Every command that writes moves takes the lock `.ktesio/cache/moves.lock`. It waits up to 30 s for another writer and takes over a lock older than 120 s, left by a `ktb` that died. If the wait runs out, the command fails and names the file: remove it if no `ktb` is running. Holding the lock, it reads the records again and drops a move whose intent record is no longer live, or no longer in the status the move leaves.
+- **The sync mark.** `.ktesio/cache/moved` holds the full id of the HEAD that `sync` last moved for, then one line per move it wrote that is not committed yet. A listed move you discarded uncommitted is written again by the next `sync`, for the same event and commit, while its intent is live in the status it leaves. `.ktesio/cache/` is ignored by git, so `git clean -x` removes the mark, and the next `sync` is a first run: it only marks HEAD.
+- **Uncommitted records.** `sync` reads an intent whose record is not in HEAD as it is (edited, or restated and not committed) against the record of its chain that HEAD holds. With the same status there, it is evaluated from where that record entered the status. With another status, or none committed, it entered after HEAD, and the window moves nothing.
+- **Records added in the window.** An intent whose record a commit in the window added entered its status at that commit, so only later events move it. `sync` reads the facts at such commits for at most 8 commits per run; an intent that entered at any other commit sees no event in that run.
+- **A broken table.** A `ktesio.toml` that can't be read or breaks a rule is an error for `sync`, `verify --commit` and `record --state`, and a warning in `plan`'s reply. It is never read as the built-in four without moves.
+- **The `Moved:` line.** Only the last non-blank body line of a record tagged `moved-by-ktb` is read as ktb's `Moved:` line and left out when bodies are compared. A `Moved:` line anywhere else, or in a record a person wrote, is the record's own text.
+- **Two clones.** Move ids are random, so two clones that each run `sync` after one pull can each move the same intent. After a merge both records are live: the next move picks the newer, and both count as active until a person supersedes one. `check` doesn't flag it yet.
 
 ## Built work is never rebuilt
 
@@ -106,7 +120,7 @@ ktb record intent --supersedes int-… --state review
 - `--state` takes a defined name or alias, and refuses any other word with the list.
 - `--supersedes` takes any id in the intent's restate chain and restates the live intent, so a caller that kept an old id still lands on the right record. The reply's `resolved_from` names the id it was given. An intent that a decision superseded (dropped) is refused, and so is a chain that forks (an intent split into parts): the message names the parts, and you restate the one you mean.
 - The command commits nothing: the caller commits `.ktesio/`.
-- When the new status finishes the last dependency of an intent whose status moves on `deps-done`, the reply's `moved` lists that move too.
+- When the new status finishes the last dependency of an intent whose status moves on `deps-done`, the reply's `deps_moved` lists that move. (`moved` in a `record` reply counts the bytes of a cut title.)
 
 [Change an intent's state](@/docs/status.md#change-an-intent-s-state) says what the restated record keeps.
 
@@ -131,9 +145,9 @@ ktb record intent --map-status open=ready-for-dev on-hold=backlog --write  # res
 
 In a repo with `[[status]]`:
 
-- `ktb status --json` has `statuses`: `list` gives each status with its fields, its flags, its `on` moves, `count` (active intents with that tag) and `built` (how many of those are built). `undefined` lists the undefined words and their counts, and `untagged` counts intents with no status tag. `ktb status --left` gives each intent its `status` and, when a move put it there, `moved`: `from`, `event` and `commit`.
-- `ktb digest` shows a Statuses table (Status, Intents, Built, Moved in) and a Moves table of the status changes committed since the digest start: Intent, From -> To, Event, Commit, and By (`ktb` or `person`).
-- The replies of `plan`, `verify`, `sync` and `record --state` list the moves they wrote in `moved`.
+- `ktb status --json` has `statuses`: `list` gives each status with its fields, its flags, its `on` moves, `count` (active intents with that tag) and `built` (how many of those are built). `undefined` lists the undefined words on intents that have no defined status, with their counts; `both` counts intents with a defined status and an undefined word beside it; `untagged` counts intents with no status tag. `ktb status --left` gives each intent its `status` and, when a move put it there, `moved`: `from`, `event` and `commit`.
+- `ktb digest` shows a Statuses table (Status, Intents, Built, Moved in) and a Moves table of the status changes committed since the digest start: Intent, From -> To, Event, Commit, and By (`ktb` or `person`). Moved in counts both ktb's moves and a person's changes into that status since the start. Event is `--state` for a person's change. The Moves table shows at most 10 rows.
+- The replies of `plan`, `verify` and `sync` list the moves they wrote in `moved`; `record --state` lists them in `deps_moved`. Each entry has `from_id` (the record moved), `id` (the record written), `from`, `to`, `event`, `commit` and `path` (the file written). `commit` is the short HEAD `sync` read up to, the slice for `plan`, or the `--state` record's id for `record --state`. It is absent when not known yet: for `verify`, whose commit is being made, and for a stopped task.
 - `ktb check` warns with `status-undefined` for each undefined word, and with `status-behind` for a built intent in a status with no flags.
 
 Without `[[status]]`, none of these show, and `check` gives no status findings.

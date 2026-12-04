@@ -36,9 +36,10 @@ pub struct Restated {
     /// How to give the intent another body.
     pub hint: String,
     /// Intents this moved on: dependents whose last dependency it finished
-    /// (`deps-done`), written to the tree.
+    /// (`deps-done`), written to the tree. Not `moved`: the flattened
+    /// [`RecordOut`] uses that key for a cut title.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub moved: Vec<ktesio_model::Move>,
+    pub deps_moved: Vec<ktesio_model::Move>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -61,7 +62,7 @@ impl Restated {
             )
         };
         let moved: String = self
-            .moved
+            .deps_moved
             .iter()
             .map(|m| format!("moved     {} {} -> {} on {}\n", m.id, m.from, m.to, m.event))
             .collect();
@@ -121,7 +122,7 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
             ..Default::default()
         };
         let due = ktesio_model::due(&statuses, &all, &seen);
-        out.moved = ktesio_model::write_moves(&repo, &due, &out.out.id)?;
+        out.deps_moved = ktesio_model::write_moves(&repo, &due, &out.out.id)?;
     }
     Ok(out)
 }
@@ -219,7 +220,7 @@ pub fn restate(
         status_lines,
         resolved_from: String::new(),
         hint,
-        moved: Vec::new(),
+        deps_moved: Vec::new(),
     })
 }
 

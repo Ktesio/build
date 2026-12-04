@@ -2,6 +2,7 @@
 //! for: accept an assumption (it becomes a decision) or reject it (a
 //! decision records why, and the commits built on it are listed or reverted).
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, git};
@@ -107,6 +108,13 @@ fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Ve
             .find_map(|t| t.strip_prefix("status-"))
             .map(str::to_string)
     };
+    // Intents by path and by id, once: the log names one path per line.
+    let mut by_path: HashMap<&str, &ktesio_model::Record> = HashMap::new();
+    let mut by_id: HashMap<&str, &ktesio_model::Record> = HashMap::new();
+    for r in records.iter().filter(|r| r.meta.kind == Kind::Intent) {
+        by_path.entry(r.path.as_str()).or_insert(r);
+        by_id.entry(r.meta.id.as_str()).or_insert(r);
+    }
     let mut out = Vec::new();
     let mut at = "";
     for l in log.lines() {
@@ -114,17 +122,10 @@ fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Ve
             at = c;
             continue;
         }
-        let Some(r) = records
-            .iter()
-            .find(|r| r.path == l && r.meta.kind == Kind::Intent)
-        else {
+        let Some(&r) = by_path.get(l) else {
             continue;
         };
-        let Some(old) = r.meta.supersedes.iter().find_map(|s| {
-            records
-                .iter()
-                .find(|o| o.meta.id == *s && o.meta.kind == Kind::Intent)
-        }) else {
+        let Some(&old) = r.meta.supersedes.iter().find_map(|s| by_id.get(s.as_str())) else {
             continue;
         };
         let (Some(from), Some(to)) = (word(old), word(r)) else {

@@ -232,7 +232,7 @@ fn a_hand_move_back_stays() {
         "",
     );
     assert_eq!(back["resolved_from"], "int-c00001", "{back}");
-    assert!(back.get("moved").is_none(), "{back}");
+    assert!(back.get("deps_moved").is_none(), "{back}");
     let live = r.live("int-c00001");
     assert!(!tags_of(&live).contains("moved-by-ktb"), "{live}");
     assert!(!live["body"].as_str().unwrap().contains("Moved:"), "{live}");
@@ -291,7 +291,7 @@ fn sync_moves_for_hand_commits() {
 }
 
 /// `record --state` on the last dependency moves a backlog dependent
-/// (`deps-done`) and lists it in `moved`.
+/// (`deps-done`) and lists it in `deps_moved`.
 #[test]
 fn state_fires_deps_done_on_dependents() {
     let r = Repo::new("deps", MOVES);
@@ -315,7 +315,8 @@ fn state_fires_deps_done_on_dependents() {
         ],
         "",
     );
-    let m = &v["moved"][0];
+    assert!(v.get("moved").is_none(), "no cut title: {v}");
+    let m = &v["deps_moved"][0];
     assert_eq!(m["from_id"], "int-e00002", "{v}");
     assert_eq!(
         (m["to"].as_str(), m["event"].as_str()),

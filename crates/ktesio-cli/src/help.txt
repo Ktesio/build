@@ -25,12 +25,13 @@ Commands
                            REL: implements depends_on touches verified_by
   ktb record intent --supersedes ID --state S
                            restate an intent with that status: one of
-                           open in-progress on-hold done, or [[status]];
+                           open in-progress on-hold done, or a [[status]] name;
                            keeps the body, its Status: lines set, no stdin
   ktb record intent --map-status [OLD=NEW ...] [--write]
                            restate intents whose status tag says OLD
                            (a dry run without --write)
-  ktb sync [--full]        update the index from changed files and records
+  ktb sync [--full]        update the index from changed files and records;
+                           [[status]] moves also move intents for new commits
   ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
                            the context a task needs, cut to the tier budget
   ktb plan [--file F]      plan a slice from JSON (stdin): tiers, asks, groups
