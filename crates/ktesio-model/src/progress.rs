@@ -403,31 +403,121 @@ fn is_date(s: &str) -> bool {
 /// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a
 /// date; empty walks all history), and the checks docs and chore commits
 /// claim in `Ktesio-Checks:`. `None` when git could not run.
-fn built(root: &Path, since: &str) -> Option<(HashSet<String>, HashSet<String>)> {
+fn built(
+    root: &Path,
+    since: &str,
+    rev: Option<&str>,
+) -> Option<(HashSet<String>, HashSet<String>)> {
     // A bare date means that day at the current time to git: start at
     // UTC midnight, the day `created` is written in.
     let since = format!("--since={since}T00:00:00Z");
-    let mut args = vec![
-        "log",
+    let mut args = vec!["log"];
+    args.extend(rev);
+    args.extend([
         "--grep=Ktesio-Intent:",
         "--format=%(trailers:key=Ktesio-Intent,key=Ktesio-Checks)",
-    ];
+    ]);
     if since.len() > "--since=T00:00:00Z".len() {
         args.push(&since);
     }
     let out = git(root, &args)?;
     let (mut ids, mut claimed) = (HashSet::new(), HashSet::new());
-    for l in out.lines() {
+    trailers(&out, &mut ids, &mut claimed);
+    Some((ids, claimed))
+}
+
+/// `Ktesio-Intent:` ids and `Ktesio-Checks:` citations in trailer lines.
+fn trailers(text: &str, ids: &mut HashSet<String>, claimed: &mut HashSet<String>) {
+    for l in text.lines() {
         if let Some(v) = l.strip_prefix("Ktesio-Intent:") {
             let v = v.trim();
             if !v.is_empty() {
                 ids.insert(v.to_string());
             }
         } else if l.starts_with("Ktesio-Checks:") {
-            citations(l, &mut claimed);
+            citations(l, claimed);
         }
     }
-    Some((ids, claimed))
+}
+
+/// Citations in the tracked files of commit `rev` (no tree signals). `None`
+/// when git could not run.
+fn scan_rev(root: &Path, rev: &str) -> Option<(HashSet<String>, Vec<Signal>)> {
+    let ex: Vec<String> = SKIP.iter().map(|s| format!(":(exclude){s}")).collect();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "core.quotepath=off",
+            "grep",
+            "-z",
+            "-n",
+            "-I",
+            "-F",
+            "-e",
+        ])
+        .arg(CITE)
+        .args([rev, "--", "."])
+        .args(&ex)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !matches!(out.status.code(), Some(0) | Some(1)) {
+        return None;
+    }
+    let mut cited = HashSet::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        // -z: rev:path NUL line-number NUL text.
+        if let Some(text) = line.splitn(3, '\0').nth(2).filter(|t| t.contains("int-")) {
+            citations(text, &mut cited);
+        }
+    }
+    Some((cited, Vec::new()))
+}
+
+/// What progress reads, for moves: the work tree (with the trailers of a
+/// commit about to be made), or a commit.
+#[derive(Clone, Copy, Debug)]
+pub enum View<'a> {
+    /// Tracked files as they are, the log to HEAD, and the trailers in `msg`.
+    Work { msg: &'a str },
+    /// The tree and log of a commit.
+    Rev(&'a str),
+}
+
+/// What events read of one intent in one [`View`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// A commit carries its `Ktesio-Intent:` trailer.
+    pub committed: bool,
+    /// It has checks, and every one is cited.
+    pub cited: bool,
+    /// The built rule holds.
+    pub built: bool,
+    /// It depends on intents, and every one is finished.
+    pub deps_done: bool,
+}
+
+/// [`Facts`] per active intent, as `view` shows them. One `git grep` and
+/// one `git log`.
+pub fn facts(root: &Path, records: &[Record], view: View) -> HashMap<String, Facts> {
+    graph_at(root, records, false, view)
+        .st
+        .iter()
+        .map(|s| {
+            (
+                s.rec.meta.id.clone(),
+                Facts {
+                    committed: s.has_commit,
+                    cited: !s.acs.is_empty() && s.missing.is_empty(),
+                    built: s.built,
+                    deps_done: !s.deps.is_empty() && s.deps_done,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Release files a repo usually has before it ships.
@@ -497,6 +587,10 @@ struct State<'a> {
     missing: Vec<String>,
     deps: Vec<&'a str>,
     done: bool,
+    /// Every intent it depends on is finished (true with none).
+    deps_done: bool,
+    /// A commit carries its `Ktesio-Intent:` trailer.
+    has_commit: bool,
     /// The built rule holds: its checks are all cited and its dependencies
     /// are done (with no checks: a commit, or its dependencies done).
     /// Built work is never built again, whatever its status.
@@ -672,6 +766,10 @@ impl Graph<'_> {
 
 /// Intent states from records and git: one `git grep`, one `git log`.
 fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a> {
+    graph_at(root, records, want_signals, View::Work { msg: "" })
+}
+
+fn graph_at<'a>(root: &Path, records: &'a [Record], want_signals: bool, view: View) -> Graph<'a> {
     let gone: HashSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -727,9 +825,16 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
         ""
     };
     // The grep and the log run at once: the grep is most of the time.
+    let rev = match view {
+        View::Rev(r) => Some(r),
+        View::Work { .. } => None,
+    };
     let (scanned, logged) = std::thread::scope(|s| {
-        let log = (!empty).then(|| s.spawn(|| built(root, since)));
-        let scanned = scan(root, want_signals || empty);
+        let log = (!empty).then(|| s.spawn(|| built(root, since, rev)));
+        let scanned = match rev {
+            Some(r) => scan_rev(root, r),
+            None => scan(root, want_signals || empty),
+        };
         let logged = match log {
             Some(h) => h.join().ok().flatten(),
             None => Some(Default::default()),
@@ -738,7 +843,11 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
     });
     let git_ok = scanned.is_some() && logged.is_some();
     let (mut cited, signals) = scanned.unwrap_or_default();
-    let (built, claimed) = logged.unwrap_or_default();
+    let (mut built, mut claimed) = logged.unwrap_or_default();
+    if let View::Work { msg } = view {
+        // The commit about to be made counts as made.
+        trailers(msg, &mut built, &mut claimed);
+    }
     cited.extend(claimed);
 
     // State per intent, dependencies first.
@@ -798,6 +907,8 @@ fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a
             missing,
             deps,
             done,
+            deps_done,
+            has_commit,
             built: is_built,
             started,
             held,
@@ -1336,5 +1447,113 @@ mod tests {
             classify(".github/pull_request_template.md", "- [ ] x"),
             None
         );
+    }
+
+    fn git_in(root: &Path, args: &[&str]) {
+        let o = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=T"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+    }
+
+    fn intent(id: &str, links: &str, body: &str) -> Record {
+        let text = format!(
+            "+++\nid = \"{id}\"\nkind = \"intent\"\ntitle = \"t\"\ncreated = \"2026-01-01\"\nlinks = [{links}]\n+++\n{body}\n"
+        );
+        let (meta, body) = crate::record::parse(&text).unwrap();
+        Record {
+            meta,
+            body,
+            path: format!(".ktesio/intents/{id}.md"),
+        }
+    }
+
+    fn facts_repo(name: &str) -> (std::path::PathBuf, Vec<Record>) {
+        let root = std::env::temp_dir().join(format!("ktesio-facts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        git_in(&root, &["init", "-q"]);
+        std::fs::write(root.join("src/a.rs"), "// int-aaaaaa#ac1\n").unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(&root, &["commit", "-qm", "one"]);
+        let recs = vec![
+            intent("int-aaaaaa", "", "Why.\nac1: x\nac2: y"),
+            intent("int-bbbbbb", "\"depends_on:int-aaaaaa\"", "No checks."),
+        ];
+        (root, recs)
+    }
+
+    // int-qn0s8w#ac1: a repo with no `on` reads the same as before: the
+    // work-tree facts agree with `done_and_built` and `goal_view`.
+    #[test]
+    fn facts_leave_a_repo_without_moves_alone() {
+        let (root, recs) = facts_repo("plain");
+        let f = facts(&root, &recs, View::Work { msg: "" });
+        let (done, built_set) = done_and_built(&root, &recs);
+        for r in &recs {
+            let id = r.meta.id.as_str();
+            assert_eq!(f[id].built, built_set.contains(id), "{id}");
+            assert_eq!(f[id].built, done.contains(id), "{id}");
+        }
+        assert!(!f["int-aaaaaa"].built && !f["int-bbbbbb"].built);
+        let g = goal_view(&root, &recs, "int-bbbbbb").unwrap();
+        assert_eq!(g.next.unwrap().id, "int-aaaaaa");
+    }
+
+    #[test]
+    fn facts_at_a_revision() {
+        let (root, recs) = facts_repo("rev");
+        git_in(&root, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join("src/b.rs"), "// int-aaaaaa#ac2\n").unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(
+            &root,
+            &["commit", "-qm", "two\n\nKtesio-Intent: int-aaaaaa"],
+        );
+        let at = |rev: &str| facts(&root, &recs, View::Rev(rev));
+        let one = at("HEAD~1");
+        assert_eq!(one["int-aaaaaa"], Facts::default());
+        assert_eq!(one["int-bbbbbb"], Facts::default());
+        let two = at("HEAD");
+        assert_eq!(
+            two["int-aaaaaa"],
+            Facts {
+                committed: true,
+                cited: true,
+                built: true,
+                deps_done: false,
+            }
+        );
+        // Depends on a finished intent and has no checks: built by the rule.
+        assert_eq!(
+            two["int-bbbbbb"],
+            Facts {
+                committed: false,
+                cited: false,
+                built: true,
+                deps_done: true,
+            }
+        );
+        // The work tree has not moved from HEAD.
+        assert_eq!(facts(&root, &recs, View::Work { msg: "" }), two);
+    }
+
+    #[test]
+    fn facts_at_the_work_tree_with_pending_trailers() {
+        let (root, recs) = facts_repo("work");
+        let none = facts(&root, &recs, View::Work { msg: "" });
+        assert_eq!(none["int-aaaaaa"], Facts::default());
+        // The commit about to be made carries the intent and cites ac2.
+        let msg = "feat: x\n\nKtesio-Intent: int-aaaaaa\nKtesio-Checks: int-aaaaaa#ac2\n";
+        let pend = facts(&root, &recs, View::Work { msg });
+        assert!(pend["int-aaaaaa"].committed && pend["int-aaaaaa"].cited);
+        assert!(pend["int-aaaaaa"].built && pend["int-bbbbbb"].deps_done);
+        // A tracked file edited and not committed counts, as it does today.
+        std::fs::write(root.join("src/a.rs"), "// int-aaaaaa#ac1 int-aaaaaa#ac2\n").unwrap();
+        let edited = facts(&root, &recs, View::Work { msg: "" });
+        assert!(edited["int-aaaaaa"].cited && !edited["int-aaaaaa"].committed);
     }
 }
