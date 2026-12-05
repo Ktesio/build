@@ -174,10 +174,8 @@ fn file_words_map_and_alias_is_no_conflict() {
         .map(|c| c["file"].as_str().unwrap())
         .collect();
     assert_eq!(files, [format!("{IA}/1-2-logout.md")], "{out}");
-    assert!(
-        out["statuses"]["unmatched"].as_array().unwrap().is_empty(),
-        "{out}"
-    );
+    // Nothing unmatched, so the report is left out (int-qn0s8w#ac11).
+    assert!(out["statuses"]["unmatched"].is_null(), "{out}");
 }
 
 /// int-qn0s8w#ac1: with no `[[status]]` import reads the built-in words as

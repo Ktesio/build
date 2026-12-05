@@ -384,7 +384,19 @@ pub struct StatusReport {
     /// Why adoption fell back, was refused or was skipped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unmatched: Vec<Unmatched>,
+}
+
+impl StatusReport {
+    /// Whether it says anything: a part or a note.
+    fn any(&self) -> bool {
+        !(self.adopted.is_empty()
+            && !self.written
+            && self.left_out.is_empty()
+            && self.notes.is_empty()
+            && self.unmatched.is_empty())
+    }
 }
 
 /// One status taken from BMAD's legend, with its flags.
@@ -487,7 +499,12 @@ pub struct Merged {
 /// branch 'origin/21-5-ps'`, `Merged in 21-5-ps (pull request #12)`). One
 /// `git log` of subjects since the tracker file was first committed, at
 /// most [`MERGE_LOG`] of them, and only when such a story exists.
-fn merged_open(root: &Path, tracker: &BTreeMap<String, String>, file: &str) -> Vec<Merged> {
+fn merged_open(
+    root: &Path,
+    tracker: &BTreeMap<String, String>,
+    file: &str,
+    statuses: &ktesio_model::Statuses,
+) -> Vec<Merged> {
     // `21-5` of `21-5-hekma-ps`.
     let number = |k: &str| -> Option<String> {
         let mut it = k.splitn(3, '-');
@@ -497,7 +514,10 @@ fn merged_open(root: &Path, tracker: &BTreeMap<String, String>, file: &str) -> V
     };
     let open: Vec<(&String, &String, String)> = tracker
         .iter()
-        .filter(|(_, v)| matches!(norm_status(v), Some("open" | "in-progress" | "on-hold")))
+        .filter(|(_, v)| {
+            state_word(statuses, v)
+                .is_some_and(|n| n != "dropped" && statuses.get(&n).is_some_and(|s| !s.done))
+        })
         .filter_map(|(k, v)| Some((k, v, number(k)?)))
         .collect();
     if open.is_empty() {
@@ -2482,32 +2502,79 @@ fn intent_body(
 
 /// The status a source word names. In a repo with `[[status]]`: a defined
 /// name or alias, read from the word's opening (`Ready for Dev - see #12`
-/// names `ready-for-dev`), longest opening first; none when no status
-/// names it. Without `[[status]]` (and for a dropped mark): [`norm_status`].
+/// names `ready-for-dev`), longest opening first, and a shorter opening
+/// only when a separator follows it (` - `, `(`, `:`, `,`, `#`), not another
+/// plain word (`Done pending QA`, `Done?` and `done-ish` are not `done`);
+/// none when no status names it. Without `[[status]]` (and for a dropped
+/// mark): [`norm_status`].
 fn state_word(statuses: &ktesio_model::Statuses, raw: &str) -> Option<String> {
     let norm = norm_status(raw);
     if !statuses.custom || norm == Some("dropped") {
         return norm.map(str::to_string);
     }
-    let words = lead_words(raw);
+    let (text, words) = lead_parts(raw);
     (1..=words.len())
         .rev()
-        .find_map(|n| statuses.resolve(&words[..n].join(" ")))
+        .filter(|&n| opening_ends(&text[words[n - 1].1..]))
+        .find_map(|n| {
+            let w: Vec<&str> = words[..n].iter().map(|x| x.0.as_str()).collect();
+            statuses.resolve(&w.join(" "))
+        })
         .map(|s| s.name.clone())
 }
 
-/// The words a status value opens with, up to the first other mark.
+/// Whether `follow`, the text after a status opening, is empty or starts
+/// with a separator rather than another plain word.
+fn opening_ends(follow: &str) -> bool {
+    let t = follow.trim_start();
+    let Some(c) = t.chars().next() else {
+        return true;
+    };
+    let rest = &t[c.len_utf8()..];
+    match c {
+        ':' | ',' | '#' | '(' | ';' | ')' | ']' | '\u{2014}' | '\u{2013}' => true,
+        '-' => {
+            follow.starts_with(char::is_whitespace) && rest.is_empty()
+                || follow.starts_with(char::is_whitespace) && rest.starts_with(char::is_whitespace)
+        }
+        '.' => rest.is_empty() || rest.starts_with(char::is_whitespace),
+        _ => false,
+    }
+}
+
+/// A status value without its leading symbols and closing marks, and the
+/// words it opens with (lower case, at most six), each with where it ends
+/// in that text; the opening stops at the first other mark.
+fn lead_parts(raw: &str) -> (String, Vec<(String, usize)>) {
+    let text = raw
+        .trim()
+        .trim_end_matches(['`', '*', '\'', '"', '_', ' '])
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_string();
+    let end = text
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')))
+        .map_or(text.len(), |x| x.0);
+    let mut words: Vec<(String, usize)> = Vec::new();
+    let mut at: Option<usize> = None;
+    for (i, c) in text[..end].char_indices().chain([(end, ' ')]) {
+        match (c.is_alphanumeric(), at) {
+            (true, None) => at = Some(i),
+            (false, Some(from)) => {
+                words.push((text[from..i].to_lowercase(), i));
+                at = None;
+            }
+            _ => {}
+        }
+    }
+    words.truncate(6);
+    (text, words)
+}
+
+/// The words a status value opens with, up to the first other mark, after
+/// any leading symbols.
 fn lead_words(raw: &str) -> Vec<String> {
-    raw.trim()
-        .trim_matches(['`', '*', '\'', '"', '_'])
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-        .collect::<String>()
-        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
-        .filter(|w| !w.is_empty())
-        .take(6)
-        .map(str::to_lowercase)
-        .collect()
+    lead_parts(raw).1.into_iter().map(|w| w.0).collect()
 }
 
 /// `done`, `in-progress`, `on-hold`, `open` or `dropped` from a framework's
@@ -2882,7 +2949,10 @@ impl<'a> Ctx<'a> {
     fn tag_state(&mut self, raw: &str, file: &str) -> Option<String> {
         let w = state_word(&self.statuses, raw);
         if w.is_none() && self.statuses.custom {
-            let lead = lead_words(raw).join("-");
+            let mut lead = lead_words(raw).join("-");
+            if lead.is_empty() {
+                lead = clip(raw.trim(), 40);
+            }
             if !lead.is_empty() {
                 let e = self.unmatched.entry(lead).or_default();
                 e.0 += 1;
@@ -2890,6 +2960,26 @@ impl<'a> Ctx<'a> {
             }
         }
         w
+    }
+
+    /// The status tag word for one of ktb's own words (`open`,
+    /// `in-progress`, `done`, `dropped`, as a deferred-work entry carries
+    /// them): in a repo with `[[status]]` the first status of that kind (done;
+    /// active; neither, and not held), none when none fits, and never an
+    /// unmatched word; `dropped` stays history.
+    fn tag_ktb_word(&mut self, word: &str, file: &str) -> Option<String> {
+        if !self.statuses.custom {
+            return self.tag_state(word, file);
+        }
+        let list = &self.statuses.list;
+        match word {
+            "dropped" => return Some("dropped".to_string()),
+            "done" => list.iter().find(|s| s.done),
+            "in-progress" => list.iter().find(|s| s.active && !s.done),
+            "open" => list.iter().find(|s| !s.done && !s.active && s.next),
+            _ => return self.tag_state(word, file),
+        }
+        .map(|s| s.name.clone())
     }
 
     fn knowing(mut self, records: &[Record]) -> Self {
@@ -3790,7 +3880,10 @@ impl<'a> Ctx<'a> {
         let hands = self.hand_entries(&src, &doc, &held);
         for e in entries {
             let mut tags = vec!["bmad".to_string(), "deferred".to_string()];
-            tags.extend(self.tag_state(e.word, &src).map(|w| format!("status-{w}")));
+            tags.extend(
+                self.tag_ktb_word(e.word, &src)
+                    .map(|w| format!("status-{w}")),
+            );
             if let Some(id) = hands[e.sec].get(&e.at) {
                 self.matched.push(Matched {
                     story: format!("{src}@{}", clip(&e.key, 60)),
@@ -4114,7 +4207,10 @@ impl<'a> Ctx<'a> {
             let key = format!("epic-{}", n.trim_start_matches('0'));
             let status = self.tracker.get(&key).cloned();
             let mut tags = vec!["bmad".to_string(), "epic".to_string()];
-            if status.as_deref().and_then(norm_status).is_some() {
+            if status
+                .as_deref()
+                .is_some_and(|s| state_word(&self.statuses, s).is_some())
+            {
                 self.used_keys.insert(key);
             }
             if let Some(st) = status.as_deref().and_then(|s| self.tag_state(s, &src)) {
@@ -6655,14 +6751,32 @@ fn keep_by_hand(
             Some(None) => {}
             _ => continue,
         }
-        let state = hand
-            .split(' ')
-            .next()
-            .unwrap_or("")
-            .trim_start_matches("status-")
-            .to_string();
         // A move ktb wrote keeps its own marks; any other state is by hand.
-        let moved = ktesio_model::moved_of(r).is_some();
+        // Its state is the status its `Moved:` line moved to.
+        let move_line = ktesio_model::moved_of(r)
+            .and_then(|_| r.body.lines().rev().find(|l| !l.trim().is_empty()))
+            .and_then(ktesio_model::moved_line)
+            .map(|(from, to, event, at)| {
+                let at = if at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({at})")
+                };
+                (
+                    to.to_string(),
+                    format!("Moved: {from} -> {to} on {event}{at}"),
+                )
+            });
+        let moved = move_line.is_some();
+        let state = match &move_line {
+            Some((to, _)) => to.clone(),
+            None => hand
+                .split(' ')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("status-")
+                .to_string(),
+        };
         if it.state == "changed" {
             let mark = if moved { MOVED_BY_KTB } else { BY_HAND };
             it.tags
@@ -6670,14 +6784,12 @@ fn keep_by_hand(
             it.tags
                 .extend(hand.split(' ').map(str::to_string).chain([mark.into()]));
             it.body = ktesio_model::set_status(&it.body, &state).0;
-            if moved {
-                if let Some(line) = r.body.lines().rev().find(|l| !l.trim().is_empty()) {
-                    if !it.body.ends_with('\n') {
-                        it.body.push('\n');
-                    }
-                    it.body.push_str(line.trim_end());
+            if let Some((_, line)) = move_line {
+                if !it.body.ends_with('\n') {
                     it.body.push('\n');
                 }
+                it.body.push_str(&line);
+                it.body.push('\n');
             }
         }
         // A document that gives no state does not disagree.
@@ -7893,12 +8005,12 @@ pub fn import_with(
             .filter(|(k, v)| {
                 !c.used_keys.contains(*k)
                     && !k.ends_with("-retrospective")
-                    && norm_status(v).is_some()
+                    && state_word(&statuses, v).is_some()
             })
             .map(|(k, _)| k.clone())
             .collect(),
         files_without_key: std::mem::take(&mut c.untracked),
-        merged: merged_open(&repo.root, &c.tracker, &c.tracker_file),
+        merged: merged_open(&repo.root, &c.tracker, &c.tracker_file, &statuses),
         conflicts: std::mem::take(&mut c.conflicts),
     });
     // Records from an earlier import of files now skipped as non-stories.
@@ -7976,30 +8088,32 @@ pub fn import_with(
         behind: None,
         newer: None,
         checks_cut,
-        statuses: (statuses.custom || !adopt_notes.is_empty()).then_some(StatusReport {
-            needs_ktb: (!adopted.is_empty()).then(|| env!("CARGO_PKG_VERSION").to_string()),
-            left_out,
-            notes: adopt_notes,
-            adopted: adopted
-                .iter()
-                .map(|s| Adopted {
-                    name: s.name.clone(),
-                    description: s.description.clone(),
-                    done: s.done,
-                    active: s.active,
-                    next: s.next,
-                })
-                .collect(),
-            written: wrote_statuses,
-            unmatched: unmatched
-                .into_iter()
-                .map(|(word, (count, files))| Unmatched {
-                    word,
-                    count,
-                    files: files.into_iter().collect(),
-                })
-                .collect(),
-        }),
+        statuses: (statuses.custom || !adopt_notes.is_empty())
+            .then_some(StatusReport {
+                needs_ktb: (!adopted.is_empty()).then(|| env!("CARGO_PKG_VERSION").to_string()),
+                left_out,
+                notes: adopt_notes,
+                adopted: adopted
+                    .iter()
+                    .map(|s| Adopted {
+                        name: s.name.clone(),
+                        description: s.description.clone(),
+                        done: s.done,
+                        active: s.active,
+                        next: s.next,
+                    })
+                    .collect(),
+                written: wrote_statuses,
+                unmatched: unmatched
+                    .into_iter()
+                    .map(|(word, (count, files))| Unmatched {
+                        word,
+                        count,
+                        files: files.into_iter().collect(),
+                    })
+                    .collect(),
+            })
+            .filter(StatusReport::any),
     })
 }
 
