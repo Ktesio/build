@@ -177,6 +177,33 @@ A restatement made before the tag counts too: one that kept the importer's `sour
 
 When the document later gives a new state (another word in the file, or in the tracker row when the file has none), that new word wins. The record takes it and loses `state-by-hand`, since the document made a new statement. When the document comes to give the hand state, nothing is listed. To hand the state back to the file, restate the intent with the state the file gives; its next new word then wins. A story's own file that takes over its epics-section record imports the file's word: the section record's hand state does not move to the file.
 
+## Statuses
+
+Import reads a repo's statuses from `[[status]]` in `ktesio.toml`, and it can write them. See [Status rules](@/docs/statuses.md) for what each status does.
+
+### A first BMAD import adopts BMAD's statuses
+
+A first BMAD import into a repo with no `[[status]]` takes the story statuses from `sprint-status.yaml`: the `Story Status:` list in its `STATUS DEFINITIONS` comment, in the file's order. With no such list, it takes BMAD's documented five: `backlog`, `ready-for-dev`, `in-progress`, `review` and `done`. The flags go by name: `in-progress` is `active`, `review` is `next = false`, and `done` is `done`.
+
+Adoption needs a tracker that lists stories, a full import (not `--only`), and no record already imported from a document. The table is written to `ktesio.toml` before any record, so the tags on the records name statuses the table defines.
+
+- The dry run lists the statuses it would adopt in `statuses.adopted`, and writes nothing.
+- A real import sets `statuses.written` and lists them the same way.
+- `ktb import --no-statuses` keeps the built-in four instead.
+- A SpecKit import keeps the built-in four.
+
+### A repo's own table is matched, not rewritten
+
+When `ktesio.toml` already has `[[status]]`, import matches the source words against it and leaves the table as it is. A source word matches a status by its name, then by its aliases. The match ignores case, reads `_` and spaces as `-`, and uses the word's leading words, so `Ready for Dev - see #12` matches `ready-for-dev`. The longest opening that matches wins.
+
+A word that matches no name or alias gives the record no status tag. The record is still written. Each such word is listed in `statuses.unmatched` with its count and the files that held it. Fix the table or the document, then import again.
+
+A repo with `[[status]]` needs this ktb version or a newer one. An older ktb refuses the table (see [Versions](@/docs/statuses.md#versions)).
+
+### A re-import keeps a state ktb or a person set
+
+A re-import keeps a state that a ktb move wrote (`kept: "ktb"`) and a state set by hand (`kept: "hand"`), for as long as the document's word is unchanged. A changed word in the document wins. Both kinds are reported with their `kept` value. The rules for hand states are in [A state set by hand](#a-state-set-by-hand).
+
 ## An old checkout
 
 `ktb import` reads the checkout as it is, so an old one imports old documents. When `HEAD` is behind its upstream branch, as the last fetch left it (nothing is fetched):
