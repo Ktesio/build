@@ -143,7 +143,7 @@ ktb record intent --map-status open=ready-for-dev on-hold=backlog --write  # res
 
 ## Statuses on import
 
-A first BMAD import can write this table from BMAD's story statuses, and later imports match their words against it. Words that match no status are listed, not guessed. See [Statuses](@/docs/migrate.md#statuses).
+A first BMAD import can write this table from BMAD's story statuses, and later imports match their words against it. Words that match no status are listed, not guessed. `ktb import --no-statuses` keeps the built-in four, and a ktb older than the one that wrote the table refuses the repo. See [Statuses](@/docs/migrate.md#statuses).
 
 ## What shows the statuses
 
