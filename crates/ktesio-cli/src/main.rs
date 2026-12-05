@@ -628,6 +628,21 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         w.join(", ")
                     ));
                 }
+                if let Some(st) = out.statuses.as_ref() {
+                    for n in &st.notes {
+                        s.push_str(&format!("{n}\n"));
+                    }
+                    if let Some(v) = &st.needs_ktb {
+                        let lead = if st.written {
+                            "ktesio.toml now needs"
+                        } else {
+                            "would write ktesio.toml; it would then need"
+                        };
+                        s.push_str(&format!(
+                            "{lead} ktb {v} or newer: an older ktb (teammates, CI, the MCP server) refuses it\n"
+                        ));
+                    }
+                }
                 if let Some(st) = out.statuses.as_ref().filter(|s| !s.unmatched.is_empty()) {
                     let w: Vec<String> = st
                         .unmatched

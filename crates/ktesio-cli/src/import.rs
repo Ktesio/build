@@ -374,6 +374,16 @@ pub struct StatusReport {
     /// A real import wrote `adopted` to `ktesio.toml`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub written: bool,
+    /// With `adopted`: the ktb version `ktesio.toml` now needs; an older one
+    /// refuses the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_ktb: Option<String>,
+    /// Legend names the status model refuses, left out of `adopted`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+    /// Why adoption fell back, was refused or was skipped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub unmatched: Vec<Unmatched>,
 }
 
@@ -2675,6 +2685,12 @@ struct Ctx<'a> {
     may_adopt: bool,
     /// The statuses it took, to write to `ktesio.toml`.
     adopted: Vec<ktesio_model::Status>,
+    /// Legend names the status model refuses.
+    left_out: Vec<String>,
+    /// What to tell about adoption: a fallback, a refusal, a skip.
+    adopt_notes: Vec<String>,
+    /// Why adoption does not apply here, when `--no-statuses` is not why.
+    skip_adopt: String,
     /// Source words no status names: word -> (times read, files).
     unmatched: BTreeMap<String, (usize, std::collections::BTreeSet<String>)>,
     used_keys: std::collections::BTreeSet<String>,
@@ -2834,6 +2850,9 @@ impl<'a> Ctx<'a> {
             statuses: ktesio_model::Statuses::try_load(root).unwrap_or_default(),
             may_adopt: false,
             adopted: Vec::new(),
+            left_out: Vec::new(),
+            adopt_notes: Vec::new(),
+            skip_adopt: String::new(),
             unmatched: BTreeMap::new(),
             used_keys: Default::default(),
             untracked: Vec::new(),
@@ -5447,12 +5466,46 @@ const BMAD_STORY_STATUSES: &[(&str, &str)] = &[
     ("done", "Story completed"),
 ];
 
+/// Most statuses a legend may hold before it is taken for noise.
+const LEGEND_MAX: usize = 16;
+
+/// A name the status model accepts: a-z, 0-9 and single inner dashes, and
+/// not a word that marks a dropped record.
+fn legend_name_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+        && !n.contains("--")
+        && !ktesio_model::status_dropped(n)
+}
+
+/// What [`story_legend`] found.
+struct Legend {
+    list: Vec<ktesio_model::Status>,
+    /// Names the legend lists that no `[[status]]` may carry.
+    left_out: Vec<String>,
+    /// Why the list is not the legend as written.
+    notes: Vec<String>,
+}
+
+fn documented_five() -> Vec<(String, String)> {
+    BMAD_STORY_STATUSES
+        .iter()
+        .map(|(n, d)| (n.to_string(), d.to_string()))
+        .collect()
+}
+
 /// The statuses of the `Story Status:` list in sprint-status.yaml's
 /// `STATUS DEFINITIONS` comment block, in file order, or BMAD's documented
 /// five. Flags go by name: `in-progress` is active, `review` is never next,
-/// `done` is done.
-fn story_legend(text: &str) -> Vec<ktesio_model::Status> {
+/// `done` is done. A name the status model refuses is left out; a list over
+/// [`LEGEND_MAX`] is BMAD's five.
+fn story_legend(text: &str) -> Legend {
     let mut found: Vec<(String, String)> = Vec::new();
+    let mut left_out: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     let mut on = false;
     for l in text.lines() {
         let Some(c) = l.trim_start().strip_prefix('#') else {
@@ -5467,7 +5520,7 @@ fn story_legend(text: &str) -> Vec<ktesio_model::Status> {
             continue;
         }
         if c.is_empty() {
-            if found.is_empty() {
+            if found.is_empty() && left_out.is_empty() {
                 continue;
             }
             break;
@@ -5477,21 +5530,34 @@ fn story_legend(text: &str) -> Vec<ktesio_model::Status> {
         };
         let (name, desc) = item.split_once(':').unwrap_or((item, ""));
         let name = name.trim().to_ascii_lowercase();
-        let valid = !name.is_empty()
-            && name
-                .chars()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
-        if valid && !found.iter().any(|(n, _)| *n == name) {
-            found.push((name, desc.trim().to_string()));
+        if name.is_empty() {
+            continue;
+        }
+        if legend_name_ok(&name) {
+            if !found.iter().any(|(n, _)| *n == name) {
+                found.push((name, desc.trim().to_string()));
+            }
+        } else if !left_out.contains(&name) {
+            left_out.push(name);
         }
     }
-    if found.is_empty() {
-        found = BMAD_STORY_STATUSES
-            .iter()
-            .map(|(n, d)| (n.to_string(), d.to_string()))
-            .collect();
+    if !left_out.is_empty() {
+        notes.push(format!(
+            "legend names left out of the statuses (a name needs a-z, 0-9 and inner dashes, and not a dropped word): {}",
+            left_out.join(", ")
+        ));
     }
-    found
+    if found.len() > LEGEND_MAX {
+        notes.push(format!(
+            "the legend lists {} statuses (more than {LEGEND_MAX}): BMAD's documented five used instead",
+            found.len()
+        ));
+        found = documented_five();
+    }
+    if found.is_empty() {
+        found = documented_five();
+    }
+    let list: Vec<ktesio_model::Status> = found
         .into_iter()
         .map(|(name, description)| ktesio_model::Status {
             done: name == "done",
@@ -5503,7 +5569,23 @@ fn story_legend(text: &str) -> Vec<ktesio_model::Status> {
             name,
             description,
         })
-        .collect()
+        .collect();
+    if !list.iter().any(|s| s.done) {
+        notes.push("no status in the list is done = true: nothing marks a record finished".into());
+    }
+    Legend {
+        list,
+        left_out,
+        notes,
+    }
+}
+
+/// A tracker row for a story (`1-2-name`), not an epic or a retrospective.
+fn story_key(k: &str) -> bool {
+    let mut p = k.splitn(3, '-');
+    let digits =
+        |x: Option<&str>| x.is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()));
+    digits(p.next()) && digits(p.next()) && p.next().is_some_and(|r| !r.is_empty())
 }
 
 /// `[[status]]` tables for `list`, appended to the repo's `ktesio.toml`:
@@ -5752,13 +5834,26 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
     {
         c.tracker = dev_status(&text);
         c.tracker_file = c.rel(&p);
-        if c.may_adopt && !c.statuses.custom && !c.tracker.is_empty() {
-            let list = story_legend(&text);
-            c.statuses = ktesio_model::Statuses {
-                list: list.clone(),
-                custom: true,
-            };
-            c.adopted = list;
+        let stories = c.tracker.keys().any(|k| story_key(k));
+        if c.may_adopt && !c.statuses.custom && stories {
+            let g = story_legend(&text);
+            c.adopt_notes.extend(g.notes);
+            c.left_out = g.left_out;
+            match ktesio_model::validate_statuses(&g.list) {
+                Ok(()) => {
+                    c.statuses = ktesio_model::Statuses {
+                        list: g.list.clone(),
+                        custom: true,
+                    };
+                    c.adopted = g.list;
+                }
+                Err(e) => c.adopt_notes.push(format!(
+                    "the legend's statuses would not load ({e}): not written, the built-in four stay"
+                )),
+            }
+        } else if !c.statuses.custom && stories && !c.skip_adopt.is_empty() {
+            let why = std::mem::take(&mut c.skip_adopt);
+            c.adopt_notes.push(why);
         }
     }
     // v4 keeps docs/; v6 writes the configured output folders.
@@ -7106,6 +7201,13 @@ pub fn import_with(
         && !own.custom
         && only.is_empty()
         && !records.iter().any(|r| !r.meta.source.is_empty());
+    if adopt && from == "bmad" && !own.custom {
+        if !only.is_empty() {
+            c.skip_adopt = "statuses not taken from sprint-status.yaml: --only imports part of the documents, so the built-in four stay".into();
+        } else if records.iter().any(|r| !r.meta.source.is_empty()) {
+            c.skip_adopt = "statuses not taken from sprint-status.yaml: records were already imported here, so the built-in four stay".into();
+        }
+    }
     c.statuses = own;
     let scaffolding = match from {
         "speckit" => speckit(&mut c),
@@ -7116,6 +7218,8 @@ pub fn import_with(
     let statuses = c.statuses.clone();
     let unmatched = std::mem::take(&mut c.unmatched);
     let adopted = std::mem::take(&mut c.adopted);
+    let left_out = std::mem::take(&mut c.left_out);
+    let adopt_notes = std::mem::take(&mut c.adopt_notes);
     let mut wrote_statuses = false;
     if items.is_empty() {
         return Err(Error::usage(format!(
@@ -7872,7 +7976,10 @@ pub fn import_with(
         behind: None,
         newer: None,
         checks_cut,
-        statuses: statuses.custom.then_some(StatusReport {
+        statuses: (statuses.custom || !adopt_notes.is_empty()).then_some(StatusReport {
+            needs_ktb: (!adopted.is_empty()).then(|| env!("CARGO_PKG_VERSION").to_string()),
+            left_out,
+            notes: adopt_notes,
             adopted: adopted
                 .iter()
                 .map(|s| Adopted {
