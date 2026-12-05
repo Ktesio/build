@@ -196,7 +196,7 @@ fn stories_marked_not_pursued_arrive_as_history() {
     let r = Repo::new("import-not-pursued");
     r.put(&format!("{PA}/epics.md"), EPICS);
     r.put(&format!("{IA}/sprint-status.yaml"), TRACKER);
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     let (_, epic) = r.record(&out, "intent", "epics.md@Epic 9:");
 
     // int-4zv8a7#ac3: a word in the title, or in a fence, is no mark.
@@ -252,7 +252,7 @@ fn stories_marked_not_pursued_arrive_as_history() {
     }
 
     // int-4zv8a7#ac4: a second import of the same file finds nothing new.
-    let again = r.json(&["import", "--from", "bmad", "--json"]);
+    let again = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     assert!(
         again["items"]
             .as_array()

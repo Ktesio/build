@@ -246,7 +246,7 @@ Over MCP, the `digest` tool does both, with `accept` or `reject` and the assumpt
 ### import
 
 ```text
-ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--force] [--only PATH]...
+ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--no-statuses] [--force] [--only PATH]...
            [--source-ref REV]...
 ```
 
@@ -255,6 +255,7 @@ Turns BMAD or SpecKit documents into records.
 - `--from` names the framework. Without it, `import` detects one. It exits 2 when it finds none, or both.
 - `--dry-run` lists what it would write.
 - `--cleanup` also removes the framework's scaffolding and its rules block.
+- `--no-statuses` keeps the built-in four statuses. Without it, a first BMAD import into a repo with no `[[status]]` takes the `Story Status` list of `sprint-status.yaml` (else BMAD's backlog, ready-for-dev, in-progress, review, done) and appends it to `ktesio.toml`; the reply's `statuses.adopted` lists them. A word the list lacks goes to `statuses.unmatched`.
 - `--force` imports a checkout that is behind its upstream branch, or with a `ktb` older than the one `.ktesio/installed` names. Without it, `import` stops with exit 3 before it writes anything.
 - `--only PATH` imports only the documents under that file or folder. Repeat it for more paths. It exits 2 for a path with no document, or with `--cleanup`.
 - `--source-ref REV` names a commit that holds the documents, such as the tag of an archive they were restored from. Each record it writes names its document `at <commit>`: the first `--source-ref`, then `HEAD`, whose file holds the text read. Repeat it for more commits. It exits 2 for a rev that is no commit.

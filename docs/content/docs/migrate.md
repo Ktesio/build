@@ -159,7 +159,8 @@ The reply lists what needs a look:
 | `orphans` | dated status lines of a deferred-work ledger that come before any entry of their section, as `path:line: text`. Move each under its entry |
 | `unlinked` | links the records would leave out, as `path@key rel:path@key`: the document linked to is neither imported now nor held by a live record, as with `--only`. A dry run lists the same |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
-| `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status`, the `tracker`'s word and `kept: "file"`: the file's own status is the one imported. A document whose records hold a state set by hand that it does not give is listed too, with `kept: "hand"`, the `hand` state and the record `ids` |
+| `tracker.conflicts` | each story or spec whose own status and tracker row name different states, such as a file still `ready-for-dev` that the tracker marks `done`: its `file`, its `file_status`, the `tracker`'s word and `kept: "file"`: the file's own status is the one imported. A document whose records hold a state set by hand that it does not give is listed too, with `kept: "hand"`, the `hand` state and the record `ids`. A state a ktb move wrote and the document has not changed since is listed with `kept: "ktb"` |
+| `statuses` | what import did with `[[status]]`, in a repo that has them or on a first BMAD import (absent when it has nothing to say): `adopted` (each status taken from the tracker's legend: `name`, `description`, `done`, `active`, `next`), `written` (true once a real import wrote them to `ktesio.toml`), `unmatched` (each source word no status names: `word`, `count`, `files`), `left_out` (legend names the status model refuses), `needs_ktb` (the ktb version the written table needs) and `notes` (why adoption fell back, was refused or was skipped) |
 
 Statuses still come from the tracker. When `tracker.merged` names a story, update the tracker, or restate the intent with `ktb record intent --supersedes ID --state done`.
 
@@ -176,6 +177,47 @@ A state set by hand sticks. When the file can't be fixed, as when the documents 
 A restatement made before the tag counts too: one that kept the importer's `source`, hash and all, with another status. A story whose document gives no state keeps the hand state and is not listed. `ktb check` reads a kept state the same way, so it gives no `source-changed` for it.
 
 When the document later gives a new state (another word in the file, or in the tracker row when the file has none), that new word wins. The record takes it and loses `state-by-hand`, since the document made a new statement. When the document comes to give the hand state, nothing is listed. To hand the state back to the file, restate the intent with the state the file gives; its next new word then wins. A story's own file that takes over its epics-section record imports the file's word: the section record's hand state does not move to the file.
+
+## Statuses
+
+Import reads a repo's statuses from `[[status]]` in `ktesio.toml`, and it can write them. See [Status rules](@/docs/statuses.md) for what each status does.
+
+### A first BMAD import adopts BMAD's statuses
+
+A first BMAD import into a repo with no `[[status]]` takes the story statuses from `sprint-status.yaml`: the `Story Status:` list in its `STATUS DEFINITIONS` comment, in the file's order. With no such list, it takes BMAD's documented five: `backlog`, `ready-for-dev`, `in-progress`, `review` and `done`. The flags go by name: `in-progress` is `active`, `review` is `next = false`, and `done` is `done`.
+
+Adoption needs a tracker that lists at least one story key (`1-2-name`), a full import (not `--only`), and no record already imported from a document. The table is written to `ktesio.toml` before any record, so the tags on the records name statuses the table defines. The rest of the file is untouched.
+
+**Older ktb refuses the table.** Once `[[status]]` is in `ktesio.toml`, a ktb older than the one that wrote it (a teammate's, CI, the MCP server) refuses the repo. The reply's `statuses.needs_ktb` names the version, and a terminal prints the warning, on a dry run as well. Pass `ktb import --no-statuses` to keep the built-in four and avoid it.
+
+- The dry run lists the statuses it would adopt in `statuses.adopted` (`name`, `description`, `done`, `active`, `next`), and writes nothing.
+- A real import sets `statuses.written` and lists them the same way.
+- `ktb import --no-statuses` keeps the built-in four instead.
+- A SpecKit import keeps the built-in four.
+
+Guards, each reported in `statuses.left_out` or `statuses.notes`:
+
+- A legend name the status model refuses (anything but `a-z`, `0-9` and single inner dashes, or a word that marks a dropped record) is left out and listed in `left_out`.
+- The table is checked before it is written. If it would not load, nothing is written and the built-in four stay.
+- A legend of more than 16 statuses is taken for noise: BMAD's documented five are used.
+- A note says so when no adopted status is `done`, since nothing then marks a record finished.
+- When adoption is skipped because of `--only`, or because records were already imported from documents, a note says why and the built-in four stay.
+
+### A repo's own table is matched, not rewritten
+
+When `ktesio.toml` already has `[[status]]`, import matches the source words against it and leaves the table as it is. A source word matches a status by its name, then by its aliases. The match ignores case, reads `_` and spaces as `-`, and uses the word's leading words, so `Ready for Dev - see #12` matches `ready-for-dev`. The longest opening that matches wins. Leading symbols (`>`, `*`, an emoji) and closing marks (`` ` ``, `*`, quotes, `_`) are stripped first.
+
+An opening counts only when nothing follows it or a separator does: ` - `, a dash (`—`, `–`), `(`, `:`, `,`, `;`, `)`, `]`, `#`, or a closing `.`. So `Done pending QA`, `Done?` and `done-ish` are not `done`.
+
+A word that matches no name or alias gives the record no status tag. The record is still written. Each such word is listed in `statuses.unmatched` with its count and the files that held it. `word` is the value's opening (up to six words, to the first mark other than a space, `-` or `_`), lowercased and joined with `-` (`Ready for QA (soon)` is `ready-for-qa`); a value of symbols only is counted by its first 40 characters. Fix the table or the document, then import again. With nothing unmatched, `unmatched` is left out.
+
+A deferred-work entry's own state (open, in progress, done) is not matched by word. It takes the first status of that kind: the first with `done = true`, the first `active` one, or the first with no flags that is not held (`next` true). With no fitting status it gets no tag, and it is never listed as unmatched. A dropped entry stays history.
+
+A repo with `[[status]]` needs this ktb version or a newer one. An older ktb refuses the table (see [Versions](@/docs/statuses.md#versions)).
+
+### A re-import keeps a state ktb or a person set
+
+A re-import keeps a state that a ktb move wrote (`kept: "ktb"`) and a state set by hand (`kept: "hand"`), for as long as the document's word is unchanged. A changed word in the document wins. Both kinds are reported with their `kept` value, in `tracker.conflicts` or, with no tracker, in `state_drift`. A terminal prints `states moved by ktb kept` for a conflict and `state moved by ktb kept` for a drift entry (`states set by hand kept` and `state set by hand kept` for the other kind). A kept ktb move keeps its `moved-by-ktb` tag and its `Moved:` line. The rules for hand states are in [A state set by hand](#a-state-set-by-hand).
 
 ## An old checkout
 
@@ -225,7 +267,7 @@ Each record keeps its `source`: the file, the section and a content hash. A re-i
 
 One import settles what its dry run reports: a dry run after it is all `same`. Two branches that each re-imported a document leave two live records at its place; the record that reads as the document does now, else one whose state was set by hand, else the newest, stands for it, and the next rewrite there supersedes the others too (`retires`), so a document that reads the same is rewritten once. `ktb check` reports the place until then. Records are written after those they link to, and a link names the live record at its place, following `supersedes`, as when a hand restatement replaced the imported one.
 
-A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it. A `(line N)` that moved is no difference either: the record keeps the lines it was written with until something else in it changes. The reply's `lines_moved` names each document whose lines moved under records it kept, because text no record holds, such as a dated note, was added or removed there. It names the document on every import until a change to those records rewrites them with their new lines. The reply's `state_drift` names each record left `same` whose status tag is not the one its document gives (`id`, `source`, `record`, `document`), as when a restatement kept the importer's `source` and hash. Nothing is rewritten for it: restate the record, or fix the document. A state set by hand that the import keeps is not drift: it is listed in `tracker.conflicts`, or here with `kept: "hand"` when no tracker was read. See [A state set by hand](#a-state-set-by-hand). An intent holds its document's summary and checks, and its `Full text:` names the rest.
+A record that import would write exactly as the live one reads (kind, title, body, tags and links) is `same`, even when the hash in `source` differs. Nothing is written for it. A `(line N)` that moved is no difference either: the record keeps the lines it was written with until something else in it changes. The reply's `lines_moved` names each document whose lines moved under records it kept, because text no record holds, such as a dated note, was added or removed there. It names the document on every import until a change to those records rewrites them with their new lines. The reply's `state_drift` names each record left `same` whose status tag is not the one its document gives (`id`, `source`, `record`, `document`), as when a restatement kept the importer's `source` and hash. Nothing is rewritten for it: restate the record, or fix the document. A state set by hand that the import keeps is not drift: it is listed in `tracker.conflicts`, or here with `kept: "hand"` when no tracker was read. A kept ktb move is listed the same way with `kept: "ktb"`. See [A state set by hand](#a-state-set-by-hand). An intent holds its document's summary and checks, and its `Full text:` names the rest.
 
 - **Pinned to a commit:** a record's `Full text:` or `Source:` line names its document `at <commit>` (12 hex digits) when that commit's file holds the text the import read, so `git show <commit>:./<path>`, run where `ktesio.toml` is, prints it after the document is deleted or its branch is merged. The commit is the first `--source-ref` that holds it, else `HEAD`. Only the lines naming the record's own document are pinned: a `Source:` line in the document's text stays as written. A document no such commit holds (not committed, edited since, or outside git) is named by path alone, and the reply's `unpinned` lists it: commit it, or pass the commit it came from, before the import that writes it. Keep that commit reachable: a squash merge drops a branch's commits. The pin is no part of the hash, so a re-import over records written before rewrites none, and a record keeps its pin, or its plain path, until its document changes.
 

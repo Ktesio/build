@@ -205,7 +205,7 @@ fn stories_in_an_epics_file_are_intents_their_epic_depends_on() {
         &format!("{IA}/story-2.3.md"),
         &format!("# Story 2.3: JSON\n\n{STORY}"),
     );
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
 
     // int-w5cx5a#ac2: one check per Given block, with its line; a fence
     // and a sub-section of notes give none.
@@ -308,7 +308,7 @@ fn stories_in_an_epics_file_are_intents_their_epic_depends_on() {
     );
 
     // int-w5cx5a#ac6: a second import of the same files finds nothing new.
-    let again = r.json(&["import", "--from", "bmad", "--json"]);
+    let again = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     assert!(
         again["items"]
             .as_array()
@@ -329,7 +329,7 @@ fn stories_in_an_epics_file_are_intents_their_epic_depends_on() {
         &format!("{IA}/sprint-status.yaml"),
         &TRACKER.replace("2-2-pdf: cancelled", "2-2-pdf: backlog"),
     );
-    let later = r.json(&["import", "--from", "bmad", "--json"]);
+    let later = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     let (f13, t) = r.record(&later, "intent", "1-3-reset-a-password.md");
     assert_eq!(supersedes(&t), std::slice::from_ref(&s13), "{t}");
     let (_, e1) = r.record(&later, "intent", "epics.md@Epic 1:");
@@ -414,7 +414,7 @@ fn story_files_and_sections_hand_over() {
         &format!("{IA}/story-1.4.md"),
         &format!("# Story 1.4: Export\n\n{STORY}"),
     );
-    let out = r.json(&["import", "--from", "bmad", "--json"]);
+    let out = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     let (s11, _) = r.record(&out, "intent", "1-1-sign-in.md");
     let (rev, _) = r.record(&out, "intent", "1-1-sign-in-review.md");
     let (s12, _) = r.record(&out, "intent", "1-2-sign-out.md");
@@ -452,7 +452,14 @@ fn story_files_and_sections_hand_over() {
         ["Given a user When they sign in Then they see their page (line 15)"],
         "{t16}"
     );
-    let a = r.json(&["import", "--from", "bmad", "--dry-run", "--json"]);
+    let a = r.json(&[
+        "import",
+        "--from",
+        "bmad",
+        "--no-statuses",
+        "--dry-run",
+        "--json",
+    ]);
     assert!(
         a["items"]
             .as_array()
@@ -473,7 +480,7 @@ fn story_files_and_sections_hand_over() {
             .replace("1-3-reset: cancelled", "1-3-reset: backlog")
             .replace("1-4-export: done", "1-4-export: in-progress"),
     );
-    let later = r.json(&["import", "--from", "bmad", "--json"]);
+    let later = r.json(&["import", "--from", "bmad", "--no-statuses", "--json"]);
     // int-w5cx5a#ac5: the file revives the dropped section and ends its
     // history record.
     let (_, f13) = r.record(&later, "intent", "1-3-reset.md");

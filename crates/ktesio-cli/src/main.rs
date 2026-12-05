@@ -370,6 +370,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let from = a.value("from")?;
             let dry = a.flag("dry-run");
             let cleanup = a.flag("cleanup");
+            let no_statuses = a.flag("no-statuses");
             let force = a.flag("force");
             let only = a.values("only")?;
             let refs = a.values("source-ref")?;
@@ -405,7 +406,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     import::newer_say(v)
                 )));
             }
-            let mut out = import::import(&repo, &from, dry, cleanup, &only, &refs)?;
+            let mut out =
+                import::import_with(&repo, &from, dry, cleanup, &only, &refs, !no_statuses)?;
             out.behind = behind;
             out.newer = newer;
             if !dry {
@@ -487,8 +489,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                                 .join(", ")
                         ));
                     }
-                    let (hand, file): (Vec<_>, Vec<_>) =
+                    let (hand, rest): (Vec<_>, Vec<_>) =
                         t.conflicts.iter().partition(|c| c.kept == "hand");
+                    let (ktb, file): (Vec<_>, Vec<_>) =
+                        rest.into_iter().partition(|c| c.kept == "ktb");
                     if !file.is_empty() {
                         s.push_str(&format!(
                             "status conflicts (the file's own status is imported; fix the stale one): {}\n",
@@ -525,6 +529,30 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                                 .join("; ")
                         ));
                     }
+                    if !ktb.is_empty() {
+                        s.push_str(&format!(
+                            "states moved by ktb kept (a new status in the file wins): {}\n",
+                            ktb.iter()
+                                .map(|c| format!(
+                                    "{} {} ({}; file says {}, tracker says {})",
+                                    c.file,
+                                    c.hand,
+                                    c.ids.join(" "),
+                                    if c.file_status.is_empty() {
+                                        "nothing"
+                                    } else {
+                                        &c.file_status
+                                    },
+                                    if c.tracker.is_empty() {
+                                        "nothing"
+                                    } else {
+                                        &c.tracker
+                                    },
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ));
+                    }
                 }
                 if !out.skipped.is_empty() {
                     s.push_str(&format!(
@@ -541,7 +569,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 for d in &out.state_drift {
                     s.push_str(&format!(
                         "{}: {} is {} but {} says {}\n",
-                        if d.kept.is_some() {
+                        if d.kept == Some("ktb") {
+                            "state moved by ktb kept"
+                        } else if d.kept.is_some() {
                             "state set by hand kept"
                         } else {
                             "state drift"
@@ -584,6 +614,44 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     s.push_str(&format!(
                         "orphan status lines (no ledger entry holds them): {}\n",
                         out.orphans.join("; ")
+                    ));
+                }
+                if let Some(st) = out.statuses.as_ref().filter(|s| !s.adopted.is_empty()) {
+                    let w: Vec<String> = st.adopted.iter().map(|a| a.name.clone()).collect();
+                    let verb = if st.written {
+                        "written to ktesio.toml"
+                    } else {
+                        "to write to ktesio.toml (--no-statuses keeps the built-in four)"
+                    };
+                    s.push_str(&format!(
+                        "statuses taken from sprint-status.yaml, {verb}: {}\n",
+                        w.join(", ")
+                    ));
+                }
+                if let Some(st) = out.statuses.as_ref() {
+                    for n in &st.notes {
+                        s.push_str(&format!("{n}\n"));
+                    }
+                    if let Some(v) = &st.needs_ktb {
+                        let lead = if st.written {
+                            "ktesio.toml now needs"
+                        } else {
+                            "would write ktesio.toml; it would then need"
+                        };
+                        s.push_str(&format!(
+                            "{lead} ktb {v} or newer: an older ktb (teammates, CI, the MCP server) refuses it\n"
+                        ));
+                    }
+                }
+                if let Some(st) = out.statuses.as_ref().filter(|s| !s.unmatched.is_empty()) {
+                    let w: Vec<String> = st
+                        .unmatched
+                        .iter()
+                        .map(|u| format!("{} x{} ({})", u.word, u.count, u.files.join(", ")))
+                        .collect();
+                    s.push_str(&format!(
+                        "statuses no [[status]] names, left without a status tag: {}\n",
+                        w.join("; ")
                     ));
                 }
                 if out.checks_cut > 0 {

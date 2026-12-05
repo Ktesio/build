@@ -90,10 +90,17 @@ impl Repo {
         serde_json::from_slice(&o.stdout).unwrap()
     }
     fn import(&self) -> Value {
-        self.json(&["import", "--from", "bmad", "--json"])
+        self.json(&["import", "--from", "bmad", "--no-statuses", "--json"])
     }
     fn dry(&self) -> Value {
-        self.json(&["import", "--from", "bmad", "--dry-run", "--json"])
+        self.json(&[
+            "import",
+            "--from",
+            "bmad",
+            "--no-statuses",
+            "--dry-run",
+            "--json",
+        ])
     }
     /// `ktb record intent --supersedes id --state state`: the new id.
     fn restate(&self, id: &str, state: &str) -> String {
@@ -243,7 +250,7 @@ fn a_state_set_by_hand_survives_a_reimport() {
     assert!(other.get("hand").is_none(), "{dry}");
     #[cfg(unix)]
     {
-        let text = r.tty(&["import", "--from", "bmad", "--dry-run"]);
+        let text = r.tty(&["import", "--from", "bmad", "--no-statuses", "--dry-run"]);
         assert!(
             text.contains(&format!(
                 "states set by hand kept (a new status in the file wins): {login} done ({hand}; file says ready-for-dev, tracker says done)"
@@ -421,7 +428,7 @@ fn with_no_tracker_a_kept_hand_state_is_state_drift() {
     assert_eq!(d["document"], "status-open", "{dry}");
     #[cfg(unix)]
     {
-        let text = r.tty(&["import", "--from", "bmad", "--dry-run"]);
+        let text = r.tty(&["import", "--from", "bmad", "--no-statuses", "--dry-run"]);
         assert!(
             text.contains(&format!(
                 "state set by hand kept: {hand} is status-done but {login} says status-open"

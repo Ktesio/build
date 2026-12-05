@@ -40,7 +40,7 @@ pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,
     set_status, valid_id, validate,
 };
-pub use status::{Status, Statuses, status_word};
+pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
     closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches,
     resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,

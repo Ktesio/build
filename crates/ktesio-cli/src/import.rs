@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ktesio_model::{
-    Error, Kind, Record, RecordArgs, Repo, Result, closed_mark, given_up, resolved_label,
-    resolved_line, title_given_up,
+    Error, Kind, MOVED_BY_KTB, Record, RecordArgs, Repo, Result, closed_mark, given_up,
+    resolved_label, resolved_line, title_given_up,
 };
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64;
@@ -358,6 +358,63 @@ pub struct ImportOut {
     /// Checks too long for one record, cut with their line.
     #[serde(skip_serializing_if = "is_zero")]
     pub checks_cut: usize,
+    /// In a repo with `[[status]]`: source words no status names. Their
+    /// records get no status tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statuses: Option<StatusReport>,
+}
+
+/// What import did with the repo's `[[status]]`.
+#[derive(Debug, Serialize)]
+pub struct StatusReport {
+    /// The statuses a first BMAD import took from sprint-status.yaml's
+    /// `Story Status` legend, in its order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adopted: Vec<Adopted>,
+    /// A real import wrote `adopted` to `ktesio.toml`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
+    /// With `adopted`: the ktb version `ktesio.toml` now needs; an older one
+    /// refuses the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_ktb: Option<String>,
+    /// Legend names the status model refuses, left out of `adopted`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+    /// Why adoption fell back, was refused or was skipped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmatched: Vec<Unmatched>,
+}
+
+impl StatusReport {
+    /// Whether it says anything: a part or a note.
+    fn any(&self) -> bool {
+        !(self.adopted.is_empty()
+            && !self.written
+            && self.left_out.is_empty()
+            && self.notes.is_empty()
+            && self.unmatched.is_empty())
+    }
+}
+
+/// One status taken from BMAD's legend, with its flags.
+#[derive(Debug, Serialize)]
+pub struct Adopted {
+    pub name: String,
+    pub description: String,
+    pub done: bool,
+    pub active: bool,
+    pub next: bool,
+}
+
+/// A source status word no `[[status]]` name or alias matches.
+#[derive(Debug, Serialize)]
+pub struct Unmatched {
+    pub word: String,
+    pub count: usize,
+    pub files: Vec<String>,
 }
 
 /// Why an import by this ktb may differ from one by ktb `v`, newer.
@@ -415,9 +472,11 @@ pub struct StatusConflict {
     pub file_status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tracker: String,
-    /// The side whose state the records hold: `file`, or `hand`.
+    /// The side whose state the records hold: `file`, `hand`, or `ktb` (a
+    /// move ktb wrote).
     pub kept: &'static str,
-    /// The state set by hand that is kept, and the records holding it.
+    /// The state set by hand or by a ktb move that is kept (the field keeps
+    /// its name), and the records holding it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hand: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -440,7 +499,12 @@ pub struct Merged {
 /// branch 'origin/21-5-ps'`, `Merged in 21-5-ps (pull request #12)`). One
 /// `git log` of subjects since the tracker file was first committed, at
 /// most [`MERGE_LOG`] of them, and only when such a story exists.
-fn merged_open(root: &Path, tracker: &BTreeMap<String, String>, file: &str) -> Vec<Merged> {
+fn merged_open(
+    root: &Path,
+    tracker: &BTreeMap<String, String>,
+    file: &str,
+    statuses: &ktesio_model::Statuses,
+) -> Vec<Merged> {
     // `21-5` of `21-5-hekma-ps`.
     let number = |k: &str| -> Option<String> {
         let mut it = k.splitn(3, '-');
@@ -450,7 +514,10 @@ fn merged_open(root: &Path, tracker: &BTreeMap<String, String>, file: &str) -> V
     };
     let open: Vec<(&String, &String, String)> = tracker
         .iter()
-        .filter(|(_, v)| matches!(norm_status(v), Some("open" | "in-progress" | "on-hold")))
+        .filter(|(_, v)| {
+            state_word(statuses, v)
+                .is_some_and(|n| n != "dropped" && statuses.get(&n).is_some_and(|s| !s.done))
+        })
         .filter_map(|(k, v)| Some((k, v, number(k)?)))
         .collect();
     if open.is_empty() {
@@ -2433,6 +2500,83 @@ fn intent_body(
     (b, parts)
 }
 
+/// The status a source word names. In a repo with `[[status]]`: a defined
+/// name or alias, read from the word's opening (`Ready for Dev - see #12`
+/// names `ready-for-dev`), longest opening first, and a shorter opening
+/// only when a separator follows it (` - `, `(`, `:`, `,`, `#`), not another
+/// plain word (`Done pending QA`, `Done?` and `done-ish` are not `done`);
+/// none when no status names it. Without `[[status]]` (and for a dropped
+/// mark): [`norm_status`].
+fn state_word(statuses: &ktesio_model::Statuses, raw: &str) -> Option<String> {
+    let norm = norm_status(raw);
+    if !statuses.custom || norm == Some("dropped") {
+        return norm.map(str::to_string);
+    }
+    let (text, words) = lead_parts(raw);
+    (1..=words.len())
+        .rev()
+        .filter(|&n| opening_ends(&text[words[n - 1].1..]))
+        .find_map(|n| {
+            let w: Vec<&str> = words[..n].iter().map(|x| x.0.as_str()).collect();
+            statuses.resolve(&w.join(" "))
+        })
+        .map(|s| s.name.clone())
+}
+
+/// Whether `follow`, the text after a status opening, is empty or starts
+/// with a separator rather than another plain word.
+fn opening_ends(follow: &str) -> bool {
+    let t = follow.trim_start();
+    let Some(c) = t.chars().next() else {
+        return true;
+    };
+    let rest = &t[c.len_utf8()..];
+    match c {
+        ':' | ',' | '#' | '(' | ';' | ')' | ']' | '\u{2014}' | '\u{2013}' => true,
+        '-' => {
+            follow.starts_with(char::is_whitespace) && rest.is_empty()
+                || follow.starts_with(char::is_whitespace) && rest.starts_with(char::is_whitespace)
+        }
+        '.' => rest.is_empty() || rest.starts_with(char::is_whitespace),
+        _ => false,
+    }
+}
+
+/// A status value without its leading symbols and closing marks, and the
+/// words it opens with (lower case, at most six), each with where it ends
+/// in that text; the opening stops at the first other mark.
+fn lead_parts(raw: &str) -> (String, Vec<(String, usize)>) {
+    let text = raw
+        .trim()
+        .trim_end_matches(['`', '*', '\'', '"', '_', ' '])
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_string();
+    let end = text
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')))
+        .map_or(text.len(), |x| x.0);
+    let mut words: Vec<(String, usize)> = Vec::new();
+    let mut at: Option<usize> = None;
+    for (i, c) in text[..end].char_indices().chain([(end, ' ')]) {
+        match (c.is_alphanumeric(), at) {
+            (true, None) => at = Some(i),
+            (false, Some(from)) => {
+                words.push((text[from..i].to_lowercase(), i));
+                at = None;
+            }
+            _ => {}
+        }
+    }
+    words.truncate(6);
+    (text, words)
+}
+
+/// The words a status value opens with, up to the first other mark, after
+/// any leading symbols.
+fn lead_words(raw: &str) -> Vec<String> {
+    lead_parts(raw).1.into_iter().map(|w| w.0).collect()
+}
+
 /// `done`, `in-progress`, `on-hold`, `open` or `dropped` from a framework's
 /// status word. `status` reads the first three from the tag (done, doing,
 /// held); a dropped document arrives as history.
@@ -2602,6 +2746,20 @@ struct Ctx<'a> {
     /// BMAD sprint-status.yaml `development_status`: key -> status.
     tracker: BTreeMap<String, String>,
     tracker_file: String,
+    /// The repo's statuses: source words map to their names and aliases.
+    statuses: ktesio_model::Statuses,
+    /// A first BMAD import may take the tracker's legend as the statuses.
+    may_adopt: bool,
+    /// The statuses it took, to write to `ktesio.toml`.
+    adopted: Vec<ktesio_model::Status>,
+    /// Legend names the status model refuses.
+    left_out: Vec<String>,
+    /// What to tell about adoption: a fallback, a refusal, a skip.
+    adopt_notes: Vec<String>,
+    /// Why adoption does not apply here, when `--no-statuses` is not why.
+    skip_adopt: String,
+    /// Source words no status names: word -> (times read, files).
+    unmatched: BTreeMap<String, (usize, std::collections::BTreeSet<String>)>,
     used_keys: std::collections::BTreeSet<String>,
     untracked: Vec<String>,
     /// Documents whose own status and tracker row disagree.
@@ -2703,8 +2861,8 @@ pub struct StateDrift {
     pub source: String,
     pub record: String,
     pub document: String,
-    /// `hand`: a state a person set, which the import keeps (listed here
-    /// when no tracker was read).
+    /// `hand`: a state a person set, or `ktb`: one a move ktb wrote, which
+    /// the import keeps (listed here when no tracker was read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<&'static str>,
 }
@@ -2756,6 +2914,13 @@ impl<'a> Ctx<'a> {
             newest: 0,
             tracker: BTreeMap::new(),
             tracker_file: String::new(),
+            statuses: ktesio_model::Statuses::try_load(root).unwrap_or_default(),
+            may_adopt: false,
+            adopted: Vec::new(),
+            left_out: Vec::new(),
+            adopt_notes: Vec::new(),
+            skip_adopt: String::new(),
+            unmatched: BTreeMap::new(),
             used_keys: Default::default(),
             untracked: Vec::new(),
             conflicts: Vec::new(),
@@ -2778,6 +2943,45 @@ impl<'a> Ctx<'a> {
 
     /// Note the live records an import or a drift check reads against:
     /// sourced ones by location, hand-written intents for [`Self::hand_story`].
+    /// The status tag word a source word gives ([`state_word`]); in a repo
+    /// with `[[status]]`, a word no status names gives none and is counted
+    /// in `unmatched`, with the file that held it.
+    fn tag_state(&mut self, raw: &str, file: &str) -> Option<String> {
+        let w = state_word(&self.statuses, raw);
+        if w.is_none() && self.statuses.custom {
+            let mut lead = lead_words(raw).join("-");
+            if lead.is_empty() {
+                lead = clip(raw.trim(), 40);
+            }
+            if !lead.is_empty() {
+                let e = self.unmatched.entry(lead).or_default();
+                e.0 += 1;
+                e.1.insert(file.to_string());
+            }
+        }
+        w
+    }
+
+    /// The status tag word for one of ktb's own words (`open`,
+    /// `in-progress`, `done`, `dropped`, as a deferred-work entry carries
+    /// them): in a repo with `[[status]]` the first status of that kind (done;
+    /// active; neither, and not held), none when none fits, and never an
+    /// unmatched word; `dropped` stays history.
+    fn tag_ktb_word(&mut self, word: &str, file: &str) -> Option<String> {
+        if !self.statuses.custom {
+            return self.tag_state(word, file);
+        }
+        let list = &self.statuses.list;
+        match word {
+            "dropped" => return Some("dropped".to_string()),
+            "done" => list.iter().find(|s| s.done),
+            "in-progress" => list.iter().find(|s| s.active && !s.done),
+            "open" => list.iter().find(|s| !s.done && !s.active && s.next),
+            _ => return self.tag_state(word, file),
+        }
+        .map(|s| s.name.clone())
+    }
+
     fn knowing(mut self, records: &[Record]) -> Self {
         let gone: std::collections::BTreeSet<&str> = records
             .iter()
@@ -3184,7 +3388,10 @@ impl<'a> Ctx<'a> {
             // The file's own word wins; one the tracker's row contradicts
             // is named, so a stale one can be fixed by hand.
             if let (Some(own), Some(row)) = (doc.status(), status.as_deref())
-                && let (Some(a), Some(b)) = (norm_status(&own), norm_status(row))
+                && let (Some(a), Some(b)) = (
+                    state_word(&self.statuses, &own),
+                    state_word(&self.statuses, row),
+                )
                 && a != b
             {
                 self.conflicts.push(StatusConflict {
@@ -3205,7 +3412,7 @@ impl<'a> Ctx<'a> {
         if let Some(t) = doc.fm.get("type").and_then(|t| status_tag(t)) {
             tags.push(t.replacen("status-", "type-", 1));
         }
-        if let Some(n) = status.as_deref().and_then(norm_status) {
+        if let Some(n) = status.as_deref().and_then(|s| self.tag_state(s, &src)) {
             tags.push(format!("status-{n}"));
         }
         let title = title_of(&doc, fallback);
@@ -3672,11 +3879,11 @@ impl<'a> Ctx<'a> {
             .collect();
         let hands = self.hand_entries(&src, &doc, &held);
         for e in entries {
-            let tags = vec![
-                "bmad".to_string(),
-                "deferred".to_string(),
-                format!("status-{}", e.word),
-            ];
+            let mut tags = vec!["bmad".to_string(), "deferred".to_string()];
+            tags.extend(
+                self.tag_ktb_word(e.word, &src)
+                    .map(|w| format!("status-{w}")),
+            );
             if let Some(id) = hands[e.sec].get(&e.at) {
                 self.matched.push(Matched {
                     story: format!("{src}@{}", clip(&e.key, 60)),
@@ -4000,8 +4207,13 @@ impl<'a> Ctx<'a> {
             let key = format!("epic-{}", n.trim_start_matches('0'));
             let status = self.tracker.get(&key).cloned();
             let mut tags = vec!["bmad".to_string(), "epic".to_string()];
-            if let Some(st) = status.as_deref().and_then(norm_status) {
+            if status
+                .as_deref()
+                .is_some_and(|s| state_word(&self.statuses, s).is_some())
+            {
                 self.used_keys.insert(key);
+            }
+            if let Some(st) = status.as_deref().and_then(|s| self.tag_state(s, &src)) {
                 tags.push(format!("status-{st}"));
             }
             found += 1;
@@ -4138,13 +4350,23 @@ impl<'a> Ctx<'a> {
                         renumber(&mut self.out, &self.made_from, n, prior);
                     }
                 }
+                // Read once, and only when a file still lacks a status tag
+                // (the others already counted their word).
+                let word = status
+                    .as_deref()
+                    .filter(|_| {
+                        files
+                            .iter()
+                            .any(|&n| !self.out[n].tags.iter().any(|x| x.starts_with("status-")))
+                    })
+                    .and_then(|v| self.tag_state(v, &e.src));
                 for n in files {
                     let it = &mut self.out[n];
                     if !it.was.contains(&section) {
                         it.was.push(section.clone());
                     }
                     if let Some(v) = &status
-                        && let Some(t) = norm_status(v)
+                        && let Some(t) = &word
                         && !it.tags.iter().any(|x| x.starts_with("status-"))
                     {
                         it.tags.push(format!("status-{t}"));
@@ -4427,11 +4649,11 @@ impl<'a> Ctx<'a> {
         let title = clip(strip_prefix_ci(&st.head, &["Story"]), 110);
         let mut tags = vec!["bmad".to_string(), "story".to_string()];
         let norm = if dropped {
-            Some("dropped")
+            Some("dropped".to_string())
         } else {
-            status.as_deref().and_then(norm_status)
+            status.as_deref().and_then(|s| self.tag_state(s, &e.src))
         };
-        if let Some(n) = norm {
+        if let Some(n) = &norm {
             tags.push(format!("status-{n}"));
         }
         let summary = paragraphs(&st.lines)
@@ -4511,7 +4733,7 @@ impl<'a> Ctx<'a> {
         if let Some(it) = self.out.get_mut(n) {
             it.parts = parts.iter().map(|s| loc(s).to_string()).collect();
         }
-        if norm == Some("dropped") {
+        if norm.as_deref() == Some("dropped") {
             let k = format!("dropped/{}", st.head);
             self.history(start, &e.src, &k, &title, status.as_deref().unwrap_or(""));
             return None;
@@ -5327,6 +5549,187 @@ fn dev_status(text: &str) -> BTreeMap<String, String> {
     m
 }
 
+/// BMAD's documented story statuses, with the descriptions its
+/// sprint-status.yaml template gives, for a tracker without the legend.
+const BMAD_STORY_STATUSES: &[(&str, &str)] = &[
+    ("backlog", "Story only exists in the epic file"),
+    ("ready-for-dev", "Story file created in the stories folder"),
+    (
+        "in-progress",
+        "Developer actively working on implementation",
+    ),
+    ("review", "Ready for code review"),
+    ("done", "Story completed"),
+];
+
+/// Most statuses a legend may hold before it is taken for noise.
+const LEGEND_MAX: usize = 16;
+
+/// A name the status model accepts: a-z, 0-9 and single inner dashes, and
+/// not a word that marks a dropped record.
+fn legend_name_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+        && !n.contains("--")
+        && !ktesio_model::status_dropped(n)
+}
+
+/// What [`story_legend`] found.
+struct Legend {
+    list: Vec<ktesio_model::Status>,
+    /// Names the legend lists that no `[[status]]` may carry.
+    left_out: Vec<String>,
+    /// Why the list is not the legend as written.
+    notes: Vec<String>,
+}
+
+fn documented_five() -> Vec<(String, String)> {
+    BMAD_STORY_STATUSES
+        .iter()
+        .map(|(n, d)| (n.to_string(), d.to_string()))
+        .collect()
+}
+
+/// The statuses of the `Story Status:` list in sprint-status.yaml's
+/// `STATUS DEFINITIONS` comment block, in file order, or BMAD's documented
+/// five. Flags go by name: `in-progress` is active, `review` is never next,
+/// `done` is done. A name the status model refuses is left out; a list over
+/// [`LEGEND_MAX`] is BMAD's five.
+fn story_legend(text: &str) -> Legend {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut left_out: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut on = false;
+    for l in text.lines() {
+        let Some(c) = l.trim_start().strip_prefix('#') else {
+            if on {
+                break;
+            }
+            continue;
+        };
+        let c = c.trim();
+        if !on {
+            on = c.to_ascii_lowercase().ends_with("story status:");
+            continue;
+        }
+        if c.is_empty() {
+            if found.is_empty() && left_out.is_empty() {
+                continue;
+            }
+            break;
+        }
+        let Some(item) = c.strip_prefix('-') else {
+            break;
+        };
+        let (name, desc) = item.split_once(':').unwrap_or((item, ""));
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            continue;
+        }
+        if legend_name_ok(&name) {
+            if !found.iter().any(|(n, _)| *n == name) {
+                found.push((name, desc.trim().to_string()));
+            }
+        } else if !left_out.contains(&name) {
+            left_out.push(name);
+        }
+    }
+    if !left_out.is_empty() {
+        notes.push(format!(
+            "legend names left out of the statuses (a name needs a-z, 0-9 and inner dashes, and not a dropped word): {}",
+            left_out.join(", ")
+        ));
+    }
+    if found.len() > LEGEND_MAX {
+        notes.push(format!(
+            "the legend lists {} statuses (more than {LEGEND_MAX}): BMAD's documented five used instead",
+            found.len()
+        ));
+        found = documented_five();
+    }
+    if found.is_empty() {
+        found = documented_five();
+    }
+    let list: Vec<ktesio_model::Status> = found
+        .into_iter()
+        .map(|(name, description)| ktesio_model::Status {
+            done: name == "done",
+            active: name == "in-progress",
+            next: name != "review",
+            label: String::new(),
+            aliases: Vec::new(),
+            on: Vec::new(),
+            name,
+            description,
+        })
+        .collect();
+    if !list.iter().any(|s| s.done) {
+        notes.push("no status in the list is done = true: nothing marks a record finished".into());
+    }
+    Legend {
+        list,
+        left_out,
+        notes,
+    }
+}
+
+/// A tracker row for a story (`1-2-name`), not an epic or a retrospective.
+fn story_key(k: &str) -> bool {
+    let mut p = k.splitn(3, '-');
+    let digits =
+        |x: Option<&str>| x.is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()));
+    digits(p.next()) && digits(p.next()) && p.next().is_some_and(|r| !r.is_empty())
+}
+
+/// `[[status]]` tables for `list`, appended to the repo's `ktesio.toml`:
+/// the text before them stays as it was, byte for byte.
+fn append_statuses(root: &Path, list: &[ktesio_model::Status]) -> Result<()> {
+    let p = root.join(ktesio_model::CONFIG_FILE);
+    let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+    if !text.is_empty() {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+    }
+    text.push_str("# Statuses taken from BMAD's sprint-status.yaml by `ktb import`.\n");
+    for s in list {
+        text.push_str(&format!("[[status]]\nname = {}\n", toml_str(&s.name)));
+        if !s.description.is_empty() {
+            text.push_str(&format!("description = {}\n", toml_str(&s.description)));
+        }
+        if s.done {
+            text.push_str("done = true\n");
+        }
+        if s.active {
+            text.push_str("active = true\n");
+        }
+        if !s.next {
+            text.push_str("next = false\n");
+        }
+    }
+    std::fs::write(&p, text).map_err(|e| Error::env(format!("{}: {e}", p.display())))
+}
+
+/// A TOML basic string.
+fn toml_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if c.is_control() => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 const ADR_DIRS: &[&str] = &[
     "adr",
     "adrs",
@@ -5527,6 +5930,27 @@ fn bmad(c: &mut Ctx) -> Vec<String> {
     {
         c.tracker = dev_status(&text);
         c.tracker_file = c.rel(&p);
+        let stories = c.tracker.keys().any(|k| story_key(k));
+        if c.may_adopt && !c.statuses.custom && stories {
+            let g = story_legend(&text);
+            c.adopt_notes.extend(g.notes);
+            c.left_out = g.left_out;
+            match ktesio_model::validate_statuses(&g.list) {
+                Ok(()) => {
+                    c.statuses = ktesio_model::Statuses {
+                        list: g.list.clone(),
+                        custom: true,
+                    };
+                    c.adopted = g.list;
+                }
+                Err(e) => c.adopt_notes.push(format!(
+                    "the legend's statuses would not load ({e}): not written, the built-in four stay"
+                )),
+            }
+        } else if !c.statuses.custom && stories && !c.skip_adopt.is_empty() {
+            let why = std::mem::take(&mut c.skip_adopt);
+            c.adopt_notes.push(why);
+        }
     }
     // v4 keeps docs/; v6 writes the configured output folders.
     let mut docs: Vec<PathBuf> = vec![root.join("docs")];
@@ -6301,7 +6725,7 @@ fn keep_by_hand(
     items: &mut [Item],
     by_id: &BTreeMap<&str, &Record>,
     gone: &std::collections::BTreeSet<&str>,
-) -> Vec<(usize, String, String, String)> {
+) -> Vec<(usize, String, String, String, &'static str)> {
     let mut kept = Vec::new();
     for (n, it) in items.iter_mut().enumerate() {
         let id = match it.state {
@@ -6327,22 +6751,50 @@ fn keep_by_hand(
             Some(None) => {}
             _ => continue,
         }
-        let state = hand
-            .split(' ')
-            .next()
-            .unwrap_or("")
-            .trim_start_matches("status-")
-            .to_string();
+        // A move ktb wrote keeps its own marks; any other state is by hand.
+        // Its state is the status its `Moved:` line moved to.
+        let move_line = ktesio_model::moved_of(r)
+            .and_then(|_| r.body.lines().rev().find(|l| !l.trim().is_empty()))
+            .and_then(ktesio_model::moved_line)
+            .map(|(from, to, event, at)| {
+                let at = if at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({at})")
+                };
+                (
+                    to.to_string(),
+                    format!("Moved: {from} -> {to} on {event}{at}"),
+                )
+            });
+        let moved = move_line.is_some();
+        let state = match &move_line {
+            Some((to, _)) => to.clone(),
+            None => hand
+                .split(' ')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("status-")
+                .to_string(),
+        };
         if it.state == "changed" {
+            let mark = if moved { MOVED_BY_KTB } else { BY_HAND };
             it.tags
-                .retain(|t| !t.starts_with("status-") && t != BY_HAND);
+                .retain(|t| !t.starts_with("status-") && t != BY_HAND && t != MOVED_BY_KTB);
             it.tags
-                .extend(hand.split(' ').map(str::to_string).chain([BY_HAND.into()]));
+                .extend(hand.split(' ').map(str::to_string).chain([mark.into()]));
             it.body = ktesio_model::set_status(&it.body, &state).0;
+            if let Some((_, line)) = move_line {
+                if !it.body.ends_with('\n') {
+                    it.body.push('\n');
+                }
+                it.body.push_str(&line);
+                it.body.push('\n');
+            }
         }
         // A document that gives no state does not disagree.
         if !now.is_empty() {
-            kept.push((n, state, hand, now));
+            kept.push((n, state, hand, now, if moved { "ktb" } else { "hand" }));
         }
     }
     kept
@@ -6821,6 +7273,7 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads
 /// those under it.
 /// Each written record's document is pinned to the first of `refs`
 /// (`--source-ref`), then `HEAD`, that holds the text read.
+#[cfg(test)]
 pub fn import(
     repo: &Repo,
     from: &str,
@@ -6829,6 +7282,22 @@ pub fn import(
     only: &[String],
     refs: &[String],
 ) -> Result<ImportOut> {
+    import_with(repo, from, dry_run, cleanup, only, refs, true)
+}
+
+/// [`import`]; `adopt` false (`--no-statuses`) keeps a first BMAD import
+/// from taking sprint-status.yaml's story statuses as the repo's `[[status]]`.
+pub fn import_with(
+    repo: &Repo,
+    from: &str,
+    dry_run: bool,
+    cleanup: bool,
+    only: &[String],
+    refs: &[String],
+    adopt: bool,
+) -> Result<ImportOut> {
+    // A table that does not read is an error, not the built-in four.
+    let own = ktesio_model::Statuses::try_load(&repo.root)?;
     let commits = source_refs(&repo.root, refs)?;
     let (mut records, _) = repo.load(&Kind::ALL)?;
     // Records are compared without their pins, which no hash reads.
@@ -6836,12 +7305,34 @@ pub fn import(
         r.body = unpin(&r.body, source_path(&r.meta.source));
     }
     let mut c = Ctx::new(&repo.root).knowing(&records);
+    // A first BMAD import, in a repo with no statuses of its own, takes the
+    // tracker's `Story Status` legend as them; a table already there is
+    // matched against and left as written.
+    c.may_adopt = adopt
+        && from == "bmad"
+        && !own.custom
+        && only.is_empty()
+        && !records.iter().any(|r| !r.meta.source.is_empty());
+    if adopt && from == "bmad" && !own.custom {
+        if !only.is_empty() {
+            c.skip_adopt = "statuses not taken from sprint-status.yaml: --only imports part of the documents, so the built-in four stay".into();
+        } else if records.iter().any(|r| !r.meta.source.is_empty()) {
+            c.skip_adopt = "statuses not taken from sprint-status.yaml: records were already imported here, so the built-in four stay".into();
+        }
+    }
+    c.statuses = own;
     let scaffolding = match from {
         "speckit" => speckit(&mut c),
         "bmad" => bmad(&mut c),
         _ => return Err(Error::usage("--from takes bmad or speckit")),
     };
     let mut items = std::mem::take(&mut c.out);
+    let statuses = c.statuses.clone();
+    let unmatched = std::mem::take(&mut c.unmatched);
+    let adopted = std::mem::take(&mut c.adopted);
+    let left_out = std::mem::take(&mut c.left_out);
+    let adopt_notes = std::mem::take(&mut c.adopt_notes);
+    let mut wrote_statuses = false;
     if items.is_empty() {
         return Err(Error::usage(format!(
             "found no {from} documents to import here"
@@ -7368,6 +7859,12 @@ pub fn import(
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
+        // Before any record, so a failed import leaves no tag the config
+        // does not name.
+        if !adopted.is_empty() {
+            append_statuses(&repo.root, &adopted)?;
+            wrote_statuses = true;
+        }
         // Parts are written before the intent that depends on them, what a
         // record touches before it, and superseded records before the one
         // that replaces them.
@@ -7440,7 +7937,7 @@ pub fn import(
     }
     // States kept as set by hand: with the tracker's conflicts, one entry
     // per document and state, else as state drift.
-    for (n, state, hand, doc) in by_hand_kept {
+    for (n, state, hand, doc, by) in by_hand_kept {
         let it = &items[n];
         let id = if it.id.is_empty() { &it.old } else { &it.id };
         let file = source_path(&it.source).to_string();
@@ -7450,14 +7947,13 @@ pub fn import(
                 source: loc(&it.source).to_string(),
                 record: hand,
                 document: doc,
-                kept: Some("hand"),
+                kept: Some(by),
             });
             continue;
         }
-        let at = c
-            .conflicts
-            .iter()
-            .position(|x| x.file == file && (x.hand.is_empty() || x.hand == state));
+        let at = c.conflicts.iter().position(|x| {
+            x.file == file && (x.hand.is_empty() || (x.hand == state && x.kept == by))
+        });
         let at = at.unwrap_or_else(|| {
             let (own, row) = c.words.get(&file).cloned().unwrap_or_default();
             // A document read with no words of its own (an epics section):
@@ -7475,14 +7971,14 @@ pub fn import(
                 file: file.clone(),
                 file_status: own,
                 tracker: row,
-                kept: "hand",
+                kept: by,
                 hand: String::new(),
                 ids: Vec::new(),
             });
             c.conflicts.len() - 1
         });
         let x = &mut c.conflicts[at];
-        x.kept = "hand";
+        x.kept = by;
         x.hand = state;
         x.ids.push(id.clone());
     }
@@ -7509,12 +8005,12 @@ pub fn import(
             .filter(|(k, v)| {
                 !c.used_keys.contains(*k)
                     && !k.ends_with("-retrospective")
-                    && norm_status(v).is_some()
+                    && state_word(&statuses, v).is_some()
             })
             .map(|(k, _)| k.clone())
             .collect(),
         files_without_key: std::mem::take(&mut c.untracked),
-        merged: merged_open(&repo.root, &c.tracker, &c.tracker_file),
+        merged: merged_open(&repo.root, &c.tracker, &c.tracker_file, &statuses),
         conflicts: std::mem::take(&mut c.conflicts),
     });
     // Records from an earlier import of files now skipped as non-stories.
@@ -7592,6 +8088,32 @@ pub fn import(
         behind: None,
         newer: None,
         checks_cut,
+        statuses: (statuses.custom || !adopt_notes.is_empty())
+            .then_some(StatusReport {
+                needs_ktb: (!adopted.is_empty()).then(|| env!("CARGO_PKG_VERSION").to_string()),
+                left_out,
+                notes: adopt_notes,
+                adopted: adopted
+                    .iter()
+                    .map(|s| Adopted {
+                        name: s.name.clone(),
+                        description: s.description.clone(),
+                        done: s.done,
+                        active: s.active,
+                        next: s.next,
+                    })
+                    .collect(),
+                written: wrote_statuses,
+                unmatched: unmatched
+                    .into_iter()
+                    .map(|(word, (count, files))| Unmatched {
+                        word,
+                        count,
+                        files: files.into_iter().collect(),
+                    })
+                    .collect(),
+            })
+            .filter(StatusReport::any),
     })
 }
 
