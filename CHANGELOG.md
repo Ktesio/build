@@ -2,6 +2,16 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.24] - 2026-12-05
+
+A repo defines its own intent statuses, and ktb moves intents through them. A `ktesio.toml` with `[[status]]` needs ktb 0.0.24 or newer: an older ktb, including the global install the MCP server runs, refuses the file. Pin ktb with mise and update the global install before adding the table. A first BMAD import adopts BMAD's statuses and writes that table; pass `--no-statuses` to keep the built-in four. Repos without `[[status]]` behave as before.
+
+### Added
+
+- `[[status]]` tables in `ktesio.toml` name a repo's own statuses (name, label, description, aliases) with flags: `done` (finished: never offered next, unblocks dependents), `active` (being worked on: resumed first) and `next = false` (held). Without the table, the built-in open, in-progress, on-hold and done apply. A built intent is never rebuilt, whatever its status. `ktb record intent --supersedes ID --state <name>` takes the names and aliases, and `ktb record intent --map-status [OLD=NEW ...] [--write]` rewrites old status tags after a dry run. `status --json` lists the statuses with counts, `digest` shows a Statuses table, and `check` warns `status-undefined` and `status-behind`. A new Status rules page documents it all. (#213, refs #203)
+- A status's `on = { <event> = "<status>" }` moves an intent when ktb sees one of seven events: `planned`, `committed`, `checks-cited`, `built`, `deps-done`, `slice-closed`, `task-stopped`. Moves are edge-triggered, so a person's move back stays. They are written as restatements marked `moved-by-ktb` with a `Moved:` line, in the task commit for `verify --commit`, and left in the tree by `plan`, `sync` (which also catches commits ktb didn't make) and `record --state`. Replies list them in `moved` (`deps_moved` for `record --state`), and `digest` shows a Moves table. (#214, refs #203)
+- The BMAD import maps source status words to the repo's names and aliases, lists words it can't match in `statuses.unmatched`, and keeps a ktb move like a hand state while the document's word is unchanged (`kept: "ktb"`). A first BMAD import adopts BMAD's Story Status legend as `[[status]]`, with guards: names ktb would refuse are left out, a table that wouldn't load is never written, and the reply's `statuses.needs_ktb` and a warning say older ktb then refuses the repo. `--no-statuses` opts out. (#215, closes #203)
+
 ## [0.0.23] - 2026-12-04
 
 Restart the host's MCP server after upgrading. A repo migrated from BMAD should run `ktb import --from bmad --dry-run` before its next import: records two branches imported apart are retired once, and deferred-work entries with a `resolved:` line come back done.
@@ -379,6 +389,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.24]: https://github.com/Ktesio/build/releases/tag/v0.0.24
 [0.0.23]: https://github.com/Ktesio/build/releases/tag/v0.0.23
 [0.0.22]: https://github.com/Ktesio/build/releases/tag/v0.0.22
 [0.0.21]: https://github.com/Ktesio/build/releases/tag/v0.0.21
