@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ktesio_model::{
-    Error, Kind, Record, RecordArgs, Repo, Result, closed_mark, given_up, resolved_label,
-    resolved_line, title_given_up,
+    Error, Kind, MOVED_BY_KTB, Record, RecordArgs, Repo, Result, closed_mark, given_up,
+    resolved_label, resolved_line, title_given_up,
 };
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64;
@@ -450,9 +450,11 @@ pub struct StatusConflict {
     pub file_status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tracker: String,
-    /// The side whose state the records hold: `file`, or `hand`.
+    /// The side whose state the records hold: `file`, `hand`, or `ktb` (a
+    /// move ktb wrote).
     pub kept: &'static str,
-    /// The state set by hand that is kept, and the records holding it.
+    /// The state set by hand or by a ktb move that is kept (the field keeps
+    /// its name), and the records holding it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hand: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2776,8 +2778,8 @@ pub struct StateDrift {
     pub source: String,
     pub record: String,
     pub document: String,
-    /// `hand`: a state a person set, which the import keeps (listed here
-    /// when no tracker was read).
+    /// `hand`: a state a person set, or `ktb`: one a move ktb wrote, which
+    /// the import keeps (listed here when no tracker was read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<&'static str>,
 }
@@ -6532,7 +6534,7 @@ fn keep_by_hand(
     items: &mut [Item],
     by_id: &BTreeMap<&str, &Record>,
     gone: &std::collections::BTreeSet<&str>,
-) -> Vec<(usize, String, String, String)> {
+) -> Vec<(usize, String, String, String, &'static str)> {
     let mut kept = Vec::new();
     for (n, it) in items.iter_mut().enumerate() {
         let id = match it.state {
@@ -6564,16 +6566,28 @@ fn keep_by_hand(
             .unwrap_or("")
             .trim_start_matches("status-")
             .to_string();
+        // A move ktb wrote keeps its own marks; any other state is by hand.
+        let moved = ktesio_model::moved_of(r).is_some();
         if it.state == "changed" {
+            let mark = if moved { MOVED_BY_KTB } else { BY_HAND };
             it.tags
-                .retain(|t| !t.starts_with("status-") && t != BY_HAND);
+                .retain(|t| !t.starts_with("status-") && t != BY_HAND && t != MOVED_BY_KTB);
             it.tags
-                .extend(hand.split(' ').map(str::to_string).chain([BY_HAND.into()]));
+                .extend(hand.split(' ').map(str::to_string).chain([mark.into()]));
             it.body = ktesio_model::set_status(&it.body, &state).0;
+            if moved {
+                if let Some(line) = r.body.lines().rev().find(|l| !l.trim().is_empty()) {
+                    if !it.body.ends_with('\n') {
+                        it.body.push('\n');
+                    }
+                    it.body.push_str(line.trim_end());
+                    it.body.push('\n');
+                }
+            }
         }
         // A document that gives no state does not disagree.
         if !now.is_empty() {
-            kept.push((n, state, hand, now));
+            kept.push((n, state, hand, now, if moved { "ktb" } else { "hand" }));
         }
     }
     kept
@@ -7707,7 +7721,7 @@ pub fn import_with(
     }
     // States kept as set by hand: with the tracker's conflicts, one entry
     // per document and state, else as state drift.
-    for (n, state, hand, doc) in by_hand_kept {
+    for (n, state, hand, doc, by) in by_hand_kept {
         let it = &items[n];
         let id = if it.id.is_empty() { &it.old } else { &it.id };
         let file = source_path(&it.source).to_string();
@@ -7717,14 +7731,13 @@ pub fn import_with(
                 source: loc(&it.source).to_string(),
                 record: hand,
                 document: doc,
-                kept: Some("hand"),
+                kept: Some(by),
             });
             continue;
         }
-        let at = c
-            .conflicts
-            .iter()
-            .position(|x| x.file == file && (x.hand.is_empty() || x.hand == state));
+        let at = c.conflicts.iter().position(|x| {
+            x.file == file && (x.hand.is_empty() || (x.hand == state && x.kept == by))
+        });
         let at = at.unwrap_or_else(|| {
             let (own, row) = c.words.get(&file).cloned().unwrap_or_default();
             // A document read with no words of its own (an epics section):
@@ -7742,14 +7755,14 @@ pub fn import_with(
                 file: file.clone(),
                 file_status: own,
                 tracker: row,
-                kept: "hand",
+                kept: by,
                 hand: String::new(),
                 ids: Vec::new(),
             });
             c.conflicts.len() - 1
         });
         let x = &mut c.conflicts[at];
-        x.kept = "hand";
+        x.kept = by;
         x.hand = state;
         x.ids.push(id.clone());
     }
