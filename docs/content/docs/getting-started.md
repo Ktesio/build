@@ -109,7 +109,7 @@ Start any code change with `ktb-build` and say what you want. An example, in Cla
 The skill then walks the four steps: plan, guard, run, settle.
 
 1. **Plan.** It asks `ktb pack` for the context the change needs, splits the change into small tasks with a check each, and sends them to `ktb plan`. `plan` picks a model tier for each task.
-2. **Guard.** If a choice is costly to get wrong, you get one card with lettered options. Answer it. Each answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
+2. **Guard.** If a choice is costly to get wrong, you get one card with lettered options; the agent asks its questions with the host's question tool, else shows the card. Answer it. Each answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
 3. **Run.** Each task runs on its tier. `ktb verify` then runs the task's check and the repo's tests, and makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** The skill ends with the digest: the commits it made, the assumptions waiting for you and the tokens spent by tier. Settle each assumption with `ktb accept` or `ktb reject`.
 

@@ -154,6 +154,8 @@ Before I build (slc-4k2m9p), 1 question:
 Reply with letters ("1a 2b"), or "ok" for every recommended answer.
 ```
 
+A call's `recommend` must be one of its `options`, word for word, when it gives options; `plan` refuses the call otherwise, naming it, and writes nothing. Options are trimmed and empty ones dropped, and `recommend` is compared trimmed. The check covers every call, assumed ones too, since they record their `recommend`. The card lists the recommended option first, as `a)`. A call with a `recommend` and no `options` shows the recommendation as its one option.
+
 Each ask returns a `subject`. Record the answer as a decision with that subject, then plan again with the same `slice`. The next plan counts the call as `settled`. A second feature reuses the first one's choices this way, without being told.
 
 With nobody there to answer, as in a goal run, the session takes each recommended option and records it as a decision tagged `unattended`.

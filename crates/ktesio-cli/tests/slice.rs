@@ -493,7 +493,7 @@ fn card_gives_each_reason_once() {
         .map(|i| json!({"goal": format!("Build part {i} of the importer"), "files": [format!("src/p{i}.rs")]}))
         .collect();
     let p = r.plan(json!({"tasks": tasks, "calls": [
-        {"text": "Keep rows in arrival order", "confidence": 0.9, "recommend": "yes", "options": ["no"]}
+        {"text": "Keep rows in arrival order", "confidence": 0.9, "recommend": "yes", "options": ["yes", "no"]}
     ]}));
     let card = p["card"].as_str().unwrap();
     assert_eq!(card.matches("tasks build on it").count(), 1, "{card}");

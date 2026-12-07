@@ -458,6 +458,25 @@ pub fn plan(
                 .collect()
         })
         .collect::<Result<_>>()?;
+    // The card shows the options as given, so a recommendation that is not
+    // one of them would be a second, unmatched answer. Every call is checked:
+    // an assumed call records its recommend too.
+    for (i, c) in a.calls.iter_mut().enumerate() {
+        c.options = clean_options(&c.options);
+        c.recommend = c.recommend.trim().to_string();
+        if !c.recommend.is_empty() && !c.options.is_empty() && !c.options.contains(&c.recommend) {
+            return Err(Error::usage(format!(
+                "call {i} ({}): recommend {:?} must be one of its options ({}); put the recommended answer among them, word for word",
+                c.text.trim(),
+                c.recommend,
+                c.options
+                    .iter()
+                    .map(|o| format!("{o:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+    }
     let triage_at: Vec<usize> = a
         .triage
         .iter()
@@ -1381,6 +1400,14 @@ fn clip_title(s: &str) -> String {
     format!("{}...", &l[..e])
 }
 
+/// Options trimmed, with empty or whitespace-only ones dropped.
+fn clean_options(o: &[String]) -> Vec<String> {
+    o.iter()
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
 /// The one question card, rendered by Rust so the model never formats it.
 /// `later` lists the questions left off it, as (record id, text).
 pub fn render_card(
@@ -1398,13 +1425,20 @@ pub fn render_card(
     );
     for (n, (c, sc)) in items.iter().enumerate() {
         s.push_str(&format!("{}. {}\n", n + 1, c.text.trim()));
-        let mut opts: Vec<String> = c.options.clone();
-        if !c.recommend.is_empty() && !opts.iter().any(|o| o == &c.recommend) {
-            opts.insert(0, c.recommend.clone());
+        // With options, `plan` has checked the recommendation is one of them.
+        // The recommended answer is listed first as a), the rest in order.
+        let rec_t = c.recommend.trim();
+        let mut opts = clean_options(&c.options);
+        if opts.is_empty() && !rec_t.is_empty() {
+            opts.push(rec_t.to_string());
+        }
+        if let Some(at) = opts.iter().position(|o| o == rec_t) {
+            let r = opts.remove(at);
+            opts.insert(0, r);
         }
         for (k, o) in opts.iter().enumerate() {
             let letter = (b'a' + k as u8) as char;
-            let rec = if *o == c.recommend {
+            let rec = if !rec_t.is_empty() && o == rec_t {
                 " (recommended)"
             } else {
                 ""
