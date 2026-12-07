@@ -1,6 +1,7 @@
 //! OpenCode is a fifth host: `ktb init` writes its default tiers and keeps
-//! an existing `[tiers.opencode]` (int-qgbqyf#ac3). `ktb run` never picks it
-//! by default, and says so when it is named.
+//! an existing `[tiers.opencode]` (int-qgbqyf#ac3). `ktb run` starts it
+//! when named, and a repo whose only host is OpenCode runs on it
+//! (int-rxnxk1#ac4).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -86,7 +87,7 @@ fn other_hosts_tiers_are_unchanged() {
 const TIERS: &str = "fast = { model = \"default\", effort = \"low\" }\nbalanced = { model = \"default\", effort = \"medium\" }\ndeep = { model = \"default\", effort = \"high\" }\n";
 
 /// A git repo with the given tier tables and a fake `zcode` on PATH. Nothing
-/// starts a real host: runs are dry.
+/// starts a real host: runs are dry (opencode_run.rs runs a fake one).
 fn run_repo(name: &str, hosts: &[&str]) -> PathBuf {
     let mut t = String::from("[index]\nmodel = \"off\"\n");
     for h in hosts {
@@ -147,27 +148,28 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// int-rxnxk1#ac4: `ktb run --host opencode` starts `opencode run`.
 #[test]
-fn run_names_opencode_as_not_supported_yet() {
+fn run_named_opencode_starts_opencode_run() {
     let d = run_repo("run-named", &["opencode", "zcode"]);
     let slice = plan(&d);
     let o = ktb(&d, &["run", &slice, "--dry-run", "--host", "opencode"], "");
-    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
-    assert!(
-        stderr(&o).contains("cannot start OpenCode yet") && stderr(&o).contains("[run] cmd"),
-        "{}",
-        stderr(&o)
-    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["runner"], "opencode", "{v}");
+    let argv = v["tasks"][0]["attempts"][0]["failure"].as_str().unwrap();
+    assert!(argv.starts_with("opencode run --standalone "), "{v}");
 }
 
+/// int-rxnxk1#ac4: a repo whose only host is OpenCode runs on it.
 #[test]
-fn run_without_a_host_skips_opencode_for_one_that_can_run() {
-    let d = run_repo("run-default", &["opencode", "zcode"]);
+fn run_without_a_host_runs_an_opencode_only_repo_on_opencode() {
+    let d = run_repo("run-default", &["opencode"]);
     let slice = plan(&d);
     let o = ktb(&d, &["run", &slice, "--dry-run"], "");
     assert!(o.status.success(), "{}", stderr(&o));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["runner"], "zcode", "{v}");
+    assert_eq!(v["runner"], "opencode", "{v}");
 }
 
 #[test]

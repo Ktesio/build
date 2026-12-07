@@ -181,7 +181,7 @@ See [Verification and review](@/docs/verification.md).
 ### run
 
 ```text
-ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
+ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode|opencode] [--dry-run]
 ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
 ktb run --answer keep|pause|kill|continue|redo [RUN]
 ```

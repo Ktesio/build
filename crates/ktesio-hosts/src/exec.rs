@@ -1,8 +1,8 @@
 //! Headless adapters: run one task on a host's CLI at a given model and
 //! effort, and read back the real token use (and cost, when the host
 //! reports it). Claude Code: `claude -p --output-format stream-json`.
-//! Codex: `codex exec --json`. Any other host: a command from `[run] cmd` that
-//! gets the prompt on stdin.
+//! Codex: `codex exec --json`. OpenCode: `opencode run --format json`. Any
+//! other host: a command from `[run] cmd` that gets the prompt on stdin.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -152,7 +152,21 @@ pub enum Runner {
     Copilot,
     /// The ZCode CLI command: `zcode`, or `node <app>/zcode.cjs`.
     Zcode(Vec<String>),
+    Opencode,
     Cmd(String),
+}
+
+/// The environment variable `opencode run` reads an inline config from.
+const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The inline OpenCode config a headless run gets: one bash deny rule per
+/// [`DENY`] entry (dec-1zy47j).
+fn opencode_config() -> String {
+    let bash: serde_json::Map<String, Value> = DENY
+        .iter()
+        .map(|c| (format!("{c} *"), Value::from("deny")))
+        .collect();
+    serde_json::json!({ "permission": { "bash": bash } }).to_string()
 }
 
 /// In an argv: replaced by the prompt (the host takes it as an argument,
@@ -261,7 +275,39 @@ impl Runner {
                 v.extend([s("-p"), s(PROMPT_ARG), s("--json"), s("--mode"), s("yolo")]);
                 v
             }
+            // A private server (`--standalone`), so the run reads the deny
+            // list from its own environment (dec-1zy47j); `--auto` approves
+            // every other permission.
+            Runner::Opencode => {
+                let mut v = vec![
+                    bin("opencode"),
+                    s("run"),
+                    s("--standalone"),
+                    s("--archived"),
+                    s("--format"),
+                    s("json"),
+                    s("--auto"),
+                ];
+                if !t.model.is_empty() && t.model != "default" {
+                    let m = if t.effort.is_empty() {
+                        t.model.clone()
+                    } else {
+                        format!("{}#{}", t.model, t.effort)
+                    };
+                    v.extend([s("--model"), m]);
+                }
+                v.push(s(PROMPT_ARG));
+                v
+            }
             Runner::Cmd(c) => vec![s("sh"), s("-c"), c.clone()],
+        }
+    }
+
+    /// Environment the host needs beyond the caller's.
+    pub fn env(&self) -> Vec<(&'static str, String)> {
+        match self {
+            Runner::Opencode => vec![(OPENCODE_CONFIG_ENV, opencode_config())],
+            _ => Vec::new(),
         }
     }
 
@@ -271,6 +317,7 @@ impl Runner {
             Runner::Codex { .. } => "codex",
             Runner::Copilot => "copilot",
             Runner::Zcode(_) => "zcode",
+            Runner::Opencode => "opencode",
             Runner::Cmd(_) => "cmd",
         }
     }
@@ -452,6 +499,41 @@ pub fn copilot_usage(text: &str) -> Usage {
         .map(str::to_string)
         .unwrap_or(top.1);
     out
+}
+
+/// OpenCode `run --format json` events: the reply is the text of the
+/// `text` events, and usage is summed over the `step_finish` events
+/// (reasoning counts as output). No `step_finish`: unmetered.
+pub fn parse_opencode(stdout: &str) -> (String, Usage) {
+    let mut reply = String::new();
+    let mut usage = Usage::default();
+    let mut usd = None::<f64>;
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        let p = &v["part"];
+        match v["type"].as_str().unwrap_or("") {
+            "text" => {
+                if let Some(t) = p["text"].as_str() {
+                    reply.push_str(t);
+                }
+            }
+            "step_finish" => {
+                let tk = &p["tokens"];
+                usage.input += u(tk, "input");
+                usage.output += u(tk, "output") + u(tk, "reasoning");
+                usage.cache_read += u(&tk["cache"], "read");
+                usage.cache_write += u(&tk["cache"], "write");
+                if let Some(c) = p["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0) {
+                    usd = Some(usd.unwrap_or(0.0) + c);
+                }
+            }
+            _ => {}
+        }
+    }
+    usage.usd = usd;
+    (reply.trim().to_string(), usage)
 }
 
 /// A host whose JSON output has no fixed shape yet (ZCode): the last text
@@ -665,6 +747,9 @@ pub fn exec_watched(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in runner.env() {
+        c.env(k, v);
+    }
     for (k, v) in env {
         c.env(k, v);
     }
@@ -865,6 +950,10 @@ pub fn exec_watched(
         }
         Runner::Zcode(_) => {
             let (reply, u) = parse_loose(&stdout);
+            (exited_ok, reply, u)
+        }
+        Runner::Opencode => {
+            let (reply, u) = parse_opencode(&stdout);
             (exited_ok, reply, u)
         }
         Runner::Cmd(_) => {
@@ -1194,6 +1283,68 @@ mod tests {
             a,
             "codex exec --json --sandbox workspace-write --profile ktb-deep -"
         );
+    }
+
+    /// int-rxnxk1#ac1: `opencode run` on a private server, the prompt as
+    /// its message, a model only when the tier sets one.
+    #[test]
+    fn opencode_argv() {
+        let base = "opencode run --standalone --archived --format json --auto";
+        let a = Runner::Opencode.argv("fast", &Tier::new("default", "low"));
+        assert_eq!(a.last().map(String::as_str), Some(PROMPT_ARG));
+        assert_eq!(a[..a.len() - 1].join(" "), base);
+        let a = Runner::Opencode.argv("deep", &Tier::new("acme/m", "high"));
+        assert_eq!(
+            a[..a.len() - 1].join(" "),
+            format!("{base} --model acme/m#high")
+        );
+        let a = Runner::Opencode.argv("deep", &Tier::new("acme/m", ""));
+        assert!(a.join(" ").contains("--model acme/m "), "{a:?}");
+        assert_eq!(Runner::Opencode.key(), "opencode");
+    }
+
+    /// int-rxnxk1#ac1, dec-1zy47j: one bash deny rule per DENY entry, in
+    /// the inline config the run gets.
+    #[test]
+    fn opencode_deny_rules() {
+        let env = Runner::Opencode.env();
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "OPENCODE_CONFIG_CONTENT");
+        let v: Value = serde_json::from_str(&env[0].1).unwrap();
+        let bash = v["permission"]["bash"].as_object().unwrap();
+        assert_eq!(bash.len(), DENY.len());
+        assert_eq!(bash["brew install *"], "deny");
+        assert_eq!(bash["sudo *"], "deny");
+        assert!(Runner::Claude.env().is_empty());
+    }
+
+    /// int-rxnxk1#ac2, int-rxnxk1#ac3: text events make the reply,
+    /// step_finish events are summed; none is unmetered.
+    #[test]
+    fn opencode_json() {
+        let out = concat!(
+            r#"{"type":"step_start","timestamp":1,"sessionID":"ses_x","part":{"type":"step-start"}}"#,
+            "\n",
+            r#"{"type":"text","timestamp":2,"sessionID":"ses_x","part":{"type":"text","text":"ok"}}"#,
+            "\n",
+            r#"{"type":"step_finish","timestamp":3,"sessionID":"ses_x","part":{"type":"step-finish","reason":"tool-calls","cost":0.25,"tokens":{"input":100,"output":3,"reasoning":21,"cache":{"read":1408,"write":7}}}}"#,
+            "\n",
+            "not json\n",
+            r#"{"type":"text","timestamp":4,"sessionID":"ses_x","part":{"type":"text","text":" then done"}}"#,
+            "\n",
+            r#"{"type":"step_finish","timestamp":5,"sessionID":"ses_x","part":{"type":"step-finish","reason":"stop","cost":0.5,"tokens":{"input":18233,"output":3,"reasoning":0,"cache":{"read":2,"write":0}}}}"#,
+            "\n"
+        );
+        let (reply, u) = parse_opencode(out);
+        assert_eq!(reply, "ok then done");
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_write),
+            (18333, 27, 1410, 7)
+        );
+        assert_eq!(u.usd, Some(0.75));
+        let (reply, u) = parse_opencode(&out[..out.find("\n").unwrap() + 1]);
+        assert_eq!(reply, "");
+        assert_eq!((u.total(), u.usd), (0, None), "no step_finish: unmetered");
     }
 
     #[test]

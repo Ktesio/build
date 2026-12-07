@@ -276,8 +276,8 @@ fn a_second_init_reports_everything_unchanged() {
 }
 
 /// Doctor reports the OpenCode rows, and follows the files: skills,
-/// mcp client and subagents are yes; headless and parallel runs are not
-/// supported yet (int-qgbqyf).
+/// mcp client and subagents are yes (int-qgbqyf); headless runs and token
+/// usage are yes, parallel runs partial (int-rxnxk1#ac4).
 #[test]
 fn doctor_reports_the_opencode_rows() {
     let r = Repo::new("doctor", OFF);
@@ -306,11 +306,13 @@ fn doctor_reports_the_opencode_rows() {
     for name in ["skills", "mcp client"] {
         assert_eq!(row(&v, "caps", name)["state"], "yes", "{name}: {v}");
     }
-    for name in ["headless runs", "parallel subagents"] {
-        let c = row(&v, "caps", name);
-        assert_eq!(c["state"], "no", "{name}: {c}");
-        assert_eq!(c["how"], "not supported yet", "{name}");
-    }
+    let c = row(&v, "caps", "headless runs");
+    assert_eq!(
+        (&c["state"], &c["how"]),
+        (&"yes".into(), &"opencode run".into())
+    );
+    assert_eq!(row(&v, "caps", "token usage")["state"], "yes", "{v}");
+    assert_eq!(row(&v, "caps", "parallel subagents")["state"], "partial");
     // plan runs OpenCode tasks inline, so `subagents` stays partial (caps_routing).
     let sub = row(&v, "caps", "subagents");
     assert_eq!(sub["state"], "partial", "{sub}");

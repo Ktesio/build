@@ -98,7 +98,7 @@ fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
 /// Hosts `ktb run` can start headless. A host left out is used only when
 /// named, so a repo that also lists one keeps running on the others.
 fn headless(key: &str) -> bool {
-    matches!(key, "claude" | "codex" | "copilot" | "zcode")
+    matches!(key, "claude" | "codex" | "copilot" | "zcode" | "opencode")
 }
 
 /// The first configured host with a headless adapter, else the first one.
@@ -152,11 +152,7 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
                 },
             }
         }
-        "opencode" => {
-            return Err(Error::usage(
-                "ktb run cannot start OpenCode yet; set [run] cmd, or run with another host",
-            ));
-        }
+        "opencode" => Runner::Opencode,
         other => {
             return Err(Error::usage(format!(
                 "no headless adapter for host {other:?}; set [run] cmd"
