@@ -85,7 +85,7 @@ fn entry() -> Value {
     serde_json::json!({ "type": "local", "command": ["ktb", "mcp"] })
 }
 
-/// int-qgbqyf#ac1: a fresh init writes the V2 MCP entry; ac4: skills are
+/// int-qgbqyf#ac1: a fresh init writes the V2 MCP entry; int-qgbqyf#ac4: skills are
 /// read from `.agents/skills`, with no copy under `.opencode/`.
 #[test]
 fn fresh_init_writes_the_mcp_entry_and_no_skill_copies() {
