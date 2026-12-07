@@ -158,7 +158,7 @@ Without `[[status]]`, none of these show, and `check` gives no status findings.
 
 ## Versions
 
-`ktesio.toml` refuses unknown tables, so a `ktb` older than the one that added statuses refuses a file with `[[status]]`: every command exits 3 and names it. That includes the MCP server, which runs the `ktb` installed on the machine, not the one the repo pins. Before you add statuses:
+`ktesio.toml` refuses unknown tables, so a `ktb` older than the one that added statuses refuses a file with `[[status]]`: every command exits 3 and names it. When `.ktesio/installed` names a newer `ktb`, the error adds that this `ktb` may be older and the cure (`ktb update`, then restart the session); releases before that print the bare `unknown field` error. That includes the MCP server, which runs the `ktb` installed on the machine, not the one the repo pins. Before you add statuses:
 
 - Pin the version in the repo (for example, with mise) so every clone runs one that reads them.
 - Update the global install too, since that is the `ktb` your agent's MCP server starts.
