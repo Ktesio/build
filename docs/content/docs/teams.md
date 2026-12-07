@@ -18,6 +18,7 @@ Ktesio Build has no server and no accounts. A team shares it through git: the re
 | `.ktesio/learned/` | yes, once you share routing | routing outcomes, one file per clone |
 | `.agents/skills/`, `.claude/skills/`, `.claude/agents/`, `.github/agents/`, `.zcode/agents/` | yes | the skills and tier agents |
 | `.mcp.json`, `.codex/config.toml`, `.agents/mcp.json` | yes | the MCP entry of each host |
+| `.opencode/` (`opencode.json` or `opencode.jsonc`, `agents/`) | yes | OpenCode's MCP entry and tier agents |
 | `AGENTS.md`, `CLAUDE.md` | yes | the managed rules block and its import |
 | `.ktesio/cache/` | no, git-ignored | the index and the run state: slices, tasks, attempts, outcomes, logs |
 | `~/.codex/ktb-*.config.toml` | no, user-level | the Codex tier profiles |
@@ -72,7 +73,7 @@ What can still clash is the meaning. If two branches each record a decision with
 | `[guard]` | which tags always ask a person, and how far an assumption may run |
 | `[run]` | the spend cap of a goal run |
 
-The default tiers for Codex, Copilot CLI and ZCode use `model = "default"`, the host's own model, so no machine-specific model name is committed. Pin a model per tier when the team wants the same one everywhere.
+The default tiers for Codex, Copilot CLI, ZCode and OpenCode use `model = "default"`, the host's own model, so no machine-specific model name is committed. Pin a model per tier when the team wants the same one everywhere.
 
 An unknown key in `ktesio.toml` is an error. A key that a newer `ktb` understands stops an older one, which is one more reason to pin the version.
 

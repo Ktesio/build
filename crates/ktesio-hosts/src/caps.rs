@@ -195,13 +195,13 @@ pub fn caps(h: Host) -> Vec<Cap> {
             cap(
                 "per-task model",
                 Partial,
-                "tier agents carry provider/model#effort once set; default means the host's model",
+                "default tiers write no model line, so the fast, balanced and deep agents differ only once a tier sets a model (provider/model#effort)",
                 "routing is advice inside a live session",
             ),
             cap(
                 "per-task effort",
                 Partial,
-                "tier agents carry provider/model#effort once set; default means the host's model",
+                "effort rides in the agent's model line, so it needs a tier that sets a model",
                 "live session runs at its own effort",
             ),
             cap(
@@ -217,7 +217,7 @@ pub fn caps(h: Host) -> Vec<Cap> {
                 "tasks run in sequence",
             ),
             cap("skills", Yes, ".agents/skills/", ""),
-            cap("mcp client", Yes, ".opencode/opencode.json", ""),
+            cap("mcp client", Yes, ".opencode/opencode.json(c)", ""),
             cap("headless runs", No, "not supported yet", "no headless runs"),
             cap(
                 "token usage",

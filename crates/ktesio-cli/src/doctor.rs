@@ -424,11 +424,24 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
         }
         Host::Opencode => {
             // The entry sits in .opencode/opencode.jsonc when that file exists.
-            if let Err(why) = mcp_entry(
-                hosts::mcp_json_cmd(root, ".opencode/opencode.json"),
-                ".opencode/opencode.json(c)",
-            ) {
-                set(caps, "mcp client", State::No, why, REINIT);
+            let ent = hosts::opencode_mcp_entry(root);
+            let file = ent.rel;
+            match mcp_entry(ent.cmd, file) {
+                Err(why) => set(caps, "mcp client", State::No, why, REINIT),
+                // init keeps the user's other members; name them so an
+                // `environment` or `enabled: false` is not unseen.
+                Ok(()) if !ent.extra.is_empty() => set(
+                    caps,
+                    "mcp client",
+                    State::Partial,
+                    format!(
+                        "{file} runs `{}`; its entry also sets {}",
+                        hosts::MCP_CMD,
+                        ent.extra.join(", ")
+                    ),
+                    "init keeps these as you wrote them; check they are meant",
+                ),
+                Ok(()) => {}
             }
             let n = AGENTS
                 .iter()

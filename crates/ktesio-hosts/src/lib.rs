@@ -1,6 +1,7 @@
 //! Host and model detection, per-host installers, and the static part of
 //! the host capability matrix: Claude Code, Codex, GitHub Copilot CLI,
-//! ZCode and OpenCode. T3 Code drives Claude Code or Codex, so it works through those.
+//! ZCode and OpenCode. T3 Code drives Claude Code or Codex, so it works
+//! through those.
 
 mod caps;
 mod detect;
@@ -16,10 +17,11 @@ pub use exec::{
 };
 pub use install::stamp_newer;
 pub use install::{
-    AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, REFRESH_ENV, REV, RULES,
-    RULES_PENDING, SKILLS, STAMP_FILE, Stale, Step, StepState, apply, auto_hosts, block_current,
-    claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, pending, plan,
-    rules_for, stale, stale_note, stamp_after, stamp_due, with_block,
+    AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, OpencodeMcp, REFRESH_ENV,
+    REV, RULES, RULES_PENDING, SKILLS, STAMP_FILE, Stale, Step, StepState, apply, auto_hosts,
+    block_current, claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd,
+    opencode_mcp_entry, pending, plan, rules_for, stale, stale_note, stamp_after, stamp_due,
+    with_block,
 };
 
 use std::fmt;

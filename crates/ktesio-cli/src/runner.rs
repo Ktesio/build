@@ -550,3 +550,24 @@ pub fn human(o: &RunOut) -> String {
     ));
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ktesio_hosts::Host;
+
+    /// `headless()` is kept by hand: a host that gains an adapter in
+    /// `runner` must be listed there, and one listed must have an adapter.
+    #[test]
+    fn headless_lists_exactly_the_hosts_with_an_adapter() {
+        for h in Host::ALL {
+            // A host without an adapter is a usage error; one with an
+            // adapter is a runner, or an environment error (CLI not found).
+            let adapter = !matches!(
+                runner(&Config::default(), Some(h.key())),
+                Err(Error::Usage(_))
+            );
+            assert_eq!(headless(h.key()), adapter, "{}", h.key());
+        }
+    }
+}

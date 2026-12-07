@@ -35,7 +35,7 @@ irm https://build.ktesio.dev/install.ps1 | iex         # Windows, in PowerShell
 
 The script picks the method for this machine: Homebrew when brew has the formula; else the prebuilt binary from GitHub Releases, checked against `SHA256SUMS`, in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to the user PATH); else `cargo install --locked ktesio-build` from crates.io.
 
-- Where no prebuilt binary fits or no release can be downloaded, it builds with cargo. That takes a few minutes: give the command a 10-minute timeout.
+- Where no prebuilt binary fits, or no release can be downloaded yet, it builds with cargo. That takes a few minutes: give the command a 10-minute timeout.
 - If it stops with `cargo isn't installed`, the build needs Rust. Ask the user before installing Rust (https://rustup.rs), then run the script again.
 
 Then run `ktb --version`. If the shell can't find `ktb`, it is in `~/.local/bin` or `~/.cargo/bin` (Windows: open a new terminal). Hosts start the MCP server as `ktb mcp`, so `ktb` must be on PATH:
@@ -50,7 +50,7 @@ cd <repo root>    # the folder that holds .git
 ktb init
 ```
 
-`init` detects the hosts on this machine and writes inside the repo: `ktesio.toml`, `.ktesio/`, skills in `.agents/skills/`, each host's agents and MCP entry, and a marked block in `AGENTS.md` (plus an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). Text outside the markers stays, and running `init` again is safe. The reply is JSON.
+`init` detects the hosts on this machine and writes inside the repo: `ktesio.toml`, `.ktesio/`, skills in `.agents/skills/`, each host's agents and MCP entry, and a marked block in `AGENTS.md` (plus an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). Text outside the markers stays as it is, and running `init` again is safe. The reply is JSON.
 
 - Exit 3 with `no supported host found`: run `ktb init --host <key>` with your key from step 1.
 - A step with `"state": "skipped"` is a user-level file, such as a Codex tier profile in `~/.codex/`. Ask the user, then run `ktb init --yes`.
@@ -65,8 +65,6 @@ ktb doctor
 Exit 0 means done. Exit 3 means `config`, `on PATH` or `mcp server` under `ktesio` is `no`: fix that row (for `on PATH`, see step 2) and run it again. Rows that are `partial`, and rows for hosts the user doesn't run, are fine: `fallback` says what Ktesio Build does instead.
 
 ## 5. Report to the user
-
-In a few lines:
 
 - The version, where `ktb` was installed and by which method.
 - The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.
