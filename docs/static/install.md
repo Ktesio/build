@@ -18,6 +18,7 @@ Never use sudo. Ask the user only where a step says so. If a step fails in a way
 | Codex | `codex` |
 | GitHub Copilot CLI | `copilot` |
 | ZCode | `zcode` |
+| OpenCode | `opencode` |
 
 T3 Code runs Claude Code or Codex underneath: use that one's key.
 
@@ -67,11 +68,11 @@ Exit 0 means done. Exit 3 means `config`, `on PATH` or `mcp server` under `ktesi
 
 In a few lines:
 
-- The version, where `ktb` was installed and by which method.
+- The version, and where and how `ktb` was installed.
 - The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.
 - Restart the host session to load the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a trusted project.
 - Start any change with the `ktb-build` skill (`/ktb-build <change>` in Claude Code, `$ktb-build <change>` in Codex); `ktb-help` when unsure.
-- Anything you skipped, and any PATH line they still need.
+- Anything skipped, and any PATH line they need.
 - `ktb update` updates `ktb`; then `ktb init` refreshes this repo's skills. Docs: https://build.ktesio.dev/docs/getting-started/
 
 EXECUTE NOW: do steps 1 to 5. Done when `ktb doctor` exits 0 in the repo root.

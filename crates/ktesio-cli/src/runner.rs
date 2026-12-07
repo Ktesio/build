@@ -136,6 +136,11 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
                 },
             }
         }
+        "opencode" => {
+            return Err(Error::usage(
+                "headless runs for OpenCode are not supported yet; set [run] cmd",
+            ));
+        }
         other => {
             return Err(Error::usage(format!(
                 "no headless adapter for host {other:?}; set [run] cmd"

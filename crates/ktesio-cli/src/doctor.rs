@@ -342,7 +342,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
 fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut Vec<Cap>) {
     let skill_dir = match h {
         Host::Claude => ".claude/skills",
-        Host::Codex | Host::Copilot | Host::Zcode => ".agents/skills",
+        Host::Codex | Host::Copilot | Host::Zcode | Host::Opencode => ".agents/skills",
     };
     let missing: Vec<&str> = SKILLS
         .iter()
@@ -422,6 +422,8 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                 )
             });
         }
+        // Doctor's OpenCode checks come with the installer task.
+        Host::Opencode => {}
         Host::Codex => {
             let entry = mcp_entry(hosts::codex_mcp_cmd(root), ".codex/config.toml");
             let trusted = hosts::codex_trusted(root, env);

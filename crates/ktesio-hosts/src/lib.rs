@@ -30,10 +30,17 @@ pub enum Host {
     Codex,
     Copilot,
     Zcode,
+    Opencode,
 }
 
 impl Host {
-    pub const ALL: [Host; 4] = [Host::Claude, Host::Codex, Host::Copilot, Host::Zcode];
+    pub const ALL: [Host; 5] = [
+        Host::Claude,
+        Host::Codex,
+        Host::Copilot,
+        Host::Zcode,
+        Host::Opencode,
+    ];
 
     /// Key used in ktesio.toml and on the command line.
     pub fn key(self) -> &'static str {
@@ -42,6 +49,7 @@ impl Host {
             Host::Codex => "codex",
             Host::Copilot => "copilot",
             Host::Zcode => "zcode",
+            Host::Opencode => "opencode",
         }
     }
 
@@ -51,6 +59,7 @@ impl Host {
             Host::Codex => "Codex",
             Host::Copilot => "GitHub Copilot CLI",
             Host::Zcode => "ZCode",
+            Host::Opencode => "OpenCode",
         }
     }
 

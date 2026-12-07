@@ -34,6 +34,8 @@ const HOMES: &[(Host, &str, &str)] = &[
     (Host::Codex, "CODEX_HOME", ".codex"),
     (Host::Copilot, "COPILOT_HOME", ".copilot"),
     (Host::Zcode, "ZCODE_HOME", ".zcode"),
+    // Placeholder until the installer task settles the XDG lookup (dec-zdrpp0).
+    (Host::Opencode, "OPENCODE_CONFIG_DIR", ".config/opencode"),
 ];
 
 impl Env {
@@ -219,6 +221,7 @@ pub fn detect(root: &Path, env: &Env) -> Vec<Detected> {
                     .iter()
                     .any(|f| root.join(f).exists()),
                 Host::Zcode => root.join(".zcode").exists(),
+                Host::Opencode => root.join(".opencode").exists(),
             };
             let cli = match h {
                 // ZCode bundles its CLI inside the app rather than on PATH.
@@ -257,6 +260,13 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
         // Copilot's models depend on the plan (or a BYOK provider), so
         // tiers differ by effort; pin models per tier in ktesio.toml.
         Host::Copilot => Tiers {
+            fast: Tier::new("default", "low"),
+            balanced: Tier::new("default", "medium"),
+            deep: Tier::new("default", "high"),
+        },
+        // OpenCode resolves models through the user's own providers, so
+        // tiers default to its model and differ by effort (dec-8by2wv).
+        Host::Opencode => Tiers {
             fast: Tier::new("default", "low"),
             balanced: Tier::new("default", "medium"),
             deep: Tier::new("default", "high"),

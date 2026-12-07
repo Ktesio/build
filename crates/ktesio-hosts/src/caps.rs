@@ -191,5 +191,45 @@ pub fn caps(h: Host) -> Vec<Cap> {
                 "numbers estimated from pack sizes and labelled",
             ),
         ],
+        Host::Opencode => vec![
+            cap(
+                "per-task model",
+                Partial,
+                "tier agents carry provider/model#effort once set; default means the host's model",
+                "routing is advice inside a live session",
+            ),
+            cap(
+                "per-task effort",
+                Partial,
+                "tier agents carry provider/model#effort once set; default means the host's model",
+                "live session runs at its own effort",
+            ),
+            cap(
+                "subagents",
+                Partial,
+                "tier agents ktb-fast, ktb-balanced, ktb-deep (.opencode/agents/)",
+                "the live session does each task itself, at its own model",
+            ),
+            cap(
+                "parallel subagents",
+                Partial,
+                "not yet: part 2",
+                "tasks run in sequence",
+            ),
+            cap("skills", Yes, ".agents/skills/", ""),
+            cap("mcp client", Yes, ".opencode/opencode.json", ""),
+            cap(
+                "headless runs",
+                Partial,
+                "not yet: part 2",
+                "no headless runs",
+            ),
+            cap(
+                "token usage",
+                Partial,
+                "estimated",
+                "numbers estimated from pack sizes and labelled",
+            ),
+        ],
     }
 }

@@ -768,6 +768,8 @@ fn plan_in(
                     ops.push(mcp_json(root, mcp)?);
                 }
             }
+            // Installing OpenCode's files comes with the installer task.
+            Host::Opencode => {}
             Host::Codex => {
                 ops.push(codex_toml(root, restore)?);
                 // Codex reads profiles only from its home folder, as
