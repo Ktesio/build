@@ -691,7 +691,7 @@ fn plan_run_and_digest_at_a_terminal() {
         "tasks": [{"goal": "Add a fee to transfers", "files": ["src/pay.rs"]},
                   {"goal": "Document the fee", "files": ["docs/fees.md"], "depends": [0]}],
         "calls": [{"text": "Who pays the transfer fee: sender or receiver?", "confidence": 0.3,
-                   "direction": true, "recommend": "sender", "options": ["receiver"]},
+                   "direction": true, "recommend": "sender", "options": ["sender", "receiver"]},
                   {"text": "Fees are whole cents", "confidence": 0.9}]
     });
     s.write("plan.json", &plan.to_string());

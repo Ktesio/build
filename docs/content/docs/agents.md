@@ -61,7 +61,7 @@ The `ktb-build` skill encodes this loop for each host.
   ],
   "calls": [
     {"text": "Who pays the fee: sender or receiver?", "confidence": 0.4, "direction": true,
-     "recommend": "sender", "options": ["receiver"], "depends": [0], "tags": ["money"]}
+     "recommend": "sender", "options": ["sender", "receiver"], "depends": [0], "tags": ["money"]}
   ],
   "triage": [{"task": 0, "tier": "deep", "effort": "high", "kind": "feature"}],
   "tokens": 1200

@@ -713,7 +713,7 @@ fn render_card_lists_options_and_reasons_once() {
     let c = CallIn {
         text: "  Which currency?  ".into(),
         recommend: "EUR".into(),
-        options: vec!["USD".into(), "GBP".into()],
+        options: vec!["USD".into(), "EUR".into(), "GBP".into()],
         ..Default::default()
     };
     let sc = CallScore {
@@ -743,7 +743,7 @@ fn render_card_lists_options_and_reasons_once() {
     assert_eq!(
         card,
         "Before I build (slc-abc), 2 questions:\n\
-         1. Which currency?\n   a) EUR (recommended)\n   b) USD\n   c) GBP\n\
+         1. Which currency?\n   a) USD\n   b) EUR (recommended)\n   c) GBP\n\
          \x20  why it matters: hard to undo (currency)\n\
          2. Name it?\n\
          Reply with letters (\"1a 2b\"), or \"ok\" for every recommended answer.\n\
@@ -992,4 +992,63 @@ fn store_open_errors_and_caches() {
         Err(e) => assert!(e.0.starts_with("index: "), "{e}"),
         Ok(_) => panic!("opened a cache under a file"),
     }
+}
+
+/// int-2ashtb#ac2: a recommendation outside the options is refused, naming
+/// the call, and nothing is written.
+#[test]
+fn recommend_outside_options_is_refused_and_writes_nothing() {
+    let t = Tmp::new("recnot");
+    let s = mem();
+    let before = t.repo.load(&Kind::ALL).unwrap().0.len();
+    let m = fails(
+        &t,
+        &s,
+        json!({"tasks": [{"goal": "a"}], "calls": [
+            {"text": "fine", "recommend": "x", "options": ["x", "y"]},
+            {"text": "Hold how long?", "recommend": "hold one interval",
+             "options": ["hold one interval (15 min)", "drop it"]}]}),
+    );
+    assert!(m.contains("call 1 (Hold how long?)"), "{m}");
+    assert!(m.contains("must be one of its options"), "{m}");
+    assert_eq!(t.repo.load(&Kind::ALL).unwrap().0.len(), before);
+}
+
+/// int-2ashtb#ac3: a recommendation without options is the one option.
+#[test]
+fn recommend_without_options_is_the_one_option_marked() {
+    let t = Tmp::new("recone");
+    let s = mem();
+    let out = run(
+        &t,
+        &s,
+        &Config::default(),
+        None,
+        json!({"tasks": [{"goal": "a"}], "calls": [
+            {"text": "Which currency?", "confidence": 0.1, "direction": true,
+             "tags": ["money"], "recommend": "EUR"}]}),
+    );
+    assert!(
+        out.card.contains("   a) EUR (recommended)\n"),
+        "{}",
+        out.card
+    );
+    assert!(!out.card.contains("   b) "), "{}", out.card);
+}
+
+/// int-2ashtb#ac3: a recommendation among the options is not repeated.
+#[test]
+fn recommend_among_options_marks_that_option_once() {
+    let c = CallIn {
+        text: "Hold how long?".into(),
+        recommend: "hold one interval".into(),
+        options: vec!["drop it".into(), "hold one interval".into()],
+        ..Default::default()
+    };
+    let card = render_card("slc-x", &[(&c, bare_score())], &[]);
+    assert!(
+        card.contains("   a) drop it\n   b) hold one interval (recommended)\n"),
+        "{card}"
+    );
+    assert_eq!(card.matches("hold one interval").count(), 1, "{card}");
 }

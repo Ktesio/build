@@ -458,6 +458,26 @@ pub fn plan(
                 .collect()
         })
         .collect::<Result<_>>()?;
+    // The card shows the options as given, so a recommendation that is not
+    // one of them would be a second, unmatched answer.
+    for (i, c) in a.calls.iter().enumerate() {
+        if !c.recommend.is_empty()
+            && c.options.iter().any(|o| !o.is_empty())
+            && !c.options.contains(&c.recommend)
+        {
+            return Err(Error::usage(format!(
+                "call {i} ({}): recommend {:?} must be one of its options ({}); put the recommended answer among them, word for word",
+                c.text.trim(),
+                c.recommend,
+                c.options
+                    .iter()
+                    .filter(|o| !o.is_empty())
+                    .map(|o| format!("{o:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+    }
     let triage_at: Vec<usize> = a
         .triage
         .iter()
@@ -1398,9 +1418,10 @@ pub fn render_card(
     );
     for (n, (c, sc)) in items.iter().enumerate() {
         s.push_str(&format!("{}. {}\n", n + 1, c.text.trim()));
+        // With options, `plan` has checked the recommendation is one of them.
         let mut opts: Vec<String> = c.options.clone();
-        if !c.recommend.is_empty() && !opts.iter().any(|o| o == &c.recommend) {
-            opts.insert(0, c.recommend.clone());
+        if opts.is_empty() && !c.recommend.is_empty() {
+            opts.push(c.recommend.clone());
         }
         for (k, o) in opts.iter().enumerate() {
             let letter = (b'a' + k as u8) as char;
