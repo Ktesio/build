@@ -298,27 +298,15 @@ impl Tiers {
     }
 }
 
-/// The error for an unknown table when the repo was set up by a newer ktb
-/// than this one (`.ktesio/installed` names it): the cause and the cure.
-/// `None` when there is no such field, no stamp, or the stamp is not newer.
+/// toml's unknown-field error, kept whole, plus the hint when `.ktesio/installed`
+/// names a newer ktb: a newer ktb may know the field. `None` when the error is
+/// not an unknown field, or the stamp is missing, junk or not newer. The stamp
+/// is read only after a failed parse.
 fn older_ktb(root: &Path, msg: &str) -> Option<String> {
-    let field = msg
-        .strip_prefix(&format!("{CONFIG_FILE}: unknown field `"))?
-        .split('`')
-        .next()?;
-    let p = root.join(".ktesio/installed");
-    let small = fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= 64);
-    let text = if small {
-        fs::read_to_string(&p).ok()?
-    } else {
-        return None;
-    };
-    let theirs = text.split_whitespace().next()?;
-    if crate::ver(theirs).is_none() || !crate::newer(theirs, crate::VERSION) {
-        return None;
-    }
+    msg.strip_prefix(&format!("{CONFIG_FILE}: unknown field `"))?;
+    let theirs = crate::stamp_newer(root)?;
     Some(format!(
-        "{CONFIG_FILE}: unknown field `{field}`: this ktb ({}) is older than the one this repo was set up with ({theirs}); update ktb and restart the session's MCP server",
+        "{msg}; this ktb ({}) may be older than ktb {theirs}, which last set this repo up: run `ktb update` (or move the mise pin), then restart the session so its MCP server starts the new ktb",
         crate::VERSION
     ))
 }

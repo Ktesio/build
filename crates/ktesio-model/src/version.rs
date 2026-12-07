@@ -1,5 +1,8 @@
 //! Version strings and their semver order.
 
+use std::fs;
+use std::path::Path;
+
 /// A version as `major.minor.patch[-pre]`, ordered by semver precedence.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Ver<'a> {
@@ -71,6 +74,29 @@ impl PartialOrd for Ver<'_> {
 /// True when `latest` is newer than `current`.
 pub fn newer(latest: &str, current: &str) -> bool {
     matches!((ver(latest), ver(current)), (Some(l), Some(c)) if l > c)
+}
+
+/// Records which ktb last wrote or checked the installed files:
+/// `<version> <REV hex>`.
+pub const STAMP_FILE: &str = ".ktesio/installed";
+
+/// The stamp's text: one stat and one short read; anything but a small
+/// regular file counts as no stamp, so a pipe or an endless file a repo
+/// ships can't hold a command up.
+pub fn stamp_text(root: &Path) -> String {
+    let path = root.join(STAMP_FILE);
+    match fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= 64 => fs::read_to_string(&path).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The version the stamp in `root` names, when it is newer than this ktb,
+/// whatever its files: an older ktb may import documents otherwise.
+pub fn stamp_newer(root: &Path) -> Option<String> {
+    let text = stamp_text(root);
+    let v = text.split_whitespace().next()?;
+    (ver(v).is_some() && newer(v, crate::VERSION)).then(|| v.to_string())
 }
 
 #[cfg(test)]

@@ -14,13 +14,13 @@ pub use exec::{
     copilot_usage, exec, exec_watched, kill_listed, parse_claude, parse_codex, parse_copilot,
     zcode_cli,
 };
-pub use install::stamp_newer;
 pub use install::{
     AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, REFRESH_ENV, REV, RULES,
-    RULES_PENDING, SKILLS, STAMP_FILE, Stale, Step, StepState, apply, auto_hosts, block_current,
-    claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, pending, plan,
-    rules_for, stale, stale_note, stamp_after, stamp_due, with_block,
+    RULES_PENDING, SKILLS, Stale, Step, StepState, apply, auto_hosts, block_current, claude_md_ok,
+    codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, pending, plan, rules_for,
+    stale, stale_note, stamp_after, stamp_due, with_block,
 };
+pub use ktesio_model::{STAMP_FILE, stamp_newer};
 
 use std::fmt;
 

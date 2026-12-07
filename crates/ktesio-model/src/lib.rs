@@ -45,7 +45,7 @@ pub use util::{
     closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches,
     resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,
 };
-pub use version::{Ver, newer, ver};
+pub use version::{STAMP_FILE, Ver, newer, stamp_newer, stamp_text, ver};
 
 /// Version of this build, shared by every crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
