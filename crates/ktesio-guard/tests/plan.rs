@@ -743,7 +743,7 @@ fn render_card_lists_options_and_reasons_once() {
     assert_eq!(
         card,
         "Before I build (slc-abc), 2 questions:\n\
-         1. Which currency?\n   a) USD\n   b) EUR (recommended)\n   c) GBP\n\
+         1. Which currency?\n   a) EUR (recommended)\n   b) USD\n   c) GBP\n\
          \x20  why it matters: hard to undo (currency)\n\
          2. Name it?\n\
          Reply with letters (\"1a 2b\"), or \"ok\" for every recommended answer.\n\
@@ -1012,6 +1012,50 @@ fn recommend_outside_options_is_refused_and_writes_nothing() {
     assert!(m.contains("call 1 (Hold how long?)"), "{m}");
     assert!(m.contains("must be one of its options"), "{m}");
     assert_eq!(t.repo.load(&Kind::ALL).unwrap().0.len(), before);
+    let slices: i64 = s
+        .conn
+        .query_row("SELECT count(*) FROM slices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(slices, 0, "a refusal leaves no slice row");
+}
+
+/// int-2ashtb#ac2: a whitespace-only difference is accepted.
+#[test]
+fn recommend_differing_by_whitespace_is_accepted() {
+    let t = Tmp::new("recws");
+    let s = mem();
+    let out = run(
+        &t,
+        &s,
+        &Config::default(),
+        None,
+        json!({"tasks": [{"goal": "a"}], "calls": [
+            {"text": "Which currency?", "confidence": 0.1, "direction": true,
+             "tags": ["money"], "recommend": " EUR ", "options": ["USD", "EUR "]}]}),
+    );
+    assert!(
+        out.card.contains("   a) EUR (recommended)\n   b) USD\n"),
+        "{}",
+        out.card
+    );
+}
+
+/// int-2ashtb#ac3: empty options are dropped, and the recommended option
+/// shows as a) when it is listed second.
+#[test]
+fn empty_options_are_dropped_and_recommended_comes_first() {
+    let c = CallIn {
+        text: "Hold how long?".into(),
+        recommend: "hold".into(),
+        options: vec!["".into(), "drop".into(), "  ".into(), "hold".into()],
+        ..Default::default()
+    };
+    let card = render_card("slc-x", &[(&c, bare_score())], &[]);
+    assert!(
+        card.contains("   a) hold (recommended)\n   b) drop\n"),
+        "{card}"
+    );
+    assert!(!card.contains("   c) "), "{card}");
 }
 
 /// int-2ashtb#ac3: a recommendation without options is the one option.
@@ -1047,7 +1091,7 @@ fn recommend_among_options_marks_that_option_once() {
     };
     let card = render_card("slc-x", &[(&c, bare_score())], &[]);
     assert!(
-        card.contains("   a) drop it\n   b) hold one interval (recommended)\n"),
+        card.contains("   a) hold one interval (recommended)\n   b) drop it\n"),
         "{card}"
     );
     assert_eq!(card.matches("hold one interval").count(), 1, "{card}");

@@ -37,7 +37,7 @@ A reply that holds only part of what matched is a page. It has `total`, `more` (
 ## The loop
 
 1. `pack` for the work, then `plan`.
-2. If `card` is not empty: show it exactly as given, and wait for the answers. Record each answer as a decision whose `subject` is that call's `subject`, then `plan` again with the same `slice`.
+2. If `card` is not empty: ask its questions with the host's question tool, else show it exactly as given and wait for the answers. Record each answer as a decision whose `subject` is that call's `subject`, then `plan` again with the same `slice`.
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
 5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/run.md#run-a-goal)).
