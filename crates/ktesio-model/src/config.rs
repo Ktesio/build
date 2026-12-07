@@ -298,11 +298,39 @@ impl Tiers {
     }
 }
 
+/// The error for an unknown table when the repo was set up by a newer ktb
+/// than this one (`.ktesio/installed` names it): the cause and the cure.
+/// `None` when there is no such field, no stamp, or the stamp is not newer.
+fn older_ktb(root: &Path, msg: &str) -> Option<String> {
+    let field = msg
+        .strip_prefix(&format!("{CONFIG_FILE}: unknown field `"))?
+        .split('`')
+        .next()?;
+    let p = root.join(".ktesio/installed");
+    let small = fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= 64);
+    let text = if small {
+        fs::read_to_string(&p).ok()?
+    } else {
+        return None;
+    };
+    let theirs = text.split_whitespace().next()?;
+    if crate::ver(theirs).is_none() || !crate::newer(theirs, crate::VERSION) {
+        return None;
+    }
+    Some(format!(
+        "{CONFIG_FILE}: unknown field `{field}`: this ktb ({}) is older than the one this repo was set up with ({theirs}); update ktb and restart the session's MCP server",
+        crate::VERSION
+    ))
+}
+
 impl Config {
     pub fn load(root: &Path) -> Result<Config> {
         let p = root.join(CONFIG_FILE);
         let text = fs::read_to_string(&p).map_err(|e| Error::env(format!("{CONFIG_FILE}: {e}")))?;
-        Config::parse(&text)
+        Config::parse(&text).map_err(|e| match older_ktb(root, e.msg()) {
+            Some(note) => Error::env(note),
+            None => e,
+        })
     }
 
     pub fn parse(text: &str) -> Result<Config> {
