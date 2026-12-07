@@ -37,7 +37,7 @@ Two things follow from the split:
 
 On Codex, also run `ktb init --yes` once per machine: it writes the three tier profiles to `~/.codex/`, which a clone can't carry.
 
-An engineer on a host the repo doesn't have yet runs `ktb init --host copilot` (or `claude`, `codex`, `zcode`) and commits the result: a `[tiers.copilot]` table appended to `ktesio.toml`, and that host's agent files and MCP entry.
+An engineer on a host the repo doesn't have yet runs `ktb init --host copilot` (or `claude`, `codex`, `zcode`, `opencode`) and commits the result: a `[tiers.copilot]` table appended to `ktesio.toml`, and that host's agent files and MCP entry.
 
 ## Review records in pull requests
 

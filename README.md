@@ -6,7 +6,7 @@
 [![crates.io](https://img.shields.io/crates/v/ktesio-build.svg)](https://crates.io/crates/ktesio-build)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done. It isn't another agent: Claude Code, Codex, GitHub Copilot CLI or ZCode still does the work. `ktb` decides what each task needs to know, which model runs it, and when it's finished.
+Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done. It isn't another agent: Claude Code, Codex, GitHub Copilot CLI, ZCode or OpenCode still does the work. `ktb` decides what each task needs to know, which model runs it, and when it's finished.
 
 ```text
 Two chained features · 177k-line Rust workspace · scored by hidden tests
@@ -92,7 +92,7 @@ You then drive Ktesio Build from your agent, through eight skills. In Claude Cod
 
 ## Hosts
 
-One setup in the repo serves all four hosts. They differ in what they let Ktesio Build do:
+One setup in the repo serves all five hosts. They differ in what they let Ktesio Build do:
 
 | Host | A model per task | Usage it reports |
 | --- | --- | --- |
@@ -100,6 +100,7 @@ One setup in the repo serves all four hosts. They differ in what they let Ktesio
 | Codex | In headless runs, through tier profiles. A live session keeps one model, so routing is advice there | Tokens |
 | GitHub Copilot CLI | In headless runs, per tier. A live session keeps one model, so routing is advice there | Tokens. Copilot bills premium requests, not USD |
 | ZCode | Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model | Tokens, when ZCode reports them |
+| OpenCode | Its tier agents name a model, but a live session keeps its own. No headless runs yet | None yet |
 
 `ktb doctor` prints the same for your repo. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is. [Hosts](https://build.ktesio.dev/docs/hosts/) has the files each host reads and the fallback for each gap.
 
@@ -190,7 +191,7 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 | [CLI](https://build.ktesio.dev/docs/cli/) | every command, flag and exit code |
 | [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` table and key, and the environment variables |
 | [For agents](https://build.ktesio.dev/docs/agents/) | the MCP tools, their JSON, and the plan input |
-| [Hosts](https://build.ktesio.dev/docs/hosts/) | the four hosts, what `init` writes, and what each host can and can't do |
+| [Hosts](https://build.ktesio.dev/docs/hosts/) | the five hosts, what `init` writes, and what each host can and can't do |
 | **Internals** | |
 | [Storage and search](https://build.ktesio.dev/docs/search/) | the SQLite index, the search pipeline and the measurements |
 | [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests, fixtures and releases |

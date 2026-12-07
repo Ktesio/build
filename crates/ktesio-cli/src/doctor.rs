@@ -422,8 +422,41 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                 )
             });
         }
-        // Doctor's OpenCode checks come with the installer task.
-        Host::Opencode => {}
+        Host::Opencode => {
+            // The entry sits in .opencode/opencode.jsonc when that file exists.
+            if let Err(why) = mcp_entry(
+                hosts::mcp_json_cmd(root, ".opencode/opencode.json"),
+                ".opencode/opencode.json(c)",
+            ) {
+                set(caps, "mcp client", State::No, why, REINIT);
+            }
+            let n = AGENTS
+                .iter()
+                .filter(|(n, ..)| root.join(format!(".opencode/agents/{n}.md")).is_file())
+                .count();
+            extra.push(if n == AGENTS.len() {
+                row(
+                    "tier agents",
+                    State::Yes,
+                    format!("{n} in .opencode/agents/"),
+                    "",
+                )
+            } else {
+                set(
+                    caps,
+                    "subagents",
+                    State::Partial,
+                    format!("{n} of {} tier agents in .opencode/agents/", AGENTS.len()),
+                    REINIT,
+                );
+                row(
+                    "tier agents",
+                    State::Partial,
+                    format!("{n} of {} in .opencode/agents/", AGENTS.len()),
+                    REINIT,
+                )
+            });
+        }
         Host::Codex => {
             let entry = mcp_entry(hosts::codex_mcp_cmd(root), ".codex/config.toml");
             let trusted = hosts::codex_trusted(root, env);

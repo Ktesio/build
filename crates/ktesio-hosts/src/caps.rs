@@ -207,23 +207,18 @@ pub fn caps(h: Host) -> Vec<Cap> {
             cap(
                 "subagents",
                 Partial,
-                "tier agents ktb-fast, ktb-balanced, ktb-deep (.opencode/agents/)",
+                "tier agents ktb-fast, ktb-balanced, ktb-deep (.opencode/agents/); plan runs tasks inline here",
                 "the live session does each task itself, at its own model",
             ),
             cap(
                 "parallel subagents",
-                Partial,
-                "not yet: part 2",
+                No,
+                "not supported yet",
                 "tasks run in sequence",
             ),
             cap("skills", Yes, ".agents/skills/", ""),
             cap("mcp client", Yes, ".opencode/opencode.json", ""),
-            cap(
-                "headless runs",
-                Partial,
-                "not yet: part 2",
-                "no headless runs",
-            ),
+            cap("headless runs", No, "not supported yet", "no headless runs"),
             cap(
                 "token usage",
                 Partial,

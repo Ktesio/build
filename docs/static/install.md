@@ -35,7 +35,7 @@ irm https://build.ktesio.dev/install.ps1 | iex         # Windows, in PowerShell
 
 The script picks the method for this machine: Homebrew when brew has the formula; else the prebuilt binary from GitHub Releases, checked against `SHA256SUMS`, in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to the user PATH); else `cargo install --locked ktesio-build` from crates.io.
 
-- Where no prebuilt binary fits, or no release can be downloaded yet, it builds with cargo. That takes a few minutes: give the command a 10-minute timeout.
+- Where no prebuilt binary fits or no release can be downloaded, it builds with cargo. That takes a few minutes: give the command a 10-minute timeout.
 - If it stops with `cargo isn't installed`, the build needs Rust. Ask the user before installing Rust (https://rustup.rs), then run the script again.
 
 Then run `ktb --version`. If the shell can't find `ktb`, it is in `~/.local/bin` or `~/.cargo/bin` (Windows: open a new terminal). Hosts start the MCP server as `ktb mcp`, so `ktb` must be on PATH:
@@ -50,7 +50,7 @@ cd <repo root>    # the folder that holds .git
 ktb init
 ```
 
-`init` detects the hosts on this machine and writes inside the repo: `ktesio.toml`, `.ktesio/`, skills in `.agents/skills/`, each host's agents and MCP entry, and a marked block in `AGENTS.md` (plus an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). Text outside the markers stays as it is, and running `init` again is safe. The reply is JSON.
+`init` detects the hosts on this machine and writes inside the repo: `ktesio.toml`, `.ktesio/`, skills in `.agents/skills/`, each host's agents and MCP entry, and a marked block in `AGENTS.md` (plus an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). Text outside the markers stays, and running `init` again is safe. The reply is JSON.
 
 - Exit 3 with `no supported host found`: run `ktb init --host <key>` with your key from step 1.
 - A step with `"state": "skipped"` is a user-level file, such as a Codex tier profile in `~/.codex/`. Ask the user, then run `ktb init --yes`.
@@ -68,11 +68,11 @@ Exit 0 means done. Exit 3 means `config`, `on PATH` or `mcp server` under `ktesi
 
 In a few lines:
 
-- The version, and where and how `ktb` was installed.
+- The version, where `ktb` was installed and by which method.
 - The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.
 - Restart the host session to load the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a trusted project.
 - Start any change with the `ktb-build` skill (`/ktb-build <change>` in Claude Code, `$ktb-build <change>` in Codex); `ktb-help` when unsure.
-- Anything skipped, and any PATH line they need.
+- Anything you skipped, and any PATH line they still need.
 - `ktb update` updates `ktb`; then `ktb init` refreshes this repo's skills. Docs: https://build.ktesio.dev/docs/getting-started/
 
 EXECUTE NOW: do steps 1 to 5. Done when `ktb doctor` exits 0 in the repo root.

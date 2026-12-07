@@ -1,6 +1,6 @@
 //! Host and model detection, per-host installers, and the static part of
-//! the host capability matrix: Claude Code, Codex, GitHub Copilot CLI and
-//! ZCode. T3 Code drives Claude Code or Codex, so it works through those.
+//! the host capability matrix: Claude Code, Codex, GitHub Copilot CLI,
+//! ZCode and OpenCode. T3 Code drives Claude Code or Codex, so it works through those.
 
 mod caps;
 mod detect;

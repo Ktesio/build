@@ -1,8 +1,10 @@
 //! OpenCode is a fifth host: `ktb init` writes its default tiers and keeps
-//! an existing `[tiers.opencode]` (int-qgbqyf#ac3).
+//! an existing `[tiers.opencode]` (int-qgbqyf#ac3). `ktb run` never picks it
+//! by default, and says so when it is named.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 fn repo(name: &str, toml: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ktesio-opencode-{name}-{}", std::process::id()));
@@ -79,4 +81,114 @@ fn other_hosts_tiers_are_unchanged() {
     assert!(section(&t, "claude").contains("haiku"), "{t}");
     assert!(section(&t, "codex").contains("\"default\""), "{t}");
     assert!(!t.contains("[tiers.opencode]"), "{t}");
+}
+
+const TIERS: &str = "fast = { model = \"default\", effort = \"low\" }\nbalanced = { model = \"default\", effort = \"medium\" }\ndeep = { model = \"default\", effort = \"high\" }\n";
+
+/// A git repo with the given tier tables and a fake `zcode` on PATH. Nothing
+/// starts a real host: runs are dry.
+fn run_repo(name: &str, hosts: &[&str]) -> PathBuf {
+    let mut t = String::from("[index]\nmodel = \"off\"\n");
+    for h in hosts {
+        t.push_str(&format!("\n[tiers.{h}]\n{TIERS}"));
+    }
+    let d = repo(name, &t);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let z = d.join("bin/zcode");
+    std::fs::write(&z, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&z, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let g = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(d.join("repo"))
+        .status()
+        .unwrap();
+    assert!(g.success());
+    d
+}
+
+fn ktb(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    let bin = env!("CARGO_BIN_EXE_ktb");
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        dir.join("bin").display(),
+        Path::new(bin).parent().unwrap().display()
+    );
+    let mut c = Command::new(bin);
+    c.args(args)
+        .arg("--json")
+        .current_dir(dir.join("repo"))
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+        .env("HOME", dir.join("home"))
+        .env("PATH", path)
+        .env("KTESIO_APPS_DIR", dir.join("apps"))
+        .env("KTESIO_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut ch = c.spawn().unwrap();
+    ch.stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    ch.wait_with_output().unwrap()
+}
+
+fn plan(dir: &Path) -> String {
+    let p = r#"{"tasks":[{"goal":"write the work file","files":["work.txt"],"check":"test -f work.txt"}]}"#;
+    let o = ktb(dir, &["plan"], p);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    v["slice"].as_str().expect("slice").to_string()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn run_names_opencode_as_not_supported_yet() {
+    let d = run_repo("run-named", &["opencode", "zcode"]);
+    let slice = plan(&d);
+    let o = ktb(&d, &["run", &slice, "--dry-run", "--host", "opencode"], "");
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("cannot start OpenCode yet") && stderr(&o).contains("[run] cmd"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn run_without_a_host_skips_opencode_for_one_that_can_run() {
+    let d = run_repo("run-default", &["opencode", "zcode"]);
+    let slice = plan(&d);
+    let o = ktb(&d, &["run", &slice, "--dry-run"], "");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["runner"], "zcode", "{v}");
+}
+
+#[test]
+fn init_takes_claude_and_opencode_together() {
+    let d = repo("pair", "[index]\nmodel = \"off\"\n");
+    init(&d, "claude,opencode");
+    let t = toml(&d);
+    assert!(
+        t.contains("[tiers.claude]") && t.contains("[tiers.opencode]"),
+        "{t}"
+    );
+}
+
+#[test]
+fn unknown_host_error_lists_opencode() {
+    let d = repo("unknown", "[index]\nmodel = \"off\"\n");
+    let o = ktb(&d, &["init", "--host", "bogus"], "");
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains("copilot, zcode or opencode"),
+        "{}",
+        stderr(&o)
+    );
 }

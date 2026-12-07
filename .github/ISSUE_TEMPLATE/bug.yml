@@ -37,6 +37,7 @@ body:
         - Codex
         - GitHub Copilot CLI
         - ZCode
+        - OpenCode
         - T3 Code
         - None (CLI or MCP only)
         - Other

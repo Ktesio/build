@@ -16,6 +16,7 @@ Ktesio Build isn't an agent. It adds skills, tier agents and an MCP server to th
 | Codex | `codex` | `codex exec` |
 | GitHub Copilot CLI | `copilot` | `copilot -p` |
 | ZCode | `zcode` | `zcode -p --json` |
+| OpenCode | `opencode` | none yet: set `[run] cmd` |
 
 T3 Code drives Claude Code or Codex underneath, so a repo set up for either works in T3 Code as is. Use that host's key.
 

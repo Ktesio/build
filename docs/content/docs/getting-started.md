@@ -6,7 +6,7 @@ extra:
   group: "start"
 ---
 
-This page takes you from a machine without `ktb` to a first verified commit: install, set up a repo, build one change, then keep `ktb` current. You need one of the four supported hosts: Claude Code, Codex, GitHub Copilot CLI or ZCode. [Hosts](@/docs/hosts.md) says what each one can do.
+This page takes you from a machine without `ktb` to a first verified commit: install, set up a repo, build one change, then keep `ktb` current. You need one of the five supported hosts: Claude Code, Codex, GitHub Copilot CLI, ZCode or OpenCode. [Hosts](@/docs/hosts.md) says what each one can do.
 
 ## Install
 

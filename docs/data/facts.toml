@@ -174,3 +174,7 @@ usage = "Tokens. Copilot bills premium requests, not USD"
 name = "ZCode"
 model = "Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model"
 usage = "Tokens, when ZCode reports them"
+[[hosts]]
+name = "OpenCode"
+model = "Its tier agents name a model, but a live session keeps its own. No headless runs yet"
+usage = "None yet"

@@ -95,12 +95,27 @@ fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
     Ok(v)
 }
 
+/// Hosts `ktb run` can start headless. A host left out is used only when
+/// named, so a repo that also lists one keeps running on the others.
+fn headless(key: &str) -> bool {
+    matches!(key, "claude" | "codex" | "copilot" | "zcode")
+}
+
+/// The first configured host with a headless adapter, else the first one.
+fn default_host(cfg: &Config) -> Option<String> {
+    cfg.tiers
+        .keys()
+        .find(|k| headless(k))
+        .or_else(|| cfg.tiers.keys().next())
+        .cloned()
+}
+
 /// The runner for this repo: `[run] cmd`, else the host given, configured
-/// or in use, else the first configured host.
+/// or in use, else the first configured host that can run headless.
 pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
     if !cfg.run.cmd.is_empty() && host.is_none_or(|h| h == "cmd") {
         let h = if cfg.run.host.is_empty() {
-            cfg.tiers.keys().next().cloned().unwrap_or_default()
+            default_host(cfg).unwrap_or_default()
         } else {
             cfg.run.host.clone()
         };
@@ -113,8 +128,9 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
             ktesio_hosts::Env::from_process()
                 .active()
                 .map(|h| h.key().to_string())
+                .filter(|k| headless(k))
         })
-        .or_else(|| cfg.tiers.keys().next().cloned())
+        .or_else(|| default_host(cfg))
         .ok_or_else(|| Error::env("no host configured; run `ktb init`"))?;
     let r = match h.as_str() {
         "claude" => Runner::Claude,
@@ -138,7 +154,7 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
         }
         "opencode" => {
             return Err(Error::usage(
-                "headless runs for OpenCode are not supported yet; set [run] cmd",
+                "ktb run cannot start OpenCode yet; set [run] cmd, or run with another host",
             ));
         }
         other => {

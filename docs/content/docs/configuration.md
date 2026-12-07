@@ -63,7 +63,7 @@ Token budgets. [Budgets and cost](@/docs/budgets.md#token-budgets) explains how 
 
 ## `[tiers.<host>]`
 
-One table per host: `[tiers.claude]`, `[tiers.codex]`, `[tiers.copilot]` and `[tiers.zcode]`. The tables present are the hosts the repo is set up for. Each maps Ktesio Build's three tiers to that host's model and effort.
+One table per host: `[tiers.claude]`, `[tiers.codex]`, `[tiers.copilot]`, `[tiers.zcode]` and `[tiers.opencode]`. The tables present are the hosts the repo is set up for. Each maps Ktesio Build's three tiers to that host's model and effort.
 
 | Key | What it does |
 | --- | --- |
@@ -79,6 +79,7 @@ One table per host: `[tiers.claude]`, `[tiers.codex]`, `[tiers.copilot]` and `[t
 | `codex` | `default`, `low` | `default`, `medium` | `default`, `high` |
 | `copilot` | `default`, `low` | `default`, `medium` | `default`, `high` |
 | `zcode` | `default`, `low` | `default`, `medium` | `default`, `high` |
+| `opencode` | `default`, `low` | `default`, `medium` | `default`, `high` |
 
 Claude Code resolves `haiku`, `sonnet` and `opus` to the newest model of each family. The other hosts default to `default` so that no machine-specific model name is committed. Set a model per tier to pin one.
 
