@@ -289,6 +289,13 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         let tiers = cfg.as_ref().and_then(|c| c.tiers.get(h.key()));
         let mut caps = Vec::new();
         caps.push(match (&det.cli, &version) {
+            // int-14vtd1#ac2: ktb drives OpenCode as of version 2.
+            (Some(_), Some(v)) if h == Host::Opencode && major(v).is_some_and(|m| m < 2) => row(
+                "cli",
+                State::Partial,
+                format!("{v}: needs OpenCode 2 or newer"),
+                "update OpenCode",
+            ),
             (Some(_), Some(v)) => row("cli", State::Yes, v.clone(), ""),
             (Some(p), None) => row(
                 "cli",
@@ -335,6 +342,16 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     };
     emit(json, &out, || human(&out))?;
     Ok(if ok { 0 } else { 3 })
+}
+
+/// The major version in a `--version` line such as `opencode v2.4.5`: the
+/// first word that is digits, with an optional `v`, before a `.`.
+fn major(line: &str) -> Option<u64> {
+    line.split_whitespace().find_map(|w| {
+        let w = w.strip_prefix('v').unwrap_or(w);
+        let (m, _) = w.split_once('.')?;
+        m.parse().ok()
+    })
 }
 
 /// Rows only this machine can answer: are the files in place, and will the
