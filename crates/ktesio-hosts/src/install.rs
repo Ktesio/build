@@ -190,18 +190,27 @@ pub fn stamp_due(root: &Path) -> bool {
     }
 }
 
-/// The hosts `ktb init` covers with no `--host`: the ones in ktesio.toml,
-/// then the ones detected on this machine or in the repo.
+/// The hosts `ktb init` covers with no `--host`: the ones in ktesio.toml
+/// (`[tiers.<host>]`), or, in a repo with none yet, the ones detected on
+/// this machine or in the repo. A host found after setup is added only by
+/// `--host`, so an upgrade keeps the repo's hosts ([`not_added`]).
 pub fn auto_hosts(root: &Path, found: &[crate::Detected]) -> Vec<Host> {
-    let mut v: Vec<Host> = Config::load(root)
+    let v: Vec<Host> = Config::load(root)
         .map(|c| c.tiers.keys().filter_map(|k| Host::parse(k)).collect())
         .unwrap_or_default();
-    for d in found.iter().filter(|d| d.found()) {
-        if !v.contains(&d.host) {
-            v.push(d.host);
-        }
+    if !v.is_empty() {
+        return v;
     }
-    v
+    found.iter().filter(|d| d.found()).map(|d| d.host).collect()
+}
+
+/// The hosts detected here that [`auto_hosts`] leaves out of a repo set
+/// up for others, in detection order.
+pub fn not_added<'a>(picked: &[Host], found: &'a [crate::Detected]) -> Vec<&'a crate::Detected> {
+    found
+        .iter()
+        .filter(|d| d.found() && !picked.contains(&d.host))
+        .collect()
 }
 
 /// The repo files `ktb init` (no `--host`, no `--yes`) would create,
