@@ -384,13 +384,18 @@ pub fn plan(
     if a.close {
         return close(repo, store, &a);
     }
+    let mut a = a;
     if a.tasks.is_empty() && a.calls.is_empty() {
-        return Err(Error::usage("plan needs tasks or calls"));
+        if a.slice.is_empty() {
+            return Err(Error::usage("plan needs tasks or calls"));
+        }
+        // The slice alone (triage verdicts, or after a card is answered):
+        // re-plan its tasks as they stand.
+        a.amend = true;
     }
     if a.amend && a.slice.is_empty() {
         return Err(Error::usage("amend needs the slice whose tasks change"));
     }
-    let mut a = a;
     a.intent = a.intent.trim().to_string();
     if a.intent.is_empty() && !a.slice.is_empty() {
         // A re-plan is about the slice's own intent.

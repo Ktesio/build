@@ -330,6 +330,50 @@ fn amend_changes_only_the_tasks_given() {
 }
 
 #[test]
+fn a_slice_alone_replans_it_as_it_stands() {
+    // int-v6pvrx#ac1, #ac2: as the ktb-build skill sends them (#229).
+    let t = Tmp::new("replan-slice");
+    let s = mem();
+    let cfg = tiers_cfg();
+    let tasks = json!([{"goal": "Tidy"}, {"goal": "Bump", "kind": "chore"}]);
+    let a = run(&t, &s, &cfg, Some("claude"), json!({"tasks": tasks}));
+    assert!(a.tasks[0].needs_triage, "vague: few words, no files");
+    let ids: Vec<&str> = a.tasks.iter().map(|x| x.id.as_str()).collect();
+
+    let b = run(
+        &t,
+        &s,
+        &cfg,
+        Some("claude"),
+        json!({"slice": a.slice, "triage": [{"task": 0, "tier": "deep", "effort": "medium", "kind": "fix"}]}),
+    );
+    assert_eq!(b.slice, a.slice);
+    assert_eq!(
+        b.tasks.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(b.tasks[0].tier, "deep");
+    assert!(!b.tasks[0].needs_triage);
+    assert_eq!(b.tasks[1].goal, "Bump");
+
+    // By task id too, as a verdict names the task it read.
+    let c = run(
+        &t,
+        &s,
+        &cfg,
+        Some("claude"),
+        json!({"slice": a.slice, "triage": [{"task": ids[0], "tier": "fast"}]}),
+    );
+    assert_eq!(c.tasks[0].tier, "fast");
+
+    let d = run(&t, &s, &cfg, Some("claude"), json!({"slice": a.slice}));
+    assert_eq!(
+        d.tasks.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+        ids
+    );
+}
+
+#[test]
 fn triage_verdicts_set_the_tier_and_are_cached_by_kind() {
     let t = Tmp::new("triage");
     let s = mem();
