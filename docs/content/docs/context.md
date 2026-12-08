@@ -58,15 +58,15 @@ A pack has up to eight sections, in this order:
 | Controls | every control with no `paths`: the rules `verify` enforces repo-wide |
 | Lessons | every lesson with no `paths` |
 | Repo decisions | every decision with no `paths`, one line each |
-| Task | the intent in full when you pass a record id, else your task text |
-| Related records | the records you name, the records they link to, the records whose `paths` cover the code in scope, and the best record search hits |
+| Task | the intent in full when you pass a record id; for a task id, the task's goal, files, check, intent and the text of the acceptance checks it covers; else your task text |
+| Related records | the records you name (for a task id: its intent, the records the intent links to and the task's assumptions), the records they link to, the records whose `paths` cover the code in scope, and the best record search hits |
 | Code in scope | each file in scope: path, language, line count, and the signature and doc line of each exported symbol |
 | Neighbouring modules | the modules that use those files and the modules they use, up to 10 |
 | Search hits | other files that search found for the task, up to 8, with only the symbols that matched |
 
 The first three sections are the same for every task in the repo. They come first so the host's prompt cache can reuse that prefix.
 
-The files in scope are, in order: the ones you pass, the `paths` of the record you pass, files the task text names, and files that define a symbol the task text names. When none of those gives a file, the top four search hits are the scope. A pack takes at most 24 files in scope, and lists at most 40 symbols for one file before it only names the rest.
+The files in scope are, in order: the ones you pass, the `paths` of the record you pass (for a task id, the task's `files`, or its intent's `paths` when it has none), files the task text names, and files that define a symbol the task text names. When none of those gives a file, the top four search hits are the scope. A pack takes at most 24 files in scope, and lists at most 40 symbols for one file before it only names the rest.
 
 The reply also lists `ids` (the records included) and `files`, with `tokens`, `budget` and `cached`.
 
@@ -90,6 +90,7 @@ Agents call `pack` before they read code. The `ktb-build` skill does it for the 
 
 ```sh
 ktb pack int-0ke8et                                      # the pack for an intent
+ktb pack tsk-4fq2mx --tier deep                          # the pack for a planned task, at its tier
 ktb pack "add transfer fees" --file src/pay --tier fast  # free text, a folder in scope, the fast budget
 ktb pack --id dec-06c2yb --file src/mcp.rs               # one record and one file
 ```
@@ -97,6 +98,7 @@ ktb pack --id dec-06c2yb --file src/mcp.rs               # one record and one fi
 | Argument | What it does |
 | --- | --- |
 | a record id | uses that record as the task, with its `paths` and links |
+| a task id | uses that planned task (`tsk-...` from `plan`): its goal, files, intent and checks. An unknown one is an error |
 | free text | describes the task. Name files and symbols in it: they join the scope |
 | `--file` | a file, folder or glob the task touches. Repeat |
 | `--id` | a record to include. Repeat |
@@ -108,4 +110,4 @@ On a terminal the last line reports the size, as in this example:
 -- ~3120 tokens (estimated) of 4000 · 9 records · 6 files · 14 ms
 ```
 
-Packs are cached until the index changes, so asking twice costs nothing. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).
+Packs are cached until the index changes, or for a task id until the task is amended, so asking twice costs nothing. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).

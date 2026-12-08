@@ -144,6 +144,7 @@ name = "ktesio-context"
 version = "0.0.26"
 dependencies = [
  "ktesio-embed",
+ "ktesio-guard",
  "ktesio-index",
  "ktesio-model",
  "ktesio-store",

@@ -12,6 +12,7 @@ ktesio-model.workspace = true
 ktesio-store.workspace = true
 ktesio-index.workspace = true
 ktesio-embed.workspace = true
+ktesio-guard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 xxhash-rust.workspace = true
