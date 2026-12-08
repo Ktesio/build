@@ -86,6 +86,9 @@ pub struct ExecOut {
     pub stuck: bool,
     /// The host's last message, cut to 2,000 bytes.
     pub reply: String,
+    /// An error the host itself reported (an OpenCode `error` event the run
+    /// did not recover from), cut to 500 bytes; empty when none.
+    pub error: String,
     pub usage: Usage,
     pub ms: u64,
 }
@@ -185,8 +188,12 @@ fn opencode_config(existing: Option<&str>) -> String {
         }
         _ => (serde_json::Map::new(), serde_json::Map::new()),
     };
+    // OpenCode takes the last matching rule: move ours to the end so no
+    // earlier user wildcard can follow and win.
     for c in DENY {
-        bash.insert(format!("{c} *"), Value::from("deny"));
+        let k = format!("{c} *");
+        bash.shift_remove(&k);
+        bash.insert(k, Value::from("deny"));
     }
     perm.insert("bash".into(), Value::Object(bash));
     root.insert("permission".into(), Value::Object(perm));
@@ -335,6 +342,15 @@ impl Runner {
         match self {
             Runner::Opencode => {
                 let existing = std::env::var(OPENCODE_CONFIG_ENV).ok();
+                let usable = existing.as_deref().is_none_or(|s| {
+                    s.trim().is_empty()
+                        || serde_json::from_str::<Value>(s).is_ok_and(|v| v.is_object())
+                });
+                if !usable {
+                    eprintln!(
+                        "ktb: {OPENCODE_CONFIG_ENV} is not a plain JSON object; this OpenCode run gets only ktb's deny rules"
+                    );
+                }
                 vec![(OPENCODE_CONFIG_ENV, opencode_config(existing.as_deref()))]
             }
             _ => Vec::new(),
@@ -565,6 +581,8 @@ pub fn parse_opencode(stdout: &str) -> (String, Usage, bool) {
                 errors.push(msg.to_string());
             }
             "step_finish" => {
+                // A step finished after the error: the run recovered.
+                errors.clear();
                 let tk = &p["tokens"];
                 usage.input = usage.input.saturating_add(u(tk, "input"));
                 usage.output = usage
@@ -986,6 +1004,7 @@ pub fn exec_watched(
     let stderr = re.join().unwrap_or_default();
     // Ended by us after its result: the run itself finished.
     let exited_ok = lingered || status.is_some_and(|s| s.success());
+    let mut host_error = String::new();
     let (ok, reply, mut usage) = match runner {
         Runner::Claude => parse_claude(&stdout),
         Runner::Codex { .. } => parse_codex(&stdout),
@@ -1004,6 +1023,9 @@ pub fn exec_watched(
         }
         Runner::Opencode => {
             let (reply, u, errored) = parse_opencode(&stdout);
+            if errored {
+                host_error = clip(&reply, 500);
+            }
             (exited_ok && !errored, reply, u)
         }
         Runner::Cmd(_) => {
@@ -1067,6 +1089,7 @@ pub fn exec_watched(
         ok: ok && (exited_ok || lingered),
         stuck: status.is_none() && !lingered && !stopped,
         reply: clip(&reply, 2000),
+        error: host_error,
         usage,
         ms: t0.elapsed().saturating_sub(held).as_millis() as u64,
     })
@@ -1399,6 +1422,44 @@ mod tests {
             DENY.len()
         );
         assert!(v["permission"]["bash"].get("*").is_none());
+    }
+
+    /// int-rxnxk1#ac1: OpenCode takes the last matching rule, so ours sit
+    /// after any user rule, even one that named the same command first.
+    #[test]
+    fn opencode_config_denies_come_last() {
+        let preset = r#"{"permission":{"bash":{"sudo *":"allow","*":"allow"}}}"#;
+        let v: Value = serde_json::from_str(&opencode_config(Some(preset))).unwrap();
+        let keys: Vec<&String> = v["permission"]["bash"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(keys[0], "*", "{keys:?}");
+        assert_eq!(keys.len(), DENY.len() + 1);
+        assert!(
+            keys[1..]
+                .iter()
+                .all(|k| v["permission"]["bash"][k.as_str()] == "deny")
+        );
+    }
+
+    /// int-rxnxk1#ac1: an error the run went on from (a step finished after
+    /// it) does not fail it.
+    #[test]
+    fn opencode_recovered_error() {
+        let out = concat!(
+            r#"{"type":"error","error":{"message":"rate limited, retrying"}}"#,
+            "\n",
+            r#"{"type":"text","part":{"text":"done"}}"#,
+            "\n",
+            r#"{"type":"step_finish","part":{"tokens":{"input":3,"output":2}}}"#,
+            "\n"
+        );
+        let (reply, u, errored) = parse_opencode(out);
+        assert!(!errored);
+        assert_eq!(reply, "done");
+        assert_eq!(u.total(), 5);
     }
 
     /// int-rxnxk1#ac1: an `error` event fails the attempt, and its message

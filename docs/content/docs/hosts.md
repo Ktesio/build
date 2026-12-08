@@ -170,12 +170,12 @@ Rows for each host that is in `ktesio.toml` or detected on the machine:
 | --- | --- |
 | `cli` | the host CLI's version, or that it isn't on PATH |
 | `installed` | shown when the host isn't in `ktesio.toml`, with the `ktb init --host` command to add it |
-| `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode, OpenCode: `N of 5 tier agents in .opencode/agents/`) |
+| `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode, OpenCode) |
 | `tier profiles` | how many of the three profiles are in Codex's home folder |
 | `rules import` | shown when `CLAUDE.md` doesn't import `AGENTS.md` |
 | capability rows | the table below, with `skills` and `mcp client` tested on this machine. For Codex, `mcp client` is `partial` until you trust the project |
 
-On OpenCode, `cli` is `partial` below OpenCode 2, with "needs OpenCode 2 or newer". The MCP row is `partial` when the ktesio entry in `opencode.json` carries keys beyond `type` and `command`.
+On OpenCode, `cli` is `partial` below OpenCode 2, with "needs OpenCode 2 or newer". `mcp client` is `no` when the ktesio entry is missing or runs another command, and `partial` when it carries keys beyond `type` and `command`. `subagents` is `partial` while any of the five files in `.opencode/agents/` is missing.
 
 ## What each host can do
 

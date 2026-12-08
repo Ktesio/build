@@ -66,8 +66,6 @@ Exit 0 means done. Exit 3 means `config`, `on PATH` or `mcp server` under `ktesi
 
 ## 5. Report to the user
 
-In a few lines:
-
 - The version, where `ktb` was installed and by which method.
 - The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.
 - Restart the host session to load the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a trusted project.
