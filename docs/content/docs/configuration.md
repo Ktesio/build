@@ -177,6 +177,9 @@ Commit trailers for issue trackers. Everything is off until set.
 | Key | Default | What it does |
 | --- | --- | --- |
 | `keep_citations` | `[]` | paths or globs whose citations of superseded record ids stay as written: `ktb check` gives them no `stale-citation`. See [Drift](@/docs/records.md#drift) |
+| `shared` | `[]` | paths or globs of shared files that every slice appends to, such as a deferred-work ledger. An assumption that `plan` writes leaves them out of its `paths`, so a new entry there doesn't make it `stale`. Changelogs, release notes and `.ktesio/` are always left out. See [The leash](@/docs/planning.md#the-leash) |
+
+A `ktb` older than a key here refuses the whole `ktesio.toml`, so add `[check]` keys once everyone on the repo runs a version that knows them. `shared` is new in 0.0.27.
 
 ## `[[status]]`
 

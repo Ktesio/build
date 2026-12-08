@@ -135,6 +135,8 @@ Each assumed call is recorded as an `assumption` with a leash: the number of tas
 | costly | `[guard] leash`, 2 by default |
 | cheap | 50 |
 
+The assumption's `paths` are the files of the tasks that build on it, so `ktb check` calls it `stale` when that code changes. Shared files that every slice appends to are left out: changelogs and release notes by name (`CHANGELOG`, `CHANGES`, `HISTORY`, `NEWS`, `RELEASES`, `RELEASE-NOTES`), anything under `.ktesio/`, and the paths in [`[check] shared`](@/docs/configuration.md#check). When only such files are left, the assumption has no `paths`.
+
 When the leash is spent, `verify` pauses only the tasks that build on that assumption. Other branches keep going. Settle it with `ktb accept` or `ktb reject`, as described in [Status, digest and settling](@/docs/status.md#accept-or-reject-an-assumption).
 
 ### The card

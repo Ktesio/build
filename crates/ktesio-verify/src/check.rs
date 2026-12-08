@@ -168,7 +168,7 @@ pub(crate) fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
     let p = p.strip_prefix("./").unwrap_or(&p);
     let doc = p
         .rsplit_once('.')
-        .is_some_and(|(_, e)| DOC_EXTS.contains(&e.to_ascii_lowercase().as_str()));
+        .is_some_and(|(_, e)| ktesio_model::DOC_EXTS.contains(&e.to_ascii_lowercase().as_str()));
     let ok = doc
         && !p.starts_with('/')
         && !p.contains("://")
@@ -176,9 +176,6 @@ pub(crate) fn ref_doc(repo: &Repo, r: &str) -> Option<String> {
         && std::fs::symlink_metadata(repo.root.join(p)).is_ok_and(|m| m.is_file());
     ok.then(|| p.to_string())
 }
-
-/// What a `ref` can name as a document.
-pub(crate) const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
 
 /// A Markdown ATX heading (at most 3 spaces in): its level and its text,
 /// folded, without a closing run of `#`.

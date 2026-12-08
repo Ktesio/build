@@ -200,7 +200,7 @@ The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each wit
 
 ## Reject and revert
 
-`ktb reject ASM` settles an assumption that turned out wrong. It writes a "Rejected:" decision that supersedes the assumption, and lists the commits built on it. `--note T` puts your reason at the top of that decision.
+`ktb reject ASM` settles an assumption that turned out wrong. It writes a "Rejected:" decision that supersedes the assumption, with no `paths`, and lists the commits built on it. `--note T` puts your reason at the top of that decision.
 
 ```sh
 ktb reject asm-… --note "fees are charged to the receiver" --revert

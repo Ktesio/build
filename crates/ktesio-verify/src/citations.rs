@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ktesio_model::{Config, Kind, Record, Repo, git, heads, path_matches, same_intent};
+use ktesio_model::{Config, Kind, Record, Repo, changelog, git, heads, path_matches, same_intent};
 
-use crate::check::{DOC_EXTS, Finding, f, ref_doc};
+use crate::check::{Finding, f, ref_doc};
 
 /// How many ids one finding's message names before "and N more".
 const SHOWN: usize = 5;
@@ -32,22 +32,7 @@ fn dated(path: &str, text: &[u8]) -> bool {
     if path.split('/').any(iso) {
         return true;
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
-    let stem = stem.to_ascii_lowercase();
-    let doc = ext.is_empty() || DOC_EXTS.contains(&ext.to_ascii_lowercase().as_str());
-    if doc
-        && matches!(
-            stem.as_str(),
-            "changelog"
-                | "changes"
-                | "history"
-                | "news"
-                | "releases"
-                | "release-notes"
-                | "release_notes"
-        )
-    {
+    if changelog(path) {
         return true;
     }
     // Front matter (`---` or `+++` on the first line) with a `date` key.

@@ -18,8 +18,8 @@ mod util;
 mod version;
 
 pub use config::{
-    Budgets, CONFIG_FILE, Config, DEFAULT_MODEL, Guard, Index, Run, Team, Tier, Tiers, Trackers,
-    Verify, VerifyRule,
+    Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
+    Tiers, Trackers, Verify, VerifyRule, changelog,
 };
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
