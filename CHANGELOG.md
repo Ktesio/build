@@ -2,6 +2,19 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.25] - 2026-12-08
+
+OpenCode 2 or newer is a fifth host. Run `ktb init --host opencode` in a repo to add it; everything it writes sits under `.opencode/`. With no `[run] host`, `ktb run` still takes the first host, alphabetically, that can run headless, so a repo with both opencode and zcode tiers now runs on opencode: set `[run] host` to keep zcode.
+
+### Added
+
+- OpenCode as a host. `ktb init --host opencode` writes the ktesio MCP entry and the tier agents in OpenCode's V2 config under `.opencode/`, changing only `type` and `command` of an existing ktesio entry and keeping comments, other keys and line endings. `ktb run` drives `opencode run` headless with each tier's model and effort, keeps the shell deny list through `OPENCODE_CONFIG_CONTENT` (merged into one the user set), reports tokens and USD from its step events, and fails an attempt on an `error` event with its message as the reason. `ktb doctor` marks an OpenCode older than 2 `partial`, and an MCP entry with extra keys too. The Hosts page has an OpenCode section. (#220)
+
+### Fixed
+
+- When `ktesio.toml` has a field this ktb doesn't know, the error says an older ktb may need updating (`ktb update` or a moved mise pin, then a session restart so its MCP server starts the new ktb). (#218, closes #217)
+- `ktb-build` asks a plan card's questions with the host's question tool and stops, instead of printing them and going on. `plan` refuses a `recommend` that isn't one of its call's options, drops empty options, and its card lists the recommended option first, once. (#219)
+
 ## [0.0.24] - 2026-12-05
 
 A repo defines its own intent statuses, and ktb moves intents through them. A `ktesio.toml` with `[[status]]` needs ktb 0.0.24 or newer: an older ktb, including the global install the MCP server runs, refuses the file. Pin ktb with mise and update the global install before adding the table. A first BMAD import adopts BMAD's statuses and writes that table; pass `--no-statuses` to keep the built-in four. Repos without `[[status]]` behave as before.
@@ -389,6 +402,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.25]: https://github.com/Ktesio/build/releases/tag/v0.0.25
 [0.0.24]: https://github.com/Ktesio/build/releases/tag/v0.0.24
 [0.0.23]: https://github.com/Ktesio/build/releases/tag/v0.0.23
 [0.0.22]: https://github.com/Ktesio/build/releases/tag/v0.0.22
