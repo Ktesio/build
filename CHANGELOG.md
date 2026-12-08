@@ -2,7 +2,7 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
-## [0.0.27] - 2026-12-08
+## [0.0.27] - 2026-12-09
 
 The ktb-build skill's steps now work as written: `plan` takes a slice with only triage verdicts, or the slice alone, and `pack` takes a planned task id. Assumptions no longer go `stale` when a changelog or a shared ledger changes. A new `[check] shared` key in `ktesio.toml` names more such files; a ktb older than 0.0.27 refuses a `ktesio.toml` that has it.
 
