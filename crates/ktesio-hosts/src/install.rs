@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ktesio_model::{CONFIG_FILE, Config, Error, KTESIO_DIR, Result, Tiers, VERSION};
+use ktesio_model::{
+    CONFIG_FILE, Config, Error, KTESIO_DIR, Result, STAMP_FILE, Tiers, VERSION, stamp_text,
+};
 use serde::Serialize;
 
 use crate::Host;
@@ -110,10 +112,6 @@ pub const AGENTS: &[(&str, Option<&str>, &str)] = &[
 /// what it installed under the old names; doctor lists what is left.
 pub const OLD_PREFIX: &str = "kb-";
 
-/// Records which ktb last wrote or checked the installed files:
-/// `<version> <REV hex>`.
-pub const STAMP_FILE: &str = ".ktesio/installed";
-
 const fn mix(mut h: u32, s: &str) -> u32 {
     let b = s.as_bytes();
     let mut i = 0;
@@ -177,22 +175,6 @@ pub fn stale(root: &Path) -> Option<Stale> {
     } else {
         Stale::Older(v.into())
     })
-}
-
-/// The version the stamp in `root` names, when it is newer than this ktb,
-/// whatever its files: an older ktb may import documents otherwise.
-pub fn stamp_newer(root: &Path) -> Option<String> {
-    let text = stamp_text(root);
-    let v = text.split_whitespace().next()?;
-    (ktesio_model::ver(v).is_some() && ktesio_model::newer(v, VERSION)).then(|| v.to_string())
-}
-
-fn stamp_text(root: &Path) -> String {
-    let path = root.join(STAMP_FILE);
-    match fs::metadata(&path) {
-        Ok(m) if m.is_file() && m.len() <= 64 => fs::read_to_string(&path).unwrap_or_default(),
-        _ => String::new(),
-    }
 }
 
 /// Whether a run of `ktb init` over every host writes the stamp: the files

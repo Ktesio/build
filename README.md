@@ -33,7 +33,7 @@ One run, on 27 November 2026. The same two features cost $5.93 with plain Claude
 You start a change from your agent with the `ktb-build` skill and say what you want. The skill walks four steps: plan, guard, run, settle.
 
 1. **Plan.** It asks `ktb pack` for the context the change needs, splits the change into small tasks with a check each, and sends them to `ktb plan`, which picks a model tier per task.
-2. **Guard.** A choice that is costly to get wrong goes on one card, with up to 3 questions. Your answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
+2. **Guard.** A choice that is costly to get wrong goes on one card, with up to 3 questions, asked with the host's question tool or shown as text. Your answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
 3. **Run.** Each task runs on its tier. `ktb verify` runs the task's check and the repo's tests, then makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** You get a digest: the commits made, the assumptions waiting for you and the tokens spent by tier. `ktb accept` turns an assumption into a decision; `ktb reject` lists the commits built on it.
 

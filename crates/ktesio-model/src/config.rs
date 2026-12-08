@@ -298,11 +298,27 @@ impl Tiers {
     }
 }
 
+/// toml's unknown-field error, kept whole, plus the hint when `.ktesio/installed`
+/// names a newer ktb: a newer ktb may know the field. `None` when the error is
+/// not an unknown field, or the stamp is missing, junk or not newer. The stamp
+/// is read only after a failed parse.
+fn older_ktb(root: &Path, msg: &str) -> Option<String> {
+    msg.strip_prefix(&format!("{CONFIG_FILE}: unknown field `"))?;
+    let theirs = crate::stamp_newer(root)?;
+    Some(format!(
+        "{msg}; this ktb ({}) may be older than ktb {theirs}, which last set this repo up: run `ktb update` (or move the mise pin), then restart the session so its MCP server starts the new ktb",
+        crate::VERSION
+    ))
+}
+
 impl Config {
     pub fn load(root: &Path) -> Result<Config> {
         let p = root.join(CONFIG_FILE);
         let text = fs::read_to_string(&p).map_err(|e| Error::env(format!("{CONFIG_FILE}: {e}")))?;
-        Config::parse(&text)
+        Config::parse(&text).map_err(|e| match older_ktb(root, e.msg()) {
+            Some(note) => Error::env(note),
+            None => e,
+        })
     }
 
     pub fn parse(text: &str) -> Result<Config> {

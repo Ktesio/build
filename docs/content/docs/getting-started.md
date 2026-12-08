@@ -109,7 +109,7 @@ Start any code change with `ktb-build` and say what you want. An example, in Cla
 The skill then walks the four steps: plan, guard, run, settle.
 
 1. **Plan.** It asks `ktb pack` for the context the change needs, splits the change into small tasks with a check each, and sends them to `ktb plan`. `plan` picks a model tier for each task.
-2. **Guard.** If a choice is costly to get wrong, you get one card with lettered options. Answer it. Each answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
+2. **Guard.** If a choice is costly to get wrong, you get one card with lettered options; the agent asks its questions with the host's question tool, else shows the card. Answer it. Each answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
 3. **Run.** Each task runs on its tier. `ktb verify` then runs the task's check and the repo's tests, and makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** The skill ends with the digest: the commits it made, the assumptions waiting for you and the tokens spent by tier. Settle each assumption with `ktb accept` or `ktb reject`.
 
@@ -131,7 +131,7 @@ In your other repos, `ktb` says when the installed files are behind. `status` ca
 
 `init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. The stamp means every host in `ktesio.toml` has this `ktb`'s files: an `init` with `--host` that leaves some of them out writes it only when those hosts have nothing to change (a `.codex/config.toml` deleted in a commit counts as nothing), and otherwise its `.ktesio/installed` step names the hosts behind and the `ktb init --host` that brings them up. An `init` that covers them, or the refresh `ktb update --init` runs, still writes its own version over an older one, without calling the files stale, so the stamp names the newest `ktb` that wrote or checked them; a newer version with the same hash stays. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
 
-After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` server it started, and the instructions that server sent, until it ends. When a repo's files are from a newer `ktb` than a session's server, `status` in that session says to update if the `ktb` on PATH is older too, then to restart.
+After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` server it started, and the instructions that server sent, until it ends. When a repo's files are from a newer `ktb` than a session's server, `status` in that session says to update if the `ktb` on PATH is older too, then to restart. A `ktesio.toml` field the session's older `ktb` does not know fails with toml's `unknown field` error plus a hint to run `ktb update` and restart; `ktb` releases before this one print the bare error.
 
 `ktb update` finds how `ktb` was installed from where the running binary lives:
 
