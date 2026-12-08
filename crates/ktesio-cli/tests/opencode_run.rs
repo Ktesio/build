@@ -11,7 +11,9 @@ use std::process::{Command, Output, Stdio};
 use serde_json::Value;
 
 /// Stand-in for `opencode`. `FAKE_MODE=ok` (default) writes work.txt and
-/// prints two steps; `fail` prints text and an error, then exits 1.
+/// prints two steps; `fail` prints text and an error, then exits 1;
+/// `error` prints an error event on stdout and exits 0; `error-exit`
+/// prints the same event and exits 1.
 const OPENCODE: &str = r#"#!/bin/sh
 for a in "$@"; do printf '%s\n' "$a"; done > "$FAKE_TMP/argv"
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$FAKE_TMP/config"
@@ -27,6 +29,11 @@ fail)
   echo '{"type":"text","timestamp":2,"sessionID":"ses_x","part":{"type":"text","text":"half way"}}'
   echo 'provider error' >&2
   exit 1
+  ;;
+error|error-exit)
+  echo '{"type":"error","timestamp":1796688330479,"sessionID":"ses_x","error":{"type":"provider.no-route","message":"Model unavailable: nosuch/model"}}'
+  [ "$FAKE_MODE" = error-exit ] && exit 1
+  exit 0
   ;;
 esac
 "#;
@@ -218,4 +225,26 @@ fn failed_opencode_run_is_a_failed_attempt() {
         assert!(!a["failure"].as_str().unwrap().is_empty(), "{v}");
     }
     assert_eq!(v["usd_partial"], true, "{v}");
+}
+
+/// int-rxnxk1#ac3: an `error` event on stdout fails the attempt even when
+/// the process exits 0 or 1, and its message is the attempt's reason.
+#[test]
+fn opencode_error_event_fails_the_attempt() {
+    for mode in ["error", "error-exit"] {
+        let r = Repo::new(mode);
+        let slice = r.plan();
+        let o = r.ktb(&["run", &slice], &[("FAKE_MODE", mode)], "");
+        assert_eq!(o.status.code(), Some(1), "{mode}");
+        let v = json(o);
+        assert_eq!(v["pass"], false, "{mode}: {v}");
+        assert_ne!(v["tasks"][0]["status"], "done", "{mode}: {v}");
+        let attempts = v["tasks"][0]["attempts"].as_array().unwrap();
+        assert!(!attempts.is_empty(), "{mode}: {v}");
+        for a in attempts {
+            assert_eq!(a["ok"], false, "{mode}: {v}");
+            let f = a["failure"].as_str().unwrap();
+            assert!(f.contains("Model unavailable: nosuch/model"), "{mode}: {v}");
+        }
+    }
 }

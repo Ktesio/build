@@ -160,13 +160,37 @@ pub enum Runner {
 const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// The inline OpenCode config a headless run gets: one bash deny rule per
-/// [`DENY`] entry (dec-1zy47j).
-fn opencode_config() -> String {
-    let bash: serde_json::Map<String, Value> = DENY
-        .iter()
-        .map(|c| (format!("{c} *"), Value::from("deny")))
-        .collect();
-    serde_json::json!({ "permission": { "bash": bash } }).to_string()
+/// [`DENY`] entry (dec-1zy47j). A user config already in the environment
+/// (`existing`, a JSON object) keeps its other keys; our deny rules win over
+/// its bash rules. Unset, empty or not an object: our config alone.
+fn opencode_config(existing: Option<&str>) -> String {
+    let mut root: serde_json::Map<String, Value> = existing
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| match v {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let (mut perm, mut bash) = match root.remove("permission") {
+        Some(Value::Object(p)) => {
+            let bash = match p.get("bash") {
+                Some(Value::Object(b)) => b.clone(),
+                Some(Value::String(s)) => {
+                    serde_json::Map::from_iter([("*".to_string(), Value::from(s.as_str()))])
+                }
+                _ => serde_json::Map::new(),
+            };
+            (p, bash)
+        }
+        _ => (serde_json::Map::new(), serde_json::Map::new()),
+    };
+    for c in DENY {
+        bash.insert(format!("{c} *"), Value::from("deny"));
+    }
+    perm.insert("bash".into(), Value::Object(bash));
+    root.insert("permission".into(), Value::Object(perm));
+    Value::Object(root).to_string()
 }
 
 /// In an argv: replaced by the prompt (the host takes it as an argument,
@@ -289,14 +313,17 @@ impl Runner {
                     s("--auto"),
                 ];
                 if !t.model.is_empty() && t.model != "default" {
-                    let m = if t.effort.is_empty() {
+                    // A model that already names an effort (`#`) takes none.
+                    let m = if t.effort.is_empty() || t.model.contains('#') {
                         t.model.clone()
                     } else {
                         format!("{}#{}", t.model, t.effort)
                     };
                     v.extend([s("--model"), m]);
                 }
-                v.push(s(PROMPT_ARG));
+                // `--` ends the options, so a prompt that starts with `-` is
+                // the message (opencode 2.4.5 accepts it this way).
+                v.extend([s("--"), s(PROMPT_ARG)]);
                 v
             }
             Runner::Cmd(c) => vec![s("sh"), s("-c"), c.clone()],
@@ -306,7 +333,10 @@ impl Runner {
     /// Environment the host needs beyond the caller's.
     pub fn env(&self) -> Vec<(&'static str, String)> {
         match self {
-            Runner::Opencode => vec![(OPENCODE_CONFIG_ENV, opencode_config())],
+            Runner::Opencode => {
+                let existing = std::env::var(OPENCODE_CONFIG_ENV).ok();
+                vec![(OPENCODE_CONFIG_ENV, opencode_config(existing.as_deref()))]
+            }
             _ => Vec::new(),
         }
     }
@@ -502,10 +532,13 @@ pub fn copilot_usage(text: &str) -> Usage {
 }
 
 /// OpenCode `run --format json` events: the reply is the text of the
-/// `text` events, and usage is summed over the `step_finish` events
-/// (reasoning counts as output). No `step_finish`: unmetered.
-pub fn parse_opencode(stdout: &str) -> (String, Usage) {
+/// `text` events, one per line, and usage is summed over the `step_finish`
+/// events (reasoning counts as output). No `step_finish`: unmetered.
+/// The bool is whether an `error` event came: the reply is then that
+/// error's message, since the attempt failed whatever its exit code.
+pub fn parse_opencode(stdout: &str) -> (String, Usage, bool) {
     let mut reply = String::new();
+    let mut errors: Vec<String> = Vec::new();
     let mut usage = Usage::default();
     let mut usd = None::<f64>;
     for l in stdout.lines() {
@@ -516,15 +549,29 @@ pub fn parse_opencode(stdout: &str) -> (String, Usage) {
         match v["type"].as_str().unwrap_or("") {
             "text" => {
                 if let Some(t) = p["text"].as_str() {
+                    if !reply.is_empty() {
+                        reply.push('\n');
+                    }
                     reply.push_str(t);
                 }
             }
+            "error" => {
+                let e = &v["error"];
+                let msg = e["data"]["message"]
+                    .as_str()
+                    .or_else(|| e["message"].as_str())
+                    .or_else(|| e["type"].as_str())
+                    .unwrap_or("opencode reported an error");
+                errors.push(msg.to_string());
+            }
             "step_finish" => {
                 let tk = &p["tokens"];
-                usage.input += u(tk, "input");
-                usage.output += u(tk, "output") + u(tk, "reasoning");
-                usage.cache_read += u(&tk["cache"], "read");
-                usage.cache_write += u(&tk["cache"], "write");
+                usage.input = usage.input.saturating_add(u(tk, "input"));
+                usage.output = usage
+                    .output
+                    .saturating_add(u(tk, "output").saturating_add(u(tk, "reasoning")));
+                usage.cache_read = usage.cache_read.saturating_add(u(&tk["cache"], "read"));
+                usage.cache_write = usage.cache_write.saturating_add(u(&tk["cache"], "write"));
                 if let Some(c) = p["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0) {
                     usd = Some(usd.unwrap_or(0.0) + c);
                 }
@@ -533,7 +580,10 @@ pub fn parse_opencode(stdout: &str) -> (String, Usage) {
         }
     }
     usage.usd = usd;
-    (reply.trim().to_string(), usage)
+    if !errors.is_empty() {
+        return (errors.join("\n"), usage, true);
+    }
+    (reply.trim().to_string(), usage, false)
 }
 
 /// A host whose JSON output has no fixed shape yet (ZCode): the last text
@@ -953,8 +1003,8 @@ pub fn exec_watched(
             (exited_ok, reply, u)
         }
         Runner::Opencode => {
-            let (reply, u) = parse_opencode(&stdout);
-            (exited_ok, reply, u)
+            let (reply, u, errored) = parse_opencode(&stdout);
+            (exited_ok && !errored, reply, u)
         }
         Runner::Cmd(_) => {
             let (reply, u) = cmd_usage(&stdout);
@@ -1292,15 +1342,104 @@ mod tests {
         let base = "opencode run --standalone --archived --format json --auto";
         let a = Runner::Opencode.argv("fast", &Tier::new("default", "low"));
         assert_eq!(a.last().map(String::as_str), Some(PROMPT_ARG));
-        assert_eq!(a[..a.len() - 1].join(" "), base);
+        assert_eq!(a[a.len() - 2], "--", "{a:?}");
+        assert_eq!(a[..a.len() - 2].join(" "), base);
         let a = Runner::Opencode.argv("deep", &Tier::new("acme/m", "high"));
         assert_eq!(
-            a[..a.len() - 1].join(" "),
+            a[..a.len() - 2].join(" "),
             format!("{base} --model acme/m#high")
         );
         let a = Runner::Opencode.argv("deep", &Tier::new("acme/m", ""));
         assert!(a.join(" ").contains("--model acme/m "), "{a:?}");
         assert_eq!(Runner::Opencode.key(), "opencode");
+    }
+
+    /// int-rxnxk1#ac1: a model that already names an effort gets no second
+    /// `#effort`; the `--` comes before the prompt even for a prompt that
+    /// starts with `-`.
+    #[test]
+    fn opencode_model_with_hash_and_dash_prompt() {
+        let a = Runner::Opencode.argv("deep", &Tier::new("acme/m#low", "high"));
+        assert!(a.join(" ").contains("--model acme/m#low --"), "{a:?}");
+        assert!(!a.join(" ").contains("#high"), "{a:?}");
+        let a = Runner::Opencode.argv("deep", &Tier::new("acme/m", "high"));
+        assert!(a.join(" ").contains("--model acme/m#high --"), "{a:?}");
+    }
+
+    /// int-rxnxk1#ac1: the inline config merges into a user's config that
+    /// is already in the environment.
+    #[test]
+    fn opencode_config_merge() {
+        let ours = |c: &Value| c["permission"]["bash"]["sudo *"] == "deny";
+        // Unset, empty, not an object: our config alone.
+        for existing in [None, Some(""), Some("  "), Some("[1,2]"), Some("nope")] {
+            let v: Value = serde_json::from_str(&opencode_config(existing)).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), 1, "{v}");
+            assert!(ours(&v), "{v}");
+        }
+        // A preset object keeps its other keys and its own bash rules.
+        let preset = r#"{"model":"x/y","permission":{"edit":"allow","bash":{"ls *":"allow","sudo *":"allow"}}}"#;
+        let v: Value = serde_json::from_str(&opencode_config(Some(preset))).unwrap();
+        assert_eq!(v["model"], "x/y");
+        assert_eq!(v["permission"]["edit"], "allow");
+        assert_eq!(v["permission"]["bash"]["ls *"], "allow");
+        assert_eq!(v["permission"]["bash"]["sudo *"], "deny", "ours wins");
+        assert!(ours(&v));
+        // A string bash value becomes the catch-all, ours still win.
+        let v: Value =
+            serde_json::from_str(&opencode_config(Some(r#"{"permission":{"bash":"ask"}}"#)))
+                .unwrap();
+        assert_eq!(v["permission"]["bash"]["*"], "ask");
+        assert!(ours(&v));
+        // A non-object permission is replaced by ours.
+        let v: Value =
+            serde_json::from_str(&opencode_config(Some(r#"{"permission":"allow"}"#))).unwrap();
+        assert_eq!(
+            v["permission"]["bash"].as_object().unwrap().len(),
+            DENY.len()
+        );
+        assert!(v["permission"]["bash"].get("*").is_none());
+    }
+
+    /// int-rxnxk1#ac1: an `error` event fails the attempt, and its message
+    /// is the reply; the bool says it came.
+    #[test]
+    fn opencode_error_event() {
+        let out = concat!(
+            r#"{"type":"error","timestamp":1796688330479,"sessionID":"ses_x","error":{"type":"provider.no-route","message":"Model unavailable: nosuch/model"}}"#,
+            "\n"
+        );
+        let (reply, _, errored) = parse_opencode(out);
+        assert!(errored);
+        assert_eq!(reply, "Model unavailable: nosuch/model");
+        let nested = r#"{"type":"error","error":{"type":"x","data":{"message":"deep one"}}}"#;
+        assert_eq!(parse_opencode(nested).0, "deep one");
+        let bare = r#"{"type":"error","error":{"type":"provider.broken"}}"#;
+        assert_eq!(parse_opencode(bare).0, "provider.broken");
+        let (reply, _, errored) = parse_opencode(r#"{"type":"text","part":{"text":"fine"}}"#);
+        assert!(!errored);
+        assert_eq!(reply, "fine");
+    }
+
+    /// int-rxnxk1#ac2: separate text events are joined by a newline, and
+    /// summed tokens saturate instead of overflowing.
+    #[test]
+    fn opencode_text_newlines_and_saturation() {
+        let out = concat!(
+            r#"{"type":"text","part":{"text":"first"}}"#,
+            "\n",
+            r#"{"type":"text","part":{"text":"second"}}"#,
+            "\n",
+            r#"{"type":"step_finish","part":{"tokens":{"input":18446744073709551615,"output":1}}}"#,
+            "\n",
+            r#"{"type":"step_finish","part":{"tokens":{"input":5,"output":1}}}"#,
+            "\n"
+        );
+        let (reply, u, errored) = parse_opencode(out);
+        assert!(!errored);
+        assert_eq!(reply, "first\nsecond");
+        assert_eq!(u.input, u64::MAX);
+        assert_eq!(u.output, 2);
     }
 
     /// int-rxnxk1#ac1, dec-1zy47j: one bash deny rule per DENY entry, in
@@ -1335,14 +1474,15 @@ mod tests {
             r#"{"type":"step_finish","timestamp":5,"sessionID":"ses_x","part":{"type":"step-finish","reason":"stop","cost":0.5,"tokens":{"input":18233,"output":3,"reasoning":0,"cache":{"read":2,"write":0}}}}"#,
             "\n"
         );
-        let (reply, u) = parse_opencode(out);
-        assert_eq!(reply, "ok then done");
+        let (reply, u, errored) = parse_opencode(out);
+        assert!(!errored);
+        assert_eq!(reply, "ok\n then done");
         assert_eq!(
             (u.input, u.output, u.cache_read, u.cache_write),
             (18333, 27, 1410, 7)
         );
         assert_eq!(u.usd, Some(0.75));
-        let (reply, u) = parse_opencode(&out[..out.find("\n").unwrap() + 1]);
+        let (reply, u, _) = parse_opencode(&out[..out.find("\n").unwrap() + 1]);
         assert_eq!(reply, "");
         assert_eq!((u.total(), u.usd), (0, None), "no step_finish: unmetered");
     }

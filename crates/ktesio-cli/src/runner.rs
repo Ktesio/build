@@ -420,12 +420,19 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 None => out.usd_partial = true,
             }
             let mut fail = v.failure.clone();
-            if !ex.ok && !v.pass && fail.is_empty() {
-                fail = if ex.reply.trim().is_empty() {
-                    "host run failed with no reply".to_string()
-                } else {
-                    format!("host run failed: {}", ex.reply)
-                };
+            // A host that failed says why (its reply, or its error event)
+            // ahead of the check's output, which may only be a symptom.
+            if !ex.ok && !v.pass {
+                let reply = ex.reply.trim();
+                if fail.is_empty() {
+                    fail = if reply.is_empty() {
+                        "host run failed with no reply".to_string()
+                    } else {
+                        format!("host run failed: {reply}")
+                    };
+                } else if !reply.is_empty() {
+                    fail = format!("host run failed: {reply}\n{fail}");
+                }
             }
             tr.attempts.push(Attempt {
                 tier: t.tier.clone(),

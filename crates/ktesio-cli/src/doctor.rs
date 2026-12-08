@@ -854,7 +854,7 @@ fn human(o: &Out) -> String {
     }
     if o.hosts.is_empty() {
         s.push_str(
-            "\nno host found or configured; run `ktb init --host claude|codex|copilot|zcode`\n",
+            "\nno host found or configured; run `ktb init --host claude|codex|copilot|opencode|zcode`\n",
         );
     }
     s.push_str(if o.ok {
