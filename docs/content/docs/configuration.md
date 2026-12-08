@@ -203,7 +203,7 @@ Variables `ktb` reads:
 | `KTESIO_NO_UPDATE_CHECK` | `1` (any value but empty or `0`) turns off the daily check for a newer `ktb`. It is already off when `CI` is set or an agent runs `ktb` |
 | `KTESIO_INDEX_ENDPOINT`, `KTESIO_RELEASES_ENDPOINT` | where `ktb update` reads the crates.io index and the release archives (default `https://index.crates.io` and the GitHub releases), for mirrors and tests. https or file only |
 | `KTESIO_HF_ENDPOINT` | where the embedding model is fetched from (default `https://huggingface.co`) |
-| `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` | the host binary `ktb run` starts |
+| `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN`, `KTESIO_OPENCODE_BIN` | the host binary `ktb run` starts |
 | `KTESIO_LINGER_S` | seconds a finished Claude run may stay open before it is ended (default 30) |
 | `KTESIO_VERIFY_TIMEOUT_S` | seconds each verify check may run, over `[verify] timeout_s`; `verify --timeout` wins over it |
 | `KTESIO_APPS_DIR` | where `ktb` looks for `ZCode.app` (default `/Applications` on macOS) |

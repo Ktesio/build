@@ -176,5 +176,5 @@ model = "Its tier agents name a model, but a live session runs tasks inline on i
 usage = "Tokens, when ZCode reports them"
 [[hosts]]
 name = "OpenCode"
-model = "Its tier agents name a model, but a live session keeps its own. No headless runs yet"
-usage = "None yet"
+model = "Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task"
+usage = "Tokens and USD, from headless runs"

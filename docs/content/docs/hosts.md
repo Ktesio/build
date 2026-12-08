@@ -1,6 +1,6 @@
 ---
 title: "Hosts"
-description: "The four supported hosts, the files ktb init writes for each, what ktb doctor shows, and what each host can and can't do."
+description: "The five supported hosts, the files ktb init writes for each, what ktb doctor shows, and what each host can and can't do."
 weight: 66
 extra:
   group: "reference"
@@ -16,7 +16,7 @@ Ktesio Build isn't an agent. It adds skills, tier agents and an MCP server to th
 | Codex | `codex` | `codex exec` |
 | GitHub Copilot CLI | `copilot` | `copilot -p` |
 | ZCode | `zcode` | `zcode -p --json` |
-| OpenCode | `opencode` | none yet: set `[run] cmd` |
+| OpenCode | `opencode` | `opencode run --standalone --archived --format json --auto` |
 
 T3 Code drives Claude Code or Codex underneath, so a repo set up for either works in T3 Code as is. Use that host's key.
 
@@ -26,14 +26,14 @@ Cursor and Gemini CLI aren't supported yet.
 
 `ktb init` with no `--host` is `--host auto`. It covers the hosts already in `ktesio.toml`, plus every host it detects. A host is detected by any of these signals, and no process is started to find them:
 
-| Signal | Claude Code | Codex | Copilot CLI | ZCode |
-| --- | --- | --- | --- | --- |
-| `init` runs inside the host | `CLAUDECODE` or `CLAUDE_CODE_ENTRYPOINT` is set | a Codex session variable such as `CODEX_THREAD_ID` or `CODEX_SANDBOX` is set | not detected | not detected |
-| CLI on PATH | `claude` | `codex` | `copilot` | `zcode`, or the CLI inside `ZCode.app` on macOS |
-| Config folder exists | `~/.claude` | `~/.codex` | `~/.copilot` | `~/.zcode` |
-| Files in the repo | `CLAUDE.md`, `.claude` or `.mcp.json` | `.codex` or `AGENTS.md` | `.github/copilot-instructions.md` or `.github/agents` | `.zcode` |
+| Signal | Claude Code | Codex | Copilot CLI | ZCode | OpenCode |
+| --- | --- | --- | --- | --- | --- |
+| `init` runs inside the host | `CLAUDECODE` or `CLAUDE_CODE_ENTRYPOINT` is set | a Codex session variable such as `CODEX_THREAD_ID` or `CODEX_SANDBOX` is set | not detected | not detected | not detected |
+| CLI on PATH | `claude` | `codex` | `copilot` | `zcode`, or the CLI inside `ZCode.app` on macOS | `opencode` |
+| Config folder exists | `~/.claude` | `~/.codex` | `~/.copilot` | `~/.zcode` | `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` |
+| Files in the repo | `CLAUDE.md`, `.claude` or `.mcp.json` | `.codex` or `AGENTS.md` | `.github/copilot-instructions.md` or `.github/agents` | `.zcode` | `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json(c)` or `.opencode/agents` |
 
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `ZCODE_HOME` move a host's config folder, and `init` follows them.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `ZCODE_HOME` move a host's config folder, and `init` follows them. `XDG_CONFIG_HOME` does the same for OpenCode when it is an absolute path.
 
 When nothing is found, `init` exits 3 with `no supported host found`. Name the hosts yourself: `ktb init --host claude,codex`.
 
@@ -59,6 +59,7 @@ For each host:
 | Codex | `.agents/skills/<name>` | `~/.codex/ktb-{fast,balanced,deep}.config.toml`, used as `codex exec --profile ktb-fast` | `.codex/config.toml` (loaded for trusted projects) |
 | GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/ktb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
 | ZCode | `.agents/skills/<name>` | `.zcode/agents/ktb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
+| OpenCode | `.agents/skills/<name>`, read in place and not copied | `.opencode/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `model` only when the tier sets one | `.opencode/opencode.json`, or `.opencode/opencode.jsonc` in place |
 
 Details that matter when you read the diff:
 
@@ -113,6 +114,18 @@ Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skil
 
 What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old names`.
 
+## OpenCode
+
+`ktb init --host opencode` writes the MCP entry and tier agents in OpenCode's V2 config format. Everything it writes sits under `.opencode/`, so the repo root gains no file. It needs OpenCode 2 or newer: `ktb doctor` marks the host `partial` below that, with "needs OpenCode 2 or newer".
+
+- **MCP entry.** `.opencode/opencode.json` gets `mcp.servers.ktesio`, a local server that runs `ktb mcp`. Other keys stay as they are. If the repo has `.opencode/opencode.jsonc`, init edits that file in place and keeps its comments. `ktb` owns only `type` and `command` of the entry. Any other member you set on it, such as `enabled` or `environment`, stays, and `ktb doctor` names it and marks the MCP row `partial`.
+- **Tier agents.** `.opencode/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `mode: subagent`. An agent has no `model` line while its tier is `default`.
+- **Tiers.** `[tiers.opencode]` sets `default` for fast, balanced and deep, which is OpenCode's own model. To pin a tier, set `model` to a `provider/model` you have configured in OpenCode and give it an `effort`. The agent file then gets `model: provider/model#effort`, and a headless run passes `--model provider/model#effort`. The effort rides on OpenCode's model variant.
+- **Skills.** OpenCode reads `.agents/skills`, so init copies none.
+- **Headless runs.** `ktb run` starts `opencode run --standalone --archived --format json --auto`. The machine-wide deny list goes in `OPENCODE_CONFIG_CONTENT`. `--standalone` gives the run its own server, so that overlay applies, and `--archived` keeps the run out of your session list. Your OpenCode config is not changed. Token use and cost are summed from the `step_finish` events of the run. `KTESIO_OPENCODE_BIN` names a different binary.
+- **Repo detection.** A repo counts as OpenCode's with `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json(c)` or `.opencode/agents`. A bare `.opencode` folder does not, because BMAD writes `.opencode/commands` into repos that do not use OpenCode.
+- **Subagents are partial.** `plan` runs OpenCode's tasks inline, not through the tier agents, so each task runs in the live session at its own model.
+
 ## What doctor shows
 
 `ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH` or `mcp server` is `no`. Then it exits 3.
@@ -166,16 +179,16 @@ Rows for each host that is in `ktesio.toml` or detected on the machine:
 
 Claude Code is the only host where per-task model and effort are a plain `yes`. On Codex and Copilot CLI, a tier's model applies to headless runs, and a live session keeps the one model it started with. ZCode is the other way round: its tier agents carry a model, and a headless run has no model flag. This is the table `ktb doctor` starts from:
 
-| Capability | Claude Code | Codex | Copilot CLI | ZCode |
-| --- | --- | --- | --- | --- |
-| Per-task model | yes | partial | partial | partial |
-| Per-task effort | yes | partial | partial | partial |
-| Subagents | yes | partial | partial | partial |
-| Parallel subagents | yes | partial | partial | yes |
-| Skills | yes | yes | yes | yes |
-| MCP client | yes | yes | yes | yes |
-| Headless runs | yes | yes | yes | yes |
-| Token usage | partial | partial | partial | partial |
+| Capability | Claude Code | Codex | Copilot CLI | ZCode | OpenCode |
+| --- | --- | --- | --- | --- | --- |
+| Per-task model | yes | partial | partial | partial | partial |
+| Per-task effort | yes | partial | partial | partial | partial |
+| Subagents | yes | partial | partial | partial | partial |
+| Parallel subagents | yes | partial | partial | yes | partial |
+| Skills | yes | yes | yes | yes | yes |
+| MCP client | yes | yes | yes | yes | yes |
+| Headless runs | yes | yes | yes | yes | yes |
+| Token usage | partial | partial | partial | partial | yes |
 
 What `partial` means on each host, and what Ktesio Build does instead:
 
@@ -192,6 +205,10 @@ What `partial` means on each host, and what Ktesio Build does instead:
 | ZCode | per-task model | `model` and `effort` in each `.zcode/agents/ktb-*.md` | headless `zcode -p` has no model flag: one model per run |
 | ZCode | per-task effort | `effort` in each `.zcode/agents/ktb-*.md` | headless runs use the provider's effort |
 | ZCode | subagents | tier agents `ktb-fast`, `ktb-balanced` and `ktb-deep` in `.zcode/agents/`; `plan` runs tasks inline here | the live session does each task itself, at its own model |
+| OpenCode | per-task model | `--model provider/model#effort` on the tier's agent file and headless run; a tier at `default` passes none | routing is advice inside a live session |
+| OpenCode | per-task effort | the effort rides on the model as `#effort`, so it needs a tier that sets a model | the live session runs at its own effort |
+| OpenCode | subagents | tier agents `ktb-fast`, `ktb-balanced` and `ktb-deep` in `.opencode/agents/`; `plan` runs tasks inline here | the live session does each task itself, at its own model |
+| OpenCode | parallel subagents | parallel `opencode run` runs | tasks run in sequence |
 | every host | token usage | reported by headless runs, not to tools in a live session | numbers are estimated from pack sizes and labelled as estimates |
 
 ### Headless runs, cost and limits
@@ -204,12 +221,13 @@ What `partial` means on each host, and what Ktesio Build does instead:
 | Codex | `--profile ktb-<tier>` when the profiles exist, else `-m` and `-c model_reasoning_effort=` | tokens | no | Codex's `workspace-write` sandbox |
 | Copilot CLI | `--model` and `--effort` | tokens, from `--usage-output-file` | no: Copilot bills premium requests | a `--deny-tool` rule per denied command |
 | ZCode | none: one model per run | tokens, when `zcode -p --json` reports them | no | the prompt only |
+| OpenCode | `--model provider/model#effort` when the tier sets a model; none on `default` | tokens, summed from the `step_finish` events | yes, summed from their `cost` | a bash deny rule per denied command, in `OPENCODE_CONFIG_CONTENT` for the run |
 | a custom `[run] cmd` | `KTESIO_MODEL` and `KTESIO_EFFORT` in its environment | a `ktesio-usage:` line it prints | when the line carries one | the prompt only |
 
 What follows from that:
 
-- **Cost.** `ktb report` shows USD for Claude Code runs. For the other hosts it counts tokens and marks a release's USD figure with `*`: some attempts ran on a host that reports no price. The digest shows tokens by tier on every host.
+- **Cost.** `ktb report` shows USD for Claude Code and OpenCode runs. For the other hosts it counts tokens and marks a release's USD figure with `*`: some attempts ran on a host that reports no price. The digest shows tokens by tier on every host.
 - **Spend caps.** A goal run with only `--max-usd` stops after a call that reports no cost. On Codex, Copilot CLI and ZCode, cap with `--max-tokens`. See [Budgets and cost](@/docs/budgets.md#spend-caps).
 - **Deny rules.** The denied commands are the ones that change the machine: `sudo`, system package managers, global installs and toolchain changes. The prompt tells every host to stop and name a missing tool instead of installing it. On ZCode and a custom runner, that prompt is the only guard. [Headless and goal runs](@/docs/run.md) has the list.
 
-`KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN` and `KTESIO_COPILOT_BIN` name the binary `ktb run` starts. The custom runner is described under [`[run]`](@/docs/configuration.md#run).
+`KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and `KTESIO_OPENCODE_BIN` name the binary `ktb run` starts. The custom runner is described under [`[run]`](@/docs/configuration.md#run).
