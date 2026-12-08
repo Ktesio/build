@@ -46,12 +46,13 @@ impl Repo {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-qm", msg]);
     }
-    /// A record of `kind` with extra front matter lines.
+    /// A record of `kind` with extra front matter lines. Each body is its
+    /// own, so a restatement here is a rewrite, not only another status.
     fn record(&self, kind: &str, id: &str, extra: &str) {
         self.put(
             &format!(".ktesio/{kind}s/{id}.md"),
             &format!(
-                "+++\nid = \"{id}\"\nkind = \"{kind}\"\ntitle = \"Record {id}\"\ncreated = \"2026-01-05\"\n{extra}+++\n\nIt holds.\n"
+                "+++\nid = \"{id}\"\nkind = \"{kind}\"\ntitle = \"Record {id}\"\ncreated = \"2026-01-05\"\n{extra}+++\n\nRecord {id} holds.\n"
             ),
         );
     }
