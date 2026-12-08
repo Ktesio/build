@@ -657,7 +657,15 @@ pub fn plan(
                     }),
                     body,
                     links: link_intent(&a.intent),
-                    paths: dedup(files.clone()),
+                    // Not shared ledgers every slice appends to: a new line
+                    // there says nothing about this call (#227).
+                    paths: dedup(
+                        files
+                            .iter()
+                            .filter(|f| !cfg.check.is_shared(f))
+                            .cloned()
+                            .collect(),
+                    ),
                     tags: tags.iter().cloned().collect(),
                     confidence: Some(c.confidence.clamp(0.0, 1.0)),
                     leash: Some(leash),

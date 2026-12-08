@@ -196,7 +196,7 @@ ktb reject asm-… --note "fees are charged to the receiver"
 ```
 
 - **`ktb accept ASM`** turns the assumption into a decision with the same title, links, paths, tags and subject. The decision supersedes the assumption.
-- **`ktb reject ASM`** writes a "Rejected:" decision with the reason, and lists the commits built on the assumption. With `--revert`, it reverts their code in one commit and keeps every record. [Reject and revert](@/docs/verification.md#reject-and-revert) has the steps.
+- **`ktb reject ASM`** writes a "Rejected:" decision with the reason and the assumption's links, tags and subject, but no paths: it records what was tried, not how the code is, so no later change makes it `stale`. It lists the commits built on the assumption. With `--revert`, it reverts their code in one commit and keeps every record. [Reject and revert](@/docs/verification.md#reject-and-revert) has the steps.
 
 `--note T` goes at the top of the decision's body. Both replies carry the decision's `id` and `path` and the `commits` built on the assumption. An assumption that is already settled can't be settled again.
 

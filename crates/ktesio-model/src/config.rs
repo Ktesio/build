@@ -45,12 +45,50 @@ pub struct Check {
     /// Paths or globs whose citations of superseded records are kept as
     /// written: no `stale-citation` for them.
     pub keep_citations: Vec<String>,
+    /// Paths or globs of shared append-only files (a ledger every slice
+    /// adds to): an assumption `plan` writes does not watch them.
+    pub shared: Vec<String>,
 }
 
 impl Check {
     fn is_default(&self) -> bool {
         *self == Check::default()
     }
+
+    /// A file many slices append to, so a change to it says nothing about
+    /// one assumption: anything under `.ktesio/`, a changelog or release
+    /// notes by name ([`changelog`]), or a path `shared` covers.
+    pub fn is_shared(&self, path: &str) -> bool {
+        path.starts_with(".ktesio/")
+            || path == ".ktesio"
+            || changelog(path)
+            || self
+                .shared
+                .iter()
+                .any(|s| !s.trim().is_empty() && crate::path_matches(s.trim(), path))
+    }
+}
+
+/// Extensions of documents: Markdown, text, reStructuredText, AsciiDoc.
+pub const DOC_EXTS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
+
+/// A changelog or release notes by name: `CHANGELOG`, `CHANGES`,
+/// `HISTORY`, `NEWS`, `RELEASES`, `RELEASE-NOTES` or `release_notes`, in
+/// any case, as a document ([`DOC_EXTS`]) or with no extension.
+pub fn changelog(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
+    let doc = ext.is_empty() || DOC_EXTS.contains(&ext.to_ascii_lowercase().as_str());
+    doc && matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "changelog"
+            | "changes"
+            | "history"
+            | "news"
+            | "releases"
+            | "release-notes"
+            | "release_notes"
+    )
 }
 
 /// `[team]`: share routing outcomes through git.
@@ -367,5 +405,34 @@ mod tests {
         assert_eq!(c.tiers["claude"], t);
         assert_eq!(c.tiers.keys().collect::<Vec<_>>(), ["claude", "codex"]);
         assert!(Config::parse("nope = 1").is_err());
+    }
+
+    /// int-6hhjdz#ac1, int-6hhjdz#ac3
+    #[test]
+    fn shared_files() {
+        let c = Config::parse("[check]\nshared = [\"docs/deferred-*.md\", \"notes\"]\n").unwrap();
+        let s = &c.check;
+        for p in [
+            "CHANGELOG.md",
+            "crates/x/CHANGELOG",
+            "docs/release-notes.md",
+            "RELEASE_NOTES.txt",
+            "News.rst",
+            ".ktesio/decisions/dec-abc123.md",
+            "docs/deferred-work.md",
+            "notes/2026.md",
+        ] {
+            assert!(s.is_shared(p), "{p}");
+        }
+        for p in [
+            "src/changes.rs",
+            "docs/history-of-x.md",
+            "docs/deferred.md",
+            "notes.md",
+            "src/x.rs",
+        ] {
+            assert!(!s.is_shared(p), "{p}");
+        }
+        assert!(!Check::default().is_shared("docs/deferred-work.md"));
     }
 }

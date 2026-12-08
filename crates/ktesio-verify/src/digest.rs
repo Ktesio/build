@@ -411,11 +411,15 @@ pub struct SettleOut {
     pub reverted: bool,
 }
 
+/// Write the decision that settles assumption `asm`. With `paths` it keeps
+/// the assumption's, as a decision about how the code is; without, it
+/// records history and watches no code, so no change makes it `stale`.
 fn settle(
     repo: &Repo,
     asm: &str,
     title: String,
     note: &str,
+    paths: bool,
 ) -> Result<(ktesio_model::Record, ktesio_model::Record)> {
     let Some(r) = repo.get(asm)? else {
         return Err(Error::usage(format!("unknown assumption {asm}")));
@@ -444,7 +448,11 @@ fn settle(
         created: String::new(),
         links: r.meta.links.clone(),
         supersedes: vec![asm.to_string()],
-        paths: r.meta.paths.clone(),
+        paths: if paths {
+            r.meta.paths.clone()
+        } else {
+            Vec::new()
+        },
         tags: r.meta.tags.clone(),
         subject: r.meta.subject.clone(),
         source: String::new(),
@@ -461,7 +469,7 @@ fn settle(
 /// The assumption holds: it becomes a decision that supersedes it.
 pub fn accept(repo: &Repo, asm: &str, note: &str) -> Result<SettleOut> {
     let r = repo.get(asm)?.map(|r| r.meta.title).unwrap_or_default();
-    let (_, d) = settle(repo, asm, r, note)?;
+    let (_, d) = settle(repo, asm, r, note, true)?;
     Ok(SettleOut {
         id: d.meta.id,
         path: d.path,
@@ -470,8 +478,8 @@ pub fn accept(repo: &Repo, asm: &str, note: &str) -> Result<SettleOut> {
     })
 }
 
-/// The assumption was wrong: a "Rejected:" decision records why, the
-/// commits built on it are listed (or reverted, newest first), and their
+/// The assumption was wrong: a "Rejected:" decision with no paths records
+/// why (#227), the commits built on it are listed (or reverted, newest first), and their
 /// outcomes count as wasted.
 pub fn reject(
     repo: &Repo,
@@ -497,7 +505,7 @@ pub fn reject(
             ));
         }
     }
-    let (_, d) = settle(repo, asm, title, note)?;
+    let (_, d) = settle(repo, asm, title, note, false)?;
     {
         let mut q = store
             .conn

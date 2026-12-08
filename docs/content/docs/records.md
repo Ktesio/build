@@ -134,7 +134,7 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `cut-checks` | warn | an import before 0.0.5 cut a live intent at 20 checks and left a `(N more in <path>)` line | import the document the message names again |
 | `leash` | warn | an assumption has used its leash | accept or reject it |
 | `gone` | warn | an entry in a record's `paths` matches no file | supersede the record with the new paths |
-| `stale` | warn | code under a decision, contract, control or assumption changed after the record was written | read the record and the diff. Still true: leave it. Not true: supersede it |
+| `stale` | warn | code under a decision, contract, control or assumption changed after the record was written. A record with no `paths` never gets it | read the record and the diff. Still true: leave it. Not true: supersede it |
 | `ref-changed` | warn | the repo file a record names in `ref`, or its section, changed after the commit that added the record | read the record and the document. Still true: leave it. Not true: supersede it |
 | `stale-citation` | warn | a file outside `.ktesio/` cites a superseded record id; the message names each id, its first line and the live record at the end of its `supersedes` chain | cite the live ids, or list the file in `[check] keep_citations` |
 | `status-undefined` | warn | in a repo with `[[status]]`: live intents carry a `status-<word>` tag that names no status (one finding per word) | map it: `ktb record intent --map-status WORD=NEW`, after a dry run |
