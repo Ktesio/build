@@ -12,6 +12,10 @@ use crate::emit;
 struct Out<'a> {
     root: String,
     hosts: Vec<HostOut<'a>>,
+    /// Hosts found here that a plain init leaves out of a repo set up for
+    /// others: `--host` adds them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_added: Vec<HostOut<'a>>,
     dry_run: bool,
     steps: Vec<Step>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -180,6 +184,17 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                     .unwrap_or_default(),
             })
             .collect(),
+        not_added: if host_arg == "auto" {
+            hosts::not_added(&picked, &found)
+                .into_iter()
+                .map(|d| HostOut {
+                    host: d.host.key(),
+                    signals: d.signals(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
         dry_run: dry,
         steps,
         hints: hints(&root),
@@ -228,6 +243,19 @@ fn human(o: &Out) -> String {
     if same > 0 {
         s.push_str(&format!("  {same} unchanged\n"));
     }
+    if !o.not_added.is_empty() {
+        let all: Vec<&str> = o.hosts.iter().chain(&o.not_added).map(|h| h.host).collect();
+        let found: Vec<String> = o
+            .not_added
+            .iter()
+            .map(|h| format!("{} ({})", h.host, h.signals))
+            .collect();
+        s.push_str(&format!(
+            "hint: found {}, not set up here: add with `ktb init --host {}`\n",
+            found.join(", "),
+            all.join(",")
+        ));
+    }
     for h in &o.hints {
         s.push_str(&format!("hint: {h}\n"));
     }
@@ -271,5 +299,35 @@ pub fn stale_notice(cmd: &str) {
     };
     if let Some(n) = hosts::stale_note(&repo.root) {
         let _ = writeln!(std::io::stderr(), "ktb: {n}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_names_hosts_not_added_with_the_command_to_add_them() {
+        let host = |host, signals: &str| HostOut {
+            host,
+            signals: signals.to_string(),
+        };
+        let o = Out {
+            root: "/r".into(),
+            hosts: vec![host("claude", "repo files")],
+            not_added: vec![host("opencode", "cli on PATH, config folder")],
+            dry_run: false,
+            steps: Vec::new(),
+            hints: Vec::new(),
+            behind: None,
+        };
+        assert!(human(&o).contains(
+            "hint: found opencode (cli on PATH, config folder), not set up here: add with `ktb init --host claude,opencode`\n"
+        ));
+        let o = Out {
+            not_added: Vec::new(),
+            ..o
+        };
+        assert!(!human(&o).contains("not set up here"));
     }
 }

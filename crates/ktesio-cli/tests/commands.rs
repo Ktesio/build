@@ -330,7 +330,7 @@ fn usage_errors_exit_2_and_name_the_problem() {
 }
 
 #[test]
-fn init_picks_configured_and_detected_hosts() {
+fn init_keeps_configured_hosts_and_names_detected_ones() {
     let s = Sandbox::new("init-auto", false);
     // Nothing configured and no host in sight: an environment problem.
     let (code, err) = s.fail(&["init"], "");
@@ -348,23 +348,35 @@ fn init_picks_configured_and_detected_hosts() {
         .collect();
     assert_eq!(hosts, ["codex"], "{v}");
 
-    // auto: the configured host first, then one the repo shows signs of.
+    // auto in a set-up repo: the configured host only; one the repo shows
+    // signs of is named, not added (int-6hpybg#ac1, #ac2).
     s.write("CLAUDE.md", "# Repo\n");
     std::fs::create_dir_all(s.repo().join("_bmad/core")).unwrap();
     let v = s.json(&["init", "--json"], "");
-    let hosts: Vec<(&str, &str)> = v["hosts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| (h["host"].as_str().unwrap(), h["signals"].as_str().unwrap()))
-        .collect();
+    let names = |key: &str| -> Vec<(String, String)> {
+        v[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|h| {
+                        let s = |k: &str| h[k].as_str().unwrap().to_string();
+                        (s("host"), s("signals"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let hosts = names("hosts");
+    assert_eq!(hosts.len(), 1, "{v}");
     assert_eq!(hosts[0].0, "codex", "{v}");
-    assert_eq!(hosts[1].0, "claude", "{v}");
-    assert!(!hosts[1].1.is_empty(), "claude was detected: {v}");
+    let left = names("not_added");
+    assert_eq!(left.len(), 1, "{v}");
+    assert_eq!(left[0].0, "claude", "{v}");
+    assert!(!left[0].1.is_empty(), "claude was detected: {v}");
     assert!(v["hints"].to_string().contains("BMAD layout found"), "{v}");
     assert!(
-        s.repo().join(".mcp.json").is_file(),
-        "claude got its MCP entry"
+        !s.repo().join(".mcp.json").exists(),
+        "claude got no MCP entry"
     );
 
     // The person's screen says the same.
@@ -372,7 +384,9 @@ fn init_picks_configured_and_detected_hosts() {
     assert_eq!(code, 0, "{out}");
     assert!(out.starts_with("ktb init --dry-run  "), "{out}");
     assert!(
-        out.contains("claude (repo files)"),
+        out.contains(
+            "hint: found claude (repo files), not set up here: add with `ktb init --host codex,claude`"
+        ),
         "claude's signals: {out}"
     );
     assert!(out.contains("codex (repo files)"), "{out}");

@@ -24,7 +24,7 @@ Cursor and Gemini CLI aren't supported yet.
 
 ### How init picks hosts
 
-`ktb init` with no `--host` is `--host auto`. It covers the hosts already in `ktesio.toml`, plus every host it detects. A host is detected by any of these signals, and no process is started to find them:
+`ktb init` with no `--host` is `--host auto`. In a repo already set up, it covers the hosts in `ktesio.toml` (its `[tiers.<host>]` tables), so running it after an upgrade keeps the repo's hosts. A host detected there since is named in a hint with the command that adds it, for example `ktb init --host claude,codex,opencode`. In a repo with no hosts yet, it covers every host it detects. A host is detected by any of these signals, and no process is started to find them:
 
 | Signal | Claude Code | Codex | Copilot CLI | ZCode | OpenCode |
 | --- | --- | --- | --- | --- | --- |
