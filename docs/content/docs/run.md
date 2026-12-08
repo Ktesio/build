@@ -24,7 +24,7 @@ ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
 
 The prompt tells the session that only the task's `files` are committed, and to `git add` any other file it needs. What verify left out is in the task's `left_out`. See [What a commit holds](@/docs/verification.md#what-a-commit-holds).
 
-Tasks that are already done are passed over, so running the same command again resumes the slice. `--dry-run` runs nothing: it lists each task with its tier, model, effort and the command that would start it. `--host H` picks the host, in place of `[run] host` or the host in use.
+Tasks that are already done are passed over, so running the same command again resumes the slice. `--dry-run` runs nothing: it lists each task with its tier, model, effort and the command that would start it. `--host H` picks the host, in place of `[run] host` or the host in use. With no `--host`, no `[run] host` and no host session, the run uses the first host alphabetically among the tiers set that can run headless. A repo with opencode and zcode tiers therefore runs on opencode; set `[run] host` to choose another.
 
 Parallel groups don't apply here. A headless run starts one task at a time. Groups run together only when a host dispatches subagents in a live session.
 

@@ -122,7 +122,7 @@ What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old
 - **Tier agents.** `.opencode/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `mode: subagent`. An agent has no `model` line while its tier is `default`.
 - **Tiers.** `[tiers.opencode]` sets `default` for fast, balanced and deep, which is OpenCode's own model. To pin a tier, set `model` to a `provider/model` you have configured in OpenCode and give it an `effort`. The agent file then gets `model: provider/model#effort`, and a headless run passes `--model provider/model#effort`. The effort rides on OpenCode's model variant.
 - **Skills.** OpenCode reads `.agents/skills`, so init copies none.
-- **Headless runs.** `ktb run` starts `opencode run --standalone --archived --format json --auto`. The machine-wide deny list goes in `OPENCODE_CONFIG_CONTENT`. `--standalone` gives the run its own server, so that overlay applies, and `--archived` keeps the run out of your session list. Your OpenCode config is not changed. Token use and cost are summed from the `step_finish` events of the run. `KTESIO_OPENCODE_BIN` names a different binary.
+- **Headless runs.** `ktb run` starts `opencode run --standalone --archived --format json --auto`. The machine-wide deny list goes in `OPENCODE_CONFIG_CONTENT`. `--standalone` gives the run its own server, so that overlay applies, and `--archived` keeps the run out of your session list. Your OpenCode config is not changed. Token use and cost are summed from the `step_finish` events of the run. A run whose output has an `error` event counts as failed, and the event's message is the reason. `KTESIO_OPENCODE_BIN` names a different binary.
 - **Repo detection.** A repo counts as OpenCode's with `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json(c)` or `.opencode/agents`. A bare `.opencode` folder does not, because BMAD writes `.opencode/commands` into repos that do not use OpenCode.
 - **Subagents are partial.** `plan` runs OpenCode's tasks inline, not through the tier agents, so each task runs in the live session at its own model.
 
@@ -170,10 +170,12 @@ Rows for each host that is in `ktesio.toml` or detected on the machine:
 | --- | --- |
 | `cli` | the host CLI's version, or that it isn't on PATH |
 | `installed` | shown when the host isn't in `ktesio.toml`, with the `ktb init --host` command to add it |
-| `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode) |
+| `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode, OpenCode: `N of 5 tier agents in .opencode/agents/`) |
 | `tier profiles` | how many of the three profiles are in Codex's home folder |
 | `rules import` | shown when `CLAUDE.md` doesn't import `AGENTS.md` |
 | capability rows | the table below, with `skills` and `mcp client` tested on this machine. For Codex, `mcp client` is `partial` until you trust the project |
+
+On OpenCode, `cli` is `partial` below OpenCode 2, with "needs OpenCode 2 or newer". The MCP row is `partial` when the ktesio entry in `opencode.json` carries keys beyond `type` and `command`.
 
 ## What each host can do
 
@@ -209,7 +211,7 @@ What `partial` means on each host, and what Ktesio Build does instead:
 | OpenCode | per-task effort | the effort rides on the model as `#effort`, so it needs a tier that sets a model | the live session runs at its own effort |
 | OpenCode | subagents | tier agents `ktb-fast`, `ktb-balanced` and `ktb-deep` in `.opencode/agents/`; `plan` runs tasks inline here | the live session does each task itself, at its own model |
 | OpenCode | parallel subagents | parallel `opencode run` runs | tasks run in sequence |
-| every host | token usage | reported by headless runs, not to tools in a live session | numbers are estimated from pack sizes and labelled as estimates |
+| every other host | token usage | reported by headless runs, not to tools in a live session | numbers are estimated from pack sizes and labelled as estimates |
 
 ### Headless runs, cost and limits
 
