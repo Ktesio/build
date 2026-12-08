@@ -2,6 +2,20 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.27] - 2026-12-08
+
+The ktb-build skill's steps now work as written: `plan` takes a slice with only triage verdicts, or the slice alone, and `pack` takes a planned task id. Assumptions no longer go `stale` when a changelog or a shared ledger changes. A new `[check] shared` key in `ktesio.toml` names more such files; a ktb older than 0.0.27 refuses a `ktesio.toml` that has it.
+
+### Added
+
+- `[check] shared` in `ktesio.toml`: paths or globs that every slice appends to, such as a deferred-work ledger. Assumptions leave them out of their `paths`. (#232)
+
+### Fixed
+
+- `plan` with a `slice` and no `tasks` or `calls` re-plans that slice as it stands. Tasks keep their ids, and `triage` verdicts apply by index or task id. Before, the call was refused with "plan needs tasks or calls". The ktb-build skill sends it with triage verdicts, and again after a card is answered. (#231)
+- `pack` with a planned task id (`tsk-…`) packs that task. The Task section has its goal, kind, tier, files, check, intent and the acceptance checks it covers. Its files are the scope, and its intent, linked records and assumptions are named. An unknown task id is refused. Before, the id was read as free text, which gave an unrelated pack of about 60 KB. (#233)
+- An assumption's `paths` leave out `.ktesio/`, changelogs and release notes, and `[check] shared` files. So a new changelog entry no longer makes every assumption of its slice `stale`. `ktb reject` writes its "Rejected: ..." decision with no `paths`. Records already written are unchanged. (#232)
+
 ## [0.0.26] - 2026-12-08
 
 A plain `ktb init` in a repo already set up now keeps that repo's hosts: run after an upgrade, it no longer adds OpenCode, or any host whose CLI is on the machine, to a repo that never chose it. Add a host with `ktb init --host`.
@@ -411,6 +425,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.27]: https://github.com/Ktesio/build/releases/tag/v0.0.27
 [0.0.26]: https://github.com/Ktesio/build/releases/tag/v0.0.26
 [0.0.25]: https://github.com/Ktesio/build/releases/tag/v0.0.25
 [0.0.24]: https://github.com/Ktesio/build/releases/tag/v0.0.24
