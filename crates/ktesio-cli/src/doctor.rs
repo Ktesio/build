@@ -289,6 +289,13 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         let tiers = cfg.as_ref().and_then(|c| c.tiers.get(h.key()));
         let mut caps = Vec::new();
         caps.push(match (&det.cli, &version) {
+            // int-14vtd1#ac2: ktb drives OpenCode as of version 2.
+            (Some(_), Some(v)) if h == Host::Opencode && major(v).is_some_and(|m| m < 2) => row(
+                "cli",
+                State::Partial,
+                format!("{v}: needs OpenCode 2 or newer"),
+                "update OpenCode",
+            ),
             (Some(_), Some(v)) => row("cli", State::Yes, v.clone(), ""),
             (Some(p), None) => row(
                 "cli",
@@ -337,12 +344,22 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     Ok(if ok { 0 } else { 3 })
 }
 
+/// The major version in a `--version` line such as `opencode v2.4.5`: the
+/// first word that is digits, with an optional `v`, before a `.`.
+fn major(line: &str) -> Option<u64> {
+    line.split_whitespace().find_map(|w| {
+        let w = w.strip_prefix('v').unwrap_or(w);
+        let (m, _) = w.split_once('.')?;
+        m.parse().ok()
+    })
+}
+
 /// Rows only this machine can answer: are the files in place, and will the
 /// host actually load them.
 fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut Vec<Cap>) {
     let skill_dir = match h {
         Host::Claude => ".claude/skills",
-        Host::Codex | Host::Copilot | Host::Zcode => ".agents/skills",
+        Host::Codex | Host::Copilot | Host::Zcode | Host::Opencode => ".agents/skills",
     };
     let missing: Vec<&str> = SKILLS
         .iter()
@@ -418,6 +435,54 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "tier agents",
                     State::Partial,
                     format!("{n} of {} in {dir}/", AGENTS.len()),
+                    REINIT,
+                )
+            });
+        }
+        Host::Opencode => {
+            // The entry sits in .opencode/opencode.jsonc when that file exists.
+            let ent = hosts::opencode_mcp_entry(root);
+            let file = ent.rel;
+            match mcp_entry(ent.cmd, file) {
+                Err(why) => set(caps, "mcp client", State::No, why, REINIT),
+                // init keeps the user's other members; name them so an
+                // `environment` or `enabled: false` is not unseen.
+                Ok(()) if !ent.extra.is_empty() => set(
+                    caps,
+                    "mcp client",
+                    State::Partial,
+                    format!(
+                        "{file} runs `{}`; its entry also sets {}",
+                        hosts::MCP_CMD,
+                        ent.extra.join(", ")
+                    ),
+                    "init keeps these as you wrote them; check they are meant",
+                ),
+                Ok(()) => {}
+            }
+            let n = AGENTS
+                .iter()
+                .filter(|(n, ..)| root.join(format!(".opencode/agents/{n}.md")).is_file())
+                .count();
+            extra.push(if n == AGENTS.len() {
+                row(
+                    "tier agents",
+                    State::Yes,
+                    format!("{n} in .opencode/agents/"),
+                    "",
+                )
+            } else {
+                set(
+                    caps,
+                    "subagents",
+                    State::Partial,
+                    format!("{n} of {} tier agents in .opencode/agents/", AGENTS.len()),
+                    REINIT,
+                );
+                row(
+                    "tier agents",
+                    State::Partial,
+                    format!("{n} of {} in .opencode/agents/", AGENTS.len()),
                     REINIT,
                 )
             });
@@ -789,7 +854,7 @@ fn human(o: &Out) -> String {
     }
     if o.hosts.is_empty() {
         s.push_str(
-            "\nno host found or configured; run `ktb init --host claude|codex|copilot|zcode`\n",
+            "\nno host found or configured; run `ktb init --host claude|codex|copilot|opencode|zcode`\n",
         );
     }
     s.push_str(if o.ok {

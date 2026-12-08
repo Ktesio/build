@@ -312,8 +312,25 @@ fn file(root: &Path, rel: &str, content: String) -> Op {
     }
 }
 
-fn render_agent(tpl: &str, model: &str, effort: &str) -> String {
-    tpl.replace("{model}", model).replace("{effort}", effort)
+/// Where a tier is set, for an error: `[tiers.opencode] fast`.
+fn tier_at(h: Host, tier: Option<&str>) -> String {
+    format!("[tiers.{}] {}", h.key(), tier.unwrap_or("fast"))
+}
+
+/// A tier's model and effort go into agent frontmatter: a control character
+/// or newline in one would add or break a line there. `at` names the tier.
+fn check_tier_value(at: &str, model: &str, effort: &str) -> Result<()> {
+    if model.chars().chain(effort.chars()).any(char::is_control) {
+        return Err(Error::env(format!(
+            "{at}: model or effort has a control character or a newline; fix it in ktesio.toml"
+        )));
+    }
+    Ok(())
+}
+
+fn render_agent(tpl: &str, model: &str, effort: &str, at: &str) -> Result<String> {
+    check_tier_value(at, model, effort)?;
+    Ok(tpl.replace("{model}", model).replace("{effort}", effort))
 }
 
 /// The effective config: the existing file plus default tiers for any
@@ -385,6 +402,577 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let mut s = serde_json::to_string_pretty(&doc).expect("json");
     s.push('\n');
     Ok(file(root, rel, s))
+}
+
+/// OpenCode's project config: init updates `.opencode/opencode.jsonc` in
+/// place when it exists, else `.opencode/opencode.json` (dec-hrwbwm).
+const OPENCODE_JSON: &str = ".opencode/opencode.json";
+const OPENCODE_JSONC: &str = ".opencode/opencode.jsonc";
+/// A config bigger than this is not read.
+const OPENCODE_MAX: u64 = 1 << 20;
+/// Where the entry sits in OpenCode's V2 config.
+const OPENCODE_PATH: [&str; 3] = ["mcp", "servers", "ktesio"];
+
+/// Which of the two config files init uses, and the other one when both
+/// are usable.
+struct Pick {
+    rel: &'static str,
+    other: Option<&'static str>,
+}
+
+/// A config file that exists and stays in the repo (a dangling link, or one
+/// that leaves it, is not one init or doctor reads).
+fn opencode_usable(root: &Path, rel: &str) -> bool {
+    let abs = root.join(rel);
+    fs::metadata(&abs).is_ok() && !leaves_repo(&abs, rel)
+}
+
+/// Whether the file already holds an `mcp.servers.ktesio` entry.
+fn opencode_holds(root: &Path, rel: &str) -> bool {
+    opencode_text(root, rel)
+        .ok()
+        .flatten()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&jsonc_plain(&t)).ok())
+        .is_some_and(|d| d.pointer("/mcp/servers/ktesio").is_some())
+}
+
+/// With both files, the one holding the entry, else `.jsonc` (dec-hrwbwm).
+fn opencode_pick(root: &Path) -> Pick {
+    match (
+        opencode_usable(root, OPENCODE_JSONC),
+        opencode_usable(root, OPENCODE_JSON),
+    ) {
+        (true, true) => {
+            if opencode_holds(root, OPENCODE_JSON) && !opencode_holds(root, OPENCODE_JSONC) {
+                Pick {
+                    rel: OPENCODE_JSON,
+                    other: Some(OPENCODE_JSONC),
+                }
+            } else {
+                Pick {
+                    rel: OPENCODE_JSONC,
+                    other: Some(OPENCODE_JSON),
+                }
+            }
+        }
+        (true, false) => Pick {
+            rel: OPENCODE_JSONC,
+            other: None,
+        },
+        (false, true) => Pick {
+            rel: OPENCODE_JSON,
+            other: None,
+        },
+        // Neither is usable: a file that exists but leaves the repo is
+        // reported as it is; else init makes `.json`.
+        (false, false) => Pick {
+            rel: if fs::metadata(root.join(OPENCODE_JSONC)).is_ok() {
+                OPENCODE_JSONC
+            } else {
+                OPENCODE_JSON
+            },
+            other: None,
+        },
+    }
+}
+
+fn opencode_want() -> serde_json::Value {
+    let cmd: Vec<&str> = std::iter::once(MCP_CMD)
+        .chain(MCP_ARGS.iter().copied())
+        .collect();
+    serde_json::json!({ "type": "local", "command": cmd })
+}
+
+/// A tier agent in OpenCode's V2 frontmatter: `description`, `mode`, and a
+/// `model` line only when the tier names one ("default" is the host's own).
+fn opencode_agent(tpl: &str, model: &str, effort: &str, at: &str) -> Result<String> {
+    check_tier_value(at, model, effort)?;
+    let (head, body) = tpl
+        .strip_prefix("---\n")
+        .and_then(|t| t.split_once("\n---\n"))
+        .unwrap_or(("", tpl));
+    let desc = head
+        .lines()
+        .find(|l| l.starts_with("description:"))
+        .unwrap_or("description: Ktesio Build tier agent");
+    let mut s = format!("---\n{desc}\nmode: subagent\n");
+    if model != "default" {
+        s.push_str(&format!("model: {model}#{effort}\n"));
+    }
+    s.push_str("---\n");
+    s.push_str(body);
+    Ok(s)
+}
+
+/// The text of a config file as untrusted data: `Ok(None)` when it is
+/// missing, `Err` (with why) when it is not a small UTF-8 regular file.
+fn opencode_text(root: &Path, rel: &str) -> std::result::Result<Option<String>, String> {
+    let abs = &root.join(rel);
+    if leaves_repo(abs, rel) {
+        return Err("resolves outside the repo".into());
+    }
+    match fs::metadata(abs) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(m) if !m.is_file() => return Err("not a regular file".into()),
+        Ok(m) if m.len() > OPENCODE_MAX => return Err("too large to read".into()),
+        Ok(_) => {}
+    }
+    fs::read_to_string(abs).map(Some).map_err(|e| e.to_string())
+}
+
+/// Byte index after the whitespace and comments from `i`.
+fn jsonc_ws(b: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if b[i..].starts_with(b"//") {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if b[i..].starts_with(b"/*") {
+            i += 2;
+            while i < b.len() && !b[i..].starts_with(b"*/") {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+        } else {
+            return i;
+        }
+    }
+}
+
+/// The index after the string that starts at `i`.
+fn jsonc_str(b: &[u8], mut i: usize) -> Option<usize> {
+    i += 1;
+    while *b.get(i)? != b'"' {
+        i += if b[i] == b'\\' { 2 } else { 1 };
+    }
+    Some(i + 1)
+}
+
+/// The index after the value that starts at `i`.
+fn jsonc_value(b: &[u8], mut i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => jsonc_str(b, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            loop {
+                match *b.get(i)? {
+                    b'"' => i = jsonc_str(b, i)?,
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => i = jsonc_ws(b, i),
+                    _ => i += 1,
+                }
+            }
+        }
+        _ => {
+            while i < b.len() && !b",}] \t\r\n/".contains(&b[i]) {
+                i += 1;
+            }
+            Some(i)
+        }
+    }
+}
+
+struct Member {
+    key: String,
+    kstart: usize,
+    vstart: usize,
+    vend: usize,
+}
+
+struct Object {
+    open: usize,
+    close: usize,
+    members: Vec<Member>,
+}
+
+/// The members of the object whose `{` is at `open`.
+fn jsonc_object(b: &[u8], open: usize) -> Option<Object> {
+    let mut i = open + 1;
+    let mut members = Vec::new();
+    loop {
+        i = jsonc_ws(b, i);
+        match *b.get(i)? {
+            b'}' => {
+                return Some(Object {
+                    open,
+                    close: i,
+                    members,
+                });
+            }
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {}
+            _ => return None,
+        }
+        let kstart = i;
+        let kend = jsonc_str(b, i)?;
+        let key = serde_json::from_slice::<String>(&b[kstart..kend]).ok()?;
+        i = jsonc_ws(b, kend);
+        if *b.get(i)? != b':' {
+            return None;
+        }
+        let vstart = jsonc_ws(b, i + 1);
+        let vend = jsonc_value(b, vstart)?;
+        members.push(Member {
+            key,
+            kstart,
+            vstart,
+            vend,
+        });
+        i = vend;
+    }
+}
+
+/// `text` as plain JSON: comments and trailing commas dropped, strings
+/// untouched. Nothing is run or fetched; it is only scanned.
+fn jsonc_plain(text: &str) -> String {
+    let b = text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let end = jsonc_str(b, i).unwrap_or(b.len());
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => {
+                i = jsonc_ws(b, i);
+                out.push(b' ');
+            }
+            b',' => {
+                let j = jsonc_ws(b, i + 1);
+                if !matches!(b.get(j), Some(b'}' | b']')) {
+                    out.push(b',');
+                }
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether `doc` holds the current ktesio entry (type and command; other
+/// keys of the entry are the user's).
+fn opencode_current(doc: &serde_json::Value) -> bool {
+    let want = opencode_want();
+    let cur = doc.pointer("/mcp/servers/ktesio");
+    cur.and_then(|c| c.get("type")) == want.get("type")
+        && cur.and_then(|c| c.get("command")) == want.get("command")
+}
+
+/// The `ktesio` MCP entry of the OpenCode config init uses.
+pub struct OpencodeMcp {
+    /// The file it was read from: `.opencode/opencode.json` or `.jsonc`.
+    pub rel: &'static str,
+    /// Its `command`, when it has one.
+    pub cmd: Option<String>,
+    /// Members of the entry besides `type` and `command`: the user's own
+    /// (`enabled`, `environment`, ...), kept by init.
+    pub extra: Vec<String>,
+}
+
+/// Read the `ktesio` entry of `.opencode/opencode.json(c)` as init picks the file.
+pub fn opencode_mcp_entry(root: &Path) -> OpencodeMcp {
+    let rel = opencode_pick(root).rel;
+    let ent = opencode_text(root, rel)
+        .ok()
+        .flatten()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&jsonc_plain(&t)).ok())
+        .and_then(|v| v.pointer("/mcp/servers/ktesio").cloned());
+    OpencodeMcp {
+        rel,
+        cmd: ent
+            .as_ref()
+            .and_then(|e| e.pointer("/command/0"))
+            .and_then(|c| c.as_str())
+            .map(String::from),
+        extra: ent
+            .as_ref()
+            .and_then(|e| e.as_object())
+            .map(|o| {
+                o.keys()
+                    .filter(|k| !["type", "command"].contains(&k.as_str()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn indent_of(text: &str, pos: usize) -> String {
+    let start = text[..pos].rfind('\n').map_or(0, |n| n + 1);
+    text[start..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+fn nest(path: &[&str], leaf: &serde_json::Value) -> serde_json::Value {
+    match path.split_first() {
+        Some((k, rest)) => serde_json::json!({ *k: nest(rest, leaf) }),
+        None => leaf.clone(),
+    }
+}
+
+/// `val` as JSON text, its later lines indented by `ind` (None: one line)
+/// and broken with `eol`.
+fn render(val: &serde_json::Value, ind: Option<&str>, eol: &str) -> String {
+    match ind {
+        Some(i) => serde_json::to_string_pretty(val)
+            .expect("json")
+            .replace('\n', &format!("{eol}{i}")),
+        None => serde_json::to_string(val).expect("json"),
+    }
+}
+
+/// The line break the file uses.
+fn eol_of(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// (start, end, replacement) over the original text.
+type Splice = (usize, usize, String);
+
+/// The edit that adds `items` as the last members of `obj`, keeping the
+/// object's own layout, comments, trailing comma and line breaks.
+fn add_member(
+    text: &str,
+    obj: &Object,
+    items: &[(&str, &serde_json::Value)],
+    eol: &str,
+) -> Vec<Splice> {
+    let b = text.as_bytes();
+    let multi = text[obj.open..obj.close].contains('\n');
+    let members = |ind: Option<&str>| {
+        let sep = match ind {
+            Some(i) => format!(",{eol}{i}"),
+            None => ", ".to_string(),
+        };
+        items
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{}: {}",
+                    serde_json::to_string(k).expect("json"),
+                    render(v, ind, eol)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(&sep)
+    };
+    if !multi {
+        let m = members(None);
+        return match obj.members.last() {
+            Some(l) => vec![(l.vend, l.vend, format!(", {m}"))],
+            None => vec![(obj.open + 1, obj.open + 1, m)],
+        };
+    }
+    let ind = match obj.members.last() {
+        Some(l) => indent_of(text, l.kstart),
+        None => format!("{}  ", indent_of(text, obj.open)),
+    };
+    let m = members(Some(&ind));
+    let Some(l) = obj.members.last() else {
+        return vec![(obj.open + 1, obj.open + 1, format!("{eol}{ind}{m}"))];
+    };
+    let after = jsonc_ws(b, l.vend);
+    let comma = b.get(after) == Some(&b',');
+    let mut p = if comma { after + 1 } else { l.vend };
+    // A trailing `// note` stays with the member it follows. The text goes
+    // before a `\r`, so a CRLF file keeps its pairs.
+    let nl = text[p..].find('\n').map_or(text.len(), |n| p + n);
+    let line_end = if nl > p && b[nl - 1] == b'\r' {
+        nl - 1
+    } else {
+        nl
+    };
+    let rest = text[p..line_end].trim();
+    if rest.is_empty() || rest.starts_with("//") {
+        p = line_end;
+    }
+    match (comma, p == l.vend) {
+        (false, true) => vec![(p, p, format!(",{eol}{ind}{m}"))],
+        (false, false) => vec![
+            (p, p, format!("{eol}{ind}{m}")),
+            (l.vend, l.vend, ",".to_string()),
+        ],
+        (true, _) => vec![(p, p, format!("{eol}{ind}{m},"))],
+    }
+}
+
+/// The edits that bring an existing `ktesio` entry to `want`: only its
+/// `type` and `command` change, and only when they differ. Every other
+/// member and comment of the entry is the user's (dec-hep5gz).
+fn entry_edits(
+    text: &str,
+    m: &Member,
+    want: &serde_json::Value,
+    eol: &str,
+) -> std::result::Result<Vec<Splice>, String> {
+    let b = text.as_bytes();
+    let hard = || "its layout is not one init can edit".to_string();
+    if b[m.vstart] != b'{' {
+        return Ok(vec![(m.vstart, m.vend, render(want, None, eol))]);
+    }
+    let ent = jsonc_object(b, m.vstart).ok_or_else(hard)?;
+    let multi = text[ent.open..ent.close].contains('\n');
+    let mut out = Vec::new();
+    let mut missing: Vec<(&str, &serde_json::Value)> = Vec::new();
+    for k in ["type", "command"] {
+        let w = &want[k];
+        match ent.members.iter().find(|x| x.key == k) {
+            Some(x) => {
+                let cur = serde_json::from_str::<serde_json::Value>(&jsonc_plain(
+                    &text[x.vstart..x.vend],
+                ))
+                .ok();
+                if cur.as_ref() != Some(w) {
+                    let ind = indent_of(text, x.kstart);
+                    out.push((x.vstart, x.vend, render(w, multi.then_some(&ind), eol)));
+                }
+            }
+            None => missing.push((k, w)),
+        }
+    }
+    if !missing.is_empty() {
+        out.extend(add_member(text, &ent, &missing, eol));
+    }
+    Ok(out)
+}
+
+/// `text` with `mcp.servers.ktesio` set to `want`, everything else as it
+/// was: comments, order, layout. `Err` says why it cannot be done safely.
+fn edit_opencode(text: &str, want: &serde_json::Value) -> std::result::Result<String, String> {
+    let b = text.as_bytes();
+    let eol = eol_of(text);
+    let mut open = jsonc_ws(b, if text.starts_with('\u{feff}') { 3 } else { 0 });
+    if b.get(open) != Some(&b'{') {
+        return Err("its top level is not an object".into());
+    }
+    let hard = || "its layout is not one init can edit".to_string();
+    let mut splices: Vec<Splice> = Vec::new();
+    for (depth, key) in OPENCODE_PATH.iter().enumerate() {
+        let obj = jsonc_object(b, open).ok_or_else(hard)?;
+        match obj.members.iter().find(|m| m.key == *key) {
+            Some(m) if depth == 2 => {
+                splices = entry_edits(text, m, want, eol)?;
+                break;
+            }
+            Some(m) => {
+                if b[m.vstart] != b'{' {
+                    return Err(format!("`{key}` is not an object"));
+                }
+                open = m.vstart;
+            }
+            None => {
+                let val = nest(&OPENCODE_PATH[depth + 1..], want);
+                splices = add_member(text, &obj, &[(key, &val)], eol);
+                break;
+            }
+        }
+    }
+    splices.sort_by_key(|s| std::cmp::Reverse(s.0));
+    let mut out = text.to_string();
+    for (s, e, r) in splices {
+        out.replace_range(s..e, &r);
+    }
+    match serde_json::from_str::<serde_json::Value>(&jsonc_plain(&out)) {
+        Ok(d) if opencode_current(&d) => Ok(out),
+        _ => Err(hard()),
+    }
+}
+
+/// Whether init could write to the existing file (opened for writing, not
+/// changed): a read-only config is reported before anything is written.
+fn writable(abs: &Path) -> bool {
+    fs::OpenOptions::new().write(true).open(abs).is_ok()
+}
+
+/// The op for OpenCode's MCP entry in `rel`: a new file, an in-place edit
+/// of the existing one, or a note when the file is not one init can edit.
+fn opencode_op(root: &Path, rel: &'static str) -> Op {
+    let abs = root.join(rel);
+    let keep = |why: String| Op::Keep {
+        rel: rel.into(),
+        note: format!("{why}; add mcp.servers.ktesio by hand"),
+    };
+    let want = opencode_want();
+    let (text, exists) = match opencode_text(root, rel) {
+        Ok(t) => (t.clone().unwrap_or_default(), t.is_some()),
+        Err(why) => return keep(why),
+    };
+    let eol = eol_of(&text);
+    let from = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    if jsonc_ws(text.as_bytes(), from) >= text.len() {
+        // Only a BOM, blanks or comments: nothing of the user's to merge.
+        if exists && !writable(&abs) {
+            return keep("not writable".into());
+        }
+        let doc = serde_json::json!({ "mcp": { "servers": { "ktesio": want } } });
+        let mut body = serde_json::to_string_pretty(&doc)
+            .expect("json")
+            .replace('\n', eol);
+        body.push_str(eol);
+        let head = text.trim_end();
+        let out = if head.trim_start_matches('\u{feff}').is_empty() {
+            format!("{}{body}", &text[..from])
+        } else {
+            format!("{head}{eol}{body}")
+        };
+        return match serde_json::from_str::<serde_json::Value>(&jsonc_plain(&out)) {
+            Ok(d) if opencode_current(&d) => file(root, rel, out),
+            _ => keep("its layout is not one init can edit".into()),
+        };
+    }
+    match serde_json::from_str::<serde_json::Value>(&jsonc_plain(&text)) {
+        Err(e) => keep(format!("not valid JSON ({e})")),
+        Ok(d) if opencode_current(&d) => Op::File {
+            rel: rel.into(),
+            abs,
+            content: None,
+            user: false,
+        },
+        Ok(_) if !writable(&abs) => keep("not writable".into()),
+        Ok(_) => match edit_opencode(&text, &want) {
+            Ok(s) => file(root, rel, s),
+            Err(why) => keep(why),
+        },
+    }
+}
+
+/// The ops for OpenCode's MCP entry: the entry's file, and a note on the
+/// other config file when both exist.
+fn opencode_mcp(root: &Path) -> Vec<Op> {
+    let pick = opencode_pick(root);
+    let mut ops = vec![opencode_op(root, pick.rel)];
+    if let Some(other) = pick.other {
+        ops.push(Op::Keep {
+            rel: other.into(),
+            note: format!("left as it is; init keeps the ktesio entry in {}", pick.rel),
+        });
+    }
+    ops
 }
 
 /// Codex's project file, where init keeps the ktesio MCP entry.
@@ -714,7 +1302,7 @@ fn plan_in(
                     ops.push(file(
                         root,
                         &format!(".claude/agents/{name}.md"),
-                        render_agent(tpl, model, effort),
+                        render_agent(tpl, model, effort, &tier_at(*h, *tier))?,
                     ));
                 }
                 if !ops
@@ -736,7 +1324,7 @@ fn plan_in(
                         Some(t) => (t.model.as_str(), t.effort.as_str()),
                         None => (tiers.fast.model.as_str(), "medium"),
                     };
-                    let mut body = render_agent(tpl, model, effort);
+                    let mut body = render_agent(tpl, model, effort, &tier_at(*h, *tier))?;
                     // "default" means the host's own choice: no model line.
                     if model == "default" {
                         body = body.replace("model: default\n", "");
@@ -749,6 +1337,21 @@ fn plan_in(
                 {
                     ops.push(mcp_json(root, mcp)?);
                 }
+            }
+            Host::Opencode => {
+                // Skills are read from .agents/skills/ (written above): no copy here.
+                for (name, tier, tpl) in AGENTS {
+                    let (model, effort) = match tier.and_then(|t| tiers.get(t)) {
+                        Some(t) => (t.model.as_str(), t.effort.as_str()),
+                        None => (tiers.fast.model.as_str(), "medium"),
+                    };
+                    ops.push(file(
+                        root,
+                        &format!(".opencode/agents/{name}.md"),
+                        opencode_agent(tpl, model, effort, &tier_at(*h, *tier))?,
+                    ));
+                }
+                ops.extend(opencode_mcp(root));
             }
             Host::Codex => {
                 ops.push(codex_toml(root, restore)?);

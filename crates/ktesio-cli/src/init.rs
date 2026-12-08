@@ -39,23 +39,30 @@ fn root_for(cwd: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// `claude, codex, copilot, zcode or opencode`, from `Host::ALL`.
+fn or_list() -> String {
+    let keys: Vec<_> = Host::ALL.iter().map(|h| h.key()).collect();
+    let (last, rest) = keys.split_last().expect("hosts");
+    format!("{} or {last}", rest.join(", "))
+}
+
 fn pick_hosts(root: &Path, arg: &str, found: &[Detected]) -> Result<Vec<Host>> {
     if arg == "auto" {
         let v = hosts::auto_hosts(root, found);
         if v.is_empty() {
-            return Err(Error::env(
-                "no supported host found (Claude Code, Codex, Copilot CLI, ZCode); pass --host claude, codex, copilot or zcode",
-            ));
+            let labels: Vec<_> = Host::ALL.iter().map(|h| h.label()).collect();
+            return Err(Error::env(format!(
+                "no supported host found ({}); pass --host {}",
+                labels.join(", "),
+                or_list(),
+            )));
         }
         return Ok(v);
     }
     let mut v = Vec::new();
     for h in arg.split(',') {
-        let h = Host::parse(h.trim()).ok_or_else(|| {
-            Error::usage(format!(
-                "unknown host {h:?}; use auto, claude, codex, copilot or zcode"
-            ))
-        })?;
+        let h = Host::parse(h.trim())
+            .ok_or_else(|| Error::usage(format!("unknown host {h:?}; use auto, {}", or_list())))?;
         if !v.contains(&h) {
             v.push(h);
         }

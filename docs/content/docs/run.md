@@ -24,7 +24,7 @@ ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
 
 The prompt tells the session that only the task's `files` are committed, and to `git add` any other file it needs. What verify left out is in the task's `left_out`. See [What a commit holds](@/docs/verification.md#what-a-commit-holds).
 
-Tasks that are already done are passed over, so running the same command again resumes the slice. `--dry-run` runs nothing: it lists each task with its tier, model, effort and the command that would start it. `--host H` picks the host, in place of `[run] host` or the host in use.
+Tasks that are already done are passed over, so running the same command again resumes the slice. `--dry-run` runs nothing: it lists each task with its tier, model, effort and the command that would start it. `--host H` picks the host, in place of `[run] host` or the host in use. With no `--host`, no `[run] host` and no host session, the run uses the first host, alphabetically, among the hosts under `[tiers]` in `ktesio.toml` that can run headless, else the first of them. A repo with opencode and zcode tiers therefore runs on opencode; set `[run] host` to choose another.
 
 Parallel groups don't apply here. A headless run starts one task at a time. Groups run together only when a host dispatches subagents in a live session.
 
@@ -36,13 +36,14 @@ Parallel groups don't apply here. A headless run starts one task at a time. Grou
 | Codex | `codex exec --json -c model_reasoning_effort=E`, or `codex exec --json --profile ktb-<tier>` when the tier profiles are installed |
 | GitHub Copilot CLI | `copilot -p --model M --effort E` |
 | ZCode | `zcode -p --json`. It has no model flag, so it runs its own model |
+| OpenCode | `opencode run --standalone --archived --format json --auto`, with `--model provider/model#effort` when the tier sets a model |
 | anything else | the command in `[run] cmd` |
 
-`M` and `E` are the tier's model and effort from `[tiers.<host>]`. A model of `default` passes no model flag.
+`M` and `E` are the tier's model and effort from `[tiers.<host>]`. A model of `default` passes no model flag. On OpenCode the effort is the `#effort` suffix of the model.
 
 A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` set. It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`.
 
-The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN` and `KTESIO_COPILOT_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
+The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and `KTESIO_OPENCODE_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
 
 ## When an attempt goes wrong
 
@@ -75,6 +76,7 @@ A headless session may not change the machine outside the repo.
 
 - **Claude Code** runs with a `--disallowedTools` rule, and **Copilot** with a `--deny-tool` rule, for each of these: `sudo`, system package managers (`brew`, `port`, `apt`, `dnf`, `yum`, `pacman`, `snap`), global `npm`, `pnpm`, `yarn`, `pip`, `pipx`, `uv tool`, `cargo`, `go` and `gem` installs, and `rustup`, `mise` or `asdf` global changes.
 - **Codex** runs in its `workspace-write` sandbox.
+- **OpenCode** gets the same denied commands as a bash deny rule, in the `OPENCODE_CONFIG_CONTENT` of each run. Its own config and the repo's `.opencode/` stay as they are.
 - **Every host** gets a prompt rule: stop and name a missing tool instead of installing it. A custom `[run] cmd` and ZCode get only this rule.
 
 The prompt also tells the session not to commit and not to touch `.ktesio/`. `verify` makes the commit.

@@ -15,7 +15,7 @@ struct Repo {
 }
 
 impl Repo {
-    /// A git repo set up for all four hosts, committed.
+    /// A git repo set up for four of the five hosts, committed.
     fn new(name: &str) -> Repo {
         let dir = std::env::temp_dir().join(format!(
             "ktesio-stamp-partial-{name}-{}",

@@ -1,6 +1,7 @@
 //! Host and model detection, per-host installers, and the static part of
-//! the host capability matrix: Claude Code, Codex, GitHub Copilot CLI and
-//! ZCode. T3 Code drives Claude Code or Codex, so it works through those.
+//! the host capability matrix: Claude Code, Codex, GitHub Copilot CLI,
+//! ZCode and OpenCode. T3 Code drives Claude Code or Codex, so it works
+//! through those.
 
 mod caps;
 mod detect;
@@ -10,15 +11,16 @@ mod install;
 pub use caps::{Cap, State, caps};
 pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version, version_with};
 pub use exec::{
-    ExecOut, Limits, PIDS_ENV, Runner, Usage, WATCH_EVERY, Watch, Watcher, codex_rollout_usage,
-    copilot_usage, exec, exec_watched, kill_listed, parse_claude, parse_codex, parse_copilot,
-    zcode_cli,
+    DENY, ExecOut, Limits, PIDS_ENV, Runner, Usage, WATCH_EVERY, Watch, Watcher,
+    codex_rollout_usage, copilot_usage, exec, exec_watched, kill_listed, parse_claude, parse_codex,
+    parse_copilot, zcode_cli,
 };
 pub use install::{
-    AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, REFRESH_ENV, REV, RULES,
-    RULES_PENDING, SKILLS, Stale, Step, StepState, apply, auto_hosts, block_current, claude_md_ok,
-    codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, pending, plan, rules_for,
-    stale, stale_note, stamp_after, stamp_due, with_block,
+    AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, OpencodeMcp, REFRESH_ENV,
+    REV, RULES, RULES_PENDING, SKILLS, Stale, Step, StepState, apply, auto_hosts, block_current,
+    claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd,
+    opencode_mcp_entry, pending, plan, rules_for, stale, stale_note, stamp_after, stamp_due,
+    with_block,
 };
 pub use ktesio_model::{STAMP_FILE, stamp_newer};
 
@@ -30,10 +32,17 @@ pub enum Host {
     Codex,
     Copilot,
     Zcode,
+    Opencode,
 }
 
 impl Host {
-    pub const ALL: [Host; 4] = [Host::Claude, Host::Codex, Host::Copilot, Host::Zcode];
+    pub const ALL: [Host; 5] = [
+        Host::Claude,
+        Host::Codex,
+        Host::Copilot,
+        Host::Zcode,
+        Host::Opencode,
+    ];
 
     /// Key used in ktesio.toml and on the command line.
     pub fn key(self) -> &'static str {
@@ -42,6 +51,7 @@ impl Host {
             Host::Codex => "codex",
             Host::Copilot => "copilot",
             Host::Zcode => "zcode",
+            Host::Opencode => "opencode",
         }
     }
 
@@ -51,6 +61,7 @@ impl Host {
             Host::Codex => "Codex",
             Host::Copilot => "GitHub Copilot CLI",
             Host::Zcode => "ZCode",
+            Host::Opencode => "OpenCode",
         }
     }
 

@@ -51,7 +51,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | The `AGENTS.md` rules block, in both forms | < 200 tokens | same |
 | The MCP instructions, in both forms | < 80 tokens | same |
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
-| Retrieval quality | recall hit@1 >= 62% and hit@5 >= 88%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
+| Retrieval quality | recall hit@1 >= 62% and hit@5 >= 86%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.

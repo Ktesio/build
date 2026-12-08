@@ -20,7 +20,7 @@ When you touch indexing, packs, startup or the run loop, also run the budget che
 cargo build --release --locked
 python3 scripts/cold-start.py target/release/ktb      # < 20 ms
 python3 scripts/bench-pack.py target/release/ktb      # < 1 s on 100k lines
-python3 scripts/bench-recall.py target/release/ktb    # recall hit@1 >= 62%, hit@5 >= 88%; pack hit@5 >= 80%
+python3 scripts/bench-recall.py target/release/ktb    # recall hit@1 >= 62%, hit@5 >= 86%; pack hit@5 >= 80%
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 

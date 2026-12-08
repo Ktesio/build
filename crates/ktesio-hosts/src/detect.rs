@@ -36,10 +36,16 @@ const HOMES: &[(Host, &str, &str)] = &[
     (Host::Zcode, "ZCODE_HOME", ".zcode"),
 ];
 
+/// OpenCode documents no variable of its own: its folder is
+/// `$XDG_CONFIG_HOME/opencode` (when absolute, per the XDG spec), else
+/// `~/.config/opencode` (dec-zdrpp0).
+const XDG: &str = "XDG_CONFIG_HOME";
+
 impl Env {
     pub fn from_process() -> Env {
-        let keep =
-            |k: &str| ACTIVE.iter().any(|(_, v)| *v == k) || HOMES.iter().any(|(_, v, _)| *v == k);
+        let keep = |k: &str| {
+            ACTIVE.iter().any(|(_, v)| *v == k) || HOMES.iter().any(|(_, v, _)| *v == k) || k == XDG
+        };
         Env {
             home: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
@@ -83,6 +89,14 @@ impl Env {
     /// The host's own config folder: its variable (`$CODEX_HOME`) when set,
     /// else its folder under `$HOME` (`~/.codex`).
     pub fn host_home(&self, h: Host) -> Option<PathBuf> {
+        if h == Host::Opencode {
+            return self
+                .var(XDG)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("opencode"))
+                .or_else(|| self.home.as_ref().map(|h| h.join(".config/opencode")));
+        }
         let (_, var, dir) = HOMES.iter().find(|(x, ..)| *x == h)?;
         self.var(var)
             .map(PathBuf::from)
@@ -219,6 +233,17 @@ pub fn detect(root: &Path, env: &Env) -> Vec<Detected> {
                     .iter()
                     .any(|f| root.join(f).exists()),
                 Host::Zcode => root.join(".zcode").exists(),
+                // A bare `.opencode` is not enough: BMAD installs create
+                // `.opencode/commands`.
+                Host::Opencode => [
+                    "opencode.json",
+                    "opencode.jsonc",
+                    ".opencode/opencode.json",
+                    ".opencode/opencode.jsonc",
+                    ".opencode/agents",
+                ]
+                .iter()
+                .any(|f| root.join(f).exists()),
             };
             let cli = match h {
                 // ZCode bundles its CLI inside the app rather than on PATH.
@@ -257,6 +282,13 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
         // Copilot's models depend on the plan (or a BYOK provider), so
         // tiers differ by effort; pin models per tier in ktesio.toml.
         Host::Copilot => Tiers {
+            fast: Tier::new("default", "low"),
+            balanced: Tier::new("default", "medium"),
+            deep: Tier::new("default", "high"),
+        },
+        // OpenCode resolves models through the user's own providers, so
+        // tiers default to its model and differ by effort (dec-8by2wv).
+        Host::Opencode => Tiers {
             fast: Tier::new("default", "low"),
             balanced: Tier::new("default", "medium"),
             deep: Tier::new("default", "high"),
@@ -370,5 +402,12 @@ mod tests {
         for h in Host::ALL {
             assert!(env.host_home(h).is_some(), "{h:?}");
         }
+        let xdg = |v: &str| Env {
+            vars: vec![(XDG.into(), v.into())],
+            ..env.clone()
+        };
+        let oc = |e: &Env| e.host_home(Host::Opencode);
+        assert_eq!(oc(&xdg("/x")), Some(PathBuf::from("/x/opencode")));
+        assert_eq!(oc(&xdg("rel")), Some(PathBuf::from("/h/.config/opencode")));
     }
 }

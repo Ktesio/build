@@ -18,6 +18,7 @@ Never use sudo. Ask the user only where a step says so. If a step fails in a way
 | Codex | `codex` |
 | GitHub Copilot CLI | `copilot` |
 | ZCode | `zcode` |
+| OpenCode | `opencode` |
 
 T3 Code runs Claude Code or Codex underneath: use that one's key.
 
@@ -64,8 +65,6 @@ ktb doctor
 Exit 0 means done. Exit 3 means `config`, `on PATH` or `mcp server` under `ktesio` is `no`: fix that row (for `on PATH`, see step 2) and run it again. Rows that are `partial`, and rows for hosts the user doesn't run, are fine: `fallback` says what Ktesio Build does instead.
 
 ## 5. Report to the user
-
-In a few lines:
 
 - The version, where `ktb` was installed and by which method.
 - The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.

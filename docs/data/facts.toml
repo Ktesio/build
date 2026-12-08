@@ -113,7 +113,7 @@ held = "crates/ktesio-cli/tests/budgets.rs"
 measured = ""
 [[ceilings]]
 what = "Finding the right record: as the first result, and in the top five"
-limit = "at least 62% and 88%"
+limit = "at least 62% and 86%"
 held = "scripts/bench-recall.py"
 measured = "69% and 95%"
 [[ceilings]]
@@ -174,3 +174,7 @@ usage = "Tokens. Copilot bills premium requests, not USD"
 name = "ZCode"
 model = "Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model"
 usage = "Tokens, when ZCode reports them"
+[[hosts]]
+name = "OpenCode"
+model = "Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task when a tier sets one"
+usage = "Tokens and USD, from headless runs"

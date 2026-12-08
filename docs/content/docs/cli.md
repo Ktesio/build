@@ -44,12 +44,12 @@ Nine of the commands are also MCP tools with the same name: `status`, `recall`, 
 ### init
 
 ```text
-ktb init [--host auto|claude|codex|copilot|zcode[,..]] [--yes] [--dry-run]
+ktb init [--host auto|claude|codex|copilot|zcode|opencode[,..]] [--yes] [--dry-run]
 ```
 
 Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and MCP entry, and the `AGENTS.md` block. [Hosts](@/docs/hosts.md#what-init-writes) lists the files.
 
-- `--host` takes `auto` (the default) or a comma-separated list of `claude`, `codex`, `copilot` and `zcode`. `auto` covers the hosts in `ktesio.toml` and the ones detected.
+- `--host` takes `auto` (the default) or a comma-separated list of `claude`, `codex`, `copilot`, `zcode` and `opencode`. `auto` covers the hosts in `ktesio.toml` and the ones detected.
 - `--yes` also writes user-level files, such as the Codex tier profiles, without asking.
 - `--dry-run` lists what a run would change and writes nothing.
 
@@ -181,14 +181,14 @@ See [Verification and review](@/docs/verification.md).
 ### run
 
 ```text
-ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode] [--dry-run]
+ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode|opencode] [--dry-run]
 ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
 ktb run --answer keep|pause|kill|continue|redo [RUN]
 ```
 
 The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass.
 
-- `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host in `ktesio.toml`. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
+- `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host, alphabetically, among the tiers in `ktesio.toml` that can run headless. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
 - `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
 
 The second form builds a goal: one headless session for each unfinished intent under it.

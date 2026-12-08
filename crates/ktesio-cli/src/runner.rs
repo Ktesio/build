@@ -95,12 +95,27 @@ fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
     Ok(v)
 }
 
+/// Hosts `ktb run` can start headless. A host left out is used only when
+/// named, so a repo that also lists one keeps running on the others.
+fn headless(key: &str) -> bool {
+    matches!(key, "claude" | "codex" | "copilot" | "zcode" | "opencode")
+}
+
+/// The first configured host with a headless adapter, else the first one.
+fn default_host(cfg: &Config) -> Option<String> {
+    cfg.tiers
+        .keys()
+        .find(|k| headless(k))
+        .or_else(|| cfg.tiers.keys().next())
+        .cloned()
+}
+
 /// The runner for this repo: `[run] cmd`, else the host given, configured
-/// or in use, else the first configured host.
+/// or in use, else the first configured host that can run headless.
 pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
     if !cfg.run.cmd.is_empty() && host.is_none_or(|h| h == "cmd") {
         let h = if cfg.run.host.is_empty() {
-            cfg.tiers.keys().next().cloned().unwrap_or_default()
+            default_host(cfg).unwrap_or_default()
         } else {
             cfg.run.host.clone()
         };
@@ -113,8 +128,9 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
             ktesio_hosts::Env::from_process()
                 .active()
                 .map(|h| h.key().to_string())
+                .filter(|k| headless(k))
         })
-        .or_else(|| cfg.tiers.keys().next().cloned())
+        .or_else(|| default_host(cfg))
         .ok_or_else(|| Error::env("no host configured; run `ktb init`"))?;
     let r = match h.as_str() {
         "claude" => Runner::Claude,
@@ -136,6 +152,7 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
                 },
             }
         }
+        "opencode" => Runner::Opencode,
         other => {
             return Err(Error::usage(format!(
                 "no headless adapter for host {other:?}; set [run] cmd"
@@ -403,12 +420,23 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 None => out.usd_partial = true,
             }
             let mut fail = v.failure.clone();
-            if !ex.ok && !v.pass && fail.is_empty() {
-                fail = if ex.reply.trim().is_empty() {
-                    "host run failed with no reply".to_string()
-                } else {
-                    format!("host run failed: {}", ex.reply)
-                };
+            if !ex.ok && !v.pass {
+                if !ex.error.trim().is_empty() {
+                    // An error the host reported says why the work never
+                    // finished; the check's output follows it.
+                    let why = format!("host run failed: {}", ex.error.trim());
+                    fail = if fail.is_empty() {
+                        why
+                    } else {
+                        format!("{why}\n{fail}")
+                    };
+                } else if fail.is_empty() {
+                    fail = if ex.reply.trim().is_empty() {
+                        "host run failed with no reply".to_string()
+                    } else {
+                        format!("host run failed: {}", ex.reply)
+                    };
+                }
             }
             tr.attempts.push(Attempt {
                 tier: t.tier.clone(),
@@ -528,4 +556,25 @@ pub fn human(o: &RunOut) -> String {
         o.ms as f64 / 1000.0
     ));
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ktesio_hosts::Host;
+
+    /// `headless()` is kept by hand: a host that gains an adapter in
+    /// `runner` must be listed there, and one listed must have an adapter.
+    #[test]
+    fn headless_lists_exactly_the_hosts_with_an_adapter() {
+        for h in Host::ALL {
+            // A host without an adapter is a usage error; one with an
+            // adapter is a runner, or an environment error (CLI not found).
+            let adapter = !matches!(
+                runner(&Config::default(), Some(h.key())),
+                Err(Error::Usage(_))
+            );
+            assert_eq!(headless(h.key()), adapter, "{}", h.key());
+        }
+    }
 }
