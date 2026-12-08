@@ -69,7 +69,7 @@ The `ktb-build` skill encodes this loop for each host.
 ```
 
 - **`intent`:** a record id, or empty. Record the intent first if it doesn't exist yet. Free text here is refused, and the refusal holds the `ktb record intent --title '...' < /dev/null` command that records it; plan again with the id it prints. On a re-plan it defaults to the slice's intent.
-- **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/planning.md#re-planning).
+- **`slice`:** empty for a new plan, or the id from a previous plan to re-plan it. Tasks keep their ids: see [Re-planning](@/docs/planning.md#re-planning). With no `tasks` or `calls`, the slice is re-planned as it stands: send `{"slice": "slc-…", "triage": [...]}` for triage verdicts, or the slice alone after answering a card.
 - **`amend`:** with `slice`, `tasks` holds only the changes. `{"slice": "slc-…", "amend": true, "tasks": [{"id": "tsk-…", "check": "cargo test fees::rounding"}]}` changes that one check. A field left out or empty stays as it was, so clearing one takes a full re-plan.
 - **`close`:** with `slice` and nothing else, `{"slice": "slc-…", "close": true}` drops the slice's unfinished tasks, keeps the done ones and closes it. The reply has `status: "closed"` and the dropped ids in `dropped`. On the command line: `ktb plan --close slc-…`.
 - **`id`:** optional. A name of your choice that `depends` can use. On a re-plan, the `tsk-` id of the task this one continues. The reply always carries the real `tsk-` ids.
