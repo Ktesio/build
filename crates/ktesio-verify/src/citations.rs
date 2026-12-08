@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ktesio_model::{Config, Record, Repo, git, heads, path_matches};
+use ktesio_model::{Config, Kind, Record, Repo, git, heads, path_matches, same_intent};
 
 use crate::check::{DOC_EXTS, Finding, f, ref_doc};
 
@@ -122,11 +122,57 @@ fn cited<'a>(text: &'a [u8], want: &dyn Fn(&str) -> bool) -> Vec<(&'a str, usize
     out
 }
 
+/// Superseded intent ids whose live head says the same but for its status
+/// (`--state`, a move): every step from the id to the head kept the body,
+/// as `status` counts them. A citation of one still holds.
+fn restated<'a>(
+    heads: &HashMap<String, String>,
+    by_id: &HashMap<&'a str, &'a Record>,
+) -> BTreeSet<&'a str> {
+    let mut out = BTreeSet::new();
+    let live: BTreeSet<&str> = heads.values().map(String::as_str).collect();
+    for head in live {
+        let Some(&h) = by_id.get(head) else {
+            continue;
+        };
+        if h.meta.kind != Kind::Intent {
+            continue;
+        }
+        // Back along `supersedes`, through intents that say what the head says.
+        let mut ids: Vec<&Record> = vec![h];
+        let mut i = 0;
+        while i < ids.len() {
+            for old in ids[i]
+                .meta
+                .supersedes
+                .iter()
+                .filter_map(|s| by_id.get(s.as_str()))
+            {
+                if old.meta.kind == Kind::Intent
+                    && same_intent(old, h)
+                    && !ids.iter().any(|r| r.meta.id == old.meta.id)
+                {
+                    ids.push(old);
+                }
+            }
+            i += 1;
+        }
+        out.extend(
+            ids[1..]
+                .iter()
+                .map(|r| r.meta.id.as_str())
+                .filter(|id| heads.get(*id).is_some_and(|x| x == head)),
+        );
+    }
+    out
+}
+
 /// `stale-citation` findings: one per file that cites a superseded record,
 /// naming each id with its first line and its live head. `--all` reads
 /// every tracked file; by default, the files changed since `HEAD`, and
 /// every tracked file for ids whose head is a record changed since `HEAD`
-/// (a re-import or a restatement not yet committed). Left out: `.ktesio/`,
+/// (a re-import or a restatement not yet committed). An intent restated
+/// only in status is not superseded here ([`restated`]). Left out: `.ktesio/`,
 /// documents a record was imported from or names in `ref` (editing them
 /// would make that record `source-changed` or `ref-changed`), dated
 /// documents and changelogs, `[check] keep_citations`, symlinks, binary
@@ -138,11 +184,13 @@ pub(crate) fn stale_citations(
     changed: &[String],
     all: bool,
 ) -> Vec<Finding> {
-    let heads = heads(records);
+    let by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+    let mut heads = heads(records);
+    let same = restated(&heads, &by_id);
+    heads.retain(|old, _| !same.contains(old.as_str()));
     if heads.is_empty() {
         return Vec::new();
     }
-    let by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let changed_set: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
     // Ids whose head is a record changed since `HEAD`.
     let fresh: BTreeSet<&str> = heads
