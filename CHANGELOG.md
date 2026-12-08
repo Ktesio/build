@@ -2,6 +2,15 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.26] - 2026-12-08
+
+A plain `ktb init` in a repo already set up now keeps that repo's hosts: run after an upgrade, it no longer adds OpenCode, or any host whose CLI is on the machine, to a repo that never chose it. Add a host with `ktb init --host`.
+
+### Fixed
+
+- `ktb init` with no `--host` covers the hosts in `ktesio.toml`'s `[tiers.<host>]` tables when the repo has any, and every detected host only in a repo with none. A host detected since setup is named, not added: `not_added` with `--json`, and a hint with the `ktb init --host ...` command that adds it. `ktb doctor`'s list of what init would change follows the same rule. (#226)
+- `ktb check` no longer gives a `stale-citation` for an intent restated only in status (`ktb record intent --supersedes ID --state S`, or a move): its body and checks are the same, so citations of the old id still hold, as `status` already counted them. A restatement with another body is still reported. (#224)
+
 ## [0.0.25] - 2026-12-08
 
 OpenCode 2 or newer is a fifth host. Run `ktb init --host opencode` in a repo to add it; everything it writes sits under `.opencode/`. With no `[run] host`, `ktb run` still takes the first host, alphabetically, that can run headless, so a repo with both opencode and zcode tiers now runs on opencode: set `[run] host` to keep zcode.
@@ -402,6 +411,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.26]: https://github.com/Ktesio/build/releases/tag/v0.0.26
 [0.0.25]: https://github.com/Ktesio/build/releases/tag/v0.0.25
 [0.0.24]: https://github.com/Ktesio/build/releases/tag/v0.0.24
 [0.0.23]: https://github.com/Ktesio/build/releases/tag/v0.0.23

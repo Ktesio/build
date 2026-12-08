@@ -133,11 +133,11 @@ What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old
 An example, shortened:
 
 ```text
-Ktesio Build 0.0.25  /home/you/your-repo
+Ktesio Build 0.0.26  /home/you/your-repo
   yes     config              ktesio.toml, hosts: claude, codex
   yes     rules               AGENTS.md block is current
-  yes     installed files     what ktb 0.0.25 installs
-  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.25
+  yes     installed files     what ktb 0.0.26 installs
+  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.26
 
 Codex
   tiers   fast default/low · balanced default/medium · deep default/high
