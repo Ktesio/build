@@ -1,7 +1,8 @@
 //! Context packs: the one slice of the project graph a task needs, built in
 //! milliseconds instead of an agent reading whole documents.
 //!
-//! 1. Seeds: the task's intent, the files and symbols it names.
+//! 1. Seeds: the task's intent (or planned task), the files and symbols it
+//!    names.
 //! 2. Graph walk: records whose paths cover the seeds, linked records, and
 //!    the modules that use or are used by the seeds. The budget limits depth.
 //! 3. Hybrid search (FTS5 + vectors, fused by reciprocal rank) for anything
@@ -15,7 +16,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use ktesio_embed::{Model, Vector};
-use ktesio_model::{Config, Error, Repo, Result, est_tokens, path_matches, valid_id};
+use ktesio_guard::Task;
+use ktesio_model::{
+    Config, Error, Kind, Repo, Result, ac_bare, ac_id, est_tokens, path_matches, valid_id,
+};
 use ktesio_store::rusqlite::params;
 use ktesio_store::{Store, fts_query};
 use serde::{Deserialize, Serialize};
@@ -36,7 +40,8 @@ const FILE_SYMS: usize = 40;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackArgs {
-    /// A record id (usually an intent) or free task text.
+    /// A record id (usually an intent), a planned task id (`tsk-`) or free
+    /// task text.
     #[serde(default)]
     pub task: String,
     /// Files (paths, prefixes or globs) the task touches.
@@ -365,11 +370,15 @@ pub fn pack(repo: &Repo, cfg: &Config, store: &mut Store, args: PackArgs) -> Res
     let t0 = Instant::now();
     let budget = budget(cfg, args.tier.as_deref())?;
     ktesio_index::sync(repo, cfg, store, false)?;
+    let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
+    // A task's plan lives in run state, which no sync sees change: the
+    // task itself is part of the key, so an amended task gets a new pack.
     let key = xxh3_64(
         format!(
-            "{generation}\0{}\0{budget}",
-            serde_json::to_string(&args).unwrap_or_default()
+            "{generation}\0{}\0{budget}\0{}",
+            serde_json::to_string(&args).unwrap_or_default(),
+            serde_json::to_string(&task).unwrap_or_default()
         )
         .as_bytes(),
     ) as i64;
@@ -381,15 +390,78 @@ pub fn pack(repo: &Repo, cfg: &Config, store: &mut Store, args: PackArgs) -> Res
         }
     }
     let model = ktesio_index::model(store, cfg, false).ok();
-    let out = build(store, model.as_ref(), &args, budget, t0)?;
+    let out = build(store, model.as_ref(), &args, task.as_ref(), budget, t0)?;
     store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default())?;
     Ok(out)
+}
+
+/// The planned task `text` names (`tsk-` and six characters, as verify
+/// reads it), with its slice's intent followed to the live record when the
+/// intent was restated since the plan. Not a task id: None.
+fn planned(repo: &Repo, store: &Store, text: &str) -> Result<Option<Task>> {
+    if !(text.len() == 10 && text.starts_with("tsk-")) {
+        return Ok(None);
+    }
+    let Some(mut t) = ktesio_guard::task(store, text)? else {
+        return Err(Error::usage(format!(
+            "unknown task {text}: pack takes a task id from `plan`, a record id or task text"
+        )));
+    };
+    if !t.intent.is_empty() {
+        let live: Option<bool> = store
+            .conn
+            .query_row("SELECT active FROM recs WHERE id=?1", [&t.intent], |r| {
+                r.get(0)
+            })
+            .ok();
+        if live == Some(false) {
+            let (records, _) = repo.load(&Kind::ALL)?;
+            if let Some(head) = ktesio_model::heads(&records).get(&t.intent) {
+                t.intent = head.clone();
+            }
+        }
+    }
+    Ok(Some(t))
+}
+
+/// The Task section for a planned task: what it is, where, how it is
+/// checked, and the text of the intent's acceptance checks it covers.
+fn task_text(t: &Task, intent: Option<&Rec>) -> String {
+    let mut s = format!("### {} (task, {}, {}): {}\n", t.id, t.kind, t.tier, t.goal);
+    if let Some(r) = intent {
+        s.push_str(&format!("intent: {} {}\n", r.id, r.title));
+    } else if !t.intent.is_empty() {
+        s.push_str(&format!("intent: {}\n", t.intent));
+    }
+    if !t.files.is_empty() {
+        s.push_str(&format!("files: {}\n", t.files.join(", ")));
+    }
+    if !t.check.is_empty() {
+        s.push_str(&format!("done when this passes: `{}`\n", t.check));
+    }
+    if !t.acs.is_empty() {
+        s.push_str("acceptance checks (cite each id in a test):\n");
+        for ac in &t.acs {
+            let bare = ac_bare(ac);
+            let line = intent.and_then(|r| r.body.lines().find(|l| ac_id(l) == Some(bare)));
+            match line {
+                Some(l) => {
+                    let l = l.trim().trim_start_matches(['-', '*', ' ']);
+                    let said = l.split_once(':').map_or("", |(_, x)| x.trim());
+                    s.push_str(&format!("- {}#{bare}: {said}\n", t.intent));
+                }
+                None => s.push_str(&format!("- {}#{bare}\n", t.intent)),
+            }
+        }
+    }
+    s
 }
 
 fn build(
     store: &Store,
     model: Option<&Model>,
     args: &PackArgs,
+    planned: Option<&Task>,
     budget: usize,
     t0: Instant,
 ) -> Result<PackOut> {
@@ -402,7 +474,26 @@ fn build(
     let mut ids: Vec<String> = args.ids.clone();
     let mut file_pats: Vec<String> = args.files.clone();
     let mut task_rec = None;
-    if valid_id(&text) {
+    if let Some(t) = planned {
+        // A planned task: its goal is the search text, its files the scope
+        // (the intent's paths when it names none), and its intent, the
+        // records that intent links to and its assumptions are named.
+        text = t.goal.clone();
+        let intent = by_id.get(t.intent.as_str());
+        if t.files.is_empty() {
+            file_pats.extend(intent.iter().flat_map(|r| r.paths.iter().cloned()));
+        }
+        file_pats.extend(t.files.iter().cloned());
+        if let Some(r) = intent {
+            ids.push(r.id.clone());
+            ids.extend(
+                r.links
+                    .iter()
+                    .filter_map(|l| l.split_once(':').map(|(_, id)| id.to_string())),
+            );
+        }
+        ids.extend(t.asms.iter().cloned());
+    } else if valid_id(&text) {
         match by_id.get(text.as_str()) {
             Some(r) => {
                 task_rec = Some((*r).clone());
@@ -640,7 +731,16 @@ fn build(
         });
     }
     // Task.
-    if let Some(t) = &task_rec {
+    if let Some(t) = planned {
+        secs.push(Section {
+            order: (10, 0),
+            prio: 0,
+            full: task_text(t, by_id.get(t.intent.as_str()).copied()),
+            short: format!("- {} {}\n", t.id, first_line(&t.goal, 300)),
+            id: None,
+            file: None,
+        });
+    } else if let Some(t) = &task_rec {
         secs.push(Section {
             order: (10, 0),
             prio: 0,

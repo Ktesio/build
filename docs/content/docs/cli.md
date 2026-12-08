@@ -140,7 +140,7 @@ See [Context packs](@/docs/context.md).
 ktb pack [TASK|ID] [--file F].. [--id ID].. [--tier fast|balanced|deep]
 ```
 
-Prints the context a task needs, cut to the tier's token budget. The argument is free text or a record id, usually an intent.
+Prints the context a task needs, cut to the tier's token budget. The argument is free text, a record id (usually an intent) or a task id from `plan`.
 
 - `--file` names a file, folder or glob the task touches. Repeat.
 - `--id` names a record to include. Repeat.
