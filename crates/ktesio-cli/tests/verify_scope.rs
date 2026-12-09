@@ -147,6 +147,8 @@ fn left_out(v: &Value) -> Vec<String> {
 /// another session works in it too. The task verified first commits its own
 /// file and its slice's records; its sibling's edit, the other session's
 /// files and records, and a file nobody planned stay out and are named.
+/// int-fgx9yp#ac3: none of them is a tracked edit outside the slice, which
+/// would hold the commit.
 #[test]
 fn a_task_commits_only_its_own_changes() {
     let r = Repo::new("own");
@@ -183,8 +185,7 @@ fn a_task_commits_only_its_own_changes() {
     let about = r.record(&["lesson", "--title", "a is short", "--path", "src/a.txt"]);
     // The sibling task, still running.
     r.put("src/b.txt", "b\n");
-    // Another session: a tracked edit, a new file, its own records.
-    r.put("docs/design.md", "a better design\n");
+    // Another session: a new file, its own records.
     r.put("docs/draft.md", "new\n");
     let other = r.record(&[
         "decision",
@@ -210,8 +211,7 @@ fn a_task_commits_only_its_own_changes() {
     got.sort();
     assert_eq!(got, want, "{v}");
     let mut out = vec![
-        "docs/design.md".to_string(),
-        "docs/draft.md".into(),
+        "docs/draft.md".to_string(),
         "src/a_test.txt".into(),
         "src/b.txt".into(),
         other.clone(),
@@ -235,7 +235,7 @@ fn a_task_commits_only_its_own_changes() {
     let v = r.ok(&["verify", &t[1], "--commit", "--json"], "");
     assert_eq!(r.committed(), ["src/b.txt"], "{v}");
     let status = r.git(&["status", "--porcelain"]);
-    for p in ["docs/design.md", "docs/draft.md", &other, &bare] {
+    for p in ["docs/draft.md", &other, &bare] {
         assert!(
             status.contains(p),
             "{p} is still the other session's: {status}"
@@ -263,6 +263,8 @@ fn unnamed_changes_fail_or_commit_as_before() {
         "{v}"
     );
     assert_eq!(r.git(&["log", "--oneline"]).lines().count(), 1);
+    // int-fgx9yp#ac1: left in the tree, it would hold the commits below.
+    r.git(&["checkout", "docs/design.md"]);
 
     // Both tasks done; a review fix to the first task's file goes in on the
     // last task, as the slice's.
@@ -274,10 +276,10 @@ fn unnamed_changes_fail_or_commit_as_before() {
     r.put("src/c.txt", "c, reviewed\n");
     let v = r.ok(&["verify", &t[1], "--commit", "--json"], "");
     assert_eq!(r.committed(), ["src/c.txt"], "{v}");
-    assert!(r.git(&["status", "--porcelain"]).contains("docs/design.md"));
 
     // A task that names no files commits every change, as before.
     let t = r.plan(json!({"tasks": [{"goal": "Tidy up"}]}));
+    r.put("docs/design.md", "changed instead\n");
     r.put("src/a.txt", "tidy\n");
     r.ok(&["verify", &t[0], "--commit", "--json"], "");
     assert_eq!(r.committed(), ["docs/design.md", "src/a.txt"]);
@@ -298,7 +300,10 @@ fn deletions_go_in_and_a_failed_commit_unstages() {
     r.put("src/old.txt", "old\n");
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "old"]);
+    // int-fgx9yp#ac3: the first task runs alone; the next two side by
+    // side, so the sibling's tracked edit does not hold this commit.
     let t = r.plan(json!({"tasks": [
+        {"goal": "Set up", "files": ["src/setup.txt"]},
         {"goal": "Drop two files", "files": ["src/a.txt", "src/old.txt"]},
         {"goal": "Change the design", "files": ["docs/design.md"]}
     ]}));
@@ -314,7 +319,7 @@ fn deletions_go_in_and_a_failed_commit_unstages() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let o = r.run(&["verify", &t[0], "--commit", "--json"], "");
+    let o = r.run(&["verify", &t[1], "--commit", "--json"], "");
     assert!(!o.status.success());
     assert_eq!(
         r.git(&["diff", "--cached", "--name-only"]),
@@ -323,7 +328,7 @@ fn deletions_go_in_and_a_failed_commit_unstages() {
     );
     std::fs::remove_file(&hook).unwrap();
 
-    let v = r.ok(&["verify", &t[0], "--commit", "--json"], "");
+    let v = r.ok(&["verify", &t[1], "--commit", "--json"], "");
     assert_eq!(r.committed(), ["src/a.txt", "src/old.txt"], "{v}");
     assert_eq!(left_out(&v), ["docs/design.md"], "{v}");
 }
