@@ -2990,6 +2990,9 @@ impl<'a> Ctx<'a> {
         let heads = ktesio_model::heads(records);
         let by_id: BTreeMap<&str, &Record> =
             records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+        // Any history record, by hand too: only matches an entry to its old
+        // record. Which records a later import may revive is `import`'s
+        // `dropped_ids`, the importer's own history records alone.
         let dropped: std::collections::BTreeSet<&str> = records
             .iter()
             .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
@@ -7395,7 +7398,15 @@ pub fn import_with(
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
         .collect();
     let (by_loc, forks) = places(&live, &items);
+    // Only the importer's own history records (they have a `source`) say
+    // "dropped": one written by hand settles what it supersedes.
     let dropped_ids: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && r.meta.tags.iter().any(|t| t == "history"))
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    // What any history record superseded, by the importer or by hand.
+    let retired_ids: std::collections::BTreeSet<&str> = records
         .iter()
         .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -7408,7 +7419,7 @@ pub fn import_with(
         .iter()
         .filter(|r| !r.meta.source.is_empty() && !by_loc.contains_key(loc(&r.meta.source)))
         .filter(|r| {
-            !r.meta.tags.iter().any(|t| t == "part") || dropped_ids.contains(r.meta.id.as_str())
+            !r.meta.tags.iter().any(|t| t == "part") || retired_ids.contains(r.meta.id.as_str())
         })
         .map(|r| (loc(&r.meta.source), r))
         .collect();
@@ -7650,7 +7661,7 @@ pub fn import_with(
                 !r.meta.source.is_empty()
                     && gone.contains(r.meta.id.as_str())
                     && (!r.meta.tags.iter().any(|t| t == "part")
-                        || dropped_ids.contains(r.meta.id.as_str()))
+                        || retired_ids.contains(r.meta.id.as_str()))
                     && shared(r).is_some()
             })
         };
@@ -7797,7 +7808,71 @@ pub fn import_with(
             changes: None,
         });
     }
+    // Any other settled document stays as it is: the parts a new cut
+    // gives it, and a history record over records already past, are not
+    // written. Its epic's new stories are.
+    let restated_parts: std::collections::BTreeSet<String> =
+        restated.iter().flat_map(|r| r.parts.clone()).collect();
     items.extend(restated);
+    let unwritten: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.state == "same" && gone.contains(i.id.as_str()))
+        .flat_map(|i| i.parts.iter())
+        .filter(|l| !restated_parts.contains(*l))
+        .cloned()
+        .collect();
+    items.retain(|i| {
+        !(i.state == "new"
+            && i.tags.iter().any(|t| t == "part")
+            && unwritten.contains(loc(&i.source)))
+    });
+    // Past: superseded, and what stands for it now is no live intent that
+    // is still pursued (one restated by hand is dropped with its document;
+    // a done one keeps no history record over it, as `closed_already`).
+    let history_new = items
+        .iter()
+        .any(|i| i.state == "new" && i.tags.iter().any(|t| t == "history"));
+    let finished = if history_new {
+        done.get_or_insert_with(|| ktesio_model::done_intents(&repo.root, &records))
+            .clone()
+    } else {
+        Default::default()
+    };
+    let past_id = |id: &str| {
+        gone.contains(id)
+            && heads
+                .get(id)
+                .and_then(|h| by_id.get(h.as_str()))
+                .is_none_or(|h| {
+                    h.meta.kind != Kind::Intent
+                        || finished.contains(&h.meta.id)
+                        || h.meta.tags.iter().any(|t| {
+                            t == "history"
+                                || t == "status-done"
+                                || t.strip_prefix("status-")
+                                    .is_some_and(ktesio_model::status_dropped)
+                        })
+                })
+    };
+    let settled_at = |l: &str| {
+        !l.starts_with("id:")
+            && !by_loc.contains_key(l)
+            && items
+                .iter()
+                .find(|i| loc(&i.source) == l)
+                .is_none_or(|i| i.state == "same" && past_id(&i.id))
+    };
+    let past: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| {
+            i.state == "new"
+                && i.tags.iter().any(|t| t == "history")
+                && !i.replaces.is_empty()
+                && i.replaces.iter().all(|l| settled_at(l))
+        })
+        .map(|i| i.source.clone())
+        .collect();
+    items.retain(|i| !past.contains(&i.source));
     let by_hand_kept = keep_by_hand(&mut items, &by_id, &gone);
     keep_same(&mut items, &by_loc, &heads);
     describe_changes(&mut items, &records, &by_loc, &heads);
