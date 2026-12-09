@@ -185,6 +185,7 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 | [Headless and goal runs](https://build.ktesio.dev/docs/run/) | `ktb run` for a slice or a whole goal, and what happens at the cap |
 | [Budgets and cost](https://build.ktesio.dev/docs/budgets/) | token budgets, spend caps, and cost per merged change with `ktb report` |
 | [Status, digest and settling](https://build.ktesio.dev/docs/status/) | the next step, what's left, the digest, and settling assumptions |
+| [Status rules](https://build.ktesio.dev/docs/statuses/) | your own intent statuses in `[[status]]`: what each one does to next, goal runs and the done count |
 | [Work as a team](https://build.ktesio.dev/docs/teams/) | what to commit, reviewing records, one config, one `ktb` version, shared routing |
 | [Migrate from BMAD or SpecKit](https://build.ktesio.dev/docs/migrate/) | what `ktb import` reads, what maps to what, and cleanup |
 | **Reference** | |

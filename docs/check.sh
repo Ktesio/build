@@ -77,6 +77,90 @@ fi
 # The search dialog needs the index Zola builds (int-m5qfma#ac5).
 [ -f public/search_index.en.json ] || bad "public/search_index.en.json is missing: build_search_index must be on"
 
+# The header's theme control: hidden until site.js shows it, so with JavaScript off the page
+# follows the OS through color-scheme and light-dark(); theme.js applies a stored choice before
+# the first paint, so it survives a reload (int-zy8tcq#ac4).
+grep -Eq '<button[^>]*class=["'"'"']?theme[^>]*hidden' "$home" || bad "the header has no theme control hidden until the script shows it"
+grep -Eq '<script[^>]*src=["'"'"']?[^"'"'"' >]*theme\.js' "$home" || bad "the home page doesn't load theme.js"
+grep -q 'localStorage.getItem("theme")' static/js/theme.js || bad "theme.js doesn't read the stored choice"
+grep -q 'localStorage.setItem("theme"' static/js/site.js || bad "site.js doesn't store the choice"
+grep -q 'color-scheme: light dark' static/css/site.css && grep -q 'light-dark(' static/css/site.css || bad "site.css must follow the OS with color-scheme: light dark and light-dark()"
+
+# The Ledger mark everywhere, and no trace of the brick (int-zy8tcq#ac7).
+mark='M5 2h3v13.5H5z'
+for f in static/logo.svg static/favicon.svg static/og.html public/404.html "$home"; do
+  grep -qF "$mark" "$f" || bad "$f doesn't carry the mark"
+done
+if grep -rqi 'brick' templates static/css; then
+  bad "a template or stylesheet still names the brick mark"
+fi
+
+# How it works stays a short tour with its step headings (int-m5qfma#ac2).
+hiw=content/docs/how-it-works.md
+words=$(awk '/^---$/{c++; next} c>=2' "$hiw" | wc -w | tr -d ' ')
+[ "$words" -lt 1500 ] || bad "$hiw has $words words; the limit is 1,500"
+for h in "Plan" "Guard: the cost of being wrong" "Verify" "Run headless" "Run a goal" "At the cap" "Settle and check" "What's left and what's next" "Import from BMAD or SpecKit"; do
+  grep -Eq "^#+ $h\$" "$hiw" || bad "$hiw has no heading '$h'"
+done
+
+# One topic per page; the old learning page redirects (int-m5qfma#ac3).
+for p in routing planning verification run status budgets teams migrate hosts cli; do
+  [ -f "content/docs/$p.md" ] || bad "content/docs/$p.md is missing"
+done
+[ ! -f content/docs/learning.md ] || bad "content/docs/learning.md should be gone"
+grep -q '^/docs/learning/ /docs/routing/ 301' static/_redirects || bad "static/_redirects doesn't send /docs/learning/ to /docs/routing/"
+grep -q '<title>Redirect</title>' public/docs/learning/index.html 2>/dev/null || bad "no alias page at /docs/learning/"
+
+# The figures and names the docs share (int-m5qfma#ac7).
+grep -q 'hit@1 ≥ 62%' content/docs/search.md || bad "search.md doesn't state the recall floor as hit@1 ≥ 62%"
+grep -q 'plan, guard, run, settle' ../README.md || bad "README doesn't name the steps 'plan, guard, run, settle'"
+grep -q 'plan, guard, run, settle' "$hiw" || bad "$hiw doesn't name the steps 'plan, guard, run, settle'"
+grep -qi 'Plan, guard, run, settle' "$home" || bad "the home page doesn't name the steps 'plan, guard, run, settle'"
+for f in content/docs/*.md; do
+  b=${f##*/}; b=${b%.md}
+  [ "$b" = _index ] && continue
+  grep -q "build.ktesio.dev/docs/$b/" ../README.md || bad "README's docs table doesn't list docs/$b"
+done
+
+# Every command and config table is described outside code blocks, so the search index has it (int-m5qfma#ac8).
+prose() { awk '/^```/{f=!f; next} !f' "$1"; }
+for c in $(grep -oE '^  ktb [a-z-]+' ../crates/ktesio-cli/src/help.txt | awk '{print $2}' | sort -u); do
+  prose content/docs/cli.md | grep -Eq "ktb $c([^a-z-]|\$)|\`$c\`" || bad "cli.md doesn't describe ktb $c outside a code block"
+done
+for t in index verify guard budgets team run check tiers trackers status; do
+  prose content/docs/configuration.md | grep -Eq "\[\[?$t\]\]?|\[\[?[a-z]+\.$t" || bad "configuration.md has no [$t] section"
+done
+
+# The home page: its h1, its sections in order, and no figure typed into the template (int-gyzqec#ac1, int-gyzqec#ac2).
+grep -q '<h1>The second feature should cost less than the first.</h1>' "$home" || bad "the home page's h1 changed"
+order=$(grep -Eo '<section[^>]*[[:space:]]id="?[a-z]+' "$home" | sed -E 's/.*id="?//' | tr '\n' ' ')
+[ "$order" = "why run memory budget done teams overhead benchmarks start " ] || bad "home sections are '$order', not why run memory budget done teams overhead benchmarks start"
+grep -q 'load_data(path="data/facts.toml")' templates/index.html || bad "the home template doesn't read data/facts.toml"
+if sed 's/{[{%][^}]*[}%]}//g' templates/index.html | grep -Eq '\$[0-9]|[0-9]+ ?ms\b'; then
+  bad "templates/index.html types a cost or a time; put it in data/facts.toml"
+fi
+
+# The home page reads with JavaScript off: the run sheet is complete in the HTML and its play
+# button stays hidden until home.js shows it (int-gyzqec#ac3).
+grep -Eq '<button[^>]*class=["'"'"']?play[^>]*hidden' "$home" || bad "the run sheet's play button isn't hidden without JavaScript"
+[ "$(grep -o 'class="\{0,1\}s-row' "$home" | wc -l | tr -d ' ')" -ge 4 ] || bad "the run sheet's rows are missing from the HTML"
+
+# Where it loses, and how much one sample says (int-gyzqec#ac4); no unsourced multiplier (int-gyzqec#ac5).
+text=$(sed 's/<[^>]*>/ /g' "$home")
+echo "$text" | grep -q 'On small repos, plain Claude Code is cheaper' || bad "the home page doesn't say plain Claude Code is cheaper on small repos"
+echo "$text" | grep -qi 'one sample per flow' || bad "the home page doesn't say the comparison is one sample per flow"
+if echo "$text" | grep -Eq '[0-9](\.[0-9]+)? ?(×|x (faster|cheaper|fewer|less|more))'; then
+  bad "the home page states a multiplier; give the figures and their benchmark instead"
+fi
+
+# For teams: its own page, linked from the header, covering the team topics (int-gyzqec#ac6).
+[ -f public/teams/index.html ] || bad "/teams/ is missing"
+grep -q 'href="\{0,1\}/teams/' "$home" || bad "the header doesn't link /teams/"
+teams=$(sed 's/<[^>]*>/ /g' public/teams/index.html)
+for w in "records" "ktesio.toml" "pin" "routing" "cap" "ktb report"; do
+  echo "$teams" | grep -qi "$w" || bad "/teams/ doesn't cover '$w'"
+done
+
 # Page weight: uncompressed totals, in bytes (dec-famxeh, int-zy8tcq#ac8).
 # Each ceiling sits about 15% above what the site weighed on 2026-11-30 (fonts 322,168, scripts 9,882,
 # styles 40,468). Raise one on purpose, in the PR that needs it.

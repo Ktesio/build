@@ -38,6 +38,8 @@ fn records_page() -> String {
     std::fs::read_to_string(path).expect("docs/content/docs/records.md")
 }
 
+/// int-m5qfma#ac4: the docs pages these tests read survive the docs
+/// restructure (run with `--test update --test release --test budgets`).
 #[test]
 fn records_page_documents_every_field_kind_and_link() {
     let page = records_page();
