@@ -63,10 +63,14 @@ impl Repo {
         self.git(&["log", "-1", "--format=%h"])
     }
     fn run(&self, args: &[&str]) -> Output {
+        self.run_on(args, "")
+    }
+    /// `run` with `first` ahead of everything else on PATH.
+    fn run_on(&self, args: &[&str], first: &str) -> Output {
         let bin = env!("CARGO_BIN_EXE_ktb");
         // Only ktb's folder and the system's, so no host on this machine is detected.
         let path = format!(
-            "{}:/usr/bin:/bin",
+            "{first}{}:/usr/bin:/bin",
             Path::new(bin).parent().unwrap().display()
         );
         Command::new(bin)
@@ -301,4 +305,69 @@ fn a_codex_entry_deleted_on_a_merged_branch_stays_deleted() {
         "{installed}"
     );
     assert!(!r.has_codex());
+}
+
+/// int-tyw031#ac5: init looks in git's history for a deleted entry only
+/// when the file is missing and init would write it. A `git` ahead on PATH
+/// logs every call ktb makes.
+#[test]
+fn the_history_lookup_runs_only_for_a_missing_entry() {
+    let r = Repo::new("lookup");
+    let shim = r.dir.join("shim");
+    std::fs::create_dir_all(&shim).unwrap();
+    let log = r.dir.join("git.log");
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    std::fs::write(
+        shim.join("git"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let first = format!("{}:", shim.display());
+    let lookups = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains(" log ") && l.ends_with(CODEX))
+            .count()
+    };
+
+    // The file is there: nothing to look up.
+    let o = r.run_on(&["init", "--json"], &first);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        lookups(),
+        0,
+        "{}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
+
+    // Deleted in a commit: init looks, finds it and keeps it deleted.
+    let h = r.delete_codex();
+    let o = r.run_on(&["init", "--json"], &first);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        lookups() >= 1,
+        "{}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        step(&v, CODEX)["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&h),
+        "{v}"
+    );
 }

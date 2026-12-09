@@ -96,6 +96,8 @@ fn tiers_cfg() -> Config {
     .unwrap()
 }
 
+/// int-v6pvrx#ac3: with neither tasks, calls nor a slice, plan is still
+/// refused with "plan needs tasks or calls".
 #[test]
 fn plan_input_errors() {
     let t = Tmp::new("errors");
@@ -331,7 +333,7 @@ fn amend_changes_only_the_tasks_given() {
 
 #[test]
 fn a_slice_alone_replans_it_as_it_stands() {
-    // int-v6pvrx#ac1, #ac2: as the ktb-build skill sends them (#229).
+    // int-v6pvrx#ac1, int-v6pvrx#ac2: as the ktb-build skill sends them (#229).
     let t = Tmp::new("replan-slice");
     let s = mem();
     let cfg = tiers_cfg();

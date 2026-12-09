@@ -148,7 +148,8 @@ fn tables(text: &str) -> Vec<Vec<&str>> {
 
 const ADR: &str = "docs/decision-records/adrs/0009-retire-bmad-for-ktesio-build.md";
 
-/// int-zcfdj6#ac1 to #ac7 on a repo like the one the old text failed on:
+/// int-zcfdj6#ac1, int-zcfdj6#ac2, int-zcfdj6#ac3, int-zcfdj6#ac4,
+/// int-zcfdj6#ac5, int-zcfdj6#ac6, int-zcfdj6#ac7 on a repo like the one the old text failed on:
 /// subjects that run to paragraphs, three records over one changed file, a
 /// spent leash, a question, counted cost, and nothing to learn from.
 #[test]
