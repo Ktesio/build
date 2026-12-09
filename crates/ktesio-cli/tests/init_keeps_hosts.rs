@@ -76,7 +76,7 @@ fn hosts(out: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// int-6hpybg#ac1, #ac2: OpenCode's config folder appears after setup;
+/// int-6hpybg#ac1, int-6hpybg#ac2: OpenCode's config folder appears after setup;
 /// a plain init keeps claude only, writes nothing for OpenCode and names
 /// it with the command that adds it.
 #[test]

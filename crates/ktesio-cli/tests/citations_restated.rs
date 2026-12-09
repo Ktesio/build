@@ -138,7 +138,7 @@ fn a_status_restatement_keeps_citations_live() {
     assert_eq!(r.stale(&["--all"]), Vec::<String>::new(), "chain");
 }
 
-/// int-j99be7#ac2, #ac3: a rewrite makes the old id stale, whatever status
+/// int-j99be7#ac2, int-j99be7#ac3: a rewrite makes the old id stale, whatever status
 /// moves follow it; the id after the rewrite stays live.
 #[test]
 fn a_rewrite_still_makes_citations_stale() {
