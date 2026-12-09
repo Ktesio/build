@@ -255,7 +255,7 @@ fn a_digest_reads_as_tables_then_actions() {
     assert!(
         drift.iter().any(|m| m
             == &json!(format!(
-                "{close} (Leftover slices are closed with ktb plan --close) covers changed code: {ADR}; is it still true?"
+                "{close} (Leftover slices are closed with ktb plan --close) covers changed code: {ADR}; is it still true? If so: `ktb check --confirm {close}`"
             ))),
         "{d}"
     );

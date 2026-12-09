@@ -754,10 +754,11 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 "warn",
                 &r.meta.id,
                 format!(
-                    "{} ({}) covers changed code: {}{more}; is it still true?",
+                    "{} ({}) covers changed code: {}{more}; is it still true? If so: `ktb check --confirm {}`",
                     r.meta.id,
                     r.meta.title,
-                    shown.join(", ")
+                    shown.join(", "),
+                    r.meta.id
                 ),
             )
             .of([*r]);
