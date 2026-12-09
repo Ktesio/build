@@ -2,6 +2,19 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.28] - 2026-12-09
+
+A SpecKit re-import into a repo where you superseded the imported records by hand no longer reports them as changed, or splits a settled spec again. `verify` can conclude a merge under a message you give, and a `stale` finding says how to confirm a record that still holds.
+
+### Changed
+
+- `ktb verify merge --commit --message TEXT` (MCP `message`) concludes a merge in progress under that message instead of the one git prepared, still with no trailers but `Ktesio-Warn`. Before, a message during a merge was refused. Without one, the merge keeps git's message as before. (#240)
+- A `stale` finding from `check` and the digest ends with the command that answers it when the record still holds: `If so: ktb check --confirm <id>`. (#239)
+
+### Fixed
+
+- `ktb import` (SpecKit or BMAD) leaves records you superseded with a hand-written `history` decision as they are: a re-import's dry run no longer reports them `changed` with empty `changes`, and no longer cuts a spec you settled into new part intents and a `Dropped:` decision. A document the importer itself dropped is still revived when it reads live again. (#236)
+
 ## [0.0.27] - 2026-12-09
 
 The ktb-build skill's steps now work as written: `plan` takes a slice with only triage verdicts, or the slice alone, and `pack` takes a planned task id. Assumptions no longer go `stale` when a changelog or a shared ledger changes. A new `[check] shared` key in `ktesio.toml` names more such files; a ktb older than 0.0.27 refuses a `ktesio.toml` that has it.
@@ -425,6 +438,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.28]: https://github.com/Ktesio/build/releases/tag/v0.0.28
 [0.0.27]: https://github.com/Ktesio/build/releases/tag/v0.0.27
 [0.0.26]: https://github.com/Ktesio/build/releases/tag/v0.0.26
 [0.0.25]: https://github.com/Ktesio/build/releases/tag/v0.0.25
