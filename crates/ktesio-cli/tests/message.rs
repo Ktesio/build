@@ -125,7 +125,7 @@ impl Drop for Repo {
     }
 }
 
-/// int-a3aqb8#ac1: the message given is the commit's, its first line the
+/// int-74q2qm#ac1: the message given is the commit's, its first line the
 /// subject, and the task's trailers follow it.
 #[test]
 fn a_message_replaces_the_subject_and_keeps_the_trailers() {
@@ -183,7 +183,7 @@ fn a_message_replaces_the_subject_and_keeps_the_trailers() {
     assert!(r.message().contains("Change a"), "{}", r.message());
 }
 
-/// int-a3aqb8#ac1: `--message -` reads the message from stdin, and trailers
+/// int-74q2qm#ac1: `--message -` reads the message from stdin, and trailers
 /// it ends with share one block with verify's, so git reads them all.
 #[test]
 fn a_message_on_stdin_keeps_its_own_trailers() {
@@ -233,7 +233,7 @@ fn a_message_on_stdin_keeps_its_own_trailers() {
     assert_eq!(o.status.code(), Some(2), "an empty stdin is no message");
 }
 
-/// int-a3aqb8#ac2: the MCP `verify` tool takes the same `message`, and its
+/// int-74q2qm#ac2: the MCP `verify` tool takes the same `message`, and its
 /// schema says so.
 #[test]
 fn mcp_verify_takes_a_message() {
@@ -275,8 +275,8 @@ fn mcp_verify_takes_a_message() {
     );
 }
 
-/// int-a3aqb8#ac3: a message with nothing to commit under it is refused
-/// before any check runs, and so is one for a merge, which keeps git's.
+/// int-74q2qm#ac3: a message with nothing to commit under it is refused
+/// before any check runs.
 #[test]
 fn a_message_needs_a_commit_of_its_own() {
     let r = Repo::new("refused");
@@ -295,31 +295,26 @@ fn a_message_needs_a_commit_of_its_own() {
     assert_eq!(o.status.code(), Some(2), "-m needs its value");
     assert_eq!(r.git(&["log", "-1", "--format=%s"]).trim(), "start");
     r.ok(&["verify", &t, "--commit", "--json"], "");
+}
 
-    // A merge in progress keeps the message git prepared.
-    r.git(&["checkout", "-q", "-b", "side", "HEAD~1"]);
-    r.put("src/c.txt", "side\n");
-    r.git(&["add", "-A"]);
-    r.git(&["commit", "-qm", "side work"]);
-    r.git(&["checkout", "-q", "-"]);
-    r.git(&["merge", "-q", "--no-commit", "--no-ff", "side"]);
-    let o = r.run(
-        &[
-            "verify",
-            "merge",
-            "--commit",
-            "-m",
-            "Merge it my way",
-            "--json",
-        ],
-        "",
-    );
-    assert_eq!(o.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&o.stderr).contains("merge"),
-        "{}",
-        String::from_utf8_lossy(&o.stderr)
-    );
+/// int-74q2qm#ac4: a merge in progress keeps git's message, or takes the
+/// one given, with no trailers either way.
+#[test]
+fn a_merge_keeps_gits_message_or_takes_the_one_given() {
+    let r = Repo::new("merge-message");
+    let (t, _) = r.task();
+    r.put("src/a.txt", "two\n");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    let merge = |branch: &str, file: &str| {
+        r.git(&["checkout", "-q", "-b", branch, "HEAD~1"]);
+        r.put(file, "side\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "side work"]);
+        r.git(&["checkout", "-q", "-"]);
+        r.git(&["merge", "-q", "--no-commit", "--no-ff", branch]);
+    };
+
+    merge("side", "src/c.txt");
     let v = r.ok(&["verify", "merge", "--commit", "--json"], "");
     assert_eq!(v["pass"], true, "{v}");
     assert!(
@@ -327,5 +322,30 @@ fn a_message_needs_a_commit_of_its_own() {
             .starts_with("Merge branch 'side'"),
         "{}",
         r.message()
+    );
+
+    merge("other", "src/d.txt");
+    let v = r.ok(
+        &[
+            "verify",
+            "merge",
+            "--commit",
+            "-m",
+            "Merge other: take its d\n\nWhy it was merged.",
+            "--json",
+        ],
+        "",
+    );
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(
+        r.message().trim_end(),
+        "Merge other: take its d\n\nWhy it was merged."
+    );
+    assert_eq!(
+        r.git(&["rev-list", "--parents", "-n1", "HEAD"])
+            .split_whitespace()
+            .count(),
+        3,
+        "a merge commit"
     );
 }

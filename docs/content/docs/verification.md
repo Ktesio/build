@@ -98,7 +98,7 @@ A revert made by `ktb reject --revert` carries `Ktesio-Rejected` and `Ktesio-Dec
 ktb verify tsk-… --commit --message "fix(pay): round fees half up"
 ```
 
-`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added. When git reads your message's last paragraph as trailers (such as `Co-Authored-By:`, by `git interpret-trailers` rules), they join that block after yours. Otherwise they start a paragraph of their own. A message needs `--commit`, and a merge keeps the message git wrote.
+`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added. When git reads your message's last paragraph as trailers (such as `Co-Authored-By:`, by `git interpret-trailers` rules), they join that block after yours. Otherwise they start a paragraph of their own. A message needs `--commit`. During a merge it replaces the message git wrote, and the only trailer is `Ktesio-Warn`.
 
 ## Records-only commits
 
@@ -121,7 +121,7 @@ ktb verify merge --commit
 While a merge is in progress, verify checks the merged tree like any change.
 
 - **Conflicts:** verify fails while one is unresolved. A text file both branches have is resolved once its conflict markers are gone. Any other conflict, such as a binary file or a file one branch deleted, is resolved once you `git add` or `git rm` the path.
-- **On a pass:** it concludes the merge with the message git wrote, adds no trailers but `Ktesio-Warn`, and counts no attempt.
+- **On a pass:** it concludes the merge with the message git wrote, or with `--message` when you give one, adds no trailers but `Ktesio-Warn`, and counts no attempt.
 - **What the commit holds:** what git merged plus every tracked change made since. Untracked files stay out.
 - **Review:** the review lenses cover only the files that differ from both branches: the conflicts you resolved and the files both changed.
 - **Fast-forward:** if git fast-forwards, there is no merge to conclude.

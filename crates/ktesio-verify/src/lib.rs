@@ -1214,17 +1214,10 @@ pub fn verify(
         // or fixed since; untracked files are never part of it.
         a.tracked = true;
     }
-    if !a.message.trim().is_empty() {
-        if !a.commit {
-            return Err(Error::usage(
-                "a message is for the commit: pass `--commit` (`commit: true`) with it",
-            ));
-        }
-        if merging {
-            return Err(Error::usage(
-                "a merge in progress is committed under the message git prepared: verify it without a message",
-            ));
-        }
+    if !a.message.trim().is_empty() && !a.commit {
+        return Err(Error::usage(
+            "a message is for the commit: pass `--commit` (`commit: true`) with it",
+        ));
     }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
@@ -1759,13 +1752,16 @@ pub fn verify(
                 }
                 return Err(e);
             }
-            // A merge keeps git's own message, minus its comment lines.
-            let how: &[&str] = if merging {
+            // A merge keeps git's own message, minus its comment lines,
+            // unless the person gave one.
+            let how: &[&str] = if merging && a.message.trim().is_empty() {
                 &["commit", "-q", "--no-edit", "--cleanup=strip"]
+            } else if merging {
+                &["commit", "-q", "-F", "-", "--cleanup=strip"]
             } else {
                 &["commit", "-q", "-F", "-"]
             };
-            // A merge keeps git's message, so its trailers go on by git.
+            // A merge's message is not verify's, so its trailers go on by git.
             let warn: Vec<String> = warned
                 .iter()
                 .filter(|_| merging)
