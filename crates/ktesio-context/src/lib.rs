@@ -199,9 +199,9 @@ pub fn search_records(
         past.extend(hits.iter().filter(|h| !h.1).map(|h| h.0));
         lists.push(hits.into_iter().map(|h| h.0).collect());
     }
-    // The vector query reads the words the text query ranks on: a question
-    // or stop word pulls the mean of the query's tokens away from what it
-    // asks about.
+    // The vector query reads the words through the text query's filter: a
+    // question or stop word pulls the mean of the query's tokens away from
+    // what it asks about.
     let words = content_words(text);
     let qtext = if words.is_empty() { text } else { &words };
     if let Some(v) = model.and_then(|m| m.embed(qtext)) {
@@ -1065,6 +1065,11 @@ mod tests {
             "coding agents launched without human loop"
         );
         assert_eq!(content_words("what is it"), "");
+        // Case, one-letter words and words joined by symbols.
+        assert_eq!(
+            content_words("Why IS the ktesio-store a DB?"),
+            "ktesio store DB"
+        );
     }
 
     #[test]
