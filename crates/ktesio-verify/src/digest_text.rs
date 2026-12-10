@@ -107,7 +107,7 @@ fn prefix(s: &str) -> usize {
 
 /// One line for a table cell, about `max` characters at most: text that
 /// fits is kept whole; longer text is cut as a commit subject is, on a
-/// clause or a whole phrase (`subject_cut_to`), and ends in `…`.
+/// clause or a whole phrase (`word_cut`), and ends in `…`.
 fn brief(s: &str, max: usize) -> String {
     let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
@@ -116,7 +116,7 @@ fn brief(s: &str, max: usize) -> String {
     // The type stays; the cut is made on what it introduces.
     let p = Some(prefix(&line)).filter(|p| *p <= max / 2).unwrap_or(0);
     let room = max - 1 - p;
-    let mut cut = format!("{}{}", &line[..p], crate::subject_cut_to(&line[p..], room));
+    let mut cut = format!("{}{}", &line[..p], crate::word_cut(&line[p..], room));
     // A code span the cut opened is closed again.
     if cut.matches('`').count() % 2 == 1 {
         cut.push('`');
