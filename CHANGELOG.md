@@ -2,6 +2,25 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.29] - 2026-12-10
+
+`verify` no longer commits less than its checks ran on: it holds a commit that would leave out a tracked change, and it never stages a `node_modules` link. Commit messages no longer cut inside code or repeat a done task's goal. A branch's slice and review lenses are visible from any worktree, and `check` reports a supersede chain that forks into two live records.
+
+### Added
+
+- `ktb status` gives `review` on a branch: the branch's newest slice, its intent, its task ids and the review lenses its commits name, the same in any worktree or clone. `verify --commit` writes the lenses into each task commit as a `Ktesio-Review:` trailer, and `ktb run <slice>` in a checkout without the slice's run state names the tasks HEAD has for it. (#255)
+- A `forked-chain` warning in `ktb check` when two or more records supersede one record and their chains end in more than one live record of the same kind, title or source. It names every live end, the end a link reads as, and one `ktb record --supersedes` over all of them as the way out. `records.md` says how to have a link name a live id without orphaning test citations. (#258)
+
+### Changed
+
+- `verify --commit` on a planned task holds the commit (`pass: false`, `next: "pause"`) when its checks passed with a tracked change in the tree that the commit would leave out. It names the changes and gives the message for a hand commit; `git add` the task's own and verify again. (#251)
+- Commit messages from `verify` never cut a subject inside a code span, bracket or quote. A follow-up commit names its files only when one or two changed and says it follows a done task, and a commit of records alone takes its subject and body from the records' titles. (#257)
+- The `ktb-build` skill says a call's `direction` is true or false, and `plan` refuses any other value with a message that names the field, over the CLI and MCP. (#256)
+
+### Fixed
+
+- `verify merge --commit` no longer commits an untracked link named `node_modules` (or `__pycache__`, `.pytest_cache`) that a folder ignore rule doesn't match. Such droppings are named in `left_out`, and after a commit a flag says to ignore them. (#248)
+
 ## [0.0.28] - 2026-12-09
 
 A SpecKit re-import into a repo where you superseded the imported records by hand no longer reports them as changed, or splits a settled spec again. `verify` can conclude a merge under a message you give, and a `stale` finding says how to confirm a record that still holds.
@@ -438,6 +457,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.29]: https://github.com/Ktesio/build/releases/tag/v0.0.29
 [0.0.28]: https://github.com/Ktesio/build/releases/tag/v0.0.28
 [0.0.27]: https://github.com/Ktesio/build/releases/tag/v0.0.27
 [0.0.26]: https://github.com/Ktesio/build/releases/tag/v0.0.26
