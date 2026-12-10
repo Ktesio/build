@@ -118,7 +118,9 @@ fn the_skill_says_direction_is_true_or_false() {
         .unwrap()
         .1;
     assert!(
-        skill.contains("`direction` is true if it changes scope or user-facing behaviour, else false"),
+        skill.contains(
+            "`direction` is true if it changes scope or user-facing behaviour, else false"
+        ),
         "{skill}"
     );
 }
