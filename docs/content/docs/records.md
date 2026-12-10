@@ -129,6 +129,7 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `invalid` | error | a record file breaks a rule on this page | repair its front matter as the message says |
 | `broken-link` | error | a link or a `supersedes` entry names a record that does not exist | supersede the record without the dead link, or restore the missing record |
 | `contradiction` | error | two or more active decisions or contracts share a `subject`, and none `depends_on` the other | supersede the older ones |
+| `forked-chain` | warn | two or more records supersede one record, and their chains end in more than one live record, two of them of one kind with the same title or from the same source document, as when two branches each restated it. A split, whose parts have their own titles, is not one. A link to it reads as one of them only. The message names every live end, the one a link reads as, and the records whose links name it | write one record that supersedes every live end, with the message's `ktb record` line and its body on stdin. An intent whose body is one end's word for word keeps that end's test citations |
 | `dropped` | warn | an active record carries a status tag that says its source marked it superseded, rejected or dropped, or an active intent's title marks it given up (`Story 8.4: Points — SUPERSEDED`, `Deferred: HANDED TO 12.6`) | supersede it with what replaced it, or run `ktb import` again |
 | `source-changed` | warn | an imported record no longer matches the document it came from: the document changed, or this ktb reads it differently. When git can tell, the message says which | run the `ktb import --from ...` the message names, with `--dry-run` first |
 | `cut-checks` | warn | an import before 0.0.5 cut a live intent at 20 checks and left a `(N more in <path>)` line | import the document the message names again |
@@ -143,6 +144,8 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 An intent that is done gets no `dropped` finding, whatever its title or tag says.
 
 A record is never edited to fix a finding. Write a new one with `supersedes`.
+
+A link to a superseded record is no finding: readers follow it to the live record at the end of the chain. To have the file name the live id, supersede the linking intent with its body word for word and the new link. Its test citations still count, as they do for a restatement.
 
 A `stale` record that is still true needs no new record. `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml`: each file under the record that changed after it was written, with its git blob id. Commit it with the change. `check` then leaves those files out until one of them changes again. The `check` tool call does not take it; run the command.
 
