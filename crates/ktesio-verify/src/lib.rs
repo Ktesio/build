@@ -873,18 +873,9 @@ fn task_message(
     }
 }
 
-/// The message for a follow-up that changed only records: `Record a
-/// decision: <title>`, or `docs(records): <title>` where the log uses
-/// Conventional Commits, titles joined by `; `. The body lists each record
-/// by id and whole title. Files under `.ktesio/` that are no record are
-/// named instead. It claims none of the task's checks.
-fn records_message(
-    repo: &Repo,
-    cfg: &Config,
-    t: &Task,
-    intent_ref: &str,
-    changed: &[String],
-) -> String {
+/// The records among `changed`, as (kind, id, title) sorted by kind and
+/// title, and the paths that are no record.
+fn records_in(repo: &Repo, changed: &[String]) -> (Vec<(Kind, String, String)>, Vec<String>) {
     let mut recs: Vec<(Kind, String, String)> = Vec::new();
     let mut other = Vec::new();
     // One line of plain words: a title is a TOML string and may hold a
@@ -908,6 +899,41 @@ fn records_message(
         }
     }
     recs.sort_by(|a, b| (a.0.as_str(), &a.2, &a.1).cmp(&(b.0.as_str(), &b.2, &b.1)));
+    (recs, other)
+}
+
+/// `a decision`, `2 decisions` or `3 records`.
+fn records_label(recs: &[(Kind, String, String)]) -> String {
+    match recs {
+        [(k, ..)] => {
+            let k = k.as_str();
+            let a = if k.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            format!("{a} {k}")
+        }
+        [(k, ..), rest @ ..] if rest.iter().all(|r| r.0 == *k) => {
+            format!("{} {}s", recs.len(), k.as_str())
+        }
+        _ => format!("{} records", recs.len()),
+    }
+}
+
+/// The message for a follow-up that changed only records: `Record a
+/// decision: <title>`, or `docs(records): <title>` where the log uses
+/// Conventional Commits, titles joined by `; `. The body lists each record
+/// by id and whole title. Files under `.ktesio/` that are no record are
+/// named instead. It claims none of the task's checks.
+fn records_message(
+    repo: &Repo,
+    cfg: &Config,
+    t: &Task,
+    intent_ref: &str,
+    changed: &[String],
+) -> String {
+    let (recs, other) = records_in(repo, changed);
     let log = git(&repo.root, &["log", "-50", "--format=%s"]).unwrap_or_default();
     let conv = conventional(&log);
     let titles: Vec<&str> = recs.iter().map(|r| r.2.as_str()).collect();
@@ -920,22 +946,10 @@ fn records_message(
         };
         (String::new(), format!("Update {what}"))
     } else {
-        let label = match recs.as_slice() {
-            [(k, ..)] => {
-                let k = k.as_str();
-                let a = if k.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                    "an"
-                } else {
-                    "a"
-                };
-                format!("{a} {k}")
-            }
-            [(k, ..), rest @ ..] if rest.iter().all(|r| r.0 == *k) => {
-                format!("{} {}s", recs.len(), k.as_str())
-            }
-            _ => format!("{} records", recs.len()),
-        };
-        (format!("Record {label}: "), titles.join("; "))
+        (
+            format!("Record {}: ", records_label(&recs)),
+            titles.join("; "),
+        )
     };
     let (prefix, lead, about) = if conv {
         let lower = |s: &str| {
@@ -1002,9 +1016,28 @@ fn commit_message(
             .unwrap_or_default()
     };
     let room = SUBJECT.saturating_sub(prefix.len());
+    // Records that go in with a follow-up's other files are counted in its
+    // subject and listed in its body, so it does not read as a file fix
+    // alone (#260).
+    let recs = if follow_up && changed.iter().any(|f| !f.starts_with(".ktesio/")) {
+        let own: Vec<String> = changed
+            .iter()
+            .filter(|f| f.starts_with(".ktesio/"))
+            .cloned()
+            .collect();
+        records_in(repo, &own).0
+    } else {
+        Vec::new()
+    };
     let (subject, whole) = if follow_up {
         // Not the task's work again: say it is a fix, and to what.
         let what = what_changed(changed);
+        // `a.md, b.rs and a decision`, not `a.md and b.rs and a decision`.
+        let what = if recs.is_empty() {
+            what
+        } else {
+            what.replacen(" and ", ", ", 1)
+        };
         let about = if prefix.is_empty() {
             goal.to_string()
         } else {
@@ -1022,6 +1055,9 @@ fn commit_message(
             }
             if !what.is_empty() {
                 lead.push_str(&format!(" in {what}"));
+            }
+            if !recs.is_empty() {
+                lead.push_str(&format!(" and {}", records_label(&recs)));
             }
             lead.push_str(": ");
             if !prefix.is_empty() {
@@ -1060,10 +1096,18 @@ fn commit_message(
     // A follow-up's goal is the task's, not this commit's, and says so.
     let full = t.goal.trim();
     let body = if follow_up {
-        format!(
+        let mut b = format!(
             "Follow-up to {}, which was done before this commit. The task's goal:\n\n{full}\n\n",
             t.id
-        )
+        );
+        if !recs.is_empty() {
+            b.push_str(&format!("With {}:\n", records_label(&recs)));
+            for (_, id, title) in &recs {
+                b.push_str(&format!("- {id}: {title}\n"));
+            }
+            b.push('\n');
+        }
+        b
     } else if whole && full.lines().count() <= 1 {
         String::new()
     } else {
