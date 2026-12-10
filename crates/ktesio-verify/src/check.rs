@@ -2,7 +2,8 @@
 //! contradictions, records marked dropped at their source, imported records
 //! whose document changed, intents an older import cut short, paths that
 //! no longer exist, records whose code changed after they were written,
-//! records whose `ref` document changed after them, and spent leashes.
+//! records whose `ref` document changed after them, spent leashes, and
+//! records whose supersedes chain forks into more than one live record.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -81,6 +82,175 @@ pub(crate) fn active(records: &[Record]) -> Vec<&Record> {
         .iter()
         .filter(|r| !gone.contains(r.meta.id.as_str()))
         .collect()
+}
+
+/// The live records a supersedes chain from `id` ends in, each with the
+/// record after `id` it is reached by. A loop ends nowhere.
+fn chain_ends<'a>(
+    next: &BTreeMap<&'a str, Vec<&'a str>>,
+    by_id: &BTreeMap<&'a str, &Record>,
+    id: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut out: Vec<(&str, &str)> = Vec::new();
+    for &first in next.get(id).into_iter().flatten() {
+        let mut stack = vec![first];
+        let mut seen = BTreeSet::from([id]);
+        while let Some(at) = stack.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            match next.get(at) {
+                Some(n) => stack.extend(n.iter().copied()),
+                None if by_id.contains_key(at) && !out.iter().any(|(h, _)| *h == at) => {
+                    out.push((at, first));
+                }
+                None => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Records two or more records supersede whose chains end in more than
+/// one live record that read as versions of one record: of one kind, with
+/// the same title or from the same source document. Those are branches
+/// that each restated or re-imported it; a split (`record` writes its
+/// second part without the source) is left alone. Readers
+/// follow a link to it to the newer branch only ([`ktesio_model::heads`]),
+/// so the other's text is read nowhere a link names it. One finding per
+/// fork names every live record it ends in, the records whose links read
+/// through it, and how to settle it. A link to a superseded record whose
+/// chain ends in one live record gets none: readers follow it there.
+fn forked_chains(records: &[Record]) -> Vec<Finding> {
+    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+    let mut next: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in records {
+        for old in r.meta.supersedes.iter().filter(|o| **o != r.meta.id) {
+            next.entry(old.as_str())
+                .or_default()
+                .push(r.meta.id.as_str());
+        }
+    }
+    let followed = ktesio_model::heads(records);
+    // Live records by what they link, read once.
+    let mut linking: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in records
+        .iter()
+        .filter(|r| !next.contains_key(r.meta.id.as_str()))
+    {
+        for target in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.split_once(':').map(|x| x.1))
+        {
+            let v = linking.entry(target).or_default();
+            if !v.contains(&r.meta.id.as_str()) {
+                v.push(r.meta.id.as_str());
+            }
+        }
+    }
+    // Two records that read as versions of one record.
+    let title = |r: &Record| {
+        r.meta
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let doc = |r: &Record| {
+        let s = r.meta.source.split(['@', '#']).next().unwrap_or("").trim();
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    let alike = |a: &Record, b: &Record| {
+        a.meta.kind == b.meta.kind
+            && (title(a) == title(b) || doc(a).is_some_and(|d| doc(b) == Some(d)))
+    };
+    let mut found = Vec::new();
+    for (&old, n) in next.iter() {
+        let Some(&was) = by_id.get(old) else {
+            continue;
+        };
+        if n.iter().collect::<BTreeSet<_>>().len() < 2 {
+            continue;
+        }
+        let heads = chain_ends(&next, &by_id, old);
+        let ends: Vec<&Record> = heads
+            .iter()
+            .filter_map(|(h, _)| by_id.get(*h).copied())
+            .collect();
+        let versions = ends
+            .iter()
+            .enumerate()
+            .any(|(i, a)| ends[i + 1..].iter().any(|b| alike(a, b)));
+        if heads.len() < 2 || !versions {
+            continue;
+        }
+        // What a link names to reach the fork: the record, or one it
+        // superseded on the way.
+        let mut before = BTreeSet::from([old]);
+        let mut stack = vec![old];
+        while let Some(at) = stack.pop() {
+            for s in by_id.get(at).map_or(&[][..], |r| &r.meta.supersedes[..]) {
+                if before.insert(s.as_str()) {
+                    stack.push(s.as_str());
+                }
+            }
+        }
+        let mut linked: Vec<&str> = before
+            .iter()
+            .flat_map(|b| linking.get(b).into_iter().flatten().copied())
+            .collect();
+        linked.sort();
+        linked.dedup();
+        let named: Vec<String> = heads
+            .iter()
+            .map(|(h, by)| {
+                if h == by {
+                    h.to_string()
+                } else {
+                    format!("{h} (by {by})")
+                }
+            })
+            .collect();
+        let kind = was.meta.kind.as_str();
+        // `status` counts a restatement's citations for an intent only.
+        let keeps = if was.meta.kind == Kind::Intent {
+            "; an intent whose body is one of theirs word for word keeps that one's citations"
+        } else {
+            ""
+        };
+        let supersedes: Vec<String> = heads
+            .iter()
+            .map(|(h, _)| format!("--supersedes {h}"))
+            .collect();
+        let read = match followed.get(old) {
+            Some(h) => format!("; a link to it reads as {h}"),
+            None => String::new(),
+        };
+        let links = if linked.is_empty() {
+            String::new()
+        } else {
+            format!(", as the links of {} do", linked.join(", "))
+        };
+        found.push(
+            f(
+                "forked-chain",
+                "warn",
+                old,
+                format!(
+                    "{old} is superseded by {} live records: {}{read}{links}. Keep one: write the record that stands for them, its body on stdin, with `ktb record {kind} --title \"…\" {}`{keeps}",
+                    heads.len(),
+                    named.join(", "),
+                    supersedes.join(" ")
+                ),
+            )
+            .of(ends.iter().copied()),
+        );
+    }
+    found
 }
 
 /// The `(N more in path)` line an import before 0.0.5 wrote right after
@@ -467,6 +637,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             ),
         ));
     }
+    out.findings.extend(forked_chains(&records));
     // Marked superseded, rejected or dropped where it came from, yet active
     // here: nothing replaced it on import, so a person has to. An intent
     // that is done is closed already, as `status` counts it.
