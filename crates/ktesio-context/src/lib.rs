@@ -199,7 +199,12 @@ pub fn search_records(
         past.extend(hits.iter().filter(|h| !h.1).map(|h| h.0));
         lists.push(hits.into_iter().map(|h| h.0).collect());
     }
-    if let Some(v) = model.and_then(|m| m.embed(text)) {
+    // The vector query reads the words the text query ranks on: a question
+    // or stop word pulls the mean of the query's tokens away from what it
+    // asks about.
+    let words = content_words(text);
+    let qtext = if words.is_empty() { text } else { &words };
+    if let Some(v) = model.and_then(|m| m.embed(qtext)) {
         let qv = Vector::quantize(&v);
         lists.push(vsearch(
             store,
@@ -215,6 +220,16 @@ pub fn search_records(
         .filter(|id| !past.contains(id))
         .take(k)
         .collect())
+}
+
+/// The words of `text` a record search ranks on: no question or stop
+/// words, none shorter than two characters.
+fn content_words(text: &str) -> String {
+    without_questions(text)
+        .split(' ')
+        .filter(|w| w.len() >= 2 && !ktesio_store::STOP.contains(&w.to_lowercase().as_str()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `text` without its question words, for a record search.
@@ -1040,6 +1055,16 @@ mod tests {
         );
         assert_eq!(n, ["Make", "parseConfig", "Config::load", "HttpClient"]);
         assert_eq!(f, ["src/config.rs", "lib.rs"]);
+    }
+
+    /// int-mga244#ac1
+    #[test]
+    fn the_vector_query_reads_content_words() {
+        assert_eq!(
+            content_words("How are coding agents launched without a human in the loop?"),
+            "coding agents launched without human loop"
+        );
+        assert_eq!(content_words("what is it"), "");
     }
 
     #[test]
