@@ -1,15 +1,15 @@
 +++
 id = "dec-haw8kc"
 kind = "decision"
-title = "Record search embeds the query's content words, not the whole question"
+title = "Recall embeds the query's content words, not the whole question"
 created = "2026-12-10"
 links = ["depends_on:dec-knhkz7", "implements:int-mga244"]
 paths = ["crates/ktesio-context/src/lib.rs"]
 tags = ["search"]
-subject = "record-search-query"
+subject = "recall-query"
 +++
 
-Builds on dec-knhkz7. A record search embeds the query's content words for its vector list: the words its text query ranks on, without question words (how, what, why, who, which, where, does) or stop words, and the whole text when none are left. The model is a static embedding whose vector is a mean over tokens, so "is", "the" and "how" pulled every question's vector towards records that are about none of them.
+Builds on dec-knhkz7. `recall` (and a pack's records) embeds the query's content words for its vector list: the words its text query ranks on, without question words (how, what, why, who, which, where, does) or stop words, and the whole text when none are left. The model is a static embedding whose vector is a mean over tokens, so "is", "the" and "how" pulled every question's vector towards records that are about none of them.
 
 Measured 2026-12-10 with `scripts/bench-recall.py` on main at v0.0.29, recall hit@1 / hit@3 / hit@5 (MRR):
 - whole text (before): 62% / 74% / 86% (0.712)
