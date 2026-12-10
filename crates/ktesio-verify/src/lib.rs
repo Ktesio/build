@@ -2070,6 +2070,11 @@ mod tests {
         assert_eq!(r.when, "task");
         let r = lenses(&["Cargo.toml".into()], &BTreeSet::new(), &BTreeSet::new());
         assert!(r.lenses.contains(&"security"));
+        // int-5fdy3m#ac2: every lens, in order, is one `status` reads back
+        // from a branch's commits.
+        let all: BTreeSet<String> = ["security".into(), "hot".into()].into();
+        let r = lenses(&["src/App.tsx".into()], &all, &BTreeSet::new());
+        assert_eq!(r.lenses, ktesio_model::LENSES);
     }
 
     /// int-3naq4k#ac3

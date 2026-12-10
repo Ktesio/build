@@ -10,8 +10,9 @@ use serde::Serialize;
 
 use crate::util::git;
 
-/// Every lens verify gives, in its order.
-const ORDER: &[&str] = &[
+/// Every lens verify gives, in its order. A verify test holds its own
+/// list to this one.
+pub const LENSES: &[&str] = &[
     "correctness",
     "adversarial",
     "security",
@@ -32,7 +33,16 @@ const BASES: &[&str] = &[
     "--glob=refs/heads/maste[r]",
 ];
 
-/// At most this many task ids in a reply.
+/// The same refs by name, for [`skip`]'s look at the files.
+const REFS: &[&str] = &[
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/heads/main",
+    "refs/heads/master",
+];
+
+/// At most this many task ids in a reply: the newest.
 const MAX_TASKS: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -49,10 +59,12 @@ pub struct BranchSlice {
 
 /// The newest slice committed on this branch: commits HEAD has that none
 /// of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master`
-/// has. One `git log`, and none on `main` or `master` themselves, which
-/// HEAD's file tells. `None` there, or with no slice commits past them.
+/// has. One `git log`, and none when the git dir's files show HEAD on
+/// `main` or `master`, or none of those refs at all (a default branch by
+/// another name, where every slice ever made would count). `None` then,
+/// or with no slice commits past them.
 pub fn on_branch(root: &Path) -> Option<BranchSlice> {
-    if on_default(root) {
+    if skip(root) {
         return None;
     }
     let mut args = vec!["HEAD", "--grep=Ktesio-Slice:", "--not"];
@@ -60,9 +72,11 @@ pub fn on_branch(root: &Path) -> Option<BranchSlice> {
     parse(&log(root, &args)?, None)
 }
 
-/// HEAD names `main` or `master`, read from the checkout's git dir (a
-/// worktree's `.git` file points to its own).
-fn on_default(root: &Path) -> bool {
+/// Whether the checkout's git dir (a worktree's `.git` file points to its
+/// own) shows there is nothing to read: HEAD names `main` or `master`, or
+/// no default-branch ref exists, loose or packed. A git dir it can't read
+/// (refs in a reftable) leaves it to git.
+fn skip(root: &Path) -> bool {
     let dot = root.join(".git");
     let dir = if dot.is_dir() {
         dot
@@ -75,8 +89,24 @@ fn on_default(root: &Path) -> bool {
         };
         root.join(d)
     };
-    std::fs::read_to_string(dir.join("HEAD"))
-        .is_ok_and(|h| matches!(h.trim(), "ref: refs/heads/main" | "ref: refs/heads/master"))
+    let head = std::fs::read_to_string(dir.join("HEAD")).unwrap_or_default();
+    if matches!(
+        head.trim(),
+        "ref: refs/heads/main" | "ref: refs/heads/master"
+    ) {
+        return true;
+    }
+    // A linked worktree keeps its refs in the main git dir.
+    let common =
+        std::fs::read_to_string(dir.join("commondir")).map_or(dir.clone(), |c| dir.join(c.trim()));
+    if !common.join("refs").is_dir() || common.join("reftable").exists() {
+        return false;
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    !REFS.iter().any(|r| common.join(r).is_file())
+        && !packed
+            .lines()
+            .any(|l| l.split_once(' ').is_some_and(|(_, r)| REFS.contains(&r)))
 }
 
 /// Slice `id` as HEAD's history has it, for a checkout whose run state
@@ -111,7 +141,7 @@ fn is_slice(id: &str) -> bool {
 
 /// The last paragraph of a commit message: where verify writes its trailers.
 fn last_paragraph(msg: &str) -> &str {
-    msg.trim_end().rsplit_once("\n\n").map_or(msg, |(_, p)| p)
+    msg.trim_end().rsplit_once("\n\n").map_or("", |(_, p)| p)
 }
 
 /// The slice of `want`, else of the newest commit naming one, from `log`'s
@@ -151,14 +181,14 @@ fn parse(out: &str, want: Option<&str>) -> Option<BranchSlice> {
         // Only lenses verify gives: the list is read by agents.
         for l in value("Ktesio-Review:").flat_map(|v| v.split(',')) {
             let l = l.trim();
-            if ORDER.contains(&l) && !found.iter().any(|x| x == l) {
+            if LENSES.contains(&l) && !found.iter().any(|x| x == l) {
                 found.push(l.to_string());
             }
         }
     }
     let mut b = b?;
     b.tasks.reverse();
-    found.sort_by_key(|l| ORDER.iter().position(|o| o == l));
+    found.sort_by_key(|l| LENSES.iter().position(|o| o == l));
     b.lenses = found;
     Some(b)
 }
@@ -197,5 +227,8 @@ mod tests {
         assert!(b.tasks.is_empty());
         assert_eq!(b.lenses, ["ux"]);
         assert!(named(Path::new("."), "slc-../x").is_none());
+        // A message of one paragraph has no trailer block: its subject is
+        // never read as one.
+        assert!(parse("\u{1}Ktesio-Slice: slc-cccccc\n", None).is_none());
     }
 }

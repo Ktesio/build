@@ -256,3 +256,35 @@ fn a_tracker_line_keeps_the_review() {
         "{s}"
     );
 }
+
+/// int-5fdy3m#ac2: the default branch is found as `origin/HEAD` in a clone
+/// (its refs packed), HEAD may be detached, and a repo with none of the
+/// default-branch refs gives no `review` rather than every slice ever made.
+#[test]
+fn the_default_branch_decides_what_counts() {
+    let r = Repo::new("bases");
+    let (slice, _, tasks, _) = build(&r, &[]);
+    let root = r.root();
+    let review = |at: &Path| r.ok(at, &["status", "--json"], "")["review"].clone();
+
+    // A clone on the branch, with no local main: origin/HEAD is the base.
+    let clone = r.dir.join("clone");
+    // The remote's HEAD is its default branch, as on a forge.
+    r.git(&root, &["switch", "-q", "main"]);
+    r.git(&r.dir, &["clone", "-q", root.to_str().unwrap(), "clone"]);
+    r.git(&clone, &["switch", "-q", "feat"]);
+    r.git(&clone, &["branch", "-q", "-D", "main"]);
+    let v = review(&clone);
+    assert_eq!(v["slice"], slice.as_str(), "{v}");
+    assert_eq!(v["tasks"], json!(tasks), "{v}");
+
+    // A detached HEAD at the branch's tip.
+    r.git(&root, &["switch", "-q", "--detach", "feat"]);
+    assert_eq!(review(&root)["slice"], slice.as_str());
+
+    // The default branch named otherwise: nothing to tell it by.
+    r.git(&root, &["switch", "-q", "feat"]);
+    r.git(&root, &["branch", "-m", "main", "trunk"]);
+    let v = review(&root);
+    assert!(v.is_null(), "{v}");
+}
