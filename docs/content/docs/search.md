@@ -184,6 +184,14 @@ Record search weighs a title over a body, drops question words and embeds no `ac
 | after, ten more PRs | 67% | 91% | 89% |
 | after, no model, this repo | 59% | 76% | 73% |
 
+The vector query embeds the same content words the bm25 query ranks on, with no question or stop words: the model's embedding is a mean over tokens, and "is", "the" or "how" pull every question towards the same records (`dec-haw8kc`). Measured 2026-12-10, after 0.0.29 had left recall hit@1 at its floor:
+
+| | Recall hit@1 | Recall hit@5 | Pack hit@5 |
+| --- | --- | --- | --- |
+| before, this repo | 62% | 86% | 86% |
+| after, this repo | 69% | 86% | 86% |
+| after, no model, this repo | 52% | 71% | 68% |
+
 `--model` compares another model, or `off`, and only reports.
 
 To evaluate a new model:
