@@ -1008,6 +1008,16 @@ fn ends_in_trailers(message: &str) -> bool {
     false
 }
 
+/// `Ktesio-Review:` naming the lenses this commit's diff raised, so any
+/// checkout of the branch knows its slice's review (`ktb status` `review`).
+fn review_trailer(r: &Review) -> String {
+    if r.lenses.is_empty() {
+        String::new()
+    } else {
+        format!("Ktesio-Review: {}\n", r.lenses.join(", "))
+    }
+}
+
 /// The commit message when the caller gave one: their subject and body,
 /// then the trailers verify would have written. When the message already
 /// ends in a trailer block (`Co-Authored-By:`, say), verify's trailers
@@ -1802,7 +1812,8 @@ pub fn verify(
                     .unwrap_or_default();
                 let msg = with_message(
                     &a.message,
-                    task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up),
+                    task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up)
+                        + &review_trailer(&out.review),
                 );
                 format!(
                     "stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
@@ -1857,6 +1868,7 @@ pub fn verify(
             } else {
                 let mut m =
                     task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up);
+                m.push_str(&review_trailer(&out.review));
                 for id in &warned {
                     m.push_str(&format!("Ktesio-Warn: {id}\n"));
                 }
@@ -2199,6 +2211,11 @@ mod tests {
         assert_eq!(r.when, "task");
         let r = lenses(&["Cargo.toml".into()], &BTreeSet::new(), &BTreeSet::new());
         assert!(r.lenses.contains(&"security"));
+        // int-5fdy3m#ac2: every lens, in order, is one `status` reads back
+        // from a branch's commits.
+        let all: BTreeSet<String> = ["security".into(), "hot".into()].into();
+        let r = lenses(&["src/App.tsx".into()], &all, &BTreeSet::new());
+        assert_eq!(r.lenses, ktesio_model::LENSES);
     }
 
     /// int-3naq4k#ac3
