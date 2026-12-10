@@ -30,11 +30,11 @@ An example `next`:
 }
 ```
 
-Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state: an open cap question and an open slice. A call costs no tokens and at most two `git` processes.
+Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state: an open cap question and an open slice. A call costs no tokens and at most four `git` processes: two for progress and two for the branch's `review`, which run at the same time.
 
 Matches in tracked files are cached in `.ktesio/cache/scan` under each file's blob id from the git index, so a call greps only the files changed since the last one. With none changed, it reads the index instead of running `git grep`. The cache never changes an answer. Deleting it only makes the next call slower.
 
-The reply also carries the host, the tier models, the last sync and the counts of open assumptions and questions. [For agents](@/docs/agents.md#tools) lists the fields.
+The reply also carries the host, the tier models, the last sync and the counts of open assumptions and questions. On a branch whose commits hold a slice, it carries `review`: that slice, its tasks and the lenses to review it with, read from commit trailers (see [Review lenses](@/docs/verification.md#the-slice-s-lenses-from-any-checkout)). [For agents](@/docs/agents.md#tools) lists the fields.
 
 ### How next is chosen
 

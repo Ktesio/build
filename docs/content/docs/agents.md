@@ -16,7 +16,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 
 | Tool | Does |
 | --- | --- |
-| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`. With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
+| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`, and `review` on a branch with a slice: see [Review lenses](@/docs/verification.md#review-lenses). With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
 | `record` | writes a record and returns its id and path, and `inherited` when `supersedes` filled `ref`, `source` or `paths`. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |
@@ -41,7 +41,7 @@ A reply that holds only part of what matched is a page. It has `total`, `more` (
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
 4. Run tasks by `group`, following each task's `run` and `with`. Then `verify` the task with `commit`, and follow `next`: `done`, `retry`, `escalate` (to `tier`) or `stop`.
 5. When no one is there to answer, `ktb run <slice> --json` does step 4 headless. Its tasks come back already verified and committed. For a whole goal, `ktb run --intent <goal> --max-usd N` runs one such session per unfinished intent (see [Run a goal](@/docs/run.md#run-a-goal)).
-6. Review the slice diff with the `review.lenses` from the last verify. Commit any fixes with `verify` on the slice's last task. `message` sets the commit message when the fix deserves its own words. Records written after the last task (decisions, lessons) are committed the same way.
+6. Review the slice diff with the lenses in `status`'s `review`, the same from any checkout of the branch (on the default branch, those of the last verify). Commit any fixes with `verify` on the slice's last task. `message` sets the commit message when the fix deserves its own words. Records written after the last task (decisions, lessons) are committed the same way.
 7. To merge another branch in, run `git merge --no-commit BRANCH` between tasks, resolve any conflicts, then `verify` with task `merge` and `commit` (see [Merges](@/docs/verification.md#merges)).
 8. Finish with `digest`, with `peek: true`.
 

@@ -24,6 +24,6 @@ Rust decides tiers, models, asks and groups; you describe the work. Without MCP,
    - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop this branch and report it; others continue.
    - `left_out`: `git add` the task's own, verify again.
    - `review.when` is `task`: review before moving on: one `ktb-review` agent per lens in `review.lenses`, in parallel, each given the diff and its lens. Fix blockers, verify again; at most 2 rounds.
-6. **Finish.** Review the slice diff the same way with the lenses from the last verify, if any (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (not counted as attempts); records with the slice's intent or files go in the same way. Run ktb-learn if anything retried or stopped; show `digest` `text` with `peek: true`.
+6. **Finish.** Review the slice diff likewise with `status` `review.lenses`, else last verify's (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (not counted as attempts); records with the slice's intent or files go in the same way. Run ktb-learn if anything retried or stopped; show `digest` `text` with `peek: true`.
 
 Never skip verify; never commit by hand or edit a record (supersede it). To merge, `git merge --no-commit BRANCH` between tasks, resolve conflicts, then `verify {task: "merge", commit: true}`. Reply in at most 8 lines: tasks done, commits, what paused and why.

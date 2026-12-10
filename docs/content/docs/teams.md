@@ -28,7 +28,7 @@ Ktesio Build has no server and no accounts. A team shares it through git: the re
 Two things follow from the split:
 
 - **A clone is ready to use.** The skills, the agents, the MCP entry and the rules come with the repo. A teammate whose host is already in `ktesio.toml` doesn't run `ktb init`.
-- **Run state stays local.** A slice planned in one clone can't be resumed in another. What travels is what was committed: the code, the records and the commit trailers.
+- **Run state stays local.** A slice planned in one clone can't be resumed in another. What travels is what was committed: the code, the records and the commit trailers. From those, `ktb status` names a branch's slice and its review lenses in any clone or worktree (see [Review lenses](@/docs/verification.md#the-slice-s-lenses-from-any-checkout)).
 
 ## Add an engineer
 
