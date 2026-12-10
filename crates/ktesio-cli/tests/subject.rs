@@ -191,7 +191,14 @@ fn a_follow_up_names_what_it_fixed() {
         r.subject(),
         "Follow-up fix in adr-0009.md: Rename the Ktesio Build skills and agents"
     );
-    assert!(r.body().starts_with(GOAL), "{}", r.body());
+    // int-jvm7xw#ac2: the goal is the done task's, and says so.
+    assert!(
+        r.body().starts_with(&format!(
+            "Follow-up to {t}, which was done before this commit. The task's goal:\n\n{GOAL}\n\n"
+        )),
+        "{}",
+        r.body()
+    );
     assert_eq!(r.trailer("Ktesio-Task"), t);
 
     r.put("docs/adr-0009.md", "ADR 0009, reviewed twice\n");

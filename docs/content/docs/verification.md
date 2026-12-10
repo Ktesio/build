@@ -47,9 +47,9 @@ If a check passes in your shell and fails here, set `[verify] detach = false`. T
 On a pass with `--commit`, verify makes one commit per task. Nothing is committed on a fail.
 
 - **Subject:** the first line of the task's goal, with a Conventional Commits type when the repo's history uses them.
-- **Long lines:** a line longer than 72 bytes is cut where it still reads as a phrase. That is its last clause break (a colon, a semicolon, a dash or an opening bracket) when it has one, else a word. It never ends on a word that only leads into what was cut, such as `for` or `the`. The whole goal then opens the commit body.
+- **Long lines:** a line longer than 72 bytes is cut where it still reads as a phrase. That is its last clause break (a colon, a semicolon, a dash or an opening bracket) when it has one, else a word. It never ends on a word that only leads into what was cut, such as `for` or `the`, nor inside a code span, bracket or double quote: the cut ends before the one it would leave open, or, when that leaves too little, drops the mark that opened it. The whole goal then opens the commit body.
 - **Same subject twice:** when a recent commit has the same subject, verify adds the task's first file.
-- **Follow-up fixes:** a commit on a task that is already done, such as a review fix, says so and names the files it changed: `Follow-up fix in ledger.rs: Add transfer fees`, or `fix: follow-up in ledger.rs: add transfer fees` with a type. A second fix to the same files is numbered. A follow-up is verified and committed, and it does not count as an attempt.
+- **Follow-up fixes:** a commit on a task that is already done, such as a review fix, says so and names the files it changed when one or two did: `Follow-up fix in ledger.rs: Add transfer fees`, or `fix: follow-up in ledger.rs: add transfer fees` with a type. With more, it names none: `Follow-up fix: Add transfer fees`. A second fix to the same files is numbered. The body says the goal is the done task's, not what this commit changed. Pass `--message` to say what it changed. A follow-up is verified and committed, and it does not count as an attempt.
 
 Verify also stores the outcome that [routing learns from](@/docs/routing.md#how-routing-learns).
 
@@ -108,7 +108,7 @@ ktb verify tsk-… --commit --message "fix(pay): round fees half up"
 
 When every changed file is under `.ktesio/` (a decision, a lesson, a settled assumption), verify runs none of the repo's commands.
 
-- With `--commit` on a done task, it commits the slice's records as `Update records for <goal>` and counts no attempt.
+- With `--commit` on a done task, it commits the slice's records under their titles, `Record a decision: <title>` (or `docs(records): <title>` with Conventional Commits), lists each record's id and title in the body, and counts no attempt.
 - Free-text verify commits them too.
 - A planned task whose only changes are records still fails with "no changes", unless its `files` are all under `.ktesio/`.
 

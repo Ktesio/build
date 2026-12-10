@@ -708,10 +708,74 @@ fn drop_leads(mut s: &str, floor: usize) -> &str {
     s
 }
 
+/// Where `s` opens a code span, a bracket or a quote that it does not
+/// close: the first such opening. Inside a code span nothing else counts.
+fn unclosed(s: &str) -> Option<usize> {
+    let mut code = None;
+    let mut quote = None;
+    let mut open: Vec<(char, usize)> = Vec::new();
+    for (i, c) in s.char_indices() {
+        if code.is_some() {
+            if c == '`' {
+                code = None;
+            }
+            continue;
+        }
+        match c {
+            '`' => code = Some(i),
+            '"' => quote = if quote.is_some() { None } else { Some(i) },
+            '(' | '[' | '{' | '\u{201c}' => open.push((c, i)),
+            ')' | ']' | '}' | '\u{201d}' => {
+                let pair = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    '}' => '{',
+                    _ => '\u{201c}',
+                };
+                if open.last().is_some_and(|(o, _)| *o == pair) {
+                    open.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    [code, quote, open.first().map(|o| o.1)]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
 /// `s` cut to `max` bytes for a commit subject: at its last clause break
 /// when it has one, else at a word, and never ending on a word that only
-/// leads into what was cut. The commit body carries what is left out.
-fn subject_cut_to(s: &str, max: usize) -> &str {
+/// leads into what was cut, nor inside a code span, a bracket or a double
+/// quote it opened. The commit body carries what is left out.
+fn subject_cut_to(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    let cut = word_cut(s, max);
+    if cut.len() == s.len() {
+        return cut.into();
+    }
+    let Some(i) = unclosed(cut) else {
+        return cut.into();
+    };
+    // Before what it opened, when that still says enough. A quote and a
+    // bracket can interleave, so cut again until nothing is left open.
+    let mut before = drop_leads(tidy(&s[..i]), max / 4);
+    while let Some(j) = unclosed(before) {
+        before = drop_leads(tidy(&before[..j]), max / 4);
+    }
+    if before.len() >= max / 4 {
+        return before.into();
+    }
+    // Else the words stay and the marks that open nothing go.
+    let mut out = cut.to_string();
+    while let Some(i) = unclosed(&out) {
+        out.remove(i);
+    }
+    tidy(&out).to_string().into()
+}
+
+/// [`subject_cut_to`] before its look at code spans and brackets.
+fn word_cut(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
     }
@@ -769,7 +833,8 @@ fn claims_checks(t: &Task) -> bool {
 }
 
 /// The files a commit changed, named for its subject: `a.rs`, `a.rs and
-/// b.rs`, `a.rs and 3 more`. Records are named only when nothing else changed.
+/// b.rs`, or nothing when more changed, since one name of many says little
+/// of the rest. Records are named only when nothing else changed.
 fn what_changed(files: &[String]) -> String {
     let code: Vec<&String> = files
         .iter()
@@ -785,13 +850,13 @@ fn what_changed(files: &[String]) -> String {
         [] => String::new(),
         [a] => name(a),
         [a, b] if name(a).len() + name(b).len() <= 28 => format!("{} and {}", name(a), name(b)),
-        [a, rest @ ..] => format!("{} and {} more", name(a), rest.len()),
+        _ => String::new(),
     }
 }
 
 /// The message verify writes for a task's commit, before `--message`. A
-/// follow-up that changed only records says so instead of naming the
-/// task's work again.
+/// follow-up that changed only records is named by their titles instead
+/// of the task's work again.
 fn task_message(
     repo: &Repo,
     cfg: &Config,
@@ -802,17 +867,104 @@ fn task_message(
     follow_up: bool,
 ) -> String {
     if records_only && follow_up {
-        let about = Task {
-            goal: format!("Update records for {}", t.goal.trim()),
-            kind: "docs".into(),
-            acs: Vec::new(),
-            files: Vec::new(),
-            ..t.clone()
-        };
-        commit_message(repo, cfg, &about, intent_ref, changed, false)
+        records_message(repo, cfg, t, intent_ref, changed)
     } else {
         commit_message(repo, cfg, t, intent_ref, changed, follow_up)
     }
+}
+
+/// The message for a follow-up that changed only records: `Record a
+/// decision: <title>`, or `docs(records): <title>` where the log uses
+/// Conventional Commits, titles joined by `; `. The body lists each record
+/// by id and whole title. Files under `.ktesio/` that are no record are
+/// named instead. It claims none of the task's checks.
+fn records_message(
+    repo: &Repo,
+    cfg: &Config,
+    t: &Task,
+    intent_ref: &str,
+    changed: &[String],
+) -> String {
+    let mut recs: Vec<(Kind, String, String)> = Vec::new();
+    let mut other = Vec::new();
+    // One line of plain words: a title is a TOML string and may hold a
+    // line break, which must not open a paragraph of the message.
+    let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    for f in changed {
+        let path = repo.root.join(f);
+        let file = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        match file
+            .then(|| std::fs::read_to_string(&path).ok())
+            .flatten()
+            .and_then(|s| ktesio_model::parse(&s).ok())
+        {
+            Some((m, _)) => {
+                let id = line(&m.id);
+                let title = line(&m.title);
+                let title = if title.is_empty() { id.clone() } else { title };
+                recs.push((m.kind, id, title));
+            }
+            None => other.push(f.clone()),
+        }
+    }
+    recs.sort_by(|a, b| (a.0.as_str(), &a.2, &a.1).cmp(&(b.0.as_str(), &b.2, &b.1)));
+    let log = git(&repo.root, &["log", "-50", "--format=%s"]).unwrap_or_default();
+    let conv = conventional(&log);
+    let titles: Vec<&str> = recs.iter().map(|r| r.2.as_str()).collect();
+    let (lead, about) = if titles.is_empty() {
+        let what = what_changed(&other);
+        let what = if what.is_empty() {
+            format!("{} files", other.len())
+        } else {
+            what
+        };
+        (String::new(), format!("Update {what}"))
+    } else {
+        let label = match recs.as_slice() {
+            [(k, ..)] => {
+                let k = k.as_str();
+                let a = if k.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                format!("{a} {k}")
+            }
+            [(k, ..), rest @ ..] if rest.iter().all(|r| r.0 == *k) => {
+                format!("{} {}s", recs.len(), k.as_str())
+            }
+            _ => format!("{} records", recs.len()),
+        };
+        (format!("Record {label}: "), titles.join("; "))
+    };
+    let (prefix, lead, about) = if conv {
+        let lower = |s: &str| {
+            let mut c = s.chars();
+            c.next()
+                .map(|f| f.to_lowercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        };
+        ("docs(records): ", String::new(), lower(&about))
+    } else {
+        ("", lead, about)
+    };
+    let room = SUBJECT.saturating_sub(prefix.len() + lead.len()).max(24);
+    let subject = format!("{prefix}{lead}{}", subject_cut_to(&about, room));
+    let mut body = String::new();
+    for (_, id, title) in &recs {
+        body.push_str(&format!("- {id}: {title}\n"));
+    }
+    for f in &other {
+        body.push_str(&format!("- {f}\n"));
+    }
+    let claims = Task {
+        acs: Vec::new(),
+        ..t.clone()
+    };
+    format!(
+        "{subject}\n\n{body}\n{}",
+        trailers(cfg, &claims, intent_ref)
+    )
 }
 
 /// The message for a task's commit. `changed` is what the commit holds;
@@ -905,16 +1057,25 @@ fn commit_message(
         }
     };
     // What the subject left out of the goal is kept: the goal opens the body.
+    // A follow-up's goal is the task's, not this commit's, and says so.
     let full = t.goal.trim();
-    let body = if whole && full.lines().count() <= 1 {
+    let body = if follow_up {
+        format!(
+            "Follow-up to {}, which was done before this commit. The task's goal:\n\n{full}\n\n",
+            t.id
+        )
+    } else if whole && full.lines().count() <= 1 {
         String::new()
     } else {
         format!("{full}\n\n")
     };
-    let mut m = format!(
-        "{subject}\n\n{body}Ktesio-Task: {}\nKtesio-Slice: {}\n",
-        t.id, t.slice
-    );
+    format!("{subject}\n\n{body}{}", trailers(cfg, t, intent_ref))
+}
+
+/// The trailers of a task's commit: its task, slice and intent ids, the
+/// checks a docs or chore task claims, its assumptions and the tracker ref.
+fn trailers(cfg: &Config, t: &Task, intent_ref: &str) -> String {
+    let mut m = format!("Ktesio-Task: {}\nKtesio-Slice: {}\n", t.id, t.slice);
     if !t.intent.is_empty() {
         m.push_str(&format!("Ktesio-Intent: {}\n", t.intent));
     }
@@ -2127,8 +2288,8 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn subject_cut(s: &str) -> &str {
-        subject_cut_to(s, SUBJECT)
+    fn subject_cut(s: &str) -> String {
+        subject_cut_to(s, SUBJECT).into_owned()
     }
 
     /// int-kdeerq#ac1: the trailer-block rule agrees with git's own parser.
@@ -2283,7 +2444,49 @@ mod tests {
         assert_eq!(subject_cut(&word).len(), 72);
         // Never inside a character.
         let wide = "Écrire les règles de césure des sujets de commit pour qu'ils restent lisibles à l'écran";
-        assert!(subject_cut(wide).len() <= 72 && wide.starts_with(subject_cut(wide)));
+        assert!(subject_cut(wide).len() <= 72 && wide.starts_with(&subject_cut(wide)));
+    }
+
+    /// int-jvm7xw#ac1: a cut ends before a code span, bracket or quote it
+    /// would leave open, or drops the mark when that leaves too little.
+    #[test]
+    fn subjects_close_what_they_open() {
+        assert_eq!(
+            subject_cut(
+                "In ktesio.toml's [verify] section add `commands = [\"mise run type-check\", \"mise run lint\"]` so verify runs the lanes"
+            ),
+            "In ktesio.toml's [verify] section add"
+        );
+        assert_eq!(
+            subject_cut(
+                "Rename the setting that holds the lanes (it was called commands, then lanes, then steps in the docs)"
+            ),
+            "Rename the setting that holds the lanes"
+        );
+        assert_eq!(
+            subject_cut(
+                "Say \"verify holds the commit when a tracked change it would leave out was in the tree\" in the docs"
+            ),
+            "Say verify holds the commit when a tracked change it would leave out"
+        );
+        // A span or bracket closed within the cut stays.
+        assert_eq!(
+            subject_cut(
+                "Teach `ktb check` (and the digest) to name forked supersedes chains with every live head and its links"
+            ),
+            "Teach `ktb check` (and the digest) to name forked supersedes chains"
+        );
+        assert_eq!(unclosed("a `b` (c) [d] \"e\""), None);
+        assert_eq!(unclosed("a `b ( c"), Some(2));
+        assert_eq!(unclosed("1) a (b"), Some(5));
+        // A quote that opens inside a bracket that closes after it: the
+        // second cut leaves neither open.
+        assert_eq!(
+            subject_cut(
+                "Teach the importer about (say \"done) and closed lines in the ledger, which keeps them under each entry\""
+            ),
+            "Teach the importer about"
+        );
     }
 
     /// int-5y8as8#ac3
@@ -2292,7 +2495,8 @@ mod tests {
         let f = |v: &[&str]| what_changed(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(f(&["docs/adr/0009-kit.md"]), "0009-kit.md");
         assert_eq!(f(&["src/a.rs", "src/b.rs"]), "a.rs and b.rs");
-        assert_eq!(f(&["src/a.rs", "src/b.rs", "c.rs"]), "a.rs and 2 more");
+        // int-jvm7xw#ac3: one name of many says little of the rest.
+        assert_eq!(f(&["src/a.rs", "src/b.rs", "c.rs"]), "");
         // A record goes with the fix it explains; it is not what was fixed.
         assert_eq!(f(&[".ktesio/decisions/dec-aaaaaa.md", "src/a.rs"]), "a.rs");
         assert_eq!(f(&[".ktesio/decisions/dec-aaaaaa.md"]), "dec-aaaaaa.md");

@@ -434,7 +434,8 @@ fn records_alone_are_committed_without_running_checks() {
         "{v}"
     );
     let show = r.git(&["show", "--name-only", "--format=%s%n%b", "HEAD"]);
-    assert!(show.starts_with("Update records for Add b\n"), "{show}");
+    // int-jvm7xw#ac4: named by the record, not by the task's goal again.
+    assert!(show.starts_with("Record a lesson: b needs a\n"), "{show}");
     assert!(show.contains(&format!("Ktesio-Task: {t}")) && show.contains(".ktesio/lessons/"));
     assert!(r.committed().is_empty(), "records only: {show}");
 
