@@ -1,59 +1,56 @@
 //! A check that runs part of a test suite whose config enforces a coverage
 //! threshold fails it though every test passes: the files it leaves out
-//! count as uncovered (#246). Configs are read, never run.
+//! count as uncovered (#246). Configs are read, never run, and a doubt
+//! gives no warning: a false one would nag every plan.
 
 use std::path::{Component, Path, PathBuf};
 
+#[derive(PartialEq)]
+enum Name {
+    Vitest,
+    Jest,
+    Pytest,
+}
+
 struct Runner {
-    /// The command's file name.
-    name: &'static str,
+    name: Name,
+    /// The command's file names.
+    commands: &'static [&'static str],
     /// The flag that turns coverage off for one run.
     off: &'static str,
-    /// Config files, looked for in the directory the runner starts in.
+    /// Config files in the order the runner picks them.
     configs: &'static [&'static str],
-    /// Text that sets a threshold in one of them.
+    /// Text that sets a threshold.
     threshold: &'static str,
-    /// The setting that turns coverage on in the config, when it is not
-    /// on by default; `None` when a threshold always applies.
-    enabled: Option<&'static str>,
-    /// Arguments that turn coverage off or replace the threshold.
-    quiet: &'static [&'static str],
     /// Options that pick tests by name or by change.
     filters: &'static [&'static str],
 }
 
-const VITE: &[&str] = &[
-    "vitest.config.ts",
-    "vitest.config.mts",
-    "vitest.config.cts",
-    "vitest.config.js",
-    "vitest.config.mjs",
-    "vitest.config.cjs",
-    "vite.config.ts",
-    "vite.config.mts",
-    "vite.config.cts",
-    "vite.config.js",
-    "vite.config.mjs",
-    "vite.config.cjs",
-];
-
 const RUNNERS: &[Runner] = &[
     Runner {
-        name: "vitest",
+        name: Name::Vitest,
+        commands: &["vitest"],
         off: "--coverage.enabled=false",
-        configs: VITE,
-        threshold: "thresholds",
-        enabled: Some("enabled"),
-        quiet: &[
-            "--coverage.enabled=false",
-            "--coverage=false",
-            "--no-coverage",
-            "--coverage.thresholds",
+        configs: &[
+            "vitest.config.ts",
+            "vitest.config.mts",
+            "vitest.config.cts",
+            "vitest.config.js",
+            "vitest.config.mjs",
+            "vitest.config.cjs",
+            "vite.config.ts",
+            "vite.config.mts",
+            "vite.config.cts",
+            "vite.config.js",
+            "vite.config.mjs",
+            "vite.config.cjs",
         ],
-        filters: &["-t", "--testNamePattern", "--changed", "--project"],
+        threshold: "thresholds",
+        filters: &["-t", "--testNamePattern", "--changed"],
     },
     Runner {
-        name: "jest",
+        name: Name::Jest,
+        commands: &["jest"],
         off: "--coverage=false",
         configs: &[
             "jest.config.js",
@@ -64,12 +61,6 @@ const RUNNERS: &[Runner] = &[
             "package.json",
         ],
         threshold: "coverageThreshold",
-        enabled: Some("collectCoverage"),
-        quiet: &[
-            "--coverage=false",
-            "--collectCoverage=false",
-            "--coverageThreshold",
-        ],
         filters: &[
             "-t",
             "--testNamePattern",
@@ -81,144 +72,288 @@ const RUNNERS: &[Runner] = &[
         ],
     },
     Runner {
-        name: "pytest",
+        name: Name::Pytest,
+        commands: &["pytest", "py.test"],
         off: "--no-cov",
-        configs: &["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"],
+        configs: &["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"],
         threshold: "--cov-fail-under",
-        enabled: None,
-        quiet: &["--no-cov", "--cov-fail-under", "no:cov"],
         filters: &["-k", "-m", "--lf", "--last-failed", "--deselect"],
     },
 ];
 
+/// Words that start a runner: package runners and their subcommands.
+const LAUNCHERS: &[&str] = &[
+    "npx", "pnpx", "bunx", "pnpm", "yarn", "bun", "npm", "exec", "dlx", "uv", "poetry", "run",
+    "python", "python3", "--",
+];
 /// Options whose value names the directory the runner starts in.
 const DIRS: &[&str] = &[
     "--root",
     "--rootDir",
+    "--rootdir",
     "--prefix",
     "-C",
     "--dir",
-    "--rootdir",
 ];
 /// Options whose value names the config file.
 const CONFIG: &[&str] = &["--config", "-c"];
+/// Workspace filters: the directory they pick is not known here.
+const WORKSPACE: &[&str] = &["--filter", "-F", "--workspace", "-w", "workspace"];
+/// Largest config read.
+const MAX_CONFIG: u64 = 1 << 20;
 
-/// A warning when one of `commands` (each a command's words, in order)
-/// runs part of a suite whose config sets a coverage threshold.
+/// A warning when one of `commands` (each a command's words, in order, with
+/// `(` and `)` as commands of their own for a subshell) runs part of a
+/// suite whose config sets a coverage threshold.
 pub(crate) fn partial_run(root: &Path, commands: &[Vec<&str>]) -> Option<String> {
-    let mut cwd = PathBuf::new();
+    // The directory each subshell level runs in; `None` once unknown.
+    let mut cwd: Vec<Option<PathBuf>> = vec![Some(PathBuf::new())];
     for words in commands {
-        if words.first() == Some(&"cd") {
-            match words.get(1) {
-                Some(d) if !d.starts_with('/') && !d.starts_with('~') => cwd.push(d),
-                _ => return None,
+        match words.as_slice() {
+            ["("] => {
+                let top = cwd.last().cloned().flatten();
+                cwd.push(top);
             }
-            continue;
-        }
-        if let Some(w) = command(root, &cwd, words) {
-            return Some(w);
+            [")"] => {
+                if cwd.len() > 1 {
+                    cwd.pop();
+                }
+            }
+            ["cd", rest @ ..] => {
+                let next = match rest {
+                    [d] if !d.starts_with(['/', '~', '-', '$']) => {
+                        cwd.last().cloned().flatten().map(|c| c.join(d))
+                    }
+                    _ => None,
+                };
+                if let Some(top) = cwd.last_mut() {
+                    *top = next;
+                }
+            }
+            _ => {
+                if let Some(Some(dir)) = cwd.last()
+                    && let Some(w) = command(root, dir, words)
+                {
+                    return Some(w);
+                }
+            }
         }
     }
     None
 }
 
 fn command(root: &Path, cwd: &Path, words: &[&str]) -> Option<String> {
-    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
-    let (at, r) = words.iter().enumerate().find_map(|(i, w)| {
-        let b = base(w);
-        RUNNERS
-            .iter()
-            .find(|r| b == r.name || (r.name == "pytest" && b == "py.test"))
-            .map(|r| (i, r))
-    })?;
-    let args = &words[at + 1..];
-    let before = &words[..at];
-    if args
-        .iter()
-        .any(|a| r.quiet.iter().any(|q| a.starts_with(q)))
-    {
-        return None;
-    }
-    // The directory the runner starts in, and a config named outright.
     let mut dir = cwd.to_path_buf();
     let mut named: Option<PathBuf> = None;
-    for pair in words.windows(2) {
-        let value = |opts: &[&str]| {
-            opts.iter().find_map(|o| {
-                if pair[0] == *o {
-                    Some(pair[1].to_string())
-                } else {
-                    pair[0].strip_prefix(&format!("{o}=")).map(str::to_string)
-                }
-            })
-        };
-        if let Some(d) = value(DIRS) {
+    // Up to the runner: assignments, launchers and their options.
+    let mut i = 0;
+    let r = loop {
+        let w = *words.get(i)?;
+        let base = w.rsplit('/').next().unwrap_or(w);
+        if let Some(r) = RUNNERS.iter().find(|r| r.commands.contains(&base)) {
+            break r;
+        }
+        if WORKSPACE.contains(&w) {
+            return None;
+        }
+        if let Some(d) = value(words, &mut i, DIRS) {
             dir.push(d);
+        } else if w.contains('=') && !w.starts_with('-')
+            || LAUNCHERS.contains(&w)
+            || w == "-m"
+            || w.starts_with('-')
+        {
+            i += 1;
+        } else {
+            return None;
         }
-        if let Some(c) = value(CONFIG) {
+    };
+    let args = &words[i + 1..];
+    let mut j = 0;
+    let (mut part, mut on, mut quiet) = (false, false, false);
+    let mut prev_opt = false;
+    while j < args.len() {
+        let a = args[j];
+        if let Some(d) = value(args, &mut j, DIRS) {
+            dir.push(d);
+            prev_opt = false;
+            continue;
+        }
+        if let Some(c) = value(args, &mut j, CONFIG) {
             named = Some(dir.join(c));
+            prev_opt = false;
+            continue;
         }
+        let next = args.get(j + 1).copied();
+        match switch(r, a, next) {
+            Some(Switch::On) => on = true,
+            Some(Switch::Off) => quiet = true,
+            None => {}
+        }
+        let filter = r
+            .filters
+            .iter()
+            .any(|f| a == *f || a.starts_with(&format!("{f}=")));
+        let file = !a.starts_with('-') && (!prev_opt || test_file(a)) && looks_like_file(a);
+        part |= filter || file;
+        prev_opt = a.starts_with('-') && !a.contains('=');
+        j += 1;
     }
-    if !partial(r, args) {
+    if quiet || !part {
         return None;
     }
-    let flag_on = args.iter().chain(before).any(|a| {
-        *a == "--coverage" || *a == "--coverage.enabled" || *a == "--coverage.enabled=true"
-    });
-    let candidates: Vec<PathBuf> = match named {
-        Some(c) => vec![c],
-        None => r.configs.iter().map(|c| dir.join(c)).collect(),
+    let rel = match named {
+        Some(c) => clean(&c)?,
+        None => r
+            .configs
+            .iter()
+            .filter_map(|c| clean(&dir.join(c)))
+            .find(|c| read(root, c).is_some_and(|t| configures(r, c, &t)))?,
     };
-    for rel in candidates {
-        let rel = clean(&rel)?;
-        let Ok(text) = std::fs::read_to_string(root.join(&rel)) else {
-            continue;
-        };
-        if !text.contains(r.threshold) {
-            continue;
+    let text = read(root, &rel)?;
+    let (scope, enabled) = match r.name {
+        Name::Vitest => {
+            let block = block(&text, "coverage")?;
+            (block, on || set_true(block, "enabled"))
         }
-        // vitest's `enabled` is coverage's only under `coverage`.
-        let on = r.enabled.is_none_or(|k| {
-            let scope = if k == "enabled" {
-                &text[text.find("coverage").unwrap_or(0)..]
-            } else {
-                text.as_str()
-            };
-            flag_on || set_true(scope, k)
-        });
-        if on {
-            return Some(format!(
-                "runs part of {}'s suite, and {} sets a coverage threshold: a partial run falls under it though its tests pass. Add {} to the check",
-                r.name,
-                rel.display(),
-                r.off
-            ));
+        Name::Jest => (text.as_str(), on || set_true(&text, "collectCoverage")),
+        Name::Pytest => (text.as_str(), true),
+    };
+    if !scope.contains(r.threshold) || !enabled {
+        return None;
+    }
+    Some(format!(
+        "runs part of {}'s suite, and {} sets a coverage threshold: a partial run falls under it though its tests pass. Add {} to the check",
+        r.commands[0],
+        rel.display(),
+        r.off
+    ))
+}
+
+/// The value of one of `opts` at `args[*i]`, as `--opt v` or `--opt=v`;
+/// moves `i` past it.
+fn value<'a>(args: &[&'a str], i: &mut usize, opts: &[&str]) -> Option<&'a str> {
+    let a = args[*i];
+    for o in opts {
+        if a == *o {
+            let v = *args.get(*i + 1)?;
+            *i += 2;
+            return Some(v);
+        }
+        if let Some(v) = a.strip_prefix(o).and_then(|r| r.strip_prefix('=')) {
+            *i += 1;
+            return Some(v);
         }
     }
     None
 }
 
-/// Whether `args` pick some of the suite: a test file or folder, or a
-/// filter by name or by change.
-fn partial(r: &Runner, args: &[&str]) -> bool {
-    let mut prev: Option<&str> = None;
-    for a in args {
-        let filter = r
-            .filters
-            .iter()
-            .any(|f| a == f || a.starts_with(&format!("{f}=")));
-        // A word after a bare option is likely its value, unless it looks
-        // like a path.
-        let value = prev.is_some_and(|p| p.starts_with('-') && !p.contains('='));
-        let positional = !a.starts_with('-')
-            && !matches!(*a, "run" | "watch" | "dev")
-            && (!value || a.contains('/') || a.contains('.'));
-        if filter || positional {
-            return true;
-        }
-        prev = Some(a);
+enum Switch {
+    On,
+    Off,
+}
+
+/// What `a` (with the word after it) does to coverage: on, off or replaces
+/// the threshold with zero.
+fn switch(r: &Runner, a: &str, next: Option<&str>) -> Option<Switch> {
+    let zero = |v: &str| v.trim().parse::<f64>().is_ok_and(|n| n == 0.0);
+    match r.name {
+        Name::Vitest => match a {
+            "--coverage" | "--coverage.enabled" if next == Some("false") => Some(Switch::Off),
+            "--coverage" | "--coverage.enabled" | "--coverage.enabled=true" => Some(Switch::On),
+            "--coverage=false" | "--coverage.enabled=false" | "--no-coverage" => Some(Switch::Off),
+            _ => a
+                .strip_prefix("--coverage.thresholds.")
+                .and_then(|r| r.split_once('='))
+                .filter(|(_, v)| zero(v))
+                .map(|_| Switch::Off),
+        },
+        Name::Jest => match a {
+            "--coverage" if next == Some("false") => Some(Switch::Off),
+            "--coverage" | "--coverage=true" | "--collectCoverage" => Some(Switch::On),
+            "--coverage=false" | "--collectCoverage=false" => Some(Switch::Off),
+            _ => None,
+        },
+        Name::Pytest => match a {
+            "--no-cov" | "no:cov" | "-pno:cov" => Some(Switch::Off),
+            "--cov-fail-under" if next.is_some_and(zero) => Some(Switch::Off),
+            _ => a
+                .strip_prefix("--cov-fail-under=")
+                .filter(|v| zero(v))
+                .map(|_| Switch::Off),
+        },
     }
-    false
+}
+
+/// A file, not a folder or a word: it has an extension or a pytest node id.
+fn looks_like_file(a: &str) -> bool {
+    let base = a.split("::").next().unwrap_or(a);
+    let base = base.rsplit('/').next().unwrap_or(base);
+    base.contains('.') && !base.starts_with('.') && !base.ends_with('.')
+}
+
+/// A test file by its name, so it is no option's value.
+fn test_file(a: &str) -> bool {
+    let base = a.split("::").next().unwrap_or(a);
+    let base = base.rsplit('/').next().unwrap_or(base);
+    base.contains(".test.")
+        || base.contains(".spec.")
+        || base.starts_with("test_")
+        || base.ends_with("_test.py")
+}
+
+/// Whether `text` configures `r`: pytest reads only its own section of a
+/// shared file, and jest only its key in package.json.
+fn configures(r: &Runner, path: &Path, text: &str) -> bool {
+    let file = path.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    match (&r.name, file) {
+        (Name::Pytest, "pyproject.toml") => text.contains("[tool.pytest"),
+        (Name::Pytest, "tox.ini") => text.contains("[pytest]"),
+        (Name::Pytest, "setup.cfg") => text.contains("[tool:pytest]"),
+        (Name::Jest, "package.json") => text.contains("\"jest\""),
+        _ => true,
+    }
+}
+
+/// A regular file in the repo, not too big to read.
+fn read(root: &Path, rel: &Path) -> Option<String> {
+    let p = root.join(rel);
+    let m = std::fs::metadata(&p).ok()?;
+    if !m.is_file() || m.len() > MAX_CONFIG {
+        return None;
+    }
+    std::fs::read_to_string(p).ok()
+}
+
+/// The `{ … }` block that follows `key:` in `text`, braces matched.
+fn block<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    for (i, _) in text.match_indices(key) {
+        let rest = text[i + key.len()..]
+            .trim_start_matches(['"', '\''])
+            .trim_start();
+        let Some(rest) = rest.strip_prefix(':').map(str::trim_start) else {
+            continue;
+        };
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let start = text.len() - rest.len();
+        let mut depth = 0;
+        for (k, c) in rest.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&text[start..start + k + 1]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Some(&text[start..]);
+    }
+    None
 }
 
 /// `key` set to true: `enabled: true`, `"collectCoverage": true`.
@@ -264,6 +399,7 @@ mod tests {
     fn repo(name: &str, files: &[(&str, &str)]) -> Dir {
         let d = std::env::temp_dir().join(format!("ktb-cov-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
         for (f, text) in files {
             let p = d.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -277,8 +413,13 @@ mod tests {
         partial_run(root, &commands)
     }
 
-    const VITEST: &str =
-        "export default { test: { coverage: { enabled: true, thresholds: { lines: 95 } } } }";
+    fn quiet(root: &Path, checks: &[&[&str]]) {
+        for c in checks {
+            assert_eq!(warns(root, &[c]), None, "{c:?}");
+        }
+    }
+
+    const VITEST: &str = "import { defineConfig } from 'vitest/config'\nimport '@vitest/coverage-v8'\nexport default defineConfig({ test: { coverage: { enabled: true, thresholds: { lines: 95 } } } })";
 
     /// int-m4xkxm#ac1
     #[test]
@@ -292,17 +433,98 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(w.starts_with("runs part of vitest's suite, and apps/web/vitest.config.ts sets a coverage threshold"), "{w}");
+        assert!(
+            w.starts_with("runs part of vitest's suite, and apps/web/vitest.config.ts sets a coverage threshold"),
+            "{w}"
+        );
         assert!(
             w.ends_with("Add --coverage.enabled=false to the check"),
             "{w}"
         );
-        // By test name too, and with the directory given as an option.
+        for c in [
+            &[
+                "pnpm", "--dir", "apps/web", "vitest", "run", "-t", "invites",
+            ][..],
+            &[
+                "CI=1",
+                "npx",
+                "vitest",
+                "run",
+                "--root=apps/web",
+                "src/a.test.ts",
+            ],
+            &[
+                "vitest",
+                "run",
+                "--silent",
+                "src/a.test.ts",
+                "--root=apps/web",
+            ],
+            &[
+                "pnpm",
+                "exec",
+                "vitest",
+                "run",
+                "--coverage.enabled",
+                "true",
+                "-t",
+                "x",
+                "--root",
+                "apps/web",
+            ],
+        ] {
+            assert!(warns(&d.0, &[c]).is_some(), "{c:?}");
+        }
+    }
+
+    /// int-m4xkxm#ac2
+    #[test]
+    fn the_whole_suite_or_coverage_off_is_quiet() {
+        let d = repo("quiet", &[("vitest.config.ts", VITEST)]);
+        quiet(
+            &d.0,
+            &[
+                &["npx", "vitest", "run"],
+                &["npx", "vitest", "run", "src/features"],
+                &["npx", "vitest", "run", "--reporter", "dot"],
+                &["npx", "vitest", "run", "--config", "vitest.unit.config.ts"],
+                &["npx", "vitest", "run", "--outputFile", "r.xml"],
+                &[
+                    "npx",
+                    "vitest",
+                    "run",
+                    "src/a.test.ts",
+                    "--coverage.enabled=false",
+                ],
+                &[
+                    "npx",
+                    "vitest",
+                    "run",
+                    "src/a.test.ts",
+                    "--coverage.enabled",
+                    "false",
+                ],
+                &[
+                    "npx",
+                    "vitest",
+                    "run",
+                    "src/a.test.ts",
+                    "--coverage.thresholds.lines=0",
+                ],
+                &["npm", "i", "-D", "vitest"],
+                &["grep", "vitest", "package.json"],
+                &["pnpm", "--filter", "web", "vitest", "run", "src/a.test.ts"],
+            ],
+        );
+        // A raised threshold is no way out.
         assert!(
             warns(
                 &d.0,
                 &[&[
-                    "pnpm", "--dir", "apps/web", "vitest", "run", "-t", "invites"
+                    "vitest",
+                    "run",
+                    "a.test.ts",
+                    "--coverage.thresholds.lines=99"
                 ]]
             )
             .is_some()
@@ -311,43 +533,29 @@ mod tests {
 
     /// int-m4xkxm#ac2
     #[test]
-    fn the_whole_suite_or_coverage_off_is_quiet() {
-        let d = repo("quiet", &[("vitest.config.ts", VITEST)]);
-        for check in [
-            &["npx", "vitest", "run"][..],
-            &["npx", "vitest", "run", "--reporter", "dot"],
-            &[
-                "npx",
-                "vitest",
-                "run",
-                "src/a.test.ts",
-                "--coverage.enabled=false",
-            ],
-            &[
-                "npx",
-                "vitest",
-                "run",
-                "src/a.test.ts",
-                "--coverage.thresholds.lines=0",
-            ],
-        ] {
-            assert_eq!(warns(&d.0, &[check]), None, "{check:?}");
-        }
-        // No threshold, or coverage off in the config.
+    fn vitest_coverage_must_be_on_in_its_own_block() {
+        // `enabled: true` belongs to the browser block, not to coverage.
         let d = repo(
-            "off",
+            "scope",
             &[(
                 "vitest.config.ts",
-                "export default { test: { coverage: { thresholds: { lines: 95 } } } }",
+                "import '@vitest/coverage-v8'\nexport default { test: { coverage: { thresholds: { lines: 95 } }, browser: { enabled: true } } }",
             )],
         );
-        assert_eq!(warns(&d.0, &[&["vitest", "run", "src/a.test.ts"]]), None);
-        assert!(warns(&d.0, &[&["vitest", "run", "--coverage", "src/a.test.ts"]]).is_some());
-        let d = repo("none", &[("vitest.config.ts", "export default {}")]);
-        assert_eq!(warns(&d.0, &[&["vitest", "run", "src/a.test.ts"]]), None);
+        assert_eq!(warns(&d.0, &[&["vitest", "run", "a.test.ts"]]), None);
+        assert!(warns(&d.0, &[&["vitest", "run", "--coverage", "a.test.ts"]]).is_some());
+        // vitest.config wins over vite.config, which is not read.
+        let d = repo(
+            "first",
+            &[
+                ("vitest.config.ts", "export default {}"),
+                ("vite.config.ts", VITEST),
+            ],
+        );
+        assert_eq!(warns(&d.0, &[&["vitest", "run", "a.test.ts"]]), None);
     }
 
-    /// int-m4xkxm#ac1
+    /// int-m4xkxm#ac1, int-m4xkxm#ac2
     #[test]
     fn jest_and_pytest_thresholds_warn() {
         let d = repo(
@@ -363,12 +571,13 @@ mod tests {
                 && w.ends_with("Add --coverage=false to the check"),
             "{w}"
         );
-        assert_eq!(
-            warns(
-                &d.0,
-                &[&["npx", "jest", "src/a.test.js", "--coverage=false"]]
-            ),
-            None
+        quiet(
+            &d.0,
+            &[
+                &["npx", "jest", "src/a.test.js", "--coverage=false"],
+                &["npx", "jest", "--ci"],
+                &["npx", "jest", "-c", "jest.config.js"],
+            ],
         );
 
         let d = repo(
@@ -384,20 +593,61 @@ mod tests {
                 && w.ends_with("Add --no-cov to the check"),
             "{w}"
         );
-        assert_eq!(warns(&d.0, &[&["pytest", "-k", "fees", "--no-cov"]]), None);
-        assert_eq!(warns(&d.0, &[&["pytest"]]), None);
+        assert!(warns(&d.0, &[&["pytest", "-q", "tests/test_a.py::test_fee"]]).is_some());
+        assert!(
+            warns(
+                &d.0,
+                &[&["uv", "run", "pytest", "-k", "fees", "--no-cov-on-fail"]]
+            )
+            .is_some()
+        );
+        quiet(
+            &d.0,
+            &[
+                &["pytest", "-k", "fees", "--no-cov"],
+                &["pytest", "tests/test_a.py", "--cov-fail-under=0"],
+                &["pytest"],
+                &["pytest", "tests/"],
+                &["pytest", "-q"],
+                &["pytest", "--cov", "src/pkg"],
+            ],
+        );
+        // A pyproject without a pytest section is not pytest's config.
+        let d = repo(
+            "nopytest",
+            &[("pyproject.toml", "addopts = \"--cov-fail-under=90\"\n")],
+        );
+        assert_eq!(warns(&d.0, &[&["pytest", "tests/test_a.py"]]), None);
     }
 
+    /// int-m4xkxm#ac2
     #[test]
-    fn a_directory_outside_the_repo_is_not_read() {
-        let d = repo("outside", &[("vitest.config.ts", VITEST)]);
-        assert_eq!(
-            warns(&d.0, &[&["cd", "/tmp"], &["vitest", "run", "a.test.ts"]]),
-            None
-        );
-        assert_eq!(
-            warns(&d.0, &[&["vitest", "run", "--root", "../..", "a.test.ts"]]),
-            None
+    fn an_unknown_directory_is_not_guessed() {
+        let d = repo("outside", &[("vitest.config.ts", VITEST), ("a/b.txt", "")]);
+        for check in [
+            &[&["cd", "/tmp"][..], &["vitest", "run", "a.test.ts"]][..],
+            &[&["cd", "-P", "a"], &["vitest", "run", "a.test.ts"]],
+            &[
+                &["cd", "$(git rev-parse --show-toplevel)"],
+                &["vitest", "run", "a.test.ts"],
+            ],
+            &[&["vitest", "run", "--root", "../..", "a.test.ts"]],
+        ] {
+            assert_eq!(warns(&d.0, check), None, "{check:?}");
+        }
+        // A subshell's cd ends with it.
+        assert!(
+            warns(
+                &d.0,
+                &[
+                    &["("],
+                    &["cd", "a"],
+                    &["true"],
+                    &[")"],
+                    &["vitest", "run", "a.test.ts"]
+                ]
+            )
+            .is_some()
         );
     }
 }

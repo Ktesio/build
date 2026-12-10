@@ -91,7 +91,8 @@ pub(crate) fn vet(root: &Path, env: &BTreeMap<String, String>, check: &str) -> V
     v
 }
 
-/// Each command's words, in order; a redirect's file is none of them.
+/// Each command's words, in order, with a subshell's `(` and `)` as
+/// commands of their own; a redirect's file is none of them.
 fn commands(toks: &[Tok]) -> Vec<Vec<&str>> {
     let (mut out, mut file) = (vec![Vec::new()], false);
     for t in toks {
@@ -102,6 +103,10 @@ fn commands(toks: &[Tok]) -> Vec<Vec<&str>> {
                 }
             }
             Tok::Word { .. } => {}
+            Tok::Op(o @ ("(" | ")")) => {
+                out.push(vec![*o]);
+                out.push(Vec::new());
+            }
             Tok::Op(_) => out.push(Vec::new()),
             Tok::Redirect(_) => file = true,
         }
