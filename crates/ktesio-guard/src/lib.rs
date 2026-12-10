@@ -88,7 +88,7 @@ pub struct CallIn {
     #[serde(default)]
     pub depends: Vec<TaskRef>,
     /// Product scope or user-facing behaviour.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "direction")]
     pub direction: bool,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -100,6 +100,29 @@ pub struct CallIn {
     /// Subject an answering decision will carry; derived from `text` if empty.
     #[serde(default)]
     pub subject: String,
+}
+
+/// A call's `direction`: true or false only. A planner that sends a word
+/// (`"ux"`) is told what the field is, wherever the JSON came from.
+fn direction<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => Ok(b),
+        v => {
+            // An object or a long string is shown in short.
+            let mut v = v.to_string();
+            if v.len() > 40 {
+                let mut e = 40;
+                while !v.is_char_boundary(e) {
+                    e -= 1;
+                }
+                v.truncate(e);
+                v.push_str("...");
+            }
+            Err(serde::de::Error::custom(format!(
+                "a call's direction is true (it changes scope or user-facing behaviour) or false, not {v}"
+            )))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
