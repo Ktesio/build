@@ -71,6 +71,7 @@ Everything else stays out, tracked or new. Verify lists it in `left_out`, with a
 - **No `files`:** a task with no `files` commits every change.
 - **Other sessions:** verify stages only the task's paths, so a file another session writes while the checks run stays out. A commit that fails leaves the index as it was.
 - **Old untracked files:** `plan` notes the untracked files that exist when a slice starts. They stay out unless a task lists them in `files`.
+- **Tool droppings:** an untracked `node_modules`, `__pycache__`, `.pytest_cache`, `.DS_Store` or `*.pyc` that git doesn't ignore is never staged by verify. `left_out` names each one once, a folder or link by its own path. A `node_modules/` rule in `.gitignore` matches only a folder: write `node_modules` to ignore a link by that name too.
 
 Free-text verify, such as `ktb verify "fix the typo" --commit`, has no plan to tell old files from new ones. If the tree has untracked files, it stops before running anything and lists them. `git add` the ones the change needs, then run it again with `--tracked`, which commits tracked and staged changes and leaves other untracked files alone.
 
