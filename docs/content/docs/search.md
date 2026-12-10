@@ -189,7 +189,7 @@ The vector query embeds the same content words the bm25 query ranks on, with no 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
 | --- | --- | --- | --- |
 | before, this repo | 62% | 86% | 86% |
-| after, this repo | 69% | 86% | 86% |
+| after, this repo | 67% | 86% | 86% |
 | after, no model, this repo | 52% | 71% | 68% |
 
 `--model` compares another model, or `off`, and only reports.

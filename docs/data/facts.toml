@@ -115,7 +115,7 @@ measured = ""
 what = "Finding the right record: as the first result, and in the top five"
 limit = "at least 62% and 86%"
 held = "scripts/bench-recall.py"
-measured = "69% and 86%"
+measured = "67% and 86%"
 [[ceilings]]
 what = "Line coverage of the workspace"
 limit = "at least 90%"

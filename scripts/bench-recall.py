@@ -34,9 +34,8 @@ import argparse, glob, json, os, shutil, statistics, subprocess, sys, tempfile, 
 # (51 of 58), pack hit@5 86%; no model 53%, 71%, 70%. The recall hit@5 floor moves to 86%
 # (dec-08m392: one question moved one place; ranking retunes did not win it back).
 # Measured 2026-12-10, after the vector query took a question's content words only
-# (dec-haw8kc): recall hit@1 69% hit@3 81% hit@5 86% (MRR 0.755), pack hit@5 86%; no model
-# 52%, 71%, 68% (62%, 74%, 86% and MRR 0.712 before). With two open fix PRs' four records
-# merged: 67%, 81%, 86%.
+# (dec-haw8kc): recall hit@1 67% hit@3 81% hit@5 86% (MRR 0.746), pack hit@5 86%; no model
+# 52%, 71%, 68% (62%, 74%, 86% and MRR 0.712 before). The same with two open fix PRs merged.
 FLOORS = {"recall": {1: 0.62, 5: 0.86}, "pack": {5: 0.80}}
 
 def set_model(path, spec):
