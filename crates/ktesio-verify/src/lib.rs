@@ -836,6 +836,11 @@ fn claims_checks(t: &Task) -> bool {
 /// b.rs`, or nothing when more changed, since one name of many says little
 /// of the rest. Records are named only when nothing else changed.
 fn what_changed(files: &[String]) -> String {
+    changed_names(files).join(" and ")
+}
+
+/// The names [`what_changed`] joins: none, one or two.
+fn changed_names(files: &[String]) -> Vec<String> {
     let code: Vec<&String> = files
         .iter()
         .filter(|f| !f.starts_with(".ktesio/"))
@@ -847,10 +852,9 @@ fn what_changed(files: &[String]) -> String {
     };
     let name = |f: &String| f.rsplit('/').next().unwrap_or(f).to_string();
     match all.as_slice() {
-        [] => String::new(),
-        [a] => name(a),
-        [a, b] if name(a).len() + name(b).len() <= 28 => format!("{} and {}", name(a), name(b)),
-        _ => String::new(),
+        [a] => vec![name(a)],
+        [a, b] if name(a).len() + name(b).len() <= 28 => vec![name(a), name(b)],
+        _ => Vec::new(),
     }
 }
 
@@ -1031,13 +1035,8 @@ fn commit_message(
     };
     let (subject, whole) = if follow_up {
         // Not the task's work again: say it is a fix, and to what.
-        let what = what_changed(changed);
         // `a.md, b.rs and a decision`, not `a.md and b.rs and a decision`.
-        let what = if recs.is_empty() {
-            what
-        } else {
-            what.replacen(" and ", ", ", 1)
-        };
+        let what = changed_names(changed).join(if recs.is_empty() { " and " } else { ", " });
         let about = if prefix.is_empty() {
             goal.to_string()
         } else {
@@ -1045,23 +1044,33 @@ fn commit_message(
         };
         let mut n = 1;
         loop {
-            let mut lead = String::from(if prefix == "fix: " {
-                "Follow-up"
-            } else {
-                "Follow-up fix"
-            });
-            if n > 1 {
-                lead.push_str(&format!(" {n}"));
-            }
-            if !what.is_empty() {
-                lead.push_str(&format!(" in {what}"));
-            }
-            if !recs.is_empty() {
-                lead.push_str(&format!(" and {}", records_label(&recs)));
-            }
-            lead.push_str(": ");
-            if !prefix.is_empty() {
-                lead = lower(&lead);
+            let lead_in = |what: &str| {
+                let mut lead = String::from(if prefix == "fix: " {
+                    "Follow-up"
+                } else {
+                    "Follow-up fix"
+                });
+                if n > 1 {
+                    lead.push_str(&format!(" {n}"));
+                }
+                if !what.is_empty() {
+                    lead.push_str(&format!(" in {what}"));
+                }
+                if !recs.is_empty() {
+                    lead.push_str(&format!(" and {}", records_label(&recs)));
+                }
+                lead.push_str(": ");
+                if prefix.is_empty() {
+                    lead
+                } else {
+                    lower(&lead)
+                }
+            };
+            let mut lead = lead_in(&what);
+            // Names and a count that would push the subject past its
+            // length, the goal cut to its least, go: the count stays.
+            if !recs.is_empty() && lead.len() + about.len().min(24) > room {
+                lead = lead_in("");
             }
             let cut = subject_cut_to(&about, room.saturating_sub(lead.len()).max(24));
             let subject = format!("{prefix}{lead}{cut}");
@@ -1101,7 +1110,7 @@ fn commit_message(
             t.id
         );
         if !recs.is_empty() {
-            b.push_str(&format!("With {}:\n", records_label(&recs)));
+            b.push_str("Records in this commit:\n");
             for (_, id, title) in &recs {
                 b.push_str(&format!("- {id}: {title}\n"));
             }

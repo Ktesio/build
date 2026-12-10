@@ -129,15 +129,14 @@ fn done(r: &Repo) -> String {
 
 /// A decision on the ADR, which verify stages with the task's files.
 fn decide(r: &Repo, title: &str) -> String {
+    decide_on(r, title, "docs/adr-0009.md")
+}
+
+/// A decision on `path`.
+fn decide_on(r: &Repo, title: &str, path: &str) -> String {
     let v = r.ok(
         &[
-            "record",
-            "decision",
-            "--title",
-            title,
-            "--path",
-            "docs/adr-0009.md",
-            "--json",
+            "record", "decision", "--title", title, "--path", path, "--json",
         ],
         "Pinned for the upgrade.",
     );
@@ -170,7 +169,7 @@ fn a_record_with_a_doc_is_named() {
     let body = r.body();
     assert!(
         body.contains(&format!(
-            "{GOAL}\n\nWith a decision:\n- {id}: Pin ktb 0.0.29\n"
+            "{GOAL}\n\nRecords in this commit:\n- {id}: Pin ktb 0.0.29\n"
         )),
         "{body}"
     );
@@ -207,5 +206,84 @@ fn no_records_no_change() {
     r.put("docs/adr-0009.md", "ADR 0009, reviewed\n");
     r.ok(&["verify", &t, "--commit", "--json"], "");
     assert_eq!(r.subject(), "Follow-up fix in adr-0009.md: Retire BMAD");
-    assert!(!r.body().contains("With a"), "{}", r.body());
+    assert!(!r.body().contains("Records in"), "{}", r.body());
+}
+
+/// int-whs2qs#ac1: a second fix is numbered; in a Conventional Commits log
+/// the lead takes the type; a name with " and " in it stays whole.
+#[test]
+fn numbered_typed_and_odd_names() {
+    let r = Repo::new("typed");
+    for s in [
+        "feat: one",
+        "fix: two",
+        "docs: three",
+        "chore: four",
+        "feat: five",
+    ] {
+        r.put("src/a.txt", &format!("{s}\n"));
+        r.git(&["commit", "-qam", s]);
+    }
+    let t = done(&r);
+    r.put("docs/adr-0009.md", "ADR 0009, pinned\n");
+    decide(&r, "Pin ktb 0.0.29");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    assert_eq!(
+        r.subject(),
+        "docs: follow-up fix in adr-0009.md and a decision: retire BMAD"
+    );
+    r.put("docs/adr-0009.md", "ADR 0009, pinned again\n");
+    decide(&r, "Pin ktb 0.0.30");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    assert_eq!(
+        r.subject(),
+        "docs: follow-up fix 2 in adr-0009.md and a decision: retire BMAD"
+    );
+
+    let r = Repo::new("odd");
+    r.put("docs/rock and roll.md", "one\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "add the page"]);
+    let p = r.plan(json!({"tasks": [
+        {"goal": GOAL, "files": ["docs/rock and roll.md", "docs/adr-0009.md"], "check": "true", "kind": "docs"}
+    ]}));
+    let t = p["tasks"][0]["id"].as_str().unwrap().to_string();
+    r.put("docs/rock and roll.md", "two\n");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    r.put("docs/rock and roll.md", "three\n");
+    decide_on(&r, "Keep the page", "docs/rock and roll.md");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    assert_eq!(
+        r.subject(),
+        "Follow-up fix in rock and roll.md and a decision: Retire BMAD"
+    );
+}
+
+/// int-whs2qs#ac1: when names and a count would leave the goal too little
+/// room, the names go and the subject keeps to 72 bytes.
+#[test]
+fn a_long_lead_drops_the_names() {
+    let r = Repo::new("long");
+    r.put("docs/page-one.md", "one\n");
+    r.put("docs/page-two.md", "one\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "add the pages"]);
+    let goal = "Retire BMAD for Ktesio Build across every page and guide";
+    let p = r.plan(json!({"tasks": [
+        {"goal": goal, "files": ["docs/page-one.md", "docs/page-two.md"], "check": "true", "kind": "docs"}
+    ]}));
+    let t = p["tasks"][0]["id"].as_str().unwrap().to_string();
+    r.put("docs/page-one.md", "two\n");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    r.put("docs/page-one.md", "three\n");
+    r.put("docs/page-two.md", "three\n");
+    decide_on(&r, "Keep both pages", "docs/page-one.md");
+    decide_on(&r, "Drop the old guide", "docs/page-two.md");
+    r.ok(&["verify", &t, "--commit", "--json"], "");
+    let s = r.subject();
+    assert!(
+        s.starts_with("Follow-up fix and 2 decisions: Retire BMAD"),
+        "{s}"
+    );
+    assert!(s.len() <= 72, "{} bytes: {s}", s.len());
 }
