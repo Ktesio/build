@@ -140,7 +140,7 @@ fn progress(
 ) {
     crate::progress::progress(
         &repo.root,
-        &records,
+        records,
         crate::progress::ProgressArgs {
             // Skill syntax: the host in use, else the only one configured.
             host: host.or_else(|| {
