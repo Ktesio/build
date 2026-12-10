@@ -5,6 +5,7 @@
 //! record with TOML front matter, at `.ktesio/<kind>s/<id>.md`. Everything
 //! derivable (superseded state, open counts) is computed, never stored.
 
+mod branch;
 mod config;
 mod drift;
 mod error;
@@ -17,6 +18,7 @@ mod status;
 mod util;
 mod version;
 
+pub use branch::{BranchSlice, LENSES, named as branch_slice, on_branch};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,

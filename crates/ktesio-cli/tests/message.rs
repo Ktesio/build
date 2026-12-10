@@ -119,14 +119,17 @@ impl Repo {
     }
 }
 
+/// The lenses verify gives for a change to `src/a.txt`, as its trailer.
+const REVIEW: &str = "Ktesio-Review: correctness, adversarial, consistency";
+
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-/// int-74q2qm#ac1: the message given is the commit's, its first line the
-/// subject, and the task's trailers follow it.
+/// int-74q2qm#ac1, int-5fdy3m#ac1: the message given is the commit's, its
+/// first line the subject, and the task's trailers follow it.
 #[test]
 fn a_message_replaces_the_subject_and_keeps_the_trailers() {
     let r = Repo::new("flag");
@@ -146,7 +149,7 @@ fn a_message_replaces_the_subject_and_keeps_the_trailers() {
     assert_eq!(v["next"], "done", "{v}");
     assert_eq!(
         r.message().trim_end(),
-        format!("Say what a is\n\nKtesio-Task: {t}\nKtesio-Slice: {slice}")
+        format!("Say what a is\n\nKtesio-Task: {t}\nKtesio-Slice: {slice}\n{REVIEW}")
     );
 
     // A review fix on the done task, with `-m` as in git and a body.
@@ -166,14 +169,15 @@ fn a_message_replaces_the_subject_and_keeps_the_trailers() {
     assert_eq!(
         r.message().trim_end(),
         format!(
-            "Fix the review findings in a\n\nThe second line was wrong.\n\nKtesio-Task: {t}\nKtesio-Slice: {slice}"
+            "Fix the review findings in a\n\nThe second line was wrong.\n\nKtesio-Task: {t}\nKtesio-Slice: {slice}\n{REVIEW}"
         )
     );
     assert_eq!(
         r.trailers(),
         [
             format!("Ktesio-Task: {t}"),
-            format!("Ktesio-Slice: {slice}")
+            format!("Ktesio-Slice: {slice}"),
+            REVIEW.to_string()
         ]
     );
 
@@ -183,7 +187,7 @@ fn a_message_replaces_the_subject_and_keeps_the_trailers() {
     assert!(r.message().contains("Change a"), "{}", r.message());
 }
 
-/// int-74q2qm#ac1: `--message -` reads the message from stdin, and trailers
+/// int-74q2qm#ac1, int-5fdy3m#ac1: `--message -` reads the message from stdin, and trailers
 /// it ends with share one block with verify's, so git reads them all.
 #[test]
 fn a_message_on_stdin_keeps_its_own_trailers() {
@@ -199,6 +203,7 @@ fn a_message_on_stdin_keeps_its_own_trailers() {
             "Assisted-by: Claude Code (claude-fable-5-2)".to_string(),
             format!("Ktesio-Task: {t}"),
             format!("Ktesio-Slice: {slice}"),
+            REVIEW.to_string(),
         ]
     );
     assert!(
@@ -233,7 +238,7 @@ fn a_message_on_stdin_keeps_its_own_trailers() {
     assert_eq!(o.status.code(), Some(2), "an empty stdin is no message");
 }
 
-/// int-74q2qm#ac2: the MCP `verify` tool takes the same `message`, and its
+/// int-74q2qm#ac2, int-5fdy3m#ac1: the MCP `verify` tool takes the same `message`, and its
 /// schema says so.
 #[test]
 fn mcp_verify_takes_a_message() {
@@ -271,7 +276,7 @@ fn mcp_verify_takes_a_message() {
     assert_eq!(out["next"], "done", "{reply}");
     assert_eq!(
         r.message().trim_end(),
-        format!("Say what a is, over MCP\n\nKtesio-Task: {t}\nKtesio-Slice: {slice}")
+        format!("Say what a is, over MCP\n\nKtesio-Task: {t}\nKtesio-Slice: {slice}\n{REVIEW}")
     );
 }
 

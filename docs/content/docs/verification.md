@@ -34,6 +34,8 @@ Before anything runs, verify stops in two cases:
 - A task that builds on an assumption whose leash is spent answers `pause`. Settle the assumption first. See [The leash](@/docs/planning.md#the-leash).
 - A task that removed the Ktesio Build block from `AGENTS.md` fails.
 
+After the checks pass, a commit held over tracked changes it would leave out also answers `pause`. See [What a commit holds](#what-a-commit-holds).
+
 ## How commands run
 
 Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout (`[verify] timeout_s`) ends everything it started.
@@ -67,10 +69,11 @@ Everything else stays out, tracked or new. Verify lists it in `left_out`, with a
 - **Follow-ups:** a follow-up covers the files of every done task in the slice, so the fixes from a slice review go in on the slice's last task.
 - **No changes:** a task whose changes are all outside its `files` fails with "no changes" and names them.
 - **Check tasks:** a task planned with kind `check` proves something, such as every lane passing after a merge. With nothing changed it passes on its checks and is done without a commit, and `flags` says so. A detected `cargo test` runs for the whole workspace, and a check that already passed on this tree is cached. A change in files it doesn't name still fails, and a task of any other kind that changes nothing fails.
-- **Checks see the whole tree:** a task that needs a file it left unstaged still passes. Read `left_out`.
+- **Checks see the whole tree:** they run on every change, the left-out ones too. So with `--commit`, a tracked change the commit would leave out holds it: verify answers `next: pause`, names the changes, counts no attempt, and gives the message for a hand commit. `git add` the ones that are the task's work and verify again; a check that passed with the same command is not run again. A change that is another session's holds the commit until that session commits it, or until you commit by hand. A record, a new untracked file, a file of a task in its parallel group that isn't done, and a commit of records alone don't hold it. `ktb run` verifies a group's tasks one after another, so there an edit to a later sibling's file goes unheld.
 - **No `files`:** a task with no `files` commits every change.
 - **Other sessions:** verify stages only the task's paths, so a file another session writes while the checks run stays out. A commit that fails leaves the index as it was.
 - **Old untracked files:** `plan` notes the untracked files that exist when a slice starts. They stay out unless a task lists them in `files`.
+- **Tool droppings:** an untracked `node_modules`, `__pycache__`, `.pytest_cache`, `.DS_Store` or `*.pyc` that git doesn't ignore is never staged by verify. `left_out` names each one once, a folder or link by its own path. A `node_modules/` rule in `.gitignore` matches only a folder: write `node_modules` to ignore a link by that name too.
 
 Free-text verify, such as `ktb verify "fix the typo" --commit`, has no plan to tell old files from new ones. If the tree has untracked files, it stops before running anything and lists them. `git add` the ones the change needs, then run it again with `--tracked`, which commits tracked and staged changes and leaves other untracked files alone.
 
@@ -85,10 +88,11 @@ Verify ends each task commit with these trailers:
 | `Ktesio-Intent` | the intent the slice delivers, when it has one |
 | `Ktesio-Checks` | on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...` |
 | `Ktesio-Assumption` | one line for each assumption the task builds on |
+| `Ktesio-Review` | the review lenses of the reply, as `correctness, adversarial, consistency` |
 | `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too, in the trailer block git's message ends with. See [A test red by design](#a-test-red-by-design) |
 | the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
 
-The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. Don't edit or drop them.
+The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. `status` names a branch's slice and its lenses from `Ktesio-Slice` and `Ktesio-Review`. Don't edit or drop them.
 
 A revert made by `ktb reject --revert` carries `Ktesio-Rejected` and `Ktesio-Decision` instead. See [Reject and revert](#reject-and-revert).
 
@@ -195,6 +199,21 @@ A UI file is UI code, a stylesheet, markup or a copy catalogue. A UI file that e
 | --- | --- |
 | `task` | the task carries one of those risk tags. Review it before moving on |
 | `slice` | review with the slice diff, once its tasks are done |
+
+### The slice's lenses from any checkout
+
+Slices and tasks live in one checkout's run state, but every task commit carries `Ktesio-Slice`, `Ktesio-Task` and `Ktesio-Review`. So `ktb status` (MCP `status`) in any checkout of the branch, another worktree or a clone, gives `review`:
+
+```json
+"review": {
+  "slice": "slc-4k2m9p",
+  "intent": "int-0ke8et",
+  "tasks": ["tsk-8d2kqa", "tsk-q3m7vw"],
+  "lenses": ["correctness", "adversarial", "ux", "copy", "consistency"]
+}
+```
+
+It is the newest slice on the commits HEAD has that none of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master` has, `tasks` holds at most its 100 newest task ids, and `lenses` is every lens its commits name, in the table's order. It reads the `Ktesio-*` lines of each message's last paragraph itself, so a tracker line such as `Refs ABC-12` there doesn't hide them. On `main` or `master`, in a repo with none of those five refs (a default branch by another name and no `origin/HEAD`), or in a repo with no intents, there is no `review`: use the lenses of the last verify. `ktb run <slice>` in a checkout without that slice's run state names the same tasks and lenses.
 
 The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each with a fresh context, the diff and its lens, for at most 2 rounds. Codex reviews inline, one lens at a time. Commit the fixes with `verify` on the slice's last task. They go in as follow-up commits and don't count as attempts.
 

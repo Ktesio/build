@@ -108,7 +108,7 @@ fn next(v: &Value) -> (String, String) {
     )
 }
 
-/// int-mjp867#ac1, int-f3jana#ac2, int-f3jana#ac3, int-3naq4k#ac1: a brownfield repo just
+/// int-mjp867#ac1, int-s3y4vp#ac1, int-f3jana#ac2, int-f3jana#ac3, int-3naq4k#ac1: a brownfield repo just
 /// after init has no records, yet status still says what's next and why.
 #[test]
 fn brownfield_without_records() {
@@ -215,7 +215,7 @@ fn links_that_loop() {
     assert!(why.contains("cycle"), "{why}");
 }
 
-/// int-mjp867#ac2, int-mjp867#ac3, int-f3jana#ac1: a goal's progress comes
+/// int-mjp867#ac2, int-mjp867#ac3, int-s3y4vp#ac2, int-s3y4vp#ac3, int-f3jana#ac1: a goal's progress comes
 /// from test citations and trailers; a fresh clone reports the same.
 #[test]
 fn goal_progress_is_derived() {
@@ -291,7 +291,7 @@ fn goal_progress_is_derived() {
     assert_eq!(st2["left"]["done"], 4);
 }
 
-/// int-mjp867#ac4: a newer open slice with planned tasks is resumed first.
+/// int-mjp867#ac4, int-s3y4vp#ac4: a newer open slice with planned tasks is resumed first.
 #[test]
 fn open_slice_is_resumed() {
     let r = Repo::new("slice");
@@ -311,8 +311,9 @@ fn open_slice_is_resumed() {
     assert!(why.contains(&format!("1 planned task(s) for {a}")), "{why}");
 }
 
-/// int-mjp867#ac5: status spawns at most two git processes, with or
-/// without left. Wall time is checked by scripts/cold-start.py.
+/// int-mjp867#ac5, int-s3y4vp#ac5: status spawns at most two git processes
+/// on `main` or `master`, with or without left, and three on another
+/// branch. Wall time is checked by scripts/cold-start.py.
 #[test]
 fn status_spawns_at_most_two_git() {
     let r = Repo::new("gitcount");
@@ -344,14 +345,20 @@ fn status_spawns_at_most_two_git() {
         std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let path = format!("{}:{}", shim.display(), r.path);
-    for args in [&["status"][..], &["status", "--left"][..]] {
-        let _ = std::fs::remove_file(&log);
-        r.ktb_in(&r.root(), args, "", &path);
-        let n = std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .count();
-        assert!(n <= 2, "{args:?}: {n} git processes");
+    r.git(&["branch", "-M", "main"]);
+    for (branch, most) in [("main", 2), ("feat", 3)] {
+        if branch != "main" {
+            r.git(&["switch", "-q", "-c", branch]);
+        }
+        for args in [&["status"][..], &["status", "--left"][..]] {
+            let _ = std::fs::remove_file(&log);
+            r.ktb_in(&r.root(), args, "", &path);
+            let n = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .count();
+            assert!(n <= most, "{branch} {args:?}: {n} git processes");
+        }
     }
 }
 

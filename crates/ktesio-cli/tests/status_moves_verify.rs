@@ -533,9 +533,10 @@ fn an_unrelated_uncommitted_citation_moves_nothing() {
         ".ktesio/intents/int-j00001.md",
         "+++\nid = \"int-j00001\"\nkind = \"intent\"\ntitle = \"Work int-j00001\"\ncreated = \"2026-12-01\"\ntags = [\"status-drafting\"]\n+++\n\nWhy.\nac1: it works\nac2: it also works\n",
     );
-    r.put("notes/other.txt", "nothing\n");
     r.commit("records");
-    // Someone else's edit, not staged and not this task's: it cites ac2.
+    // Someone else's new file, not staged and not this task's: it cites
+    // ac2. Untracked, so it leaves the commit out without holding it
+    // (int-fgx9yp#ac3).
     r.put("notes/other.txt", "// int-j00001#ac2\n");
     let p = plan(&r, "int-j00001", "tests/i.rs");
     r.put("tests/i.rs", "// int-j00001#ac1\n");

@@ -118,7 +118,7 @@ learned: feature often fails at fast
 probing one tier down
 ```
 
-Some runs of `verify` add no outcome, so they don't skew these numbers: re-verifying a done task, committing follow-up fixes to it, concluding a merge, and a task paused on a spent leash.
+Some runs of `verify` add no outcome, so they don't skew these numbers: re-verifying a done task, committing follow-up fixes to it, concluding a merge, a task paused on a spent leash, and a commit held over changes it would leave out.
 
 ## Teams
 

@@ -1195,6 +1195,23 @@ fn human_status(s: &model::StatusOut) -> String {
     if let Some(n) = &s.skills {
         o.push_str(&format!("skills    {n}\n"));
     }
+    if let Some(r) = &s.review {
+        let of = if r.intent.is_empty() {
+            String::new()
+        } else {
+            format!(" for {}", r.intent)
+        };
+        o.push_str(&format!(
+            "review    {}{of}, {} task(s) on this branch: {}\n",
+            r.slice,
+            r.tasks.len(),
+            if r.lenses.is_empty() {
+                "no lenses recorded".to_string()
+            } else {
+                r.lenses.join(", ")
+            }
+        ));
+    }
     if let Some(t) = &s.statuses {
         let mut cells: Vec<String> = t
             .list
