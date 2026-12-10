@@ -210,7 +210,7 @@ Slices and tasks live in one checkout's run state, but every task commit carries
 }
 ```
 
-It is the newest slice on the commits HEAD has past the default branch (`origin/HEAD`, else `main`, else `master`), and `lenses` is every lens its commits name, in the table's order. On the default branch, or in a repo with no intents, there is no `review`: use the lenses of the last verify. `ktb run <slice>` in a checkout without that slice's run state names the same tasks and lenses.
+It is the newest slice on the commits HEAD has that none of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master` has, and `lenses` is every lens its commits name, in the table's order. In a repo whose default branch has none of those names, every commit HEAD has counts. It reads the `Ktesio-*` lines of each message's last paragraph itself, so a tracker line such as `Refs ABC-12` there doesn't hide them. On `main` or `master`, or in a repo with no intents, there is no `review`: use the lenses of the last verify. `ktb run <slice>` in a checkout without that slice's run state names the same tasks and lenses.
 
 The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each with a fresh context, the diff and its lens, for at most 2 rounds. Codex reviews inline, one lens at a time. Commit the fixes with `verify` on the slice's last task. They go in as follow-up commits and don't count as attempts.
 

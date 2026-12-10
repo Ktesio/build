@@ -30,7 +30,7 @@ An example `next`:
 }
 ```
 
-Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state: an open cap question and an open slice. A call costs no tokens and at most four `git` processes: two for progress and two for the branch's `review`, which run at the same time.
+Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state: an open cap question and an open slice. A call costs no tokens and at most two `git` processes on `main` or `master`. On another branch a third, run at the same time, reads the branch's `review`.
 
 Matches in tracked files are cached in `.ktesio/cache/scan` under each file's blob id from the git index, so a call greps only the files changed since the last one. With none changed, it reads the index instead of running `git grep`. The cache never changes an answer. Deleting it only makes the next call slower.
 

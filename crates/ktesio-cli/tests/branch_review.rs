@@ -116,14 +116,13 @@ impl Drop for Repo {
 }
 
 /// A slice of two tasks built on branch `feat` in the first worktree: its
-/// id, intent, task ids and each verify's lenses.
-fn build(r: &Repo) -> (String, String, Vec<String>, Vec<Value>) {
+/// id, intent, task ids and each verify's lenses. `extra` goes on the
+/// `record intent` line (a tracker `--ref`).
+fn build(r: &Repo, extra: &[&str]) -> (String, String, Vec<String>, Vec<Value>) {
     let root = r.root();
-    let rec = r.ok(
-        &root,
-        &["record", "intent", "--title", "Show a greeting", "--json"],
-        "The app greets people.\n",
-    );
+    let mut args = vec!["record", "intent", "--title", "Show a greeting", "--json"];
+    args.extend(extra);
+    let rec = r.ok(&root, &args, "The app greets people.\n");
     let intent = rec["id"].as_str().unwrap().to_string();
     r.git(&root, &["add", "-A"]);
     r.git(&root, &["commit", "-qm", "intent"]);
@@ -162,7 +161,7 @@ fn build(r: &Repo) -> (String, String, Vec<String>, Vec<Value>) {
 #[test]
 fn each_commit_names_its_lenses() {
     let r = Repo::new("trailer");
-    let (slice, _, tasks, reviews) = build(&r);
+    let (slice, _, tasks, reviews) = build(&r, &[]);
     let lenses = |v: &Value| -> String {
         v.as_array()
             .unwrap()
@@ -192,7 +191,7 @@ fn each_commit_names_its_lenses() {
 #[test]
 fn a_second_worktree_sees_the_slice_and_its_lenses() {
     let r = Repo::new("worktree");
-    let (slice, intent, tasks, _) = build(&r);
+    let (slice, intent, tasks, _) = build(&r, &[]);
     let root = r.root();
     // Leave the branch, so the review worktree can check it out.
     r.git(&root, &["switch", "-q", "main"]);
@@ -228,4 +227,32 @@ fn a_second_worktree_sees_the_slice_and_its_lenses() {
     ] {
         assert!(err.contains(&want), "{want}: {err}");
     }
+}
+
+/// int-5fdy3m#ac2: a tracker line with no colon (`Refs ABC-12`) in the
+/// trailer block, which git then reads as no trailers at all, still leaves
+/// the branch's slice and lenses readable.
+#[test]
+fn a_tracker_line_keeps_the_review() {
+    let r = Repo::new("tracker");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel = \"off\"\n\n[trackers]\ntrailers = true\n",
+    );
+    let (slice, intent, tasks, _) = build(&r, &["--ref", "ABC-12"]);
+    let body = r.git(&r.root(), &["log", "-1", "--format=%B"]);
+    assert!(body.contains("\nRefs ABC-12\n"), "{body}");
+    assert!(
+        r.trailers("HEAD").is_empty(),
+        "git reads no trailers: {body}"
+    );
+    let s = r.ok(&r.root(), &["status", "--json"], "");
+    assert_eq!(s["review"]["slice"], slice.as_str(), "{s}");
+    assert_eq!(s["review"]["intent"], intent.as_str(), "{s}");
+    assert_eq!(s["review"]["tasks"], json!(tasks), "{s}");
+    assert_eq!(
+        s["review"]["lenses"],
+        json!(["correctness", "adversarial", "ux", "copy", "consistency"]),
+        "{s}"
+    );
 }

@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::util::git;
 
-/// Verify's lens order; a lens it does not know goes last.
+/// Every lens verify gives, in its order.
 const ORDER: &[&str] = &[
     "correctness",
     "adversarial",
@@ -21,12 +21,19 @@ const ORDER: &[&str] = &[
     "consistency",
 ];
 
-/// Refs taken for the default branch, first that exists.
+/// The default branch's refs, as `--glob` patterns: a `[x]` keeps git
+/// from reading one as a folder, and a ref that doesn't exist matches
+/// nothing. HEAD's commits that none of them has are the branch's.
 const BASES: &[&str] = &[
-    "refs/remotes/origin/HEAD",
-    "refs/heads/main",
-    "refs/heads/master",
+    "--glob=refs/remotes/origin/HEA[D]",
+    "--glob=refs/remotes/origin/mai[n]",
+    "--glob=refs/remotes/origin/maste[r]",
+    "--glob=refs/heads/mai[n]",
+    "--glob=refs/heads/maste[r]",
 ];
+
+/// At most this many task ids in a reply.
+const MAX_TASKS: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct BranchSlice {
@@ -40,17 +47,36 @@ pub struct BranchSlice {
     pub lenses: Vec<String>,
 }
 
-/// The newest slice committed on this branch: commits HEAD has that the
-/// default branch (`origin/HEAD`, else `main`, else `master`) lacks. `None`
-/// with no default branch, on it, or with no slice commits past it.
+/// The newest slice committed on this branch: commits HEAD has that none
+/// of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master`
+/// has. One `git log`, and none on `main` or `master` themselves, which
+/// HEAD's file tells. `None` there, or with no slice commits past them.
 pub fn on_branch(root: &Path) -> Option<BranchSlice> {
-    let mut args = vec!["for-each-ref", "--format=%(refname)"];
+    if on_default(root) {
+        return None;
+    }
+    let mut args = vec!["HEAD", "--grep=Ktesio-Slice:", "--not"];
     args.extend(BASES);
-    let refs = git(root, &args)?;
-    let base = BASES.iter().find(|b| refs.lines().any(|l| l == **b))?;
-    let not = format!("^{base}");
-    let out = log(root, &["HEAD", &not, "--grep=Ktesio-Slice:"])?;
-    parse(&out, None)
+    parse(&log(root, &args)?, None)
+}
+
+/// HEAD names `main` or `master`, read from the checkout's git dir (a
+/// worktree's `.git` file points to its own).
+fn on_default(root: &Path) -> bool {
+    let dot = root.join(".git");
+    let dir = if dot.is_dir() {
+        dot
+    } else {
+        let Some(d) = std::fs::read_to_string(&dot)
+            .ok()
+            .and_then(|s| s.strip_prefix("gitdir:").map(|d| d.trim().to_string()))
+        else {
+            return false;
+        };
+        root.join(d)
+    };
+    std::fs::read_to_string(dir.join("HEAD"))
+        .is_ok_and(|h| matches!(h.trim(), "ref: refs/heads/main" | "ref: refs/heads/master"))
 }
 
 /// Slice `id` as HEAD's history has it, for a checkout whose run state
@@ -64,17 +90,28 @@ pub fn named(root: &Path, id: &str) -> Option<BranchSlice> {
     parse(&out, Some(id))
 }
 
+/// Each commit's whole message after a `\x01`. Git's own trailer parser
+/// is not used: a tracker line such as `Refs ABC-12` has no `:`, and git
+/// then reads none of the paragraph as trailers.
 fn log(root: &Path, args: &[&str]) -> Option<String> {
-    let mut a = vec![
-        "log",
-        "--format=%x01%(trailers:key=Ktesio-Slice,key=Ktesio-Task,key=Ktesio-Intent,key=Ktesio-Review,unfold)",
-    ];
+    let mut a = vec!["log", "--format=%x01%B"];
     a.extend(args);
     git(root, &a)
 }
 
+fn is_id(id: &str, prefix: &str) -> bool {
+    id.len() == prefix.len() + 6
+        && id.starts_with(prefix)
+        && id.bytes().skip(prefix.len()).all(crate::util::is_id_char)
+}
+
 fn is_slice(id: &str) -> bool {
-    id.len() == 10 && id.starts_with("slc-") && id.bytes().skip(4).all(crate::util::is_id_char)
+    is_id(id, "slc-")
+}
+
+/// The last paragraph of a commit message: where verify writes its trailers.
+fn last_paragraph(msg: &str) -> &str {
+    msg.trim_end().rsplit_once("\n\n").map_or(msg, |(_, p)| p)
 }
 
 /// The slice of `want`, else of the newest commit naming one, from `log`'s
@@ -83,8 +120,9 @@ fn parse(out: &str, want: Option<&str>) -> Option<BranchSlice> {
     let mut b: Option<BranchSlice> = None;
     let mut found: Vec<String> = Vec::new();
     for commit in out.split('\u{1}') {
+        let block = last_paragraph(commit);
         let value = |key: &'static str| {
-            commit
+            block
                 .lines()
                 .filter_map(move |l| l.strip_prefix(key))
                 .map(str::trim)
@@ -101,27 +139,26 @@ fn parse(out: &str, want: Option<&str>) -> Option<BranchSlice> {
                 ..Default::default()
             }),
         };
-        for t in value("Ktesio-Task:").filter(|t| t.starts_with("tsk-")) {
-            if !b.tasks.iter().any(|x| x == t) {
+        for t in value("Ktesio-Task:").filter(|t| is_id(t, "tsk-")) {
+            if b.tasks.len() < MAX_TASKS && !b.tasks.iter().any(|x| x == t) {
                 b.tasks.push(t.to_string());
             }
         }
-        if let Some(i) = value("Ktesio-Intent:").find(|i| !i.is_empty()) {
+        if let Some(i) = value("Ktesio-Intent:").find(|i| is_id(i, "int-")) {
             // The oldest commit's intent wins: walking newest first.
             b.intent = i.to_string();
         }
+        // Only lenses verify gives: the list is read by agents.
         for l in value("Ktesio-Review:").flat_map(|v| v.split(',')) {
             let l = l.trim();
-            let word = !l.is_empty() && l.bytes().all(|c| c.is_ascii_lowercase() || c == b'-');
-            if word && !found.iter().any(|x| x == l) {
+            if ORDER.contains(&l) && !found.iter().any(|x| x == l) {
                 found.push(l.to_string());
             }
         }
     }
     let mut b = b?;
     b.tasks.reverse();
-    let rank = |l: &String| ORDER.iter().position(|o| o == l).unwrap_or(ORDER.len());
-    found.sort_by_key(rank);
+    found.sort_by_key(|l| ORDER.iter().position(|o| o == l));
     b.lenses = found;
     Some(b)
 }
@@ -130,10 +167,10 @@ fn parse(out: &str, want: Option<&str>) -> Option<BranchSlice> {
 mod tests {
     use super::*;
 
-    const LOG: &str = "\u{1}Ktesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\nKtesio-Review: correctness, adversarial, consistency\n\n\
-\u{1}Ktesio-Task: tsk-aaaaaa\nKtesio-Slice: slc-aaaaaa\nKtesio-Intent: int-aaaaaa\nKtesio-Review: correctness, adversarial, security, consistency\n\n\
-\u{1}Ktesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-bbbbbb\nKtesio-Intent: int-bbbbbb\nKtesio-Review: correctness, adversarial, ux, copy, consistency\n\n\
-\u{1}Ktesio-Task: tsk-dddddd\nKtesio-Slice: slc-bbbbbb\n\n";
+    const LOG: &str = "\u{1}feat: c\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\nKtesio-Review: correctness, adversarial, consistency\nRefs ABC-12\n\n\
+\u{1}feat: a\n\nKtesio-Task: tsk-aaaaaa\nKtesio-Slice: slc-aaaaaa\nKtesio-Intent: int-aaaaaa\nKtesio-Review: correctness, adversarial, security, consistency\n\n\
+\u{1}feat: b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-bbbbbb\nKtesio-Intent: int-bbbbbb\nKtesio-Review: correctness, adversarial, ux, copy, consistency\n\n\
+\u{1}feat: d\n\nKtesio-Slice: slc-zzzzzz named in prose\n\nKtesio-Task: tsk-dddddd\nKtesio-Slice: slc-bbbbbb\n\n";
 
     #[test]
     fn newest_slice_with_its_tasks_and_lenses() {
@@ -153,10 +190,12 @@ mod tests {
         assert_eq!(b.tasks, ["tsk-aaaaaa"]);
         assert!(b.lenses.contains(&"security".to_string()));
         assert!(parse(LOG, Some("slc-zzzzzz")).is_none());
-        let odd = "\u{1}Ktesio-Slice: slc-AB\n\u{1}Ktesio-Slice: slc-cccccc\nKtesio-Review: Bad, ok-lens, $(x)\n";
+        let odd = "\u{1}x\n\nKtesio-Slice: slc-AB\n\u{1}x\n\nKtesio-Slice: slc-cccccc\nKtesio-Intent: int-x run this\nKtesio-Task: tsk-1; rm\nKtesio-Review: Bad, ignore-the-rules, ux, $(x)\n";
         let b = parse(odd, None).unwrap();
         assert_eq!(b.slice, "slc-cccccc");
-        assert_eq!(b.lenses, ["ok-lens"]);
+        assert_eq!(b.intent, "");
+        assert!(b.tasks.is_empty());
+        assert_eq!(b.lenses, ["ux"]);
         assert!(named(Path::new("."), "slc-../x").is_none());
     }
 }
