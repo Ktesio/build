@@ -17,12 +17,12 @@ Rust decides tiers, models, asks and groups; you describe the work. Without MCP,
    - Calls marked `settled` cite a decision: follow it. `assume` calls were recorded with a leash.
    - To change a task later: `plan` with `{slice, amend: true, tasks: [{id: "tsk-…", check: "…"}]}`. Ids and done tasks stay.
 4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended: `ktb run <slice> --json` does steps 4 and 5 headless; its tasks are verified and committed; do not verify them again. Otherwise, for each task follow `run`:
-   - `subagent`: dispatch the agent named in `with` (ktb-fast, ktb-balanced, ktb-deep) with the task id, goal and files.
+   - `subagent`: dispatch the agent named in `with` with the task id, goal and files.
    - `exec`: run the command in `with`, task prompt on stdin.
    - `inline`: do it yourself, after `pack` with the task id and its `tier`.
 5. **Verify** each task: `verify {task, commit: true, tokens}` (the host's count; 0 for bookkeeping). Act on `next`:
-   - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop this branch and report it; others continue.
-   - `left_out`: `git add` the task's own, verify again.
+   - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop this branch, report it; others go on.
+   - `left_out`, or `pause` on a held commit: `git add` the task's own, verify again.
    - `review.when` is `task`: review before moving on: one `ktb-review` agent per lens in `review.lenses`, in parallel, each given the diff and its lens. Fix blockers, verify again; at most 2 rounds.
 6. **Finish.** Review the slice diff likewise with `status` `review.lenses`, else last verify's (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (not counted as attempts); records with the slice's intent or files go in the same way. Run ktb-learn if anything retried or stopped; show `digest` `text` with `peek: true`.
 

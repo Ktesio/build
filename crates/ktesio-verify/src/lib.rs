@@ -31,10 +31,14 @@ pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollb
 pub use run::{Ran, detect_commands, run_cmd};
 
 /// Never committed by verify, even in a repo without a .gitignore for them.
+/// The bare names match a link by that name, which a folder rule doesn't.
 const JUNK: &[&str] = &[
+    ":(exclude,glob)**/__pycache__",
     ":(exclude,glob)**/__pycache__/**",
     ":(exclude,glob)**/*.pyc",
+    ":(exclude,glob)**/.pytest_cache",
     ":(exclude,glob)**/.pytest_cache/**",
+    ":(exclude,glob)**/node_modules",
     ":(exclude,glob)**/node_modules/**",
     ":(exclude,glob)**/.DS_Store",
 ];
@@ -101,7 +105,9 @@ pub struct VerifyOut {
     pub flags: Vec<String>,
     /// Changes in the tree that are not this task's, so its commit leaves
     /// them out: files it does not name, records its slice did not write,
-    /// untracked files from before the slice. `git add` one to include it.
+    /// untracked files from before the slice, untracked tool droppings
+    /// (a `node_modules` link git doesn't ignore, to be ignored, not added).
+    /// `git add` one of the others to include it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -114,7 +120,9 @@ pub struct VerifyOut {
     pub review: Review,
     /// What to do next: `done`, `retry` (same tier, failure in context),
     /// `escalate` (one tier up), `stop` (only this branch stops), or
-    /// `pause` (an assumption must be settled first; nothing was run).
+    /// `pause` (an assumption must be settled first, and nothing was run;
+    /// or the checks passed and the commit is held over tracked changes it
+    /// would leave out).
     pub next: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
@@ -273,10 +281,11 @@ pub fn changed_files(repo: &Repo) -> Vec<String> {
 /// a planned task, the ones that were here when its slice was planned and
 /// that the task doesn't name. Free-text verify has neither, and nothing
 /// to tell them from the change's new files, so its commit stops and asks.
-fn strays(repo: &Repo, store: &Store, t: &Task, a: &VerifyArgs) -> Result<Vec<String>> {
-    let untracked: Vec<String> = ktesio_model::untracked(&repo.root)
-        .into_iter()
+fn strays(store: &Store, t: &Task, a: &VerifyArgs, untracked: &[String]) -> Result<Vec<String>> {
+    let untracked: Vec<String> = untracked
+        .iter()
         .filter(|p| !p.starts_with(".ktesio/") && !is_junk(p))
+        .cloned()
         .collect();
     if untracked.is_empty() || a.tracked {
         return Ok(untracked);
@@ -408,6 +417,47 @@ fn not_named(
     ))
 }
 
+/// The tracked changes among `unnamed` that the checks ran with and the
+/// commit would leave out: not records, and not the files of a task that
+/// runs beside this one (its parallel group, not done), which commits its
+/// own. Read only when some are left.
+fn held_back(repo: &Repo, store: &Store, t: &Task, unnamed: &[String]) -> Result<Vec<String>> {
+    let code: Vec<&String> = unnamed
+        .iter()
+        .filter(|f| !f.starts_with(".ktesio/"))
+        .collect();
+    if code.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+    let mut q = store
+        .conn
+        .prepare_cached(
+            "SELECT files FROM tasks WHERE slice=?1 AND id<>?2
+               AND grp=(SELECT grp FROM tasks WHERE id=?2)
+               AND status NOT IN ('done', 'skipped', 'stopped')",
+        )
+        .map_err(st)?;
+    let others: Vec<String> = q
+        .query_map([&t.slice, &t.id], |r| r.get::<_, String>(0))
+        .map_err(st)?
+        .filter_map(|r| r.ok())
+        .flat_map(|s| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default())
+        .map(|p| {
+            p.trim()
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .filter(|p| !p.is_empty())
+        .collect();
+    Ok(code
+        .into_iter()
+        .filter(|f| tracked.contains(f) && !others.iter().any(|o| path_matches(o, f)))
+        .cloned()
+        .collect())
+}
+
 /// The flag for changes left out because they are not the task's.
 fn unnamed_flag(unnamed: &[String], committed: bool) -> String {
     let names: Vec<&str> = unnamed.iter().take(5).map(String::as_str).collect();
@@ -427,12 +477,37 @@ fn unnamed_flag(unnamed: &[String], committed: bool) -> String {
 
 /// Build and tool droppings that never count as a change (see [`JUNK`]).
 fn is_junk(p: &str) -> bool {
-    p.split('/').any(|c| {
-        matches!(
+    junk_root(p).is_some()
+}
+
+/// The part of `p` that makes it a dropping: the path down to its
+/// `node_modules` (a folder, or a link to another checkout's), or the file.
+fn junk_root(p: &str) -> Option<&str> {
+    let mut end = 0;
+    for c in p.split('/') {
+        end += c.len();
+        if matches!(
             c,
             "__pycache__" | ".pytest_cache" | "node_modules" | ".DS_Store"
-        )
-    }) || p.ends_with(".pyc")
+        ) {
+            return Some(&p[..end]);
+        }
+        end += 1;
+    }
+    p.ends_with(".pyc").then_some(p)
+}
+
+/// Untracked droppings git doesn't ignore, each folder or link named once,
+/// so the reply says what [`JUNK`] keeps out of the commit.
+fn junk_of(untracked: &[String]) -> Vec<String> {
+    untracked
+        .iter()
+        .filter(|p| !p.starts_with(".ktesio/"))
+        .filter_map(|p| junk_root(p))
+        .collect::<BTreeSet<&str>>()
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// Hash of the working tree's content state, for the verification cache.
@@ -1232,7 +1307,9 @@ pub fn verify(
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
     let all = changed_files(repo);
-    let stray = strays(repo, store, &t, &a)?;
+    let untracked = ktesio_model::untracked(&repo.root);
+    let junk = junk_of(&untracked);
+    let stray = strays(store, &t, &a, &untracked)?;
     // A planned task's commit holds only its own work: in a checkout that
     // other tasks or sessions share, the rest is theirs.
     let mut loaded = None;
@@ -1243,7 +1320,7 @@ pub fn verify(
         not_named(repo, store, &t, &mut loaded, &mine)?
     };
     let unnamed = scoped.clone().unwrap_or_default();
-    out.left_out = stray.iter().chain(&unnamed).cloned().collect();
+    out.left_out = stray.iter().chain(&unnamed).chain(&junk).cloned().collect();
     out.left_out.sort();
     let files: Vec<String> = all
         .iter()
@@ -1642,6 +1719,51 @@ pub fn verify(
             )
         };
     }
+    // The checks ran on the whole tree. A tracked change the commit would
+    // leave out may be what they passed on, so that commit could fail them
+    // on its own: hold it until a person or agent says whose it is. Like a
+    // leash pause, a hold is no attempt, so `ktb run` never escalates or
+    // stashes over another session's edit. A commit of records alone, or
+    // one no check ran for, risks nothing.
+    if failure.is_empty()
+        && a.commit
+        && !merging
+        && !check_only
+        && !records_only
+        && !out.ran.is_empty()
+        && !unnamed.is_empty()
+    {
+        let held = held_back(repo, store, &t, &unnamed)?;
+        if !held.is_empty() {
+            let names: Vec<&str> = held.iter().take(8).map(String::as_str).collect();
+            let more = held.len() - names.len();
+            let intent_ref = repo
+                .get(&t.intent)
+                .ok()
+                .flatten()
+                .map(|r| r.meta.tracker)
+                .unwrap_or_default();
+            let msg = with_message(
+                &a.message,
+                task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up),
+            );
+            out.pass = false;
+            out.next = "pause".into();
+            out.failure = format!(
+                "commit held: the checks passed with {} tracked change(s) outside the task's files, which its commit would leave out, so it may fail them on its own: {}{}. `git add` the ones that are this task's work and verify again; a check that passed with the same command is not run again. If they are another session's, wait for it to commit them; or, when the commit holds up without them, commit by hand: stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
+                held.len(),
+                names.join(", "),
+                if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                },
+                msg.trim_end()
+            );
+            out.ms = t0.elapsed().as_millis() as u64;
+            return Ok(out);
+        }
+    }
     if let (Some(why), false) = (&stopped, failure.is_empty()) {
         failure = format!("{why}\n{failure}");
     }
@@ -1815,6 +1937,25 @@ pub fn verify(
         }
         if !unnamed.is_empty() {
             out.flags.push(unnamed_flag(&unnamed, !out.sha.is_empty()));
+        }
+        if !out.sha.is_empty() && !junk.is_empty() {
+            let names: Vec<&str> = junk.iter().take(5).map(String::as_str).collect();
+            let more = junk.len() - names.len();
+            out.flags.push(format!(
+                "left out of the commit: {} untracked tool or build path(s) git doesn't ignore: {}{}; ignore them{}",
+                junk.len(),
+                names.join(", "),
+                if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                },
+                if junk.iter().any(|j| j.ends_with("node_modules")) {
+                    " (`node_modules` with no slash also matches a link)"
+                } else {
+                    ""
+                }
+            ));
         }
         if !out.sha.is_empty() && !before.is_empty() {
             let names: Vec<&str> = before.iter().take(5).map(String::as_str).collect();
