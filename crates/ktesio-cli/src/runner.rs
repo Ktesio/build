@@ -240,11 +240,26 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             "ktb run takes a slice id (slc-...) or a task id (tsk-...)",
         ));
     };
-    let (runner, host) = runner(cfg, a.host.as_deref())?;
     let all = rows(store, &slice)?;
     if all.is_empty() {
-        return Err(Error::usage(format!("slice {slice} has no tasks")));
+        // Run state is this checkout's; the slice's commits travel with
+        // the branch, so another worktree can still say what it is.
+        let why = match ktesio_model::branch_slice(&repo.root, &slice) {
+            Some(b) => format!(
+                "slice {slice} has no tasks in this checkout's run state; HEAD has {} of its task(s) committed ({}){}; nothing to run here",
+                b.tasks.len(),
+                b.tasks.join(", "),
+                if b.lenses.is_empty() {
+                    String::new()
+                } else {
+                    format!("; review lenses: {}", b.lenses.join(", "))
+                }
+            ),
+            None => format!("slice {slice} has no tasks"),
+        };
+        return Err(Error::usage(why));
     }
+    let (runner, host) = runner(cfg, a.host.as_deref())?;
     let only: Option<&str> = a.target.starts_with("tsk-").then_some(a.target.as_str());
     let mut out = RunOut {
         slice: slice.clone(),

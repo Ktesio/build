@@ -933,6 +933,16 @@ fn ends_in_trailers(message: &str) -> bool {
     false
 }
 
+/// `Ktesio-Review:` naming the lenses this commit's diff raised, so any
+/// checkout of the branch knows its slice's review (`ktb status` `review`).
+fn review_trailer(r: &Review) -> String {
+    if r.lenses.is_empty() {
+        String::new()
+    } else {
+        format!("Ktesio-Review: {}\n", r.lenses.join(", "))
+    }
+}
+
 /// The commit message when the caller gave one: their subject and body,
 /// then the trailers verify would have written. When the message already
 /// ends in a trailer block (`Co-Authored-By:`, say), verify's trailers
@@ -1680,7 +1690,8 @@ pub fn verify(
                     .unwrap_or_default();
                 let msg = with_message(
                     &a.message,
-                    task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up),
+                    task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up)
+                        + &review_trailer(&out.review),
                 );
                 format!(
                     "stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
@@ -1735,6 +1746,7 @@ pub fn verify(
             } else {
                 let mut m =
                     task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up);
+                m.push_str(&review_trailer(&out.review));
                 for id in &warned {
                     m.push_str(&format!("Ktesio-Warn: {id}\n"));
                 }

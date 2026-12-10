@@ -37,6 +37,10 @@ pub struct StatusOut {
     /// Set when the installed skills and agents don't match this ktb: what to run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<String>,
+    /// The newest slice committed on this branch and the lenses for its
+    /// review, from commit trailers: the same in every checkout of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::branch::BranchSlice>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -94,7 +98,47 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let (next, left, statuses) = crate::progress::progress(
+    // The branch's slice comes from git, read while progress runs. A repo
+    // with no intent has built nothing to review.
+    let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
+    let ((next, left, statuses), review) = std::thread::scope(|s| {
+        let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
+        let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
+        (p, review.and_then(|h| h.join().ok().flatten()))
+    });
+    Ok(StatusOut {
+        host: host.map(str::to_string),
+        tiers,
+        synced,
+        open,
+        next,
+        left,
+        statuses,
+        skills: a.skills,
+        review,
+        findings: bad.len(),
+        invalid: bad
+            .into_iter()
+            .take(10)
+            .map(|(p, e)| format!("{p}: {e}"))
+            .collect(),
+    })
+}
+
+fn progress(
+    repo: &Repo,
+    records: &[Record],
+    host: Option<&str>,
+    cfg: &Config,
+    a: &StatusArgs,
+    open: &Open,
+    findings: usize,
+) -> (
+    crate::progress::Next,
+    Option<crate::progress::Left>,
+    Option<crate::progress::StatusTable>,
+) {
+    crate::progress::progress(
         &repo.root,
         &records,
         crate::progress::ProgressArgs {
@@ -106,32 +150,16 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
             }),
             left: a.left,
             skip: a.skip.unwrap_or(0),
-            slice: a.slice,
-            ask: a.ask.map(|c| crate::progress::CapAsk {
+            slice: a.slice.clone(),
+            ask: a.ask.clone().map(|c| crate::progress::CapAsk {
                 wait_s: cfg.run.cap_wait_s,
                 ..c
             }),
-            findings: bad.len(),
+            findings,
             questions: open.questions,
             assumptions: open.assumptions,
         },
-    );
-    Ok(StatusOut {
-        host: host.map(str::to_string),
-        tiers,
-        synced,
-        open,
-        next,
-        left,
-        statuses,
-        skills: a.skills,
-        findings: bad.len(),
-        invalid: bad
-            .into_iter()
-            .take(10)
-            .map(|(p, e)| format!("{p}: {e}"))
-            .collect(),
-    })
+    )
 }
 
 #[derive(Debug, Default, Deserialize)]
