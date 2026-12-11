@@ -8,7 +8,8 @@ pub struct Args {
     pos: Vec<String>,
 }
 
-/// Options that take a value; every other `--x` is a boolean flag.
+/// Options that take a value; every other `--x` is a boolean flag. A few
+/// take one for a single command only: see [`VALUED_FOR`].
 const VALUED: &[&str] = &[
     "host",
     "kind",
@@ -88,6 +89,12 @@ impl Args {
                     let v = it
                         .next()
                         .ok_or_else(|| Error::usage(format!("--{name} needs a value")))?;
+                    // `--revert --json` is a forgotten value, not a sha.
+                    if v.starts_with("--") && VALUED_FOR.contains(&(cmd, name)) {
+                        return Err(Error::usage(format!(
+                            "--{name} needs a value, not the option {v}"
+                        )));
+                    }
                     opts.push((name.to_string(), Some(v)));
                 }
                 None => opts.push((name.to_string(), None)),
@@ -172,6 +179,7 @@ mod tests {
         let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         let mut p = Args::parse_for("plan", argv("--close S --revert a1 --revert b2")).unwrap();
         assert_eq!(p.values("revert").unwrap(), ["a1", "b2"]);
+        assert!(Args::parse_for("plan", argv("--close S --revert --json")).is_err());
         let mut r = Args::parse_for("reject", argv("--revert --json")).unwrap();
         assert!(r.flag("revert") && r.flag("json"));
     }

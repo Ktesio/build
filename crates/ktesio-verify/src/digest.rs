@@ -555,9 +555,12 @@ pub fn reject(
             short.join(", "),
             d.meta.id
         );
-        revert_keep_records(&repo.root, &commits, &msg).map_err(|what| {
+        // The decision just written goes into the revert's commit; no other
+        // `.ktesio/` file does.
+        revert_keep_records(&repo.root, &commits, &msg, &[d.path.as_str()]).map_err(|f| {
             Error::env(format!(
-                "{what} failed (conflict?); decision {} is written; revert by hand: git revert {}",
+                "{}; decision {} is written; revert by hand: git revert {}",
+                f.say(),
                 d.meta.id,
                 commits.join(" ")
             ))

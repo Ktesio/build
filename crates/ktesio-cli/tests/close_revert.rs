@@ -266,7 +266,8 @@ fn revert_undoes_only_the_named_commit() {
     );
     assert_eq!(out["status"], "closed", "{out}");
     assert_eq!(out["reverted"], json!([shas[0]]), "{out}");
-    assert_eq!(listed(&out).len(), 2, "{out}");
+    // The reverted commit is no longer one of the slice's live commits.
+    assert_eq!(listed(&out), [shas[1].clone()], "{out}");
     assert!(!r.exists("src/b.txt"));
     assert!(r.exists("src/c.txt"));
     let after: usize = r
@@ -434,4 +435,307 @@ fn reverted_work_counts_as_wasted() {
     );
     let d = r.ok(&["digest", "--since", "2020-01-01", "--json"], "");
     assert!(d["wasted_share"].as_f64().unwrap() > 0.0, "{d}");
+}
+
+/// A commit made by hand for `slice`, outside verify: the trailer is all
+/// that makes it the slice's.
+fn hand_commit(r: &Repo, slice: &str, subject: &str) -> String {
+    r.git(&["add", "-A"]);
+    r.git(&[
+        "commit",
+        "-qm",
+        &format!("{subject}\n\nKtesio-Slice: {slice}"),
+    ]);
+    r.head()
+}
+
+/// Review round 1, item 1: a slice whose commits are on HEAD but not in
+/// this store is refused before any git change.
+#[test]
+fn an_unknown_slice_is_refused_before_anything_is_reverted() {
+    let r = Repo::new("unknown");
+    r.put("src/x.txt", "x\n");
+    let sha = hand_commit(&r, "slc-zzzzzz", "feat: made elsewhere");
+    let err = r.refused(&["plan", "--close", "slc-zzzzzz", "--revert", &sha]);
+    assert!(err.contains("unknown slice slc-zzzzzz"), "{err}");
+    assert_eq!(r.head(), sha);
+    assert!(r.exists("src/x.txt"));
+    assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
+}
+
+/// Review round 1, item 2: a commit of the slice that deleted a record
+/// leaves the record deleted after its revert, as at HEAD, in index and
+/// tree; one it added stays out.
+#[test]
+fn a_record_the_reverted_commit_deleted_stays_deleted() {
+    let r = Repo::new("deleted");
+    let (slice, _) = r.built(1);
+    let dec = ".ktesio/decisions/dec-zzzzzz.md";
+    r.put(
+        dec,
+        "+++\nid = \"dec-zzzzzz\"\nkind = \"decision\"\ntitle = \"Old\"\ncreated = \"2026-12-01\"\n+++\n\nOld call.\n",
+    );
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "chore: record a decision"]);
+    // The slice commit deletes it, adds another record and some code.
+    std::fs::remove_file(r.root().join(dec)).unwrap();
+    let added = ".ktesio/decisions/dec-yyyyyy.md";
+    r.put(
+        added,
+        "+++\nid = \"dec-yyyyyy\"\nkind = \"decision\"\ntitle = \"New\"\ncreated = \"2026-12-01\"\n+++\n\nNew call.\n",
+    );
+    r.put("src/q.txt", "q\n");
+    let sha = hand_commit(&r, &slice, "feat: swap the decision");
+    // Another record is added later on its own: it must survive too.
+    let before = r.records();
+    r.ok(&["plan", "--close", &slice, "--revert", &sha, "--json"], "");
+    assert!(!r.exists("src/q.txt"));
+    assert!(!r.exists(dec), "the deleted record came back");
+    assert!(r.exists(added), "the added record went");
+    assert_eq!(r.records(), before);
+    assert_eq!(
+        r.git(&["ls-files", ".ktesio/decisions"])
+            .trim()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(r.git(&["ls-files", added]).contains("dec-yyyyyy"));
+    assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
+    let files = r.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files.trim(), "src/q.txt", "only code is in the revert");
+}
+
+/// Review round 1, item 3: untracked `.ktesio/` files stay untracked and
+/// out of a slice revert's commit.
+#[test]
+fn untracked_ktesio_files_stay_out_of_the_revert() {
+    let r = Repo::new("untracked");
+    let (slice, shas) = r.built(2);
+    r.put(
+        ".ktesio/decisions/dec-xxxxxx.md",
+        "+++\nid = \"dec-xxxxxx\"\nkind = \"decision\"\ntitle = \"Draft\"\ncreated = \"2026-12-01\"\n+++\n\nNot committed.\n",
+    );
+    r.put(".ktesio/scratch.txt", "notes\n");
+    r.ok(
+        &["plan", "--close", &slice, "--revert", &shas[0], "--json"],
+        "",
+    );
+    let st = r.git(&["status", "--porcelain", "--untracked-files=all"]);
+    assert!(st.contains("?? .ktesio/decisions/dec-xxxxxx.md"), "{st}");
+    assert!(st.contains("?? .ktesio/scratch.txt"), "{st}");
+    let files = r.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files.trim(), "src/b.txt", "{files}");
+}
+
+/// Review round 1, item 3: `reject --revert` still commits its own
+/// "Rejected:" decision, and nothing else untracked under `.ktesio/`.
+#[test]
+fn reject_revert_commits_only_its_own_decision() {
+    let r = Repo::new("reject");
+    let asm = r.ok(
+        &[
+            "record",
+            "assumption",
+            "--title",
+            "Keep b flat",
+            "--confidence",
+            "0.9",
+            "--leash",
+            "3",
+            "--json",
+        ],
+        "Assumed.",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "chore: assumption"]);
+    let p = r.ok(
+        &["plan", "--json"],
+        &json!({"intent": "int-aaaaaa", "tasks": [
+            {"goal": "Add b", "files": ["src/b.txt"], "check": "test -f src/b.txt"}
+        ], "calls": [
+            {"text": "Keep b flat", "confidence": 0.9, "recommend": "Keep b flat"}
+        ]})
+        .to_string(),
+    );
+    r.put("src/b.txt", "b\n");
+    r.ok(
+        &["verify", s(&p["tasks"][0]["id"]), "--commit", "--json"],
+        "",
+    );
+    r.put(".ktesio/scratch.txt", "notes\n");
+    let out = r.ok(&["reject", &asm, "--revert", "--json"], "");
+    assert_eq!(out["reverted"], true, "{out}");
+    let dec = s(&out["path"]).to_string();
+    assert!(dec.starts_with(".ktesio/decisions/"), "{out}");
+    let files = r.git(&["show", "--name-only", "--format=", "HEAD"]);
+    let files: Vec<&str> = files.lines().collect();
+    assert!(files.contains(&dec.as_str()), "{files:?}");
+    assert!(files.contains(&"src/b.txt"), "{files:?}");
+    assert!(!files.iter().any(|f| f.contains("scratch")), "{files:?}");
+    assert!(r.porcelain().contains("?? .ktesio/scratch.txt"));
+}
+
+/// Review round 1, item 4: a hook that refuses the commit leaves tree, index
+/// and HEAD as they were, with the hook's words in the error.
+#[cfg(unix)]
+#[test]
+fn a_refusing_hook_leaves_nothing_staged() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("hook");
+    let (slice, shas) = r.built(2);
+    let hook = r.root().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let head = r.head();
+    let err = r.refused(&["plan", "--close", &slice, "--revert", &shas[0]]);
+    assert!(err.contains("refused (a hook?)"), "{err}");
+    assert!(err.contains("blocked by the hook"), "{err}");
+    assert!(!err.contains("conflict"), "{err}");
+    assert_eq!(r.head(), head);
+    assert!(r.exists("src/b.txt"));
+    assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]).trim(), "");
+    assert!(!r.root().join(".git/REVERT_HEAD").exists());
+    assert!(!r.root().join(".git/sequencer").exists());
+}
+
+/// Review round 1, item 4: a revert, cherry-pick or merge the person has
+/// not finished is never touched, and nothing is reverted over it.
+#[test]
+fn an_operation_in_progress_is_never_cancelled() {
+    for (i, marker) in ["REVERT_HEAD", "CHERRY_PICK_HEAD", "MERGE_HEAD"]
+        .iter()
+        .enumerate()
+    {
+        let r = Repo::new(&format!("progress{i}"));
+        let (slice, shas) = r.built(1);
+        let path = r.root().join(".git").join(marker);
+        std::fs::write(&path, format!("{}\n", r.head())).unwrap();
+        let err = r.refused(&["plan", "--close", &slice, "--revert", &shas[0]]);
+        assert!(err.contains("in progress"), "{marker}: {err}");
+        assert!(path.exists(), "{marker} was cancelled");
+        assert!(r.exists("src/b.txt"));
+    }
+    let r = Repo::new("progress-sequencer");
+    let (slice, shas) = r.built(1);
+    std::fs::create_dir_all(r.root().join(".git/sequencer")).unwrap();
+    let err = r.refused(&["plan", "--close", &slice, "--revert", &shas[0]]);
+    assert!(err.contains("in progress"), "{err}");
+    assert!(r.root().join(".git/sequencer").is_dir());
+}
+
+/// Review round 1, item 5a: a commit a revert already names is no longer
+/// listed, and naming it again says who reverted it.
+#[test]
+fn a_reverted_commit_is_not_listed_and_not_reverted_twice() {
+    let r = Repo::new("twice");
+    let (slice, shas) = r.built(2);
+    r.ok(
+        &["plan", "--close", &slice, "--revert", &shas[0], "--json"],
+        "",
+    );
+    let reverter = r.head();
+    let out = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert_eq!(listed(&out), [shas[1].clone()], "{out}");
+    let head = r.head();
+    let err = r.refused(&["plan", "--close", &slice, "--revert", &shas[0]]);
+    assert!(
+        err.contains(&format!("already reverted by {}", &reverter[..12])),
+        "{err}"
+    );
+    assert_eq!(r.head(), head);
+}
+
+/// Review round 1, item 6: the revert commit is not slice work, so `status`
+/// still names the newest slice that has some for review.
+#[test]
+fn a_revert_commit_does_not_make_status_name_its_slice() {
+    let r = Repo::new("review");
+    r.git(&["checkout", "-q", "-b", "feat/work"]);
+    let (first, shas) = r.built(1);
+    let p = r.ok(
+        &["plan", "--json"],
+        &json!({"intent": "int-aaaaaa", "tasks": [
+            {"goal": "Add d", "files": ["src/d.txt"], "check": "test -f src/d.txt"}
+        ]})
+        .to_string(),
+    );
+    let second = s(&p["slice"]).to_string();
+    r.put("src/d.txt", "d\n");
+    r.ok(
+        &["verify", s(&p["tasks"][0]["id"]), "--commit", "--json"],
+        "",
+    );
+    assert_ne!(first, second);
+    let st = r.ok(&["status", "--json"], "");
+    assert_eq!(st["review"]["slice"], second.as_str(), "{st}");
+    r.ok(
+        &["plan", "--close", &first, "--revert", &shas[0], "--json"],
+        "",
+    );
+    let st = r.ok(&["status", "--json"], "");
+    assert_eq!(st["review"]["slice"], second.as_str(), "{st}");
+}
+
+/// Review round 1, item 7: messages say what happened.
+#[test]
+fn errors_name_what_happened() {
+    let r = Repo::new("errors");
+    let (slice, shas) = r.built(1);
+    let err = r.refused(&["plan", "--close", &slice, "--revert", "nonsense"]);
+    assert!(
+        err.contains("unknown or ambiguous commit nonsense"),
+        "{err}"
+    );
+    let err = r.refused(&["plan", "--revert", &shas[0]]);
+    assert!(err.contains("--revert needs --close SLICE"), "{err}");
+    // `--revert --json` is a forgotten sha, not a sha that swallows --json.
+    let err = r.refused(&["plan", "--close", &slice, "--revert", "--json"]);
+    assert!(err.contains("--revert needs a value"), "{err}");
+    // A commit that changes only `.ktesio/` has nothing to commit.
+    r.put(
+        ".ktesio/decisions/dec-wwwwww.md",
+        "+++\nid = \"dec-wwwwww\"\nkind = \"decision\"\ntitle = \"Only a record\"\ncreated = \"2026-12-01\"\n+++\n\nx\n",
+    );
+    let sha = hand_commit(&r, &slice, "docs(records): only a record");
+    let head = r.head();
+    let err = r.refused(&["plan", "--close", &slice, "--revert", &sha]);
+    assert!(err.contains("nothing to commit"), "{err}");
+    assert!(!err.contains("conflict"), "{err}");
+    assert_eq!(r.head(), head);
+    assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
+}
+
+/// Review round 1, item 9: the MCP `plan` tool with `slice` and `close` lists
+/// the commits too, and reverts nothing.
+#[test]
+fn mcp_plan_close_lists_the_commits() {
+    let r = Repo::new("mcp");
+    let (slice, shas) = r.built(2);
+    let head = r.head();
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "plan",
+        "arguments": {"slice": slice, "close": true}
+    }});
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"claude-code"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        call.to_string(),
+    ]
+    .join("\n");
+    let o = r.run(&["mcp"], &input);
+    assert!(o.status.success());
+    let reply: Value =
+        serde_json::from_str(String::from_utf8_lossy(&o.stdout).lines().last().unwrap()).unwrap();
+    let out: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(out["status"], "closed", "{reply}");
+    let newest_first: Vec<String> = shas.iter().rev().cloned().collect();
+    assert_eq!(listed(&out), newest_first, "{out}");
+    assert_eq!(r.head(), head);
 }

@@ -94,6 +94,24 @@ Closing a slice stranded by an intent rewrite (see [What's left and what's next]
 
 Run state written by `ktb` 0.0.4 or earlier can hold a planned or failed copy of a task next to the task itself, left by a re-plan. `status` doesn't count such copies, and the first command that writes run state removes them. Beside a done task the copies go. Otherwise the one tried most stays.
 
+### Back out what a slice committed
+
+Closing also lists the slice's commits: every commit on HEAD whose message has the trailer `Ktesio-Slice: slc-…`, newest first, in `commits` as `{sha, subject, task}` (`task` is empty when the commit has no `Ktesio-Task:` trailer). This works on an open, a done or an already closed slice, over MCP as well, and it reverts nothing. A commit made by `--revert` (it carries `Ktesio-Reverted:`) is not listed, and neither is a commit such a trailer already names.
+
+The list and `--revert` read the commits of the branch you are on, each by the last paragraph of its message. On a branch squash-merged into `main`, a squash commit holds the trailers of many tasks and is not read as the slice's, so list and revert before the squash merge.
+
+To back out some of them, name them on the command line:
+
+```sh
+ktb plan --close slc-… --revert SHA --revert SHA
+```
+
+`--revert` takes a full sha or a unique prefix. It reverts exactly the commits named, newest first, in one commit with the trailers `Ktesio-Slice:` and `Ktesio-Reverted:`, and leaves `.ktesio/` exactly as it is at HEAD: a record a reverted commit deleted stays deleted, one it added stays, and no untracked file under `.ktesio/` goes into the commit. Their outcomes count as wasted in `digest`. The reply has the full shas in `reverted`. It is CLI only: the MCP `plan` tool has no field for it.
+
+The command refuses, and leaves the tree, the index and HEAD as they were, when the slice is not known to this checkout, when a sha is unknown, ambiguous, not one of the slice's commits or already reverted (the error names the commit that reverted it), when a tracked file has uncommitted changes, when a revert, cherry-pick, merge or rebase is in progress, when the revert conflicts, when the commits change nothing outside `.ktesio/`, or when a hook refuses the commit. The error carries git's first line. A refused revert does not close the slice.
+
+A clean revert can still break the build, since later work may rely on what it removed. Run `ktb verify` or the repo's checks after it. A commit that only partly holds is better fixed forward in a task of the next slice.
+
 ## Goals are planned part by part
 
 A goal is an intent whose `depends_on` links name its parts. For a goal with unfinished parts, `plan` refuses tasks and names the next part to plan. Commits and checks then name that part, and `status` can count it.

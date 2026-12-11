@@ -4,7 +4,7 @@ kind = "decision"
 title = "Slice revert and reject revert share one helper"
 created = "2026-12-11"
 links = ["depends_on:dec-4sx8xk", "depends_on:dec-tpcrq0"]
-paths = ["crates/ktesio-verify/src/digest.rs", "crates/ktesio-guard/src/lib.rs"]
+paths = ["crates/ktesio-verify/src/digest.rs", "crates/ktesio-verify/src/revert.rs"]
 tags = ["git", "unattended"]
 subject = "revert-helper"
 +++

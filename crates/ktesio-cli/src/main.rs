@@ -792,7 +792,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             a.done()?;
             if !reverts.is_empty() && close.is_none() {
                 return Err(Error::usage(
-                    "--revert goes with --close SLICE: it backs out commits of the slice you close",
+                    "--revert needs --close SLICE: it backs out commits of the slice you close",
                 ));
             }
             let args: ktesio_guard::PlanArgs = if let Some(slice) = close {

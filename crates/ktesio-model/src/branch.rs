@@ -129,25 +129,59 @@ pub struct SliceCommit {
     pub task: String,
 }
 
-/// The commits reachable from HEAD whose trailer paragraph has the line
-/// `Ktesio-Slice: <slice>` exactly, newest first. A commit that reverts
-/// slice work (it carries `Ktesio-Reverted:`) is not one of the slice's own.
-pub fn slice_commits(root: &Path, slice: &str) -> Vec<SliceCommit> {
-    let Some(out) = git(root, &["log", "--format=%x01%H%x00%s%x00%B", "HEAD"]) else {
-        return Vec::new();
-    };
-    parse_slice_commits(&out, slice)
+/// A commit of a slice that a later revert commit names, and that commit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SliceReverted {
+    pub sha: String,
+    /// The revert commit whose `Ktesio-Reverted:` trailer names it.
+    pub by: String,
 }
 
-/// [`slice_commits`] over `git log`'s output: each commit after a `\x01`
-/// as sha, subject and message, split by NULs.
-fn parse_slice_commits(out: &str, slice: &str) -> Vec<SliceCommit> {
-    let mut v = Vec::new();
-    for c in out.split('\u{1}').filter(|c| !c.is_empty()) {
-        let mut f = c.splitn(3, '\0');
-        let (Some(sha), Some(subject), Some(msg)) = (f.next(), f.next(), f.next()) else {
-            continue;
-        };
+/// What HEAD's history holds for a slice.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SliceHistory {
+    /// Its live commits, newest first.
+    pub commits: Vec<SliceCommit>,
+    /// Its commits a `Ktesio-Reverted:` trailer already names.
+    pub reverted: Vec<SliceReverted>,
+}
+
+/// The commits reachable from HEAD whose trailer paragraph has the line
+/// `Ktesio-Slice: <slice>` exactly, newest first. A commit that reverts
+/// slice work (it carries `Ktesio-Reverted:`) is not one of the slice's own,
+/// and neither is a commit a `Ktesio-Reverted:` trailer on HEAD names: see
+/// [`slice_history`] for those.
+pub fn slice_commits(root: &Path, slice: &str) -> Vec<SliceCommit> {
+    slice_history(root, slice).commits
+}
+
+/// [`slice_commits`], with the slice's commits already reverted told apart.
+pub fn slice_history(root: &Path, slice: &str) -> SliceHistory {
+    // `-z` ends each record with a NUL, which no message holds; `--topo-order`
+    // keeps a branch's commits together, and a configured
+    // `log.showSignature` would print signatures into the output.
+    let args = [
+        "log",
+        "--topo-order",
+        "--no-show-signature",
+        "-z",
+        "--format=%H%x00%s%x00%B",
+        "HEAD",
+    ];
+    git(root, &args).map_or_else(SliceHistory::default, |out| {
+        parse_slice_commits(&out, slice)
+    })
+}
+
+/// [`slice_history`] over `git log -z`'s output: sha, subject and message of
+/// each commit, every field ended by a NUL.
+fn parse_slice_commits(out: &str, slice: &str) -> SliceHistory {
+    let fields: Vec<&str> = out.split('\0').collect();
+    let mut all = Vec::new();
+    // Each revert commit's named prefixes, with its own sha.
+    let mut named: Vec<(&str, &str)> = Vec::new();
+    for f in fields.chunks_exact(3) {
+        let (sha, subject, msg) = (f[0].trim(), f[1], f[2]);
         let lines: Vec<&str> = last_paragraph(msg).lines().map(str::trim).collect();
         let key = |k: &'static str| {
             lines
@@ -155,16 +189,33 @@ fn parse_slice_commits(out: &str, slice: &str) -> Vec<SliceCommit> {
                 .filter_map(move |l| l.strip_prefix(k))
                 .map(str::trim)
         };
-        if !key("Ktesio-Slice:").any(|s| s == slice) || key("Ktesio-Reverted:").next().is_some() {
+        let reverts = key("Ktesio-Reverted:").next().is_some();
+        for list in key("Ktesio-Reverted:") {
+            named.extend(list.split(',').map(str::trim).filter_map(|p| {
+                // Under 7 characters it could name any commit.
+                (p.len() >= 7).then_some((p, sha))
+            }));
+        }
+        if reverts || !key("Ktesio-Slice:").any(|s| s == slice) {
             continue;
         }
-        v.push(SliceCommit {
-            sha: sha.trim().to_string(),
-            subject: subject.to_string(),
+        all.push(SliceCommit {
+            sha: sha.to_string(),
+            subject: subject.chars().filter(|c| !c.is_control()).collect(),
             task: key("Ktesio-Task:").next().unwrap_or_default().to_string(),
         });
     }
-    v
+    let mut h = SliceHistory::default();
+    for c in all {
+        match named.iter().find(|(p, _)| c.sha.starts_with(p)) {
+            Some((_, by)) => h.reverted.push(SliceReverted {
+                sha: c.sha,
+                by: (*by).to_string(),
+            }),
+            None => h.commits.push(c),
+        }
+    }
+    h
 }
 
 /// A task this branch's commits carry, for a checkout whose run state
@@ -219,6 +270,12 @@ fn parse_task(out: &str, id: &str) -> Option<BranchTask> {
     let commits: Vec<(&str, &str)> = out
         .split('\u{1}')
         .filter_map(|c| c.split_once('\u{2}'))
+        // A revert commit (`ktb plan --close --revert`) is not task work.
+        .filter(|(m, _)| {
+            !last_paragraph(m)
+                .lines()
+                .any(|l| l.starts_with("Ktesio-Reverted:"))
+        })
         .collect();
     let value = |msg: &str, key: &str| -> Vec<String> {
         last_paragraph(msg)
@@ -340,6 +397,10 @@ fn parse(out: &str, want: Option<&str>) -> Option<BranchSlice> {
                 .filter_map(move |l| l.strip_prefix(key))
                 .map(str::trim)
         };
+        // A revert commit (`ktb plan --close --revert`) is not slice work.
+        if value("Ktesio-Reverted:").next().is_some() {
+            continue;
+        }
         let Some(slice) = value("Ktesio-Slice:").find(|s| is_slice(s)) else {
             continue;
         };
@@ -461,18 +522,75 @@ mod tests {
 
     #[test]
     fn slice_commits_match_the_trailer_line_exactly() {
-        let log = "\u{1}aaa\0feat: c\0feat: c\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\n\
-\u{1}bbb\0fix: prose\0fix: prose\n\nKtesio-Slice: slc-bbbbbb is named here\n\nbody\n\
-\u{1}ccc\0feat: b\0feat: b\n\nKtesio-Slice: slc-bbbbbb\nRefs ABC-12\n\
-\u{1}ddd\0feat: x\0feat: x\n\nKtesio-Slice: slc-bbbbbbb\n\
-\u{1}eee\0Revert slice work\0Revert slice work\n\nKtesio-Slice: slc-bbbbbb\nKtesio-Reverted: ccc\n";
-        let v = parse_slice_commits(log, "slc-bbbbbb");
-        let shas: Vec<&str> = v.iter().map(|c| c.sha.as_str()).collect();
-        assert_eq!(shas, ["aaa", "ccc"]);
+        let rec = |sha: &str, subject: &str, msg: &str| format!("{sha}\0{subject}\0{msg}\0");
+        let log = [
+            rec("aaaaaaaaaa", "feat: c", "feat: c\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\n"),
+            rec("bbbbbbbbbb", "fix: prose", "fix: prose\n\nKtesio-Slice: slc-bbbbbb is named here\n\nbody\n"),
+            rec("cccccccccc", "feat: b", "feat: b\n\nKtesio-Slice: slc-bbbbbb\nRefs ABC-12\n"),
+            rec("dddddddddd", "feat: x", "feat: x\n\nKtesio-Slice: slc-bbbbbbb\n"),
+            rec("eeeeeeeeee", "Revert slice work", "Revert slice work\n\nKtesio-Slice: slc-bbbbbb\nKtesio-Reverted: zzzzzzz, 9999999\n"),
+        ]
+        .concat();
+        let h = parse_slice_commits(&log, "slc-bbbbbb");
+        let shas: Vec<&str> = h.commits.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(shas, ["aaaaaaaaaa", "cccccccccc"]);
         assert_eq!(
-            (v[0].subject.as_str(), v[0].task.as_str()),
+            (h.commits[0].subject.as_str(), h.commits[0].task.as_str()),
             ("feat: c", "tsk-cccccc")
         );
-        assert_eq!(v[1].task, "");
+        assert_eq!(h.commits[1].task, "");
+        assert!(h.reverted.is_empty());
+    }
+
+    /// A commit a `Ktesio-Reverted:` trailer names (by a prefix of seven or
+    /// more) is no longer live, and says which commit reverted it.
+    #[test]
+    fn slice_commits_drop_the_ones_a_revert_names() {
+        let rec = |sha: &str, msg: &str| format!("{sha}\0s\0{msg}\0");
+        let log = [
+            rec(
+                "rrrrrrrrrrrr",
+                "Revert\n\nKtesio-Slice: slc-bbbbbb\nKtesio-Reverted: aaaaaaa, ccccc\n",
+            ),
+            rec("aaaaaaaaaaaa", "a\n\nKtesio-Slice: slc-bbbbbb\n"),
+            rec("bbbbbbbbbbbb", "b\n\nKtesio-Slice: slc-bbbbbb\n"),
+            rec("cccccccccccc", "c\n\nKtesio-Slice: slc-bbbbbb\n"),
+        ]
+        .concat();
+        let h = parse_slice_commits(&log, "slc-bbbbbb");
+        let live: Vec<&str> = h.commits.iter().map(|c| c.sha.as_str()).collect();
+        // `ccccc` is too short to name anything.
+        assert_eq!(live, ["bbbbbbbbbbbb", "cccccccccccc"]);
+        assert_eq!(
+            h.reverted,
+            [SliceReverted {
+                sha: "aaaaaaaaaaaa".into(),
+                by: "rrrrrrrrrrrr".into()
+            }]
+        );
+    }
+
+    /// A control character in a subject, or a `\x01` in a message, neither
+    /// splits a record nor reaches the reply.
+    #[test]
+    fn slice_commits_survive_control_characters() {
+        let msg = "evil \u{1b}[31mred\u{1}\u{7}\n\nKtesio-Slice: slc-bbbbbb\n";
+        let log = format!("aaaaaaaaaaaa\0evil \u{1b}[31mred\u{1}\u{7}\0{msg}\0");
+        let h = parse_slice_commits(&log, "slc-bbbbbb");
+        assert_eq!(h.commits.len(), 1);
+        assert_eq!(h.commits[0].subject, "evil [31mred");
+    }
+
+    /// A revert commit is neither the slice `status` names nor a task's work.
+    #[test]
+    fn revert_commits_are_not_slice_work() {
+        let log = "\u{1}Revert\n\nKtesio-Slice: slc-zzzzzz\nKtesio-Task: tsk-zzzzzz\nKtesio-Reverted: aaaaaaa\n\n\
+\u{1}feat: c\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\n";
+        assert_eq!(parse(log, None).unwrap().slice, "slc-bbbbbb");
+        assert!(parse(log, Some("slc-zzzzzz")).is_none());
+        let t = "\u{1}Revert\n\nKtesio-Slice: slc-bbbbbb\nKtesio-Task: tsk-cccccc\nKtesio-Reverted: aaaaaaa\n\u{2}\0\nsrc/x\0\
+\u{1}feat: c\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\n\u{2}\0\nsrc/c\0";
+        let b = parse_task(t, "tsk-cccccc").unwrap();
+        assert_eq!(b.files, ["src/c"]);
     }
 }
