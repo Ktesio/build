@@ -48,7 +48,7 @@ Each task runs on its tier, in your live session or headless, and is verified be
 
 `ktb verify TASK` runs the task's own check, then the repo's tests, type checks and lint, then the per-path rules and the `control` records in scope.
 
-- **On a pass** with `--commit`, it makes one commit for the task. The commit holds only that task's changes and carries `Ktesio-Task`, `Ktesio-Slice`, `Ktesio-Intent`, `Ktesio-Assumption` and `Ktesio-Review` trailers.
+- **On a pass** with `--commit`, it makes one commit for the task. The commit holds only that task's changes and carries `Ktesio-Task`, `Ktesio-Slice`, `Ktesio-Intent`, `Ktesio-Assumption` and `Ktesio-Review` trailers. A free-text commit carries only the ones it can fill.
 - **On a fail**, it answers `retry`, then `escalate` one tier, then `stop` for that branch only.
 
 Every reply names the review lenses for the change. To merge another branch in, run `git merge --no-commit BRANCH`, then `ktb verify merge --commit`. See [Verification and review](@/docs/verification.md).

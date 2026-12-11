@@ -1429,16 +1429,17 @@ fn with_message(message: &str, generated: String) -> String {
     if message.is_empty() {
         return generated;
     }
-    // verify's trailers open with a `Ktesio-` line; free text may have
-    // none, and then its last paragraph is the goal's (#270).
+    // Every message verify writes ends its text in a blank line, then its
+    // trailers. Free text may have none: the message then ends in that
+    // blank line, and its last paragraph is the goal's, whatever it says
+    // (#270).
+    if generated.ends_with("\n\n") {
+        return format!("{message}\n");
+    }
     let trailers = generated
         .trim_end()
         .rsplit_once("\n\n")
-        .map_or("", |(_, t)| t)
-        .trim_start();
-    if !trailers.starts_with("Ktesio-") {
-        return format!("{message}\n");
-    }
+        .map_or("", |(_, t)| t);
     let own = ends_in_trailers(message);
     format!("{message}{}{trailers}\n", if own { "\n" } else { "\n\n" })
 }
@@ -2680,6 +2681,19 @@ mod tests {
                 assert_eq!(joined, want, "git differs on {m:?}");
             }
         }
+    }
+
+    /// int-p040h9#ac1: with no trailers, a goal paragraph that reads like
+    /// one stays out of the caller's message; real trailers still join it.
+    #[test]
+    fn a_callers_message_takes_only_real_trailers() {
+        let goal = "Add x\n\nKtesio-Intent: int-zzzzzz (see notes)\n\n".to_string();
+        assert_eq!(with_message("Custom", goal), "Custom\n");
+        let real = "Add x\n\nKtesio-Intent: int-zzzzzz\nKtesio-Warn: ctl-aaaaaa\n";
+        assert_eq!(
+            with_message("Custom", real.to_string()),
+            "Custom\n\nKtesio-Intent: int-zzzzzz\nKtesio-Warn: ctl-aaaaaa\n"
+        );
     }
 
     #[test]

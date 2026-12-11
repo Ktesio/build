@@ -261,3 +261,51 @@ fn other_records_name_no_intent() {
     r.free("A lesson");
     assert!(r.trailers().is_empty(), "{}", r.message());
 }
+
+/// int-p040h9#ac2: naming the intent is a commit that carries it, so a
+/// `committed` move on its status fires in that commit, as `sync` would
+/// fire it after any such commit; nothing is left in the tree.
+#[test]
+fn a_named_intent_takes_its_committed_move() {
+    let r = Repo::new("moves");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel = \"off\"\n\n[[status]]\nname = \"ready-for-dev\"\non = { committed = \"in-progress\" }\n[[status]]\nname = \"in-progress\"\nactive = true\n[[status]]\nname = \"done\"\ndone = true\n",
+    );
+    let i = r.record(
+        &[
+            "intent",
+            "--title",
+            "Invitations expire",
+            "--tag",
+            "status-ready-for-dev",
+        ],
+        "ac1: a link stops working after 7 days.",
+    );
+    r.commit_all("intent");
+    r.record(
+        &[
+            "decision",
+            "--title",
+            "Seven days start at the send",
+            "--link",
+            &format!("implements:{i}"),
+        ],
+        "Why: the email says so.",
+    );
+    let v = r.free("Record when the days start");
+    let m = &v["moved"][0];
+    assert_eq!(
+        (m["from"].as_str(), m["to"].as_str(), m["event"].as_str()),
+        (
+            Some("ready-for-dev"),
+            Some("in-progress"),
+            Some("committed")
+        ),
+        "{v}"
+    );
+    assert_eq!(r.trailers(), [format!("Ktesio-Intent: {i}")]);
+    let added = r.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert!(added.contains(m["path"].as_str().unwrap()), "{added}");
+    assert_eq!(r.git(&["status", "--porcelain"]), "");
+}
