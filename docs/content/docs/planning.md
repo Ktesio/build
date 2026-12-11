@@ -90,6 +90,8 @@ ktb plan --close slc-…
 
 As plan input, that is `{"slice": "slc-…", "close": true}`. Closing drops the unfinished tasks, keeps the done ones and their commits, and returns `status: "closed"` with the dropped ids in `dropped`. `ktb status` stops offering a slice that is done or closed.
 
+Closing a slice stranded by an intent rewrite (see [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next)) fires no `slice-closed` move: the rewrite was not built by it.
+
 Run state written by `ktb` 0.0.4 or earlier can hold a planned or failed copy of a task next to the task itself, left by a re-plan. `status` doesn't count such copies, and the first command that writes run state removes them. Beside a done task the copies go. Otherwise the one tried most stays.
 
 ## Goals are planned part by part
