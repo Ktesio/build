@@ -2,6 +2,24 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.31] - 2026-12-11
+
+`verify --commit` commits only a task's own paths, works on a slice's task from another worktree of the branch, and follows an intent to its new id after a status move. `record` refuses a long title instead of cutting it into the body, a rejected assumption's decision says it does not hold, and a triage verdict routes only the task it was given for.
+
+### Changed
+
+- `ktb record` refuses a title over 120 bytes, or of more than one line, with a usage error (exit 2) that names the limit, and writes nothing. It used to cut the title at a word and open the body with the rest. The reply no longer has `moved`. Import still cuts a long document heading, so a re-import changes no record. (#275)
+- `ktb reject` writes a decision that opens with `Rejected <id>: "<title>" does not hold.`, gives the note under `Instead:`, and keeps the assumption's text only as a quote under a line that rules it out. It used to restate the rejected text as if it held. (#274)
+- A `ktb-triage` verdict sets the tier and effort of the task it was given for only. A later task of the same kind still skips triage, takes the tier its own signals give, and its `why` names the triaged task. Verdicts stored by kind before this release are no longer read, so the first boundary task of each kind is triaged once more. (#276)
+- A free-text `verify --commit` leaves out empty `Ktesio-Task:` and `Ktesio-Slice:` lines, and writes `Ktesio-Review:` only on a slice's commits. A records-only commit about one committed intent with checks names it in `Ktesio-Intent`. `digest` lists commits by `Ktesio-Task`, so free-text commits no longer show under Built. (#281)
+- A follow-up on a done task that changes only records and prose (`.md`, `.markdown`, `.rst`, `.adoc`) takes its review lenses from those files alone, not from the code its task planned. (#282)
+
+### Fixed
+
+- `verify --commit` on a planned task no longer commits what others staged. A path staged while the checks ran, or one a task beside it in the same parallel group names, stays staged, goes in `left_out`, and is flagged. A path staged by hand that no such task names is still the task's. (#277)
+- `verify` in another worktree of a branch takes a task that the branch's commits name with `Ktesio-Task:` but that its own run state lacks, as `status` names it under `review`. It commits a follow-up scoped to the files the slice's commits changed, and reads or writes no other checkout's run state. (#278)
+- After a status move restates an intent under a new id, the slice follows it: `plan`, `verify` and `status` read the live id, `verify` asks for tests that cite it (any id in the status-only chain still counts) and writes it in `Ktesio-Intent`, and `status` keeps the open slice instead of offering a second one. `plan` and `verify` say what they carried in `slice_intent`. (#279)
+
 ## [0.0.30] - 2026-12-11
 
 `recall` ranks the record a question asks about higher, with room above the benchmark floor. A follow-up commit says when it carries records along with its files, and `plan` warns when a check runs part of a test suite whose coverage threshold would fail it.
@@ -470,6 +488,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.31]: https://github.com/Ktesio/build/releases/tag/v0.0.31
 [0.0.30]: https://github.com/Ktesio/build/releases/tag/v0.0.30
 [0.0.29]: https://github.com/Ktesio/build/releases/tag/v0.0.29
 [0.0.28]: https://github.com/Ktesio/build/releases/tag/v0.0.28
