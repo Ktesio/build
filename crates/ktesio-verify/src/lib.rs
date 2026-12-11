@@ -560,6 +560,14 @@ pub fn leash_block(
     Ok(None)
 }
 
+/// A record or a prose document: no code runs from it.
+fn is_words(f: &str) -> bool {
+    f.starts_with(".ktesio/")
+        || [".md", ".mdx", ".markdown", ".rst", ".adoc"]
+            .iter()
+            .any(|e| f.to_ascii_lowercase().ends_with(e))
+}
+
 /// A file users see: UI code, styles, markup or copy catalogs.
 pub(crate) fn is_ui(f: &str) -> bool {
     [
@@ -1606,7 +1614,11 @@ pub fn verify(
     };
     let seen: &[String] = if merging { &own } else { &files };
     let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, seen);
-    if !merging {
+    // A follow-up of docs and records alone is reviewed for what it
+    // changes, as a docs task over those files is, not for the risk of the
+    // code its task planned, which that task's review covered (#268).
+    let words_only = follow_up && !seen.is_empty() && seen.iter().all(|f| is_words(f));
+    if !merging && !words_only {
         tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
     }
     let quiet = quiet::comment_only(repo, seen);
