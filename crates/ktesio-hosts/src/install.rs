@@ -52,6 +52,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         "ktb-learn",
         include_str!("../packages/skills/ktb-learn/SKILL.md"),
     ),
+    (
+        "ktb-pivot",
+        include_str!("../packages/skills/ktb-pivot/SKILL.md"),
+    ),
 ];
 
 /// The always-loaded rule block init keeps in AGENTS.md (Claude Code gets it
