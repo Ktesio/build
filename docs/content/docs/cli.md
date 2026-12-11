@@ -109,6 +109,7 @@ Writes one record and prints its id and path. `KIND` is one of the seven kinds. 
 - `--title` is required. One line of at most 120 bytes: a longer one is refused, and nothing is written.
 - `--link` adds an edge as `REL:ID`, `REL` one of `implements`, `depends_on`, `touches`, `verified_by`. Repeat. Any other relation is refused with that list.
 - `--supersedes` names a record this one replaces. Repeat. The new record takes `source`, `ref` and `paths` from the old ones unless you set them, and the reply's `inherited` lists what it took. `--ref ""` writes no `ref`.
+- Superseding a decision also replies with `built_on`. A terminal prints one `Built on dec-…:` header per decision, then indented `sha12  subject` lines, `... and N more commits` when the list was cut, `tasks not done: tsk-…` for the unfinished tasks, and `note: …` when a list may be short. It is read-only and lists what the old decision shaped, within fixed bounds: see [Superseding](@/docs/records.md#superseding).
 - `--fresh` writes only what you gave, taking nothing from the superseded records.
 - `--path` names a file, folder or glob the record applies to. Repeat.
 - `--tag` adds a tag. Repeat.

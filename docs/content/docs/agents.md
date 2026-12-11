@@ -18,7 +18,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | --- | --- |
 | `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`, and `review` on a branch with a slice: see [Review lenses](@/docs/verification.md#review-lenses). With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
-| `record` | writes a record and returns its id and path, and `inherited` when `supersedes` filled `ref`, `source` or `paths`. Assumptions need `confidence` (0–1) and `leash` |
+| `record` | writes a record and returns its id and path, and `inherited` when `supersedes` filled `ref`, `source` or `paths`. A decision that supersedes decisions also gets `built_on`: the commits and unfinished tasks built on the old ones, bounded and with a `note` when a list may be short. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |
 | `pack` | the context for a task, cut to the tier budget. Call it before reading code |
 | `plan` | tiers, run lines and parallel groups for a slice, and a policy for each call |

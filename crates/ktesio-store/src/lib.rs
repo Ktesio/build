@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS team(
   first INTEGER NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL,
   PRIMARY KEY(member, kind, tier)) WITHOUT ROWID;
 "#;
+
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
     pub fn open(root: &Path) -> Result<Store> {
