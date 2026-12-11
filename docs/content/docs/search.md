@@ -30,7 +30,7 @@ Run state is never dropped, only added to:
 
 - `slices`, `tasks`
 - `outcomes`, which routing learns from
-- `triage`, `team`, `asm_uses`, `verify_cache`, `meta`
+- `triaged` (`triage` holds what earlier builds stored by kind), `team`, `asm_uses`, `verify_cache`, `meta`
 
 ## What gets a vector
 
