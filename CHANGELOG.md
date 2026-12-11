@@ -2,6 +2,19 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.30] - 2026-12-11
+
+`recall` ranks the record a question asks about higher, with room above the benchmark floor. A follow-up commit says when it carries records along with its files, and `plan` warns when a check runs part of a test suite whose coverage threshold would fail it.
+
+### Changed
+
+- `recall` and a pack's records embed a query's content words for the vector search, the same filter the text search ranks on, instead of the whole question: question and stop words no longer pull every query towards the same records. Recall hit@1 on this repo rises from 62% to 67%; with no model nothing changes. (#261)
+- A follow-up commit from `verify` that holds `.ktesio/` records along with other files counts them after the file names, `Follow-up fix in adr-0009.md and a decision: <goal>`, and lists each record's id and title in the body under `Records in this commit:`. Names that would push the subject past 72 bytes are dropped and the count stays. (#262)
+
+### Added
+
+- A `plan` warning when a task's check runs part of a vitest, jest or pytest suite (a test file, or a filter by name or change) whose config sets a coverage threshold with coverage on: the part run falls under the threshold though its tests pass. The warning names the config and the flag that turns coverage off for one run. The config is looked for where the runner starts; a workspace filter or a directory plan can't follow gives no warning. (#263)
+
 ## [0.0.29] - 2026-12-10
 
 `verify` no longer commits less than its checks ran on: it holds a commit that would leave out a tracked change, and it never stages a `node_modules` link. Commit messages no longer cut inside code or repeat a done task's goal. A branch's slice and review lenses are visible from any worktree, and `check` reports a supersede chain that forks into two live records.
@@ -457,6 +470,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.30]: https://github.com/Ktesio/build/releases/tag/v0.0.30
 [0.0.29]: https://github.com/Ktesio/build/releases/tag/v0.0.29
 [0.0.28]: https://github.com/Ktesio/build/releases/tag/v0.0.28
 [0.0.27]: https://github.com/Ktesio/build/releases/tag/v0.0.27
