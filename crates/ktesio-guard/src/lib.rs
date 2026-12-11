@@ -520,18 +520,46 @@ pub fn plan(
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
         return Err(Error::usage(unknown_intent(&a.intent)));
     }
-    // A status move gave the intent a new id with the same text: the plan,
-    // and a slice re-planned, follow it (#265).
+    // A status move gave the intent a new id with the same text: the plan
+    // and the open slices for it follow (#265). The slice re-planned is
+    // carried from the id it holds; the others, so that a plan of the same
+    // tasks without `slice` still finds its slice.
     let mut carried = None;
+    let mut followed_open: Vec<(String, String)> = Vec::new();
     if !a.intent.is_empty() {
         let (intents, _) = repo.load(&[Kind::Intent])?;
-        let head = ktesio_model::status_head(&intents, &a.intent).to_string();
-        if head != a.intent {
-            set_slice_intent(store, &a.slice, &a.intent, &head)?;
-            carried = Some(SliceIntent {
-                from: std::mem::replace(&mut a.intent, head.clone()),
-                to: head,
-            });
+        if !a.slice.is_empty() {
+            let held: String = store
+                .conn
+                .query_row("SELECT intent FROM slices WHERE id=?1", [&a.slice], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(st)?
+                .unwrap_or_default();
+            if !held.is_empty() {
+                carried = carry_slice(store, &intents, &a.slice, &held)?;
+            }
+        }
+        a.intent = ktesio_model::status_head(&intents, &a.intent).to_string();
+        for old in ktesio_model::status_aliases(&intents, &a.intent)
+            .iter()
+            .skip(1)
+        {
+            let mut q = store
+                .conn
+                .prepare("SELECT id FROM slices WHERE intent=?1 AND status='open'")
+                .map_err(st)?;
+            let ids: Vec<String> = q
+                .query_map([old], |r| r.get(0))
+                .map_err(st)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(st)?;
+            for id in ids {
+                if set_slice_intent(store, &id, old, &a.intent)?.is_some() {
+                    followed_open.push((id, old.clone()));
+                }
+            }
         }
     }
     // Planning the same tasks again without `slice` (after answering a card,
@@ -547,6 +575,14 @@ pub fn plan(
         (None, true) => ktesio_model::new_id("slc"),
         (None, false) => a.slice.clone(),
     };
+    if carried.is_none()
+        && let Some((_, old)) = followed_open.iter().find(|(id, _)| *id == slice)
+    {
+        carried = Some(SliceIntent {
+            from: old.clone(),
+            to: a.intent.clone(),
+        });
+    }
     // A re-plan continues the slice's tasks: each keeps its id and state.
     let old = if replan {
         old_tasks(store, &slice)?
@@ -1199,6 +1235,14 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         .map_err(st)?;
     tx.commit().map_err(st)?;
     let mut warn = Vec::new();
+    // The slice follows its intent through a status move first (#265).
+    let carried = if intent.is_empty() {
+        None
+    } else {
+        let (intents, _) = repo.load(&[Kind::Intent])?;
+        carry_slice(store, &intents, &a.slice, &intent)?
+    };
+    let intent = carried.as_ref().map_or(intent, |c| c.to.clone());
     let moved = if was == "closed" {
         Vec::new()
     } else {
@@ -1207,10 +1251,11 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
             Vec::new()
         })
     };
-    let slice_intent = follow_moves(store, &a.slice, &intent, &moved).unwrap_or_else(|e| {
+    let followed = follow_moves(store, &a.slice, &intent, &moved).unwrap_or_else(|e| {
         warn.push(format!("slice not carried to the moved intent: {e}"));
         None
     });
+    let slice_intent = SliceIntent::then(carried, followed);
     Ok(PlanOut {
         slice: a.slice.clone(),
         tasks: Vec::new(),

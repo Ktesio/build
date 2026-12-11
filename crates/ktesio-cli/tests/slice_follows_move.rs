@@ -8,8 +8,9 @@ use std::process::{Command, Output, Stdio};
 use ktesio_store::rusqlite::Connection;
 use serde_json::{Value, json};
 
-/// A `planned` move, as heronis.run's statuses have: planning a slice for
-/// a ready intent moves it to in-progress, under a new id.
+/// Moves as heronis.run's statuses have them: planning a slice for a ready
+/// intent moves it to in-progress, and the commit that cites its last check
+/// to review, each under a new id.
 const MOVES: &str = r#"
 [[status]]
 name = "ready-for-dev"
@@ -17,6 +18,7 @@ on = { planned = "in-progress" }
 [[status]]
 name = "in-progress"
 active = true
+on = { built = "review" }
 [[status]]
 name = "review"
 next = false
@@ -193,6 +195,7 @@ fn verify_takes_citations_of_either_id() {
     assert!(s(&v["failure"]).contains(&format!("{new}#ac1")), "{v}");
     // The old id, as a test written before the move cites it.
     r.put("tests/b.sh", "# int-aaaaaa#ac1\ntest -f src/b.txt\n");
+    r.git(&["add", "tests/b.sh"]);
     let v = r.ok(&["verify", t1, "--commit", "--json"], "");
     assert_eq!(v["pass"], true, "{v}");
     let held = r.git(&["show", "--name-only", "--format=", "HEAD"]);
@@ -203,11 +206,78 @@ fn verify_takes_citations_of_either_id() {
         "{}",
         r.git(&["log", "-1", "--format=%B"])
     );
-    // The live id.
+    // The live id. This commit cites the last check: the `built` move gives
+    // the intent another id, and the slice follows it.
     r.put("src/c.txt", "c\n");
     r.put("tests/c.sh", &format!("# {new}#ac2\ntest -f src/c.txt\n"));
+    r.git(&["add", "tests/c.sh"]);
     let v = r.ok(&["verify", t2, "--commit", "--json"], "");
     assert_eq!(v["pass"], true, "{v}");
+    let review = s(&v["moved"][0]["id"]).to_string();
+    assert_eq!(v["moved"][0]["to"], "review", "{v}");
+    assert_eq!(v["slice_intent"], json!({"from": new, "to": review}), "{v}");
+    assert_eq!(r.slice_intent(s(&p["slice"])), review);
+}
+
+/// The live id `--state` gives the intent `id`.
+fn restate(r: &Repo, id: &str, state: &str) -> String {
+    let out = r.ok(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            id,
+            "--state",
+            state,
+            "--json",
+        ],
+        "",
+    );
+    s(&out["id"]).to_string()
+}
+
+/// int-teqmv9#ac4: `status` reads a slice that still holds an id a
+/// `--state` restatement replaced as the live id, and offers to resume it.
+#[test]
+fn status_resumes_a_slice_on_a_replaced_id() {
+    let r = Repo::new("status");
+    let p = r.plan();
+    let slice = s(&p["slice"]).to_string();
+    let moved = s(&p["moved"][0]["id"]).to_string();
+    let now = restate(&r, &moved, "review");
+    assert_eq!(r.slice_intent(&slice), moved);
+    let st = r.ok(&["status", "--json"], "");
+    assert_eq!(st["next"]["cmd"], format!("ktb run {slice}"), "{st}");
+    assert!(
+        s(&st["next"]["why"]).contains(&format!("for {now}")),
+        "{st}"
+    );
+}
+
+/// int-teqmv9#ac6: after a `--state` restatement, planning the same tasks
+/// again finds the slice instead of opening a second one, and `plan
+/// --close` carries the slice too; both say so.
+#[test]
+fn plan_finds_and_closes_the_carried_slice() {
+    let r = Repo::new("replan");
+    let p = r.plan();
+    let slice = s(&p["slice"]).to_string();
+    let moved = s(&p["moved"][0]["id"]).to_string();
+    let now = restate(&r, &moved, "review");
+    let again = r.plan();
+    assert_eq!(again["slice"], slice.as_str(), "{again}");
+    assert_eq!(
+        again["slice_intent"],
+        json!({"from": moved, "to": now}),
+        "{again}"
+    );
+    assert_eq!(r.slice_intent(&slice), now);
+
+    let later = restate(&r, &now, "in-progress");
+    let c = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert_eq!(c["status"], "closed", "{c}");
+    assert_eq!(c["slice_intent"], json!({"from": now, "to": later}), "{c}");
+    assert_eq!(r.slice_intent(&slice), later);
 }
 
 /// int-teqmv9#ac3: a person's `--state` restatement mid-slice gives the

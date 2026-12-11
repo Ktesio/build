@@ -14,3 +14,4 @@ ac2: verify asks for citations of the live id, takes a test that cites an older 
 ac3: after a `--state` restatement mid-slice, the next verify carries the slice to the new id and says so in `slice_intent`.
 ac4: `status` resumes the open slice after a move, naming the live id.
 ac5: an intent rewritten with another body is not followed.
+ac6: after a `--state` restatement, a plan of the same tasks without `slice` finds the open slice instead of opening a second, and `plan --close` carries the slice; both say so in `slice_intent`.
