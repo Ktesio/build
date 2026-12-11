@@ -106,7 +106,7 @@ ktb record intent --map-status [OLD=NEW ...] [--write]
 
 Writes one record and prints its id and path. `KIND` is one of the seven kinds. The body is read from stdin. [Records](@/docs/records.md) defines every field.
 
-- `--title` is required. One line.
+- `--title` is required. One line of at most 120 bytes: a longer one is refused, and nothing is written.
 - `--link` adds an edge as `REL:ID`, `REL` one of `implements`, `depends_on`, `touches`, `verified_by`. Repeat. Any other relation is refused with that list.
 - `--supersedes` names a record this one replaces. Repeat. The new record takes `source`, `ref` and `paths` from the old ones unless you set them, and the reply's `inherited` lists what it took. `--ref ""` writes no `ref`.
 - `--fresh` writes only what you gave, taking nothing from the superseded records.

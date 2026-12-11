@@ -376,7 +376,7 @@ fn a_slice_alone_replans_it_as_it_stands() {
 }
 
 #[test]
-fn triage_verdicts_set_the_tier_and_are_cached_by_kind() {
+fn triage_verdicts_set_the_tier_of_their_own_task() {
     let t = Tmp::new("triage");
     let s = mem();
     let cfg = tiers_cfg();
@@ -418,7 +418,8 @@ fn triage_verdicts_set_the_tier_and_are_cached_by_kind() {
         "a tier that is not one is ignored"
     );
 
-    // A new slice: a feature task now takes the cached verdict.
+    // A new slice: a feature task is spared triage, but keeps its own
+    // tier and effort (int-ymvdz3#ac1, int-ymvdz3#ac2).
     let c = run(
         &t,
         &s,
@@ -427,7 +428,7 @@ fn triage_verdicts_set_the_tier_and_are_cached_by_kind() {
         json!({"tasks": [{"goal": "Shiny"}]}),
     );
     assert_eq!(c.tasks[0].kind, "feature");
-    assert_eq!(
+    assert_ne!(
         (c.tasks[0].tier.as_str(), c.tasks[0].effort.as_str()),
         ("deep", "max")
     );
@@ -435,7 +436,9 @@ fn triage_verdicts_set_the_tier_and_are_cached_by_kind() {
         c.tasks[0]
             .why
             .iter()
-            .any(|w| w == "cached triage verdict for feature")
+            .any(|w| w.starts_with("not triaged: ") && w.contains(&b.tasks[0].id)),
+        "{:?}",
+        c.tasks[0].why
     );
     assert!(!c.tasks[0].needs_triage);
 

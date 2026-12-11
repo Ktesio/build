@@ -33,6 +33,16 @@ pub fn tier_up(t: &str) -> Option<&'static str> {
     TIERS.get(rank(t) + 1).copied()
 }
 
+/// The `why` line of a task that is not sent to triage because task
+/// `from`, of the same kind, was: it names that task, and says the tier
+/// is not that task's verdict.
+pub fn kin_line(kind: &str, from: &str) -> String {
+    format!("{NOT_TRIAGED}{from}, also {kind}, was; tier from this task's own signals")
+}
+
+/// How [`kin_line`] opens.
+pub const NOT_TRIAGED: &str = "not triaged: ";
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Signals {
     /// Files the task changes: the ones named, or with `match` the ones in
@@ -65,6 +75,8 @@ pub struct Route {
     pub floor: String,
     pub needs_triage: bool,
     pub why: Vec<String>,
+    /// The tier came from this kind's outcomes.
+    pub learned: bool,
 }
 
 fn is_test_path(p: &str) -> bool {
@@ -466,29 +478,6 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
         }
         learned = true;
     }
-    // A cached triage verdict for this kind settles boundary cases for free.
-    let cached: Option<(String, String)> = if learned {
-        None
-    } else {
-        store
-            .conn
-            .query_row(
-                "SELECT tier, effort FROM triage WHERE kind=?1",
-                [kind],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
-    };
-    let mut effort = None;
-    if let Some((t, e)) = &cached {
-        if TIERS.contains(&t.as_str()) {
-            tier = t.clone();
-            why.push(format!("cached triage verdict for {kind}"));
-            if !e.is_empty() {
-                effort = Some(e.clone());
-            }
-        }
-    }
     if rank(&tier) < rank(floor) {
         tier = floor.to_string();
     }
@@ -496,13 +485,31 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     // or cached: ask triage.
     let boundary = matches!(score, 1 | 4);
     let vague = (s.words < 5 && s.files == 0) || s.loose > 0;
+    // A task of this kind triaged before spares this one the call, but its
+    // verdict was for that task: the tier stays this task's own (#267).
+    let cached: Option<String> = if learned || !(boundary || vague) {
+        None
+    } else {
+        store
+            .conn
+            .query_row(
+                "SELECT task FROM triaged WHERE kind=?1 ORDER BY at DESC, task LIMIT 1",
+                [kind],
+                |r| r.get(0),
+            )
+            .ok()
+    };
+    if let Some(t) = &cached {
+        why.push(kin_line(kind, t));
+    }
     let needs_triage = !learned && cached.is_none() && (boundary || vague);
     Ok(Route {
         tier,
-        effort,
+        effort: None,
         floor: floor.into(),
         needs_triage,
         why,
+        learned,
     })
 }
 

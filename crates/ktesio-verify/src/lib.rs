@@ -2552,9 +2552,9 @@ mod tests {
         // A clause that fits is the subject.
         assert_eq!(
             subject_cut(
-                "add a test citing int-s55zrc#ac3: the packaged ktb-build skill names the merge steps"
+                "add a test citing int-2wrfgc#ac3: the packaged ktb-build skill names the merge steps"
             ),
-            "add a test citing int-s55zrc#ac3"
+            "add a test citing int-2wrfgc#ac3"
         );
         assert_eq!(
             subject_cut(
