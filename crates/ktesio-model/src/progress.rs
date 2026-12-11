@@ -39,6 +39,17 @@ pub struct OpenSlice {
     pub intent: String,
     pub planned: u32,
     pub stopped: u32,
+    /// Tasks verified and committed.
+    pub done: u32,
+    /// Tasks not done: planned, stopped or failed.
+    pub unfinished: u32,
+    /// Set by `status`: the intent was rewritten with another body, so the
+    /// slice is not carried to the live one (dec-1tvwj2).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stranded: bool,
+    /// With `stranded`: the live intent that replaced `intent`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub live: String,
 }
 
 /// A goal run's open cap question (from local state).
@@ -1151,8 +1162,22 @@ pub fn progress(
     // Local state is a hint: ids must be valid, the intent active, and an
     // intent whose checks are all cited needs no resume. An intent a status
     // move gave a new id is read as that id (#265).
+    // An intent rewritten with another body is not followed (dec-vyps42): its
+    // slice is stranded, and `status` says so instead of dropping it (dec-1tvwj2).
+    let live_of = crate::record::heads(records);
     let slice = a.slice.map(|mut s| {
         s.intent = status_head(records, &s.intent).to_string();
+        let is_intent = |id: &str| {
+            records
+                .iter()
+                .any(|r| r.meta.id == id && r.meta.kind == Kind::Intent)
+        };
+        if !s.intent.is_empty() && !ids.contains(s.intent.as_str()) && is_intent(&s.intent) {
+            if let Some(live) = live_of.get(&s.intent).filter(|l| is_intent(l)) {
+                s.stranded = true;
+                s.live = live.clone();
+            }
+        }
         s
     });
     let slice = slice.filter(|s| {
@@ -1161,6 +1186,7 @@ pub fn progress(
             && s.id.starts_with("slc-")
             && s.id.bytes().skip(4).all(crate::util::is_id_char)
             && (s.intent.is_empty()
+                || s.stranded
                 || (ids.contains(s.intent.as_str())
                     && !st
                         .iter()
@@ -1204,6 +1230,15 @@ pub fn progress(
             action: format!("fix {} invalid record file(s)", a.findings),
             cmd: "ktb check".into(),
             why: "records that fail to parse are left out of recall, packs and progress".into(),
+        }
+    } else if let Some(s) = slice.as_ref().filter(|s| s.stranded) {
+        Next {
+            action: format!("close the stranded slice {}", s.id),
+            cmd: format!("ktb plan --close {}", s.id),
+            why: format!(
+                "slice {} was planned for {}, which was rewritten as {} with other checks, so it is not carried over: {} task(s) done, {} unfinished; close it, or plan {}",
+                s.id, s.intent, s.live, s.done, s.unfinished, s.live
+            ),
         }
     } else if let Some(s) = &slice {
         Next {

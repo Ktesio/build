@@ -1804,7 +1804,8 @@ fn open_slice_conn(
 ) -> Result<Option<ktesio_model::OpenSlice>> {
     conn.query_row(
         "SELECT s.id, s.intent,
-                    sum(t.status='planned'), sum(t.status='stopped')
+                    sum(t.status='planned'), sum(t.status='stopped'),
+                    sum(t.status='done'), sum(t.status!='done')
              FROM slices s JOIN tasks t ON t.slice=s.id
              WHERE s.status='open' AND NOT EXISTS (
                  SELECT 1 FROM tasks d
@@ -1820,6 +1821,9 @@ fn open_slice_conn(
                 intent: r.get(1)?,
                 planned: r.get::<_, i64>(2)? as u32,
                 stopped: r.get::<_, i64>(3)? as u32,
+                done: r.get::<_, i64>(4)? as u32,
+                unfinished: r.get::<_, i64>(5)? as u32,
+                ..Default::default()
             })
         },
     )
