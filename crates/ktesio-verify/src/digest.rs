@@ -411,15 +411,16 @@ pub struct SettleOut {
     pub reverted: bool,
 }
 
-/// Write the decision that settles assumption `asm`. With `paths` it keeps
-/// the assumption's, as a decision about how the code is; without, it
-/// records history and watches no code, so no change makes it `stale`.
+/// Write the decision that settles assumption `asm`. Accepted (`held`),
+/// it keeps the assumption's paths and text, as a decision about how the
+/// code is. Rejected, it says so and quotes the assumption as ruled out,
+/// and records history with no paths, so no change makes it `stale`.
 fn settle(
     repo: &Repo,
     asm: &str,
     title: String,
     note: &str,
-    paths: bool,
+    held: bool,
 ) -> Result<(ktesio_model::Record, ktesio_model::Record)> {
     let Some(r) = repo.get(asm)? else {
         return Err(Error::usage(format!("unknown assumption {asm}")));
@@ -437,10 +438,15 @@ fn settle(
             by.meta.id
         )));
     }
-    let mut body = r.body.clone();
-    if !note.trim().is_empty() {
-        body = format!("{}\n\n{}", note.trim(), body);
-    }
+    let body = if held {
+        if note.trim().is_empty() {
+            r.body.clone()
+        } else {
+            format!("{}\n\n{}", note.trim(), r.body)
+        }
+    } else {
+        rejected_body(asm, &r.meta.title, note, &r.body)
+    };
     let meta = Meta {
         id: String::new(),
         kind: Kind::Decision,
@@ -448,7 +454,7 @@ fn settle(
         created: String::new(),
         links: r.meta.links.clone(),
         supersedes: vec![asm.to_string()],
-        paths: if paths {
+        paths: if held {
             r.meta.paths.clone()
         } else {
             Vec::new()
@@ -465,6 +471,38 @@ fn settle(
     let d = repo.create(meta, &body)?;
     Ok((r, d))
 }
+
+/// The body of a "Rejected:" decision: the assumption by id and that it
+/// does not hold, the note as what holds instead, then the assumption's
+/// text quoted under a line that rules it out. Never the text alone, which
+/// a reader would take as holding (#264).
+fn rejected_body(asm: &str, title: &str, note: &str, was: &str) -> String {
+    let mut b = format!("Rejected {asm}: \"{}\" does not hold.\n", title.trim());
+    if !note.trim().is_empty() {
+        b.push_str(&format!("\nInstead: {}\n", note.trim()));
+    }
+    if !was.trim().is_empty() {
+        b.push_str("\nWhat it assumed, now ruled out:\n\n");
+        for l in was.trim().lines() {
+            let q = if l.trim().is_empty() {
+                ">\n".to_string()
+            } else {
+                format!("> {}\n", l.trim_end())
+            };
+            // The quote's two bytes a line must not push a long body past
+            // the record cap: the rest is cut, the assumption keeps it.
+            if b.len() + q.len() + "> …\n".len() > QUOTE_ROOM {
+                b.push_str("> …\n");
+                break;
+            }
+            b.push_str(&q);
+        }
+    }
+    b
+}
+
+/// Room for a rejection's body, under the record body cap (8 KiB).
+const QUOTE_ROOM: usize = 8000;
 
 /// The assumption holds: it becomes a decision that supersedes it.
 pub fn accept(repo: &Repo, asm: &str, note: &str) -> Result<SettleOut> {
@@ -567,6 +605,49 @@ mod tests {
         assert_eq!(since_arg(0), None);
         assert_eq!(since_arg(-86_400), None);
         assert_eq!(since_arg(100).unwrap(), "--since=@100 +0000");
+    }
+
+    /// int-x3qw0x#ac2, int-x3qw0x#ac3, int-x3qw0x#ac5: blank lines, record syntax and
+    /// `acN` lines stay inside the quote, the file parses back, and a body
+    /// near the record cap is cut rather than refused.
+    #[test]
+    fn rejected_body_quotes_every_line() {
+        let was = "Use the \"x\" flag\n\n+++\nac1: rows\n  indented\n```\ncode";
+        let b = rejected_body("asm-aaaaaa", "Use \"x\"", "", was);
+        assert!(
+            b.starts_with("Rejected asm-aaaaaa: \"Use \"x\"\" does not hold.\n"),
+            "{b}"
+        );
+        assert!(!b.contains("Instead:"));
+        let quoted: Vec<&str> = b.lines().skip_while(|l| !l.starts_with('>')).collect();
+        assert_eq!(
+            quoted,
+            [
+                "> Use the \"x\" flag",
+                ">",
+                "> +++",
+                "> ac1: rows",
+                ">   indented",
+                "> ```",
+                "> code"
+            ]
+        );
+        let text = format!(
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"t\"\ncreated = \"2026-12-11\"\n+++\n\n{b}"
+        );
+        let (_, body) = ktesio_model::parse(&text).unwrap();
+        assert_eq!(body.trim(), b.trim());
+        assert_eq!(
+            rejected_body("asm-aaaaaa", "T", "", "  "),
+            "Rejected asm-aaaaaa: \"T\" does not hold.\n"
+        );
+        let long = "word ".repeat(30).trim().to_string() + "\n";
+        let big = rejected_body("asm-aaaaaa", "T", "why", &long.repeat(60));
+        assert!(
+            big.len() <= QUOTE_ROOM && big.ends_with("> …\n"),
+            "{}",
+            big.len()
+        );
     }
 
     #[test]
