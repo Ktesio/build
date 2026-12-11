@@ -250,35 +250,23 @@ fn record_needs_a_ktesio_folder() {
     }
 }
 
+/// int-d188gs#ac1, int-d188gs#ac2: a title that does not fit is refused,
+/// never cut into the body.
 #[test]
-fn long_title_moves_into_the_body() {
+fn long_title_is_refused() {
     let t = Tmp::new("long");
     let repo = t.repo();
     let title = format!("{} tail words here", "word ".repeat(30).trim());
-    let out = record(repo, args(Kind::Lesson, &title)).unwrap();
-    assert!(out.moved > 0 && !out.existing);
-    let r = repo.get(&out.id).unwrap().unwrap();
-    assert!(r.meta.title.ends_with("...") && r.meta.title.len() <= 120);
-    assert!(r.body.starts_with("...") && r.body.contains("tail words here"));
-    // The same long title again is found, not written twice.
-    let again = record(repo, args(Kind::Lesson, &title)).unwrap();
-    assert!(again.existing && again.id == out.id && again.moved == 0);
-
-    // A title that moves into a full body and puts it over the limit fails.
-    let m = usage(record(
-        repo,
-        RecordArgs {
-            body: "y".repeat(8150),
-            ..args(Kind::Lesson, &format!("{} more", "z".repeat(200)))
-        },
-    ));
-    assert!(m.contains("moved into the body"), "{m}");
-
-    // A second title line opens the body too.
-    let two = record(repo, args(Kind::Lesson, "First line\nsecond line")).unwrap();
-    let r = repo.get(&two.id).unwrap().unwrap();
-    assert_eq!(r.meta.title, "First line");
-    assert!(r.body.starts_with("second line"));
+    let m = usage(record(repo, args(Kind::Lesson, &title)));
+    assert!(m.contains("over the 120 allowed"), "{m}");
+    let m = usage(record(repo, args(Kind::Lesson, "First line\nsecond line")));
+    assert!(m.contains("one line"), "{m}");
+    let (all, _) = repo.load(&[Kind::Lesson]).unwrap();
+    assert!(all.is_empty());
+    // A title at the limit is kept whole.
+    let fits = "x".repeat(120);
+    let out = record(repo, args(Kind::Lesson, &fits)).unwrap();
+    assert_eq!(repo.get(&out.id).unwrap().unwrap().meta.title, fits);
 }
 
 #[test]

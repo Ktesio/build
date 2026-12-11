@@ -121,7 +121,7 @@ ktb record intent --supersedes int-… --state review
 - `--state` takes a defined name or alias, and refuses any other word with the list.
 - `--supersedes` takes any id in the intent's restate chain and restates the live intent, so a caller that kept an old id still lands on the right record. The reply's `resolved_from` names the id it was given. An intent that a decision superseded (dropped) is refused, and so is a chain that forks (an intent split into parts): the message names the parts, and you restate the one you mean.
 - The command commits nothing: the caller commits `.ktesio/`.
-- When the new status finishes the last dependency of an intent whose status moves on `deps-done`, the reply's `deps_moved` lists that move. (`moved` in a `record` reply counts the bytes of a cut title.)
+- When the new status finishes the last dependency of an intent whose status moves on `deps-done`, the reply's `deps_moved` lists that move.
 
 [Change an intent's state](@/docs/status.md#change-an-intent-s-state) says what the restated record keeps.
 
