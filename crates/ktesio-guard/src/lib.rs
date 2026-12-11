@@ -1236,11 +1236,16 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
     tx.commit().map_err(st)?;
     let mut warn = Vec::new();
     // The slice follows its intent through a status move first (#265).
-    let carried = if intent.is_empty() {
+    // Best effort: the close already stands.
+    let carried = if intent.is_empty() || was == "closed" {
         None
     } else {
-        let (intents, _) = repo.load(&[Kind::Intent])?;
-        carry_slice(store, &intents, &a.slice, &intent)?
+        repo.load(&[Kind::Intent])
+            .and_then(|(intents, _)| carry_slice(store, &intents, &a.slice, &intent))
+            .unwrap_or_else(|e| {
+                warn.push(format!("slice not carried to the moved intent: {e}"));
+                None
+            })
     };
     let intent = carried.as_ref().map_or(intent, |c| c.to.clone());
     let moved = if was == "closed" {
