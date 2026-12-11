@@ -130,6 +130,9 @@ pub struct VerifyOut {
     /// `[[status]]` move): in its commit, or in the tree when it stopped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
+    /// The slice's intent, carried to the id a status move gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice_intent: Option<ktesio_guard::SliceIntent>,
     pub ms: u64,
 }
 
@@ -155,15 +158,18 @@ fn commit_moves(
     let (records, _) = repo.load(&Kind::ALL)?;
     let mut local = Vec::new();
     if !t.slice.is_empty() && !t.intent.is_empty() {
-        let open: i64 = store
+        // A slice this checkout didn't plan has no tasks here: whether it
+        // is closing is not known, so it isn't (#272).
+        let (known, open): (i64, i64) = store
             .conn
             .query_row(
-                "SELECT count(*) FROM tasks WHERE slice=?1 AND status!='done' AND id!=?2",
+                "SELECT count(*), count(*) FILTER (WHERE status!='done' AND id!=?2)
+                 FROM tasks WHERE slice=?1",
                 params![t.slice, t.id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(st)?;
-        if open == 0 {
+        if known > 0 && open == 0 {
             let live = ktesio_model::live_intent(&records, &t.intent).to_string();
             local.push((live, "slice-closed"));
         }
@@ -398,6 +404,19 @@ fn not_named(
         let p = p.trim().trim_start_matches("./");
         !p.is_empty() && !p.contains('*') && scope.iter().any(|s| path_matches(s, p))
     };
+    let out: Vec<&String> = files
+        .iter()
+        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !claimed(f))
+        .collect();
+    // Records are read only when one is in question.
+    if records.is_none() && out.iter().any(|f| f.starts_with(".ktesio/")) {
+        *records = Some(repo.load(&Kind::ALL)?.0);
+    }
+    let records = records.as_deref().unwrap_or_default();
+    // A record written before a status move links the id the intent had.
+    if !t.intent.is_empty() && !records.is_empty() {
+        ids.extend(ktesio_model::status_aliases(records, &t.intent));
+    }
     let slices = |r: &ktesio_model::Record| {
         std::iter::once(r.meta.id.as_str())
             .chain(
@@ -410,15 +429,6 @@ fn not_named(
             .any(|i| ids.contains(i))
             || r.meta.paths.iter().any(|p| about(p))
     };
-    let out: Vec<&String> = files
-        .iter()
-        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !claimed(f))
-        .collect();
-    // Records are read only when one is in question.
-    if records.is_none() && out.iter().any(|f| f.starts_with(".ktesio/")) {
-        *records = Some(repo.load(&Kind::ALL)?.0);
-    }
-    let records = records.as_deref().unwrap_or_default();
     Ok(Some(
         out.into_iter()
             .filter(|f| {
@@ -1592,15 +1602,46 @@ pub fn verify(
     // Before anything runs, so a bad value is refused with nothing done.
     let settings = this_run(&cfg.verify, a.timeout)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
-    let planned = if is_id {
+    let mut planned = if is_id {
         ktesio_guard::task(store, &a.task)?
     } else {
         None
     };
+    // A task this checkout never planned, that this branch's commits name
+    // (`status` gives it under `review` in every worktree): its fixes go in
+    // as follow-ups, scoped to the files its slice's commits changed. This
+    // checkout's run state is all that is written; the planning
+    // worktree's is never read or touched (#272).
+    let mut elsewhere = false;
     if is_id && planned.is_none() {
-        return Err(Error::usage(format!("unknown task {}", a.task)));
+        if let Some(b) = ktesio_model::branch_task(&repo.root, &a.task) {
+            let kind = match b.kind.as_str() {
+                "fix" | "test" | "docs" | "refactor" | "chore" => b.kind.clone(),
+                "feat" => "feature".into(),
+                _ => ktesio_guard::kind_of(&b.goal),
+            };
+            planned = Some(Task {
+                id: b.id,
+                slice: b.slice,
+                goal: b.goal,
+                files: b.files,
+                kind,
+                tier: "balanced".into(),
+                asms: b.asms,
+                status: "done".into(),
+                intent: b.intent,
+                ..Default::default()
+            });
+            elsewhere = true;
+        }
     }
-    let t = planned.clone().unwrap_or_else(|| Task {
+    if is_id && planned.is_none() {
+        return Err(Error::usage(format!(
+            "unknown task {}: neither this checkout's plan nor this branch's commits name it",
+            a.task
+        )));
+    }
+    let mut t = planned.clone().unwrap_or_else(|| Task {
         id: String::new(),
         goal: a.task.clone(),
         kind: ktesio_guard::kind_of(&a.task),
@@ -1608,8 +1649,20 @@ pub fn verify(
         status: "adhoc".into(),
         ..Default::default()
     });
+    // A status move gave the slice's intent a new id with the same text:
+    // the slice, the task's trailers and the checks it cites follow (#265).
+    let mut carried = None;
+    if planned.is_some() && !t.slice.is_empty() && !t.intent.is_empty() {
+        let (intents, _) = repo.load(&[Kind::Intent])?;
+        carried = ktesio_guard::carry_slice(store, &intents, &t.slice, &t.intent)?;
+        if let Some(c) = &carried {
+            t.intent = c.to.clone();
+        }
+    }
+    let t = t;
     let mut out = VerifyOut {
         next: "done".into(),
+        slice_intent: carried,
         ..Default::default()
     };
     // A merge in progress is concluded here as a merge and as nobody's
@@ -1720,11 +1773,12 @@ pub fn verify(
     };
     let seen: &[String] = if merging { &own } else { &files };
     let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, seen);
-    // A follow-up of docs and records alone is reviewed for what it
-    // changes, as a docs task over those files is, not for the risk of the
-    // code its task planned, which that task's review covered (#268).
+    // A task read from the branch names its whole slice's files: its
+    // lenses come from the change alone. So does a follow-up of docs and
+    // records alone, as a docs task over those files is, not the risk of
+    // the code its task planned, which that task's review covered (#268).
     let words_only = follow_up && !seen.is_empty() && seen.iter().all(|f| is_words(f));
-    if !merging && !words_only {
+    if !merging && !elsewhere && !words_only {
         tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
     }
     let quiet = quiet::comment_only(repo, seen);
@@ -1929,12 +1983,18 @@ pub fn verify(
         && !t.acs.is_empty()
     {
         let mut missing = Vec::new();
+        // A test written before a status move cites the id the intent had.
+        let ids = ktesio_model::status_aliases(&records, &t.intent);
         for ac in &t.acs {
-            let needle = format!("{}#{}", t.intent, ktesio_model::ac_bare(ac));
-            let found = git(&repo.root, &["grep", "-l", "-F", "--untracked", &needle])
-                .is_some_and(|o| !o.trim().is_empty());
+            let bare = ktesio_model::ac_bare(ac);
+            let mut args = vec!["grep", "-l", "-F", "--untracked"];
+            let needles: Vec<String> = ids.iter().map(|id| format!("{id}#{bare}")).collect();
+            for n in &needles {
+                args.extend(["-e", n.as_str()]);
+            }
+            let found = git(&repo.root, &args).is_some_and(|o| !o.trim().is_empty());
             if !found {
-                missing.push(needle);
+                missing.push(needles[0].clone());
             }
         }
         if !missing.is_empty() {
@@ -2333,6 +2393,16 @@ pub fn verify(
                 .trim()
                 .to_string();
         }
+        if !out.sha.is_empty() {
+            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+                Ok(c) => {
+                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
+                }
+                Err(e) => out
+                    .flags
+                    .push(format!("slice not carried to the moved intent: {e}")),
+            }
+        }
         if !unnamed.is_empty() {
             out.flags.push(unnamed_flag(&unnamed, !out.sha.is_empty()));
         }
@@ -2416,6 +2486,12 @@ pub fn verify(
                 }
                 .into(),
             );
+            if elsewhere {
+                out.flags.push(format!(
+                    "{} is not in this checkout's run state: read from this branch's commits, scoped to the files slice {}'s commits changed",
+                    t.id, t.slice
+                ));
+            }
             if !out.sha.is_empty() {
                 let synced = ktesio_index::sync(repo, cfg, store, false);
                 after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
@@ -2476,6 +2552,14 @@ pub fn verify(
             match stopped_moves(repo, &t.intent) {
                 Ok(m) => out.moved = m,
                 Err(e) => out.flags.push(format!("status move not written: {e}")),
+            }
+            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+                Ok(c) => {
+                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
+                }
+                Err(e) => out
+                    .flags
+                    .push(format!("slice not carried to the moved intent: {e}")),
             }
         }
         let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());

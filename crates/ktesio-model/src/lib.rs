@@ -18,7 +18,9 @@ mod status;
 mod util;
 mod version;
 
-pub use branch::{BranchSlice, LENSES, named as branch_slice, on_branch};
+pub use branch::{
+    BranchSlice, BranchTask, LENSES, named as branch_slice, on_branch, task as branch_task,
+};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,
@@ -36,7 +38,8 @@ pub use ops::{
 pub use progress::{
     CapAsk, Facts, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount,
     StatusTable, View, WordCount, ac_bare, ac_id, acs_of, done_and_built, done_intents, facts,
-    goal_view, goal_view_skipping, import_source, live_intent, missing_release_files, status_table,
+    goal_view, goal_view_skipping, import_source, live_intent, missing_release_files,
+    status_aliases, status_head, status_table,
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,

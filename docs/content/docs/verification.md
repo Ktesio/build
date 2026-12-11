@@ -217,7 +217,7 @@ Slices and tasks live in one checkout's run state, but every task commit carries
 
 It is the newest slice on the commits HEAD has that none of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master` has, `tasks` holds at most its 100 newest task ids, and `lenses` is every lens its commits name, in the table's order. It reads the `Ktesio-*` lines of each message's last paragraph itself, so a tracker line such as `Refs ABC-12` there doesn't hide them. On `main` or `master`, in a repo with none of those five refs (a default branch by another name and no `origin/HEAD`), or in a repo with no intents, there is no `review`: use the lenses of the last verify. `ktb run <slice>` in a checkout without that slice's run state names the same tasks and lenses.
 
-The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each with a fresh context, the diff and its lens, for at most 2 rounds. Codex reviews inline, one lens at a time. Commit the fixes with `verify` on the slice's last task. They go in as follow-up commits and don't count as attempts.
+The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each with a fresh context, the diff and its lens, for at most 2 rounds. Codex reviews inline, one lens at a time. Commit the fixes with `verify` on the slice's last task. They go in as follow-up commits and don't count as attempts. This works in any worktree or clone of the branch: where the slice wasn't planned, `verify` takes a task that a commit on the branch names, and scopes the fix to the files the slice's commits changed. It writes only that checkout's run state.
 
 ## Reject and revert
 

@@ -162,7 +162,10 @@ fn a_docs_and_records_follow_up_gets_docs_lenses() {
     // Staged: outside the task's files, they are its own only so.
     r.git(&["add", "-A"]);
     let (when, lenses) = r.review(&t);
-    assert_eq!((when.as_str(), lenses), ("slice", DOCS.map(String::from).to_vec()));
+    assert_eq!(
+        (when.as_str(), lenses),
+        ("slice", DOCS.map(String::from).to_vec())
+    );
 
     // The same files as a docs task of their own get the same.
     let p = r.plan(json!({"tasks": [
@@ -170,7 +173,10 @@ fn a_docs_and_records_follow_up_gets_docs_lenses() {
     ]}));
     r.put("docs/guide.md", "Guide: sessions expire after a day.\n");
     let (when, lenses) = r.review(p["tasks"][0]["id"].as_str().unwrap());
-    assert_eq!((when.as_str(), lenses), ("slice", DOCS.map(String::from).to_vec()));
+    assert_eq!(
+        (when.as_str(), lenses),
+        ("slice", DOCS.map(String::from).to_vec())
+    );
 }
 
 /// int-1n2931#ac2: a follow-up that touches code as well, even code its
