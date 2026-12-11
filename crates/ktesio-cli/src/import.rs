@@ -6627,8 +6627,9 @@ fn pins(
 }
 
 /// Whether `it` would be written as the live record `r` already reads:
-/// kind, title and body (a title too long to fit cut as `record` cuts it),
-/// tags and links (its parts' ids, from `id_of`; any other link differs),
+/// kind, title and body (a title too long to fit cut by `fit_title`, as
+/// import writes it, since `record` refuses one), tags and links (its
+/// parts' ids, from `id_of`; any other link differs),
 /// with nothing more to supersede. The `paths` and `ref` a new record takes
 /// from `r` are the same by construction; only the hash in `source` and the
 /// `(line N)` the body names may differ, and those alone say nothing new. A

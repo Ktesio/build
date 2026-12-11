@@ -88,7 +88,7 @@ impl Drop for Repo {
     }
 }
 
-/// The title from the report: 125 bytes.
+/// The title from the report: 131 bytes.
 const LONG: &str = "Deferred: a very long title that goes on and on describing the records PR, the control plane Memory row and the purge drill mirror)";
 
 /// int-d188gs#ac1: a title over 120 bytes is refused with a usage error
@@ -160,4 +160,59 @@ fn a_title_at_the_limit_is_kept_whole() {
     assert!(text.contains(&format!("title = \"{title}\"")), "{text}");
     let body = text.split_once("+++\n\n").unwrap().1;
     assert_eq!(body, "Problem: body text.\n", "{text}");
+}
+
+/// int-d188gs#ac5: plan's refusal of a goal over 120 bytes where the
+/// intent id goes names a command `record` takes: the goal in the body,
+/// under a title cut from it.
+#[test]
+fn a_long_goal_gets_a_command_that_fits() {
+    let r = Repo::new("goal");
+    let plan = json!({"intent": LONG, "tasks": [{"goal": "t", "files": ["README.md"]}]});
+    let o = r.run(&["plan", "--json"], &plan.to_string());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    let line = err
+        .lines()
+        .map(str::trim)
+        .find(|l| l.contains("ktb record intent --title "))
+        .unwrap_or_else(|| panic!("no record command in: {err}"));
+    let bin = env!("CARGO_BIN_EXE_ktb");
+    let path = format!(
+        "{}:{}",
+        Path::new(bin).parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let o = Command::new("sh")
+        .args(["-c", line])
+        .current_dir(r.root())
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+        .env("HOME", r.dir.join("home"))
+        .env("KTESIO_APPS_DIR", &r.dir)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{line}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let text = std::fs::read_to_string(r.root().join(v["path"].as_str().unwrap())).unwrap();
+    let title = text
+        .lines()
+        .find_map(|l| l.strip_prefix("title = \""))
+        .unwrap()
+        .trim_end_matches('"');
+    assert!(
+        title.len() <= 120 && LONG.starts_with(title.trim_end_matches("...")),
+        "{text}"
+    );
+    assert_eq!(
+        text.split_once("+++\n\n").unwrap().1,
+        format!("{LONG}\n"),
+        "{text}"
+    );
 }

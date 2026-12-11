@@ -379,9 +379,20 @@ fn unknown_intent(intent: &str) -> String {
             "unknown intent {title}: pass an intent record id (record one first: `ktb record intent`), or leave intent empty"
         );
     }
-    let quoted = format!("'{}'", title.replace('\'', r"'\''"));
+    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    // `record` refuses a title over 120 bytes: a longer goal goes in the
+    // body, under a title cut from it.
+    let cmd = if title.len() > 120 {
+        format!(
+            "printf '%s\\n' {} | ktb record intent --title {}",
+            quote(&title),
+            quote(&clip_title(&title))
+        )
+    } else {
+        format!("ktb record intent --title {} < /dev/null", quote(&title))
+    };
     format!(
-        "unknown intent {title}: intent is a record id, not a goal. Record it first, then plan with the id it prints:\n  ktb record intent --title {quoted} < /dev/null\n(over MCP: the record tool, kind intent), or leave intent empty"
+        "unknown intent {title}: intent is a record id, not a goal. Record it first, then plan with the id it prints:\n  {cmd}\n(over MCP: the record tool, kind intent), or leave intent empty"
     )
 }
 

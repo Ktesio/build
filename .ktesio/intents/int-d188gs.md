@@ -13,3 +13,4 @@ ac1: `ktb record` with a title over 120 bytes fails with a usage error that name
 ac2: a title of more than one line is refused the same way.
 ac3: the `record` MCP entry refuses both alike.
 ac4: a title of exactly 120 bytes is written whole with the body as given, and the reply has no `moved`.
+ac5: plan's refusal of a goal over 120 bytes given as the intent id names a command `record` takes: the goal in the body, under a title cut from it.
