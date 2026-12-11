@@ -7992,12 +7992,21 @@ pub fn import_with(
                     links.push(l);
                 }
             }
+            // `record` refuses a title that does not fit; a document's
+            // heading is cut instead, and its rest opens the body.
+            let (title, rest) = ktesio_model::fit_title(&it.title);
+            let body = pin(&it.body, source_path(&it.source), &pins);
+            let body = if rest.is_empty() {
+                body
+            } else {
+                format!("{rest}\n\n{}", body.trim())
+            };
             let r = ktesio_model::record(
                 repo,
                 RecordArgs {
                     kind: it.kind,
-                    title: it.title.clone(),
-                    body: pin(&it.body, source_path(&it.source), &pins),
+                    title,
+                    body,
                     links,
                     supersedes,
                     tags: it.tags.clone(),

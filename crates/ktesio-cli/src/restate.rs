@@ -36,8 +36,7 @@ pub struct Restated {
     /// How to give the intent another body.
     pub hint: String,
     /// Intents this moved on: dependents whose last dependency it finished
-    /// (`deps-done`), written to the tree. Not `moved`: the flattened
-    /// [`RecordOut`] uses that key for a cut title.
+    /// (`deps-done`), written to the tree.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deps_moved: Vec<ktesio_model::Move>,
 }
