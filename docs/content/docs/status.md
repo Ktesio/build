@@ -116,7 +116,7 @@ Markers and skipped tests count in code only: docs folders, Markdown and text fi
 
 | Section | Shows |
 | --- | --- |
-| Built | the commits that carry a `Ktesio-Task` trailer, 10 at most |
+| Built | the commits that carry a `Ktesio-Task` trailer, 10 at most. Free-text commits have none, so they are not listed |
 | Assumptions | each open assumption, with its confidence, how much of its leash is used and how many commits are built on it. The most used come first, 10 at most |
 | Drift | what `ktb check` finds in its default scope. See [Check for drift](#check-for-drift) |
 | Open questions | the `question` records waiting for a person, 5 at most |

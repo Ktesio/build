@@ -51,7 +51,7 @@ A record is a Markdown file with TOML front matter, so a pull request shows ever
 - **Look for the `unattended` tag.** A goal run takes the recommended answer to each question and records it as a decision tagged `unattended`. Nobody chose those.
 - **Treat status tags as claims.** An intent tagged `status-done` counts as done in every clone that pulls it, and a goal run passes over it without building it.
 
-Each task commit carries trailers that name its task, slice, intent and assumptions. See [Commit trailers](@/docs/verification.md#commit-trailers).
+Each planned task's commit carries trailers that name its task, slice, intent and assumptions. See [Commit trailers](@/docs/verification.md#commit-trailers).
 
 Run `ktb check` before you merge. It exits 1 on an invalid record file, a link to a record that doesn't exist, or a contradiction.
 
