@@ -158,15 +158,18 @@ fn commit_moves(
     let (records, _) = repo.load(&Kind::ALL)?;
     let mut local = Vec::new();
     if !t.slice.is_empty() && !t.intent.is_empty() {
-        let open: i64 = store
+        // A slice this checkout didn't plan has no tasks here: whether it
+        // is closing is not known, so it isn't (#272).
+        let (known, open): (i64, i64) = store
             .conn
             .query_row(
-                "SELECT count(*) FROM tasks WHERE slice=?1 AND status!='done' AND id!=?2",
+                "SELECT count(*), count(*) FILTER (WHERE status!='done' AND id!=?2)
+                 FROM tasks WHERE slice=?1",
                 params![t.slice, t.id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(st)?;
-        if open == 0 {
+        if known > 0 && open == 0 {
             let live = ktesio_model::live_intent(&records, &t.intent).to_string();
             local.push((live, "slice-closed"));
         }
@@ -1591,13 +1594,44 @@ pub fn verify(
     // Before anything runs, so a bad value is refused with nothing done.
     let settings = this_run(&cfg.verify, a.timeout)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
-    let planned = if is_id {
+    let mut planned = if is_id {
         ktesio_guard::task(store, &a.task)?
     } else {
         None
     };
+    // A task this checkout never planned, that this branch's commits name
+    // (`status` gives it under `review` in every worktree): its fixes go in
+    // as follow-ups, scoped to the files its slice's commits changed. This
+    // checkout's run state is all that is written; the planning
+    // worktree's is never read or touched (#272).
+    let mut elsewhere = false;
     if is_id && planned.is_none() {
-        return Err(Error::usage(format!("unknown task {}", a.task)));
+        if let Some(b) = ktesio_model::branch_task(&repo.root, &a.task) {
+            let kind = match b.kind.as_str() {
+                "fix" | "test" | "docs" | "refactor" | "chore" => b.kind.clone(),
+                "feat" => "feature".into(),
+                _ => ktesio_guard::kind_of(&b.goal),
+            };
+            planned = Some(Task {
+                id: b.id,
+                slice: b.slice,
+                goal: b.goal,
+                files: b.files,
+                kind,
+                tier: "balanced".into(),
+                asms: b.asms,
+                status: "done".into(),
+                intent: b.intent,
+                ..Default::default()
+            });
+            elsewhere = true;
+        }
+    }
+    if is_id && planned.is_none() {
+        return Err(Error::usage(format!(
+            "unknown task {}: neither this checkout's plan nor this branch's commits name it",
+            a.task
+        )));
     }
     let mut t = planned.clone().unwrap_or_else(|| Task {
         id: String::new(),
@@ -1731,7 +1765,9 @@ pub fn verify(
     };
     let seen: &[String] = if merging { &own } else { &files };
     let mut tags = ktesio_guard::tags_for(cfg, &rec_tags, seen);
-    if !merging {
+    // A task read from the branch names its whole slice's files: its
+    // lenses come from the change alone.
+    if !merging && !elsewhere {
         tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
     }
     let quiet = quiet::comment_only(repo, seen);
@@ -2439,6 +2475,12 @@ pub fn verify(
                 }
                 .into(),
             );
+            if elsewhere {
+                out.flags.push(format!(
+                    "{} is not in this checkout's run state: read from this branch's commits, scoped to the files slice {}'s commits changed",
+                    t.id, t.slice
+                ));
+            }
             if !out.sha.is_empty() {
                 let synced = ktesio_index::sync(repo, cfg, store, false);
                 after_commit(&mut out, synced.map(drop).map_err(Into::into))?;

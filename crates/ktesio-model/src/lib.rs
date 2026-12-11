@@ -18,7 +18,9 @@ mod status;
 mod util;
 mod version;
 
-pub use branch::{BranchSlice, LENSES, named as branch_slice, on_branch};
+pub use branch::{
+    BranchSlice, BranchTask, LENSES, named as branch_slice, on_branch, task as branch_task,
+};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,
