@@ -776,20 +776,37 @@ pub fn plan(
         params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
+    // Before any task is routed: a kept task whose goal, files or check
+    // changed is not the one that was triaged, so its verdict goes; and
+    // verdicts given now for tasks that already have ids go in, so every
+    // task of their kind sees them whatever its position. A new task's
+    // verdict goes in with its row, for the tasks after it.
+    for (i, t) in a.tasks.iter().enumerate() {
+        if let Some(o) = keep[i].map(|k| &old[k]) {
+            if o.status != "done" && !same_task(o, t) {
+                tx.execute("DELETE FROM triaged WHERE task=?1", [&o.id])
+                    .map_err(st)?;
+            }
+        }
+    }
     for (tr, at) in a.triage.iter().zip(&triage_at) {
         let t = &a.tasks[*at];
-        let kind = if !tr.kind.is_empty() {
-            tr.kind.clone()
-        } else if !t.kind.is_empty() {
+        let Some(o) = keep[*at].map(|k| &old[k]) else {
+            continue;
+        };
+        let kind = if !t.kind.is_empty() {
             t.kind.clone()
+        } else if !tr.kind.is_empty() {
+            tr.kind.clone()
         } else {
             kind_of(&t.goal)
         };
-        if TIERS.contains(&tr.tier.as_str()) {
+        if TIERS.contains(&tr.tier.as_str()) && o.status != "done" {
             tx.execute(
-                "INSERT INTO triage(kind, tier, effort, at) VALUES(?1, ?2, ?3, ?4)
-                 ON CONFLICT(kind) DO UPDATE SET tier=excluded.tier, effort=excluded.effort, at=excluded.at",
-                params![kind, tr.tier, tr.effort, now()],
+                "INSERT INTO triaged(task, kind, tier, effort, at) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(task) DO UPDATE SET kind=excluded.kind, tier=excluded.tier,
+                   effort=excluded.effort, at=excluded.at",
+                params![o.id, kind, tr.tier, tr.effort, now()],
             )
             .map_err(st)?;
         }
@@ -811,6 +828,8 @@ pub fn plan(
             past += 1;
         } else {
             tx.execute("DELETE FROM tasks WHERE id=?1", [&o.id])
+                .map_err(st)?;
+            tx.execute("DELETE FROM triaged WHERE task=?1", [&o.id])
                 .map_err(st)?;
             dropped.push(o.id.clone());
         }
@@ -903,20 +922,48 @@ pub fn plan(
                 left.join(",")
             ));
         }
-        let mut verdict = false;
-        if let Some(tr) = triage.get(&i) {
-            if TIERS.contains(&tr.tier.as_str()) {
-                // Triage may raise a floor but never drop below a risk floor.
-                if route::rank(&tr.tier) >= route::rank(&r.floor) {
-                    r.tier = tr.tier.clone();
+        // A verdict is for the task it was given for: this call's, else
+        // one an earlier plan stored for this task as it still stands.
+        let fresh = triage
+            .get(&i)
+            .filter(|tr| TIERS.contains(&tr.tier.as_str()))
+            .map(|tr| (tr.tier.clone(), tr.effort.clone()));
+        // Not over what outcomes taught the kind, nor over a tier the task
+        // escalated to after the verdict.
+        let stored = match (&fresh, was) {
+            (None, Some(o)) if same_task(o, t) && !r.learned => tx
+                .query_row(
+                    "SELECT tier, effort FROM triaged WHERE task=?1",
+                    [&o.id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(st)?
+                .filter(|(tier, _)| {
+                    TIERS.contains(&tier.as_str()) && (o.attempts == 0 || o.tier == *tier)
+                }),
+            _ => None,
+        };
+        let verdict = fresh.is_some();
+        if let Some((tier, effort)) = fresh.as_ref().or(stored.as_ref()) {
+            // Triage may raise a floor but never drop below a risk floor;
+            // its effort goes with its tier.
+            if route::rank(tier) >= route::rank(&r.floor) {
+                r.tier = tier.clone();
+                if !effort.is_empty() {
+                    r.effort = Some(effort.clone());
                 }
-                if !tr.effort.is_empty() {
-                    r.effort = Some(tr.effort.clone());
-                }
-                r.needs_triage = false;
-                r.why.push("triage verdict".into());
-                verdict = true;
             }
+            r.needs_triage = false;
+            r.why.retain(|w| !w.starts_with(route::NOT_TRIAGED));
+            r.why.push(
+                if verdict {
+                    "triage verdict"
+                } else {
+                    "triage verdict given for this task before"
+                }
+                .into(),
+            );
         }
         let planned_asms = task_asms.remove(&i).unwrap_or_default();
         let (id, status, attempts, asms) = match was {
@@ -979,6 +1026,23 @@ pub fn plan(
             ],
         )
         .map_err(st)?;
+        if fresh.is_none() && stored.is_some() {
+            // The verdict stays with its task, under the kind it has now.
+            tx.execute(
+                "UPDATE triaged SET kind=?2 WHERE task=?1",
+                params![id, kind],
+            )
+            .map_err(st)?;
+        }
+        if let Some((tier, effort)) = &fresh {
+            tx.execute(
+                "INSERT INTO triaged(task, kind, tier, effort, at) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(task) DO UPDATE SET kind=excluded.kind, tier=excluded.tier,
+                   effort=excluded.effort, at=excluded.at",
+                params![id, kind, tier, effort, now()],
+            )
+            .map_err(st)?;
+        }
         tasks.push(TaskOut {
             decisions,
             id,
@@ -1087,6 +1151,11 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         .collect::<std::result::Result<_, _>>()
         .map_err(st)?;
     tx.execute(
+        "DELETE FROM triaged WHERE task IN (SELECT id FROM tasks WHERE slice=?1 AND status!='done')",
+        [&a.slice],
+    )
+    .map_err(st)?;
+    tx.execute(
         "DELETE FROM tasks WHERE slice=?1 AND status!='done'",
         [&a.slice],
     )
@@ -1125,6 +1194,11 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         status: "closed".into(),
         moved,
     })
+}
+
+/// Whether `t` is still the task `o` was: same goal, files and check.
+fn same_task(o: &Old, t: &TaskIn) -> bool {
+    o.goal == t.goal && o.files == t.files && o.check == t.check
 }
 
 /// A task as an earlier plan of the slice left it.
