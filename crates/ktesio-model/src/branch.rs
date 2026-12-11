@@ -120,6 +120,142 @@ pub fn named(root: &Path, id: &str) -> Option<BranchSlice> {
     parse(&out, Some(id))
 }
 
+/// A task this branch's commits carry, for a checkout whose run state
+/// lacks it (the slice was planned in another worktree or clone).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchTask {
+    pub id: String,
+    pub slice: String,
+    pub intent: String,
+    /// Its goal as its first commit put it: the body before the trailers,
+    /// else the subject without a `type(scope): ` prefix.
+    pub goal: String,
+    /// The conventional type of that subject (`fix`, `docs`...), if any.
+    pub kind: String,
+    pub asms: Vec<String>,
+    /// Every file the slice's commits on this branch changed: the scope
+    /// of a follow-up, as the done tasks' files are where it was planned.
+    pub files: Vec<String>,
+}
+
+/// Task `id` as this branch's own commits have it (those `status` reads
+/// for `review`): `None` on `main` or `master`, when no default-branch
+/// ref exists, or when no commit past them names it.
+pub fn task(root: &Path, id: &str) -> Option<BranchTask> {
+    if !is_id(id, "tsk-") || skip(root) {
+        return None;
+    }
+    let mut a = vec![
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "-z",
+        "--format=%x01%B%x02",
+        "--name-only",
+        "HEAD",
+        "--grep=Ktesio-Slice:",
+        "--not",
+    ];
+    a.extend(BASES);
+    parse_task(&git(root, &a)?, id)
+}
+
+/// Conventional commit types: a subject's `type: ` prefix is one of these.
+const TYPES: &[&str] = &[
+    "feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert",
+];
+
+/// [`task`] over `git log -z`'s output: each commit's message after
+/// `\x01`, then `\x02`, a NUL and a newline, and its changed files, each
+/// ending in a NUL; newest commit first.
+fn parse_task(out: &str, id: &str) -> Option<BranchTask> {
+    let commits: Vec<(&str, &str)> = out
+        .split('\u{1}')
+        .filter_map(|c| c.split_once('\u{2}'))
+        .collect();
+    let value = |msg: &str, key: &str| -> Vec<String> {
+        last_paragraph(msg)
+            .lines()
+            .filter_map(|l| l.strip_prefix(key))
+            .map(|v| v.trim().to_string())
+            .collect()
+    };
+    // Oldest first: the task's first commit says its goal.
+    let mine: Vec<&str> = commits
+        .iter()
+        .rev()
+        .map(|c| c.0)
+        .filter(|m| value(m, "Ktesio-Task:").iter().any(|t| t == id))
+        .collect();
+    // The task's own commit, not a follow-up to it: with only follow-ups
+    // here, the task itself is on the default branch already.
+    let follow_up = format!("Follow-up to {id},");
+    let first = *mine.iter().find(|m| {
+        !m.split_once("\n\n")
+            .is_some_and(|(_, b)| b.starts_with(&follow_up))
+    })?;
+    let slice = value(first, "Ktesio-Slice:")
+        .into_iter()
+        .find(|s| is_slice(s))?;
+    let mut t = BranchTask {
+        id: id.to_string(),
+        intent: mine
+            .iter()
+            .flat_map(|m| value(m, "Ktesio-Intent:"))
+            .find(|i| is_id(i, "int-"))
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    for m in &mine {
+        for a in value(m, "Ktesio-Assumption:") {
+            if is_id(&a, "asm-") && !t.asms.contains(&a) {
+                t.asms.push(a);
+            }
+        }
+    }
+    let msg = first.trim();
+    let (subject, rest) = msg.split_once("\n\n").unwrap_or((msg, ""));
+    let subject = subject.trim();
+    // `fix(scope)!: goal` gives `fix` and `goal`.
+    let typed = subject.split_once(": ").and_then(|(p, s)| {
+        let k = p.split(['(', '!']).next().unwrap_or("");
+        TYPES.contains(&k).then_some((k, s.trim()))
+    });
+    let (kind, plain) = typed.map_or((String::new(), subject), |(k, s)| (k.to_string(), s));
+    // The body before the trailer paragraph holds the whole goal when the
+    // subject cut it.
+    let body = rest
+        .trim_end()
+        .rsplit_once("\n\n")
+        .map_or("", |(b, _)| b)
+        .trim();
+    t.goal = if body.is_empty() || body.starts_with("Follow-up to ") {
+        plain.to_string()
+    } else {
+        body.to_string()
+    };
+    t.kind = kind;
+    for (m, names) in &commits {
+        if value(m, "Ktesio-Slice:").iter().any(|s| *s == slice) {
+            let names = names.strip_prefix("\0\n").unwrap_or(names);
+            for f in names.split('\0') {
+                // `*` would read as a glob in the scope.
+                if !f.is_empty() && !f.contains('*') && !t.files.iter().any(|x| x == f) {
+                    t.files.push(f.to_string());
+                }
+            }
+        }
+    }
+    if t.files.is_empty() {
+        // No scope to give: an empty one would let a follow-up take every
+        // change in the tree.
+        return None;
+    }
+    t.files.sort();
+    t.slice = slice;
+    Some(t)
+}
+
 /// Each commit's whole message after a `\x01`. Git's own trailer parser
 /// is not used: a tracker line such as `Refs ABC-12` has no `:`, and git
 /// then reads none of the paragraph as trailers.
@@ -212,6 +348,50 @@ mod tests {
             b.lenses,
             ["correctness", "adversarial", "ux", "copy", "consistency"]
         );
+    }
+
+    /// int-4scabw#ac1, int-4scabw#ac2: a task from the branch's log, newest
+    /// first: its slice, intent and assumptions, the goal its first commit
+    /// gave, and every file of its slice's commits.
+    #[test]
+    fn a_task_from_the_branch() {
+        let log = "\u{1}fix: follow-up in b.rs: add b\n\nFollow-up to tsk-bbbbbb, which was done before this commit. The task's goal:\n\nAdd b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\nsrc/b2.rs\0\0\
+\u{1}feat(ui)!: add b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\nKtesio-Intent: int-aaaaaa\nKtesio-Assumption: asm-aaaaaa\n\u{2}\0\nsrc/b.rs\0\0\
+\u{1}feat: other slice\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-cccccc\n\u{2}\0\nsrc/c.rs\0\0\
+\u{1}fix: a long goal cut…\n\nA long goal\nover two lines\n\nKtesio-Task: tsk-aaaaaa\nKtesio-Slice: slc-aaaaaa\nKtesio-Intent: int-aaaaaa\n\u{2}\0\nsrc/a.rs\0 odd\tname \0docs/*.md\0\0";
+        let b = parse_task(log, "tsk-bbbbbb").unwrap();
+        assert_eq!(
+            (
+                b.slice.as_str(),
+                b.intent.as_str(),
+                b.goal.as_str(),
+                b.kind.as_str()
+            ),
+            ("slc-aaaaaa", "int-aaaaaa", "add b", "feat")
+        );
+        assert_eq!(b.asms, ["asm-aaaaaa"]);
+        assert_eq!(
+            b.files,
+            [" odd\tname ", "src/a.rs", "src/b.rs", "src/b2.rs"]
+        );
+        let a = parse_task(log, "tsk-aaaaaa").unwrap();
+        assert_eq!(
+            (a.goal.as_str(), a.kind.as_str()),
+            ("A long goal\nover two lines", "fix")
+        );
+        assert!(parse_task(log, "tsk-dddddd").is_none());
+        // A subject with no type keeps its words; an id in prose is no trailer.
+        let plain = "\u{1}update: b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\nb\0\0\u{1}x tsk-dddddd\n\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\n";
+        let p = parse_task(plain, "tsk-bbbbbb").unwrap();
+        assert_eq!((p.goal.as_str(), p.kind.as_str()), ("update: b", ""));
+        assert!(parse_task(plain, "tsk-dddddd").is_none());
+        // Only follow-ups here: the task is on the default branch. No
+        // files: no scope to give.
+        let only = "\u{1}fix: follow-up in a: b\n\nFollow-up to tsk-bbbbbb, which was done before this commit.\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\na\0\0";
+        assert!(parse_task(only, "tsk-bbbbbb").is_none());
+        let empty = "\u{1}fix: b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\n";
+        assert!(parse_task(empty, "tsk-bbbbbb").is_none());
+        assert!(task(Path::new("."), "tsk-../x").is_none());
     }
 
     #[test]
