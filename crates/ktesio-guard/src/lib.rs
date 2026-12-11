@@ -1328,7 +1328,17 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
             })
     };
     let intent = carried.as_ref().map_or(intent, |c| c.to.clone());
-    let moved = if was == "closed" {
+    // A slice stranded by a rewrite with another body never built the live
+    // intent, so closing it moves nothing (dec-vyps42, dec-1tvwj2).
+    let stranded = repo
+        .load(&[Kind::Intent])
+        .map(|(intents, _)| {
+            !intent.is_empty()
+                && ktesio_model::status_head(&intents, &intent)
+                    != ktesio_model::live_intent(&intents, &intent)
+        })
+        .unwrap_or(false);
+    let moved = if was == "closed" || stranded {
         Vec::new()
     } else {
         slice_moves(repo, &intent, "slice-closed", &a.slice).unwrap_or_else(|e| {

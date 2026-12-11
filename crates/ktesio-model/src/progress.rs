@@ -1164,7 +1164,8 @@ pub fn progress(
     // move gave a new id is read as that id (#265).
     // An intent rewritten with another body is not followed (dec-vyps42): its
     // slice is stranded, and `status` says so instead of dropping it (dec-1tvwj2).
-    let live_of = crate::record::heads(records);
+    // The live intent is read among intents only (a decision that supersedes
+    // the old intent leaves the live one), as `graph` reads supersession.
     let slice = a.slice.map(|mut s| {
         s.intent = status_head(records, &s.intent).to_string();
         let is_intent = |id: &str| {
@@ -1173,9 +1174,10 @@ pub fn progress(
                 .any(|r| r.meta.id == id && r.meta.kind == Kind::Intent)
         };
         if !s.intent.is_empty() && !ids.contains(s.intent.as_str()) && is_intent(&s.intent) {
-            if let Some(live) = live_of.get(&s.intent).filter(|l| is_intent(l)) {
+            let live = live_intent(records, &s.intent);
+            if live != s.intent && ids.contains(live) {
                 s.stranded = true;
-                s.live = live.clone();
+                s.live = live.to_string();
             }
         }
         s
@@ -1232,12 +1234,22 @@ pub fn progress(
             why: "records that fail to parse are left out of recall, packs and progress".into(),
         }
     } else if let Some(s) = slice.as_ref().filter(|s| s.stranded) {
+        let then = match st.iter().find(|x| x.rec.meta.id == s.live) {
+            Some(x) if x.done => format!("{} is already done", s.live),
+            Some(x) if x.held => format!("{} is {on_hold}", s.live),
+            _ => format!("or plan {}", s.live),
+        };
         Next {
             action: format!("close the stranded slice {}", s.id),
             cmd: format!("ktb plan --close {}", s.id),
             why: format!(
-                "slice {} was planned for {}, which was rewritten as {} with other checks, so it is not carried over: {} task(s) done, {} unfinished; close it, or plan {}",
-                s.id, s.intent, s.live, s.done, s.unfinished, s.live
+                "slice {} was planned for {}, which was rewritten as {} with another body, so it is not carried over: {} task(s) done, {} unfinished; close it{}{then}",
+                s.id,
+                s.intent,
+                s.live,
+                s.done,
+                s.unfinished,
+                if then.starts_with("or ") { ", " } else { "; " }
             ),
         }
     } else if let Some(s) = &slice {

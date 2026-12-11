@@ -4,7 +4,7 @@ kind = "decision"
 title = "A slice stranded by an intent rewrite is named by status, never carried"
 created = "2026-12-11"
 links = ["depends_on:dec-vyps42", "depends_on:dec-yq0md3"]
-paths = ["crates/ktesio-cli/src"]
+paths = ["crates/ktesio-model/src/progress.rs", "crates/ktesio-guard/src/lib.rs"]
 tags = ["status"]
 subject = "stranded-slice"
 +++

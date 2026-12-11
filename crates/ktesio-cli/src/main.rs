@@ -1279,7 +1279,16 @@ fn human_status(s: &model::StatusOut) -> String {
             ));
         }
         if let Some(sl) = &l.slice {
-            o.push_str(&format!("  open slice {}: {} planned\n", sl.id, sl.planned));
+            o.push_str(&format!(
+                "  open slice {}: {} planned, {} done, {} unfinished\n",
+                sl.id, sl.planned, sl.done, sl.unfinished
+            ));
+            if sl.stranded {
+                o.push_str(&format!(
+                    "    stranded: {} was rewritten as {}\n",
+                    sl.intent, sl.live
+                ));
+            }
         }
         for g in &l.signals {
             o.push_str(&format!("  {} {}\n", g.n, g.kind));

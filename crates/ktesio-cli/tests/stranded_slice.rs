@@ -21,6 +21,19 @@ name = "done"
 done = true
 "#;
 
+/// Statuses where closing a slice moves a `spec` intent to `review`.
+const MOVING: &str = r#"
+[[status]]
+name = "spec"
+on = { slice-closed = "review" }
+[[status]]
+name = "review"
+next = false
+[[status]]
+name = "done"
+done = true
+"#;
+
 struct Repo {
     dir: PathBuf,
 }
@@ -29,6 +42,10 @@ impl Repo {
     /// A git repo with one commit, the statuses above and one ready intent
     /// `int-aaaaaa` with two checks.
     fn new(name: &str) -> Repo {
+        Repo::with(name, STATUSES, "ready")
+    }
+    /// As `new`, with `statuses` and the intent tagged `status-<tag>`.
+    fn with(name: &str, statuses: &str, tag: &str) -> Repo {
         let dir =
             std::env::temp_dir().join(format!("ktesio-stranded-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -42,12 +59,14 @@ impl Repo {
         // No model is fetched; verify runs only the task's check.
         r.put(
             "ktesio.toml",
-            &format!("[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\n{STATUSES}"),
+            &format!("[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\n{statuses}"),
         );
         r.put("src/a.txt", "one\n");
         r.put(
             ".ktesio/intents/int-aaaaaa.md",
-            "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Work A\"\ncreated = \"2026-12-01\"\ntags = [\"status-ready\"]\n+++\n\nWhy.\nac1: b works\nac2: c works\n",
+            &format!(
+                "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Work A\"\ncreated = \"2026-12-01\"\ntags = [\"status-{tag}\"]\n+++\n\nWhy.\nac1: b works\nac2: c works\n"
+            ),
         );
         r.git(&["add", "-A"]);
         r.git(&["commit", "-qm", "start"]);
@@ -247,4 +266,49 @@ fn closing_the_stranded_slice_ends_the_mention() {
         assert!(!st.to_string().contains("stranded"), "{st}");
         assert_eq!(st["next"]["cmd"], format!("/ktb-build {live}"), "{st}");
     }
+}
+
+/// int-bm9mtg#ac4: closing a slice stranded by a rewrite fires no
+/// `slice-closed` move: the live intent is not what the slice built. A slice
+/// whose intent is the live one still moves it.
+#[test]
+fn closing_a_stranded_slice_moves_no_status() {
+    let r = Repo::with("ac4-move", MOVING, "spec");
+    let slice = r.half_built();
+    let out = r.ok(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            "int-aaaaaa",
+            "--title",
+            "Work A, again",
+            "--tag",
+            "status-spec",
+            "--json",
+        ],
+        "Other words.\nac1: something else\n",
+    );
+    let live = s(&out["id"]).to_string();
+    let before = r.git(&["status", "--porcelain", "--", ".ktesio"]);
+    let c = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert_eq!(c["status"], "closed", "{c}");
+    assert!(c.get("moved").is_none_or(|m| m == &json!([])), "{c}");
+    assert_eq!(
+        r.git(&["status", "--porcelain", "--", ".ktesio"]),
+        before,
+        "no record written for the live intent"
+    );
+    let st = r.ok(&["status", "--json"], "");
+    assert!(!st.to_string().contains("stranded"), "{st} {live}");
+}
+
+/// A slice that is not stranded still fires `slice-closed` on close.
+#[test]
+fn closing_a_carried_slice_still_moves_its_intent() {
+    let r = Repo::with("close-move", MOVING, "spec");
+    let slice = r.half_built();
+    let c = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert_eq!(c["moved"][0]["event"], "slice-closed", "{c}");
+    assert_eq!(c["moved"][0]["to"], "review", "{c}");
 }

@@ -42,7 +42,7 @@ The reply also carries the host, the tier models, the last sync and the counts o
 
 1. Answer a goal run's open cap question (`ktb run --answer ...`). This comes from this clone's run state.
 2. Fix invalid record files (`ktb check`).
-3. Resume the newest open slice that still has planned tasks (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped. When the slice's intent was rewritten with another body, the slice is stranded: `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one, to close it or plan the live one. An intent restated by status only still resumes its slice.
+3. Resume the newest open slice that still has planned tasks (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped. When the slice's intent was rewritten with another body, the slice is stranded: `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one, to close it or plan the live one (or says the live one is already done or on hold). An intent restated by status only still resumes its slice.
 4. In a repo with `[[status]]`: map the status tags it does not define (`ktb record intent --map-status`). See [Status rules](@/docs/statuses.md#renaming-old-tags).
 5. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
 6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
@@ -98,7 +98,9 @@ To drop an intent, supersede it with a decision that says why.
 | `parts` | for a goal: parts done over all parts |
 | `waits` | the unfinished intents it waits on |
 
-`left` also names the open slice, with its `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent, the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a BMAD or SpecKit source to import.
+`left` also names the open slice under `left.slice`: its `id`, `intent`, `planned`, `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent. Only the newest open slice with planned tasks is considered, so an older stranded slice shows once the newer ones are done or closed. The text form prints the counts and a `stranded: <old> was rewritten as <live>` line.
+
+`left` also lists the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a BMAD or SpecKit source to import.
 
 It then reports what the tree itself shows, from tracked files. This is what a repo without records can still tell you:
 

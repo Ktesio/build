@@ -4,7 +4,7 @@ kind = "intent"
 title = "status names a slice stranded by an intent rewrite and how to close it"
 created = "2026-12-11"
 links = ["depends_on:dec-1tvwj2"]
-paths = ["crates/ktesio-cli/src"]
+paths = ["crates/ktesio-model/src/progress.rs", "crates/ktesio-guard/src/lib.rs"]
 tags = ["status"]
 +++
 
