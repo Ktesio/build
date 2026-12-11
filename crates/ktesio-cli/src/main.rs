@@ -1034,6 +1034,9 @@ fn human_plan(p: &ktesio_guard::PlanOut) -> String {
             }
         ));
     }
+    if let Some(c) = &p.slice_intent {
+        s.push_str(&c.human());
+    }
     for w in &p.warn {
         s.push_str(&format!("  warn {w}\n"));
     }
@@ -1063,6 +1066,9 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
     }
     for f in &v.flags {
         s.push_str(&format!("  flag {f}\n"));
+    }
+    if let Some(c) = &v.slice_intent {
+        s.push_str(&c.human());
     }
     if !v.index_error.is_empty() {
         s.push_str(&format!(
