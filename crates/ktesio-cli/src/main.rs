@@ -91,12 +91,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
-            let (slice, ask) = ktesio_guard::local_at(&repo.root);
+            let (slices, ask) = ktesio_guard::local_at(&repo.root);
             let skills = ktesio_hosts::stale_note(&repo.root);
             let args = model::StatusArgs {
                 left,
                 skip,
-                slice,
+                slices,
                 ask,
                 skills,
             };
@@ -1279,7 +1279,16 @@ fn human_status(s: &model::StatusOut) -> String {
             ));
         }
         if let Some(sl) = &l.slice {
-            o.push_str(&format!("  open slice {}: {} planned\n", sl.id, sl.planned));
+            o.push_str(&format!(
+                "  open slice {}: {} planned, {} done, {} unfinished\n",
+                sl.id, sl.planned, sl.done, sl.unfinished
+            ));
+            if sl.stranded {
+                o.push_str(&format!(
+                    "    stranded: {} was rewritten as {}\n",
+                    sl.intent, sl.live
+                ));
+            }
         }
         for g in &l.signals {
             o.push_str(&format!("  {} {}\n", g.n, g.kind));

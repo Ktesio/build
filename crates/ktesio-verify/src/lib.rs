@@ -169,7 +169,9 @@ fn commit_moves(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(st)?;
-        if known > 0 && open == 0 {
+        // A slice stranded by a rewrite never built the live intent, so
+        // its closing moves nothing (dec-vyps42, dec-1tvwj2).
+        if known > 0 && open == 0 && ktesio_model::stranded(&records, &t.intent).is_none() {
             let live = ktesio_model::live_intent(&records, &t.intent).to_string();
             local.push((live, "slice-closed"));
         }
@@ -185,7 +187,7 @@ fn commit_moves(
     // Stage what this wrote, and the moves still in the tree on this
     // task's intent (plan's), down its chain.
     let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
-    if !t.intent.is_empty() {
+    if !t.intent.is_empty() && ktesio_model::stranded(&records, &t.intent).is_none() {
         let (records, _) = repo.load(&Kind::ALL)?;
         let loose: BTreeSet<String> = changed_files(repo)
             .into_iter()
@@ -223,6 +225,11 @@ fn stopped_moves(repo: &Repo, intent: &str) -> Result<Vec<ktesio_model::Move>> {
         return Ok(Vec::new());
     }
     let (records, _) = repo.load(&Kind::ALL)?;
+    // A task of a slice stranded by a rewrite stopping says nothing about
+    // the live intent, which the slice never built.
+    if ktesio_model::stranded(&records, intent).is_some() {
+        return Ok(Vec::new());
+    }
     let live = ktesio_model::live_intent(&records, intent).to_string();
     let seen = ktesio_model::Seen {
         local: vec![(live, "task-stopped")],

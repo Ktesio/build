@@ -52,9 +52,10 @@ pub struct StatusArgs {
     /// With `left`: leave out the first `skip` unfinished intents (the next page).
     #[serde(default)]
     pub skip: Option<usize>,
-    /// Newest open slice from local run state; filled by the caller.
+    /// Open slices with a task left, newest first, from local run state;
+    /// filled by the caller.
     #[serde(skip)]
-    pub slice: Option<crate::progress::OpenSlice>,
+    pub slices: Vec<crate::progress::OpenSlice>,
     /// A goal run's open cap question; filled by the caller.
     #[serde(skip)]
     pub ask: Option<crate::progress::CapAsk>,
@@ -150,7 +151,7 @@ fn progress(
             }),
             left: a.left,
             skip: a.skip.unwrap_or(0),
-            slice: a.slice.clone(),
+            slices: a.slices.clone(),
             ask: a.ask.clone().map(|c| crate::progress::CapAsk {
                 wait_s: cfg.run.cap_wait_s,
                 ..c

@@ -39,6 +39,17 @@ pub struct OpenSlice {
     pub intent: String,
     pub planned: u32,
     pub stopped: u32,
+    /// Tasks verified and committed.
+    pub done: u32,
+    /// Tasks not done: planned, stopped or failed.
+    pub unfinished: u32,
+    /// Set by `status`: the intent was rewritten with another body, so the
+    /// slice is not carried to the live one (dec-1tvwj2).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stranded: bool,
+    /// With `stranded`: the live intent that replaced `intent`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub live: String,
 }
 
 /// A goal run's open cap question (from local state).
@@ -703,6 +714,29 @@ pub fn status_head<'a>(records: &'a [Record], id: &'a str) -> &'a str {
     }
 }
 
+/// The live intent that stranded `id`'s slice: `id` (read at its status
+/// head) was rewritten with another body, and the intent that replaced it
+/// (read among intents only, as `graph` reads supersession) is active. A
+/// slice planned for `id` never built that intent, so it is not carried to
+/// it and fires no move on it (dec-vyps42, dec-1tvwj2). `None` for an
+/// intent that is live, only moved by status, or replaced by a non-intent.
+pub fn stranded<'a>(records: &'a [Record], id: &'a str) -> Option<&'a str> {
+    let head = status_head(records, id);
+    let is_intent = |x: &str| {
+        records
+            .iter()
+            .any(|r| r.meta.id == x && r.meta.kind == Kind::Intent)
+    };
+    if head.is_empty() || !is_intent(head) {
+        return None;
+    }
+    let live = live_intent(records, head);
+    let active = !records
+        .iter()
+        .any(|r| r.meta.supersedes.iter().any(|s| s == live));
+    (live != head && active && is_intent(live)).then_some(live)
+}
+
 /// `id` and the intents it superseded, back along `supersedes`, that say
 /// what it says but for their status: the ids a citation of its checks may
 /// name.
@@ -831,7 +865,8 @@ pub struct ProgressArgs<'a> {
     pub left: bool,
     /// Unfinished intents `left` leaves out before its page.
     pub skip: usize,
-    pub slice: Option<OpenSlice>,
+    /// Open slices with a task left, newest first.
+    pub slices: Vec<OpenSlice>,
     pub ask: Option<CapAsk>,
     pub findings: usize,
     pub questions: usize,
@@ -1151,16 +1186,31 @@ pub fn progress(
     // Local state is a hint: ids must be valid, the intent active, and an
     // intent whose checks are all cited needs no resume. An intent a status
     // move gave a new id is read as that id (#265).
-    let slice = a.slice.map(|mut s| {
-        s.intent = status_head(records, &s.intent).to_string();
-        s
-    });
+    // An intent rewritten with another body is not followed (dec-vyps42): its
+    // slice is stranded, and `status` says so instead of dropping it (dec-1tvwj2).
+    // The live intent is read among intents only (a decision that supersedes
+    // the old intent leaves the live one), as `graph` reads supersession.
+    // A stranded slice is named while any task is unfinished, planned or
+    // not (all stopped or failed): nothing else would show it. Others need
+    // a planned task to resume. Only the newest such slice is considered.
+    let slice = a
+        .slices
+        .into_iter()
+        .map(|mut s| {
+            s.intent = status_head(records, &s.intent).to_string();
+            if let Some(live) = stranded(records, &s.intent) {
+                s.stranded = true;
+                s.live = live.to_string();
+            }
+            s
+        })
+        .find(|s| s.planned > 0 || s.stranded);
     let slice = slice.filter(|s| {
-        s.planned > 0
-            && s.id.len() == 10
+        s.id.len() == 10
             && s.id.starts_with("slc-")
             && s.id.bytes().skip(4).all(crate::util::is_id_char)
             && (s.intent.is_empty()
+                || s.stranded
                 || (ids.contains(s.intent.as_str())
                     && !st
                         .iter()
@@ -1204,6 +1254,34 @@ pub fn progress(
             action: format!("fix {} invalid record file(s)", a.findings),
             cmd: "ktb check".into(),
             why: "records that fail to parse are left out of recall, packs and progress".into(),
+        }
+    } else if let Some(s) = slice.as_ref().filter(|s| s.stranded) {
+        // A split: another active intent supersedes it directly, and the
+        // live one is only the newest of them.
+        let also = records
+            .iter()
+            .filter(|r| r.meta.kind == Kind::Intent && r.meta.id != s.live)
+            .filter(|r| r.meta.supersedes.contains(&s.intent) && ids.contains(r.meta.id.as_str()))
+            .map(|r| r.meta.id.as_str())
+            .min()
+            .map_or(String::new(), |o| format!(" ({o} also supersedes it)"));
+        let then = match st.iter().find(|x| x.rec.meta.id == s.live) {
+            Some(x) if x.done => format!("{} is already done", s.live),
+            Some(x) if x.held => format!("{} is {on_hold}", s.live),
+            _ => format!("or plan {}", s.live),
+        };
+        Next {
+            action: format!("close the stranded slice {}", s.id),
+            cmd: format!("ktb plan --close {}", s.id),
+            why: format!(
+                "slice {} was planned for {}, which was rewritten as {} with another body{also}, so it is not carried over: {} task(s) done, {} unfinished; close it{}{then}",
+                s.id,
+                s.intent,
+                s.live,
+                s.done,
+                s.unfinished,
+                if then.starts_with("or ") { ", " } else { "; " }
+            ),
         }
     } else if let Some(s) = &slice {
         Next {

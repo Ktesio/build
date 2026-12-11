@@ -48,6 +48,8 @@ The reply also carries the host, the tier models, the last sync and the counts o
 6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
 7. Once every intent is done or on hold: answer open questions, then settle assumptions, then shape the next goal. `why` says how many are on hold (held, in a repo with `[[status]]`).
 
+A slice whose intent was rewritten with another body is stranded: its checks were the old body's, so it is not carried to the live intent. Instead of step 3, `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one (and another intent that supersedes it too, after a split), to close it or plan the live one, or says the live one is already done or on hold. A stranded slice is named even when its remaining tasks are all stopped or failed, with none planned. Closing it fires no `slice-closed` move, nor does verifying its last task, and `ktb plan` refuses to re-plan it under another intent: close it and plan the live one. An intent restated by status only still resumes its slice.
+
 Build order walks each goal's `depends_on` links in order, parts before the goal.
 
 A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`.
@@ -98,7 +100,9 @@ To drop an intent, supersede it with a decision that says why.
 | `parts` | for a goal: parts done over all parts |
 | `waits` | the unfinished intents it waits on |
 
-`left` also names the open slice, the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a BMAD or SpecKit source to import.
+`left` also names the open slice under `left.slice`: its `id`, `intent`, `planned`, `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent. Only the newest open slice with planned tasks is considered, so an older stranded slice shows once the newer ones are done or closed. The text form prints the counts and a `stranded: <old> was rewritten as <live>` line.
+
+`left` also lists the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a BMAD or SpecKit source to import.
 
 It then reports what the tree itself shows, from tracked files. This is what a repo without records can still tell you:
 

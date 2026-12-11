@@ -517,6 +517,7 @@ pub fn plan(
         return Err(Error::usage("amend needs the slice whose tasks change"));
     }
     a.intent = a.intent.trim().to_string();
+    let named = a.intent.clone();
     if a.intent.is_empty() && !a.slice.is_empty() {
         // A re-plan is about the slice's own intent.
         a.intent = store
@@ -549,6 +550,19 @@ pub fn plan(
                 .map_err(st)?
                 .unwrap_or_default();
             if !held.is_empty() {
+                // The slice keeps its intent on a re-plan, so another one
+                // named here would be silently ignored: a slice stranded by
+                // a rewrite is closed, and the live intent planned anew.
+                if let Some(live) = ktesio_model::stranded(&intents, &held)
+                    && !named.is_empty()
+                    && ktesio_model::status_head(&intents, &named)
+                        != ktesio_model::status_head(&intents, &held)
+                {
+                    return Err(Error::usage(format!(
+                        "slice {} is for {held} (rewritten as {live}); close it with `ktb plan --close {}` and plan {live}",
+                        a.slice, a.slice
+                    )));
+                }
                 carried = carry_slice(store, &intents, &a.slice, &held)?;
             }
         }
@@ -1328,13 +1342,31 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
             })
     };
     let intent = carried.as_ref().map_or(intent, |c| c.to.clone());
+    // A slice stranded by a rewrite with another body never built the live
+    // intent, so closing it moves nothing (dec-vyps42, dec-1tvwj2). If the
+    // records cannot be read, nothing is moved either.
     let moved = if was == "closed" {
         Vec::new()
     } else {
-        slice_moves(repo, &intent, "slice-closed", &a.slice).unwrap_or_else(|e| {
-            warn.push(format!("status move not written: {e}"));
-            Vec::new()
-        })
+        match repo.load(&Kind::ALL) {
+            Ok((records, _)) => match ktesio_model::stranded(&records, &intent) {
+                Some(live) => {
+                    warn.push(format!(
+                        "slice {} was stranded by the rewrite of {intent} as {live}: no slice-closed move",
+                        a.slice
+                    ));
+                    Vec::new()
+                }
+                None => slice_moves(repo, &intent, "slice-closed", &a.slice).unwrap_or_else(|e| {
+                    warn.push(format!("status move not written: {e}"));
+                    Vec::new()
+                }),
+            },
+            Err(e) => {
+                warn.push(format!("status move not written: {e}"));
+                Vec::new()
+            }
+        }
     };
     let followed = follow_moves(store, &a.slice, &intent, &moved).unwrap_or_else(|e| {
         warn.push(format!("slice not carried to the moved intent: {e}"));
@@ -1792,38 +1824,46 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
         .map_err(st)
 }
 
-/// The newest open slice that still has planned tasks, for `status`.
+/// The open slices with a task left to do, newest first, for `status`: it
+/// resumes the newest with planned tasks, and names a stranded one whose
+/// tasks are all stopped or failed (dec-1tvwj2).
 /// A copy of a task that an older build's re-plan left at the task's own
 /// position is not work: beside a done one, or beside one tried more often.
-pub fn open_slice(store: &Store) -> Result<Option<ktesio_model::OpenSlice>> {
-    open_slice_conn(&store.conn)
+pub fn open_slices(store: &Store) -> Result<Vec<ktesio_model::OpenSlice>> {
+    open_slices_conn(&store.conn)
 }
 
-fn open_slice_conn(
+fn open_slices_conn(
     conn: &ktesio_store::rusqlite::Connection,
-) -> Result<Option<ktesio_model::OpenSlice>> {
-    conn.query_row(
-        "SELECT s.id, s.intent,
-                    sum(t.status='planned'), sum(t.status='stopped')
+) -> Result<Vec<ktesio_model::OpenSlice>> {
+    let mut q = conn
+        .prepare(
+            "SELECT s.id, s.intent,
+                    sum(t.status='planned'), sum(t.status='stopped'),
+                    sum(t.status='done'), sum(t.status!='done')
              FROM slices s JOIN tasks t ON t.slice=s.id
              WHERE s.status='open' AND NOT EXISTS (
                  SELECT 1 FROM tasks d
                  WHERE d.slice=t.slice AND d.idx=t.idx AND d.id!=t.id
                    AND trim(d.goal)=trim(t.goal) AND t.status!='done'
                    AND (d.status='done' OR d.attempts>t.attempts))
-             GROUP BY s.id HAVING sum(t.status='planned') > 0
-             ORDER BY s.at DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(ktesio_model::OpenSlice {
-                id: r.get(0)?,
-                intent: r.get(1)?,
-                planned: r.get::<_, i64>(2)? as u32,
-                stopped: r.get::<_, i64>(3)? as u32,
-            })
-        },
-    )
-    .optional()
+             GROUP BY s.id HAVING sum(t.status!='done') > 0
+             ORDER BY s.at DESC",
+        )
+        .map_err(st)?;
+    q.query_map([], |r| {
+        Ok(ktesio_model::OpenSlice {
+            id: r.get(0)?,
+            intent: r.get(1)?,
+            planned: r.get::<_, i64>(2)? as u32,
+            stopped: r.get::<_, i64>(3)? as u32,
+            done: r.get::<_, i64>(4)? as u32,
+            unfinished: r.get::<_, i64>(5)? as u32,
+            ..Default::default()
+        })
+    })
+    .map_err(st)?
+    .collect::<std::result::Result<_, _>>()
     .map_err(st)
 }
 
@@ -1851,27 +1891,27 @@ fn cap_ask_conn(conn: &ktesio_store::rusqlite::Connection) -> Option<ktesio_mode
     .ok()
 }
 
-/// [`open_slice`] and [`cap_ask`] without creating run state: `None` when
+/// [`open_slices`] and [`cap_ask`] without creating run state: nothing when
 /// this clone has never planned anything, so `status` stays a few file reads.
 pub fn local_at(
     root: &std::path::Path,
-) -> (
-    Option<ktesio_model::OpenSlice>,
-    Option<ktesio_model::CapAsk>,
-) {
+) -> (Vec<ktesio_model::OpenSlice>, Option<ktesio_model::CapAsk>) {
     use ktesio_store::rusqlite::{Connection, OpenFlags};
     let db = root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
     if !db.is_file() {
-        return (None, None);
+        return (Vec::new(), None);
     }
     // Read only: no migration, no WAL files, nothing written by a status.
     let Ok(conn) = Connection::open_with_flags(
         &db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) else {
-        return (None, None);
+        return (Vec::new(), None);
     };
-    (open_slice_conn(&conn).ok().flatten(), cap_ask_conn(&conn))
+    (
+        open_slices_conn(&conn).unwrap_or_default(),
+        cap_ask_conn(&conn),
+    )
 }
 
 #[cfg(test)]
