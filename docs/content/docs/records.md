@@ -79,6 +79,8 @@ The reply's `inherited` lists what was taken, as `{"ref": "LIN-7", "paths": ["sr
 
 So the record that replaces an imported one is still found by its `source`, and the next `ktb import` reads it as that document's record: unchanged while the file is, superseded when the file changes.
 
+A decision that supersedes decisions also gets `built_on` in its reply, a list to read before deciding what the new choice must revisit. Each entry names an old decision and gives its `commits` on HEAD since it was created that touch its `paths`, newest first, at most 50, with `sha`, `subject` and `task` (the commit's `Ktesio-Task`, or empty), and `more` for the rest; and its `tasks`, the unfinished tasks in this checkout's run state whose files fall under those `paths`. Shape: `built_on: [{"id": "dec-old", "commits": [{"sha", "subject", "task"}], "more": N, "tasks": ["tsk-…"]}]`. It is read-only and reverts nothing, and a decision with no `paths` gets empty lists.
+
 ### Links
 
 | Rel | Use it when this record |
