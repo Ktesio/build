@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::{CheckArgs, Finding, active, check, leashes};
 use crate::digest_text::{Start, render};
-use crate::revert::{require_clean, revert_keep_records};
+use crate::revert::{refuse_unsafe, require_clean, revert_keep_records};
 use crate::{now, st};
 
 const DIGEST_KEY: &str = "digest_at";
@@ -534,6 +534,7 @@ pub fn reject(
     let commits: Vec<String> = rollback_list(repo, asm).into_iter().map(|c| c.0).collect();
     if revert && !commits.is_empty() {
         require_clean(&repo.root)?;
+        refuse_unsafe(&repo.root, &commits)?;
     }
     let (_, d) = settle(repo, asm, title, note, false)?;
     {
@@ -551,17 +552,19 @@ pub fn reject(
         // why it was rejected must survive the rollback.
         let short: Vec<&str> = commits.iter().map(|c| &c[..c.len().min(12)]).collect();
         let msg = format!(
-            "Revert work built on rejected assumption {asm}\n\nReverts {}.\n\nKtesio-Rejected: {asm}\nKtesio-Decision: {}\n",
+            "Revert work built on rejected assumption {asm}\n\nReverts {}.\n\nKtesio-Rejected: {asm}\nKtesio-Decision: {}\nKtesio-Reverted: {}\n",
             short.join(", "),
-            d.meta.id
+            d.meta.id,
+            short.join(", ")
         );
         // The decision just written goes into the revert's commit; no other
         // `.ktesio/` file does.
         revert_keep_records(&repo.root, &commits, &msg, &[d.path.as_str()]).map_err(|f| {
             Error::env(format!(
-                "{}; decision {} is written; revert by hand: git revert {}",
+                "{}; decision {} is written; {}; revert by hand: git revert {}",
                 f.say(),
                 d.meta.id,
+                f.left(),
                 commits.join(" ")
             ))
         })?;

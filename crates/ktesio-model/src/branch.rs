@@ -159,13 +159,18 @@ pub fn slice_commits(root: &Path, slice: &str) -> Vec<SliceCommit> {
 pub fn slice_history(root: &Path, slice: &str) -> SliceHistory {
     // `-z` ends each record with a NUL, which no message holds; `--topo-order`
     // keeps a branch's commits together, and a configured
-    // `log.showSignature` would print signatures into the output.
+    // `log.showSignature` would print signatures into the output. The two
+    // `--grep`s (git ORs them) leave out every commit that names neither the
+    // slice nor a revert; the exact parse below still decides.
+    let by_slice = format!("--grep=Ktesio-Slice: {slice}");
     let args = [
         "log",
         "--topo-order",
         "--no-show-signature",
         "-z",
         "--format=%H%x00%s%x00%B",
+        &by_slice,
+        "--grep=Ktesio-Reverted:",
         "HEAD",
     ];
     git(root, &args).map_or_else(SliceHistory::default, |out| {

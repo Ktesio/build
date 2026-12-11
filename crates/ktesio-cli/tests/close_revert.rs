@@ -449,7 +449,7 @@ fn hand_commit(r: &Repo, slice: &str, subject: &str) -> String {
     r.head()
 }
 
-/// Review round 1, item 1: a slice whose commits are on HEAD but not in
+/// int-j6y3t4#ac3: a slice whose commits are on HEAD but not in
 /// this store is refused before any git change.
 #[test]
 fn an_unknown_slice_is_refused_before_anything_is_reverted() {
@@ -463,7 +463,7 @@ fn an_unknown_slice_is_refused_before_anything_is_reverted() {
     assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
 }
 
-/// Review round 1, item 2: a commit of the slice that deleted a record
+/// int-j6y3t4#ac2: a commit of the slice that deleted a record
 /// leaves the record deleted after its revert, as at HEAD, in index and
 /// tree; one it added stays out.
 #[test]
@@ -506,7 +506,7 @@ fn a_record_the_reverted_commit_deleted_stays_deleted() {
     assert_eq!(files.trim(), "src/q.txt", "only code is in the revert");
 }
 
-/// Review round 1, item 3: untracked `.ktesio/` files stay untracked and
+/// int-j6y3t4#ac2: untracked `.ktesio/` files stay untracked and
 /// out of a slice revert's commit.
 #[test]
 fn untracked_ktesio_files_stay_out_of_the_revert() {
@@ -528,7 +528,7 @@ fn untracked_ktesio_files_stay_out_of_the_revert() {
     assert_eq!(files.trim(), "src/b.txt", "{files}");
 }
 
-/// Review round 1, item 3: `reject --revert` still commits its own
+/// int-j6y3t4#ac2: `reject --revert` still commits its own
 /// "Rejected:" decision, and nothing else untracked under `.ktesio/`.
 #[test]
 fn reject_revert_commits_only_its_own_decision() {
@@ -579,7 +579,7 @@ fn reject_revert_commits_only_its_own_decision() {
     assert!(r.porcelain().contains("?? .ktesio/scratch.txt"));
 }
 
-/// Review round 1, item 4: a hook that refuses the commit leaves tree, index
+/// int-j6y3t4#ac3: a hook that refuses the commit leaves tree, index
 /// and HEAD as they were, with the hook's words in the error.
 #[cfg(unix)]
 #[test]
@@ -593,7 +593,11 @@ fn a_refusing_hook_leaves_nothing_staged() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let head = r.head();
     let err = r.refused(&["plan", "--close", &slice, "--revert", &shas[0]]);
-    assert!(err.contains("refused (a hook?)"), "{err}");
+    assert!(
+        err.contains("git commit was refused: blocked by the hook"),
+        "{err}"
+    );
+    assert!(!err.contains("a hook?"), "{err}");
     assert!(err.contains("blocked by the hook"), "{err}");
     assert!(!err.contains("conflict"), "{err}");
     assert_eq!(r.head(), head);
@@ -604,7 +608,7 @@ fn a_refusing_hook_leaves_nothing_staged() {
     assert!(!r.root().join(".git/sequencer").exists());
 }
 
-/// Review round 1, item 4: a revert, cherry-pick or merge the person has
+/// int-j6y3t4#ac3: a revert, cherry-pick or merge the person has
 /// not finished is never touched, and nothing is reverted over it.
 #[test]
 fn an_operation_in_progress_is_never_cancelled() {
@@ -629,7 +633,7 @@ fn an_operation_in_progress_is_never_cancelled() {
     assert!(r.root().join(".git/sequencer").is_dir());
 }
 
-/// Review round 1, item 5a: a commit a revert already names is no longer
+/// int-j6y3t4#ac3: a commit a revert already names is no longer
 /// listed, and naming it again says who reverted it.
 #[test]
 fn a_reverted_commit_is_not_listed_and_not_reverted_twice() {
@@ -651,8 +655,9 @@ fn a_reverted_commit_is_not_listed_and_not_reverted_twice() {
     assert_eq!(r.head(), head);
 }
 
-/// Review round 1, item 6: the revert commit is not slice work, so `status`
-/// still names the newest slice that has some for review.
+/// int-j6y3t4#ac2: a revert commit leaves records and review state as they
+/// were: it is not slice work, so `status` still names the newest slice that
+/// has some for review.
 #[test]
 fn a_revert_commit_does_not_make_status_name_its_slice() {
     let r = Repo::new("review");
@@ -682,7 +687,7 @@ fn a_revert_commit_does_not_make_status_name_its_slice() {
     assert_eq!(st["review"]["slice"], second.as_str(), "{st}");
 }
 
-/// Review round 1, item 7: messages say what happened.
+/// int-j6y3t4#ac3: messages say what happened.
 #[test]
 fn errors_name_what_happened() {
     let r = Repo::new("errors");
@@ -711,7 +716,7 @@ fn errors_name_what_happened() {
     assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
 }
 
-/// Review round 1, item 9: the MCP `plan` tool with `slice` and `close` lists
+/// int-j6y3t4#ac1: the MCP `plan` tool with `slice` and `close` lists
 /// the commits too, and reverts nothing.
 #[test]
 fn mcp_plan_close_lists_the_commits() {
@@ -738,4 +743,166 @@ fn mcp_plan_close_lists_the_commits() {
     let newest_first: Vec<String> = shas.iter().rev().cloned().collect();
     assert_eq!(listed(&out), newest_first, "{out}");
     assert_eq!(r.head(), head);
+}
+
+/// int-j6y3t4#ac3: a hook that refuses `reject --revert`'s commit leaves
+/// its new "Rejected:" decision on disk, untracked, with HEAD and the index
+/// as they were.
+#[cfg(unix)]
+#[test]
+fn a_refused_reject_revert_keeps_its_decision_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("rejecthook");
+    let asm = built_on_assumption(&r);
+    let hook = r.root().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let head = r.head();
+    let err = r.refused(&["reject", &asm, "--revert"]);
+    assert!(err.contains("git commit was refused"), "{err}");
+    assert!(err.contains("blocked by the hook"), "{err}");
+    assert_eq!(r.head(), head);
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]).trim(), "");
+    assert!(r.exists("src/b.txt"), "the code is back");
+    let untracked = r.git(&[
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        ".ktesio/decisions",
+    ]);
+    let dec = untracked.trim();
+    assert!(dec.starts_with(".ktesio/decisions/dec-"), "{untracked}");
+    assert!(r.exists(dec), "the decision file was deleted");
+    assert!(
+        err.contains(&dec[".ktesio/decisions/".len()..dec.len() - 3]),
+        "{err}"
+    );
+}
+
+/// An assumption `asm-…` with one committed task built on it.
+fn built_on_assumption(r: &Repo) -> String {
+    let asm = r.ok(
+        &[
+            "record",
+            "assumption",
+            "--title",
+            "Keep b flat",
+            "--confidence",
+            "0.9",
+            "--leash",
+            "3",
+            "--json",
+        ],
+        "Assumed.",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "chore: assumption"]);
+    let p = r.ok(
+        &["plan", "--json"],
+        &json!({"intent": "int-aaaaaa", "tasks": [
+            {"goal": "Add b", "files": ["src/b.txt"], "check": "test -f src/b.txt"}
+        ], "calls": [
+            {"text": "Keep b flat", "confidence": 0.9, "recommend": "Keep b flat"}
+        ]})
+        .to_string(),
+    );
+    r.put("src/b.txt", "b\n");
+    r.ok(
+        &["verify", s(&p["tasks"][0]["id"]), "--commit", "--json"],
+        "",
+    );
+    asm
+}
+
+/// int-j6y3t4#ac3: a committed-then-untracked file that is ignored, which a
+/// named commit touches, would be overwritten by the revert: refused.
+#[test]
+fn an_ignored_local_file_a_commit_touches_is_refused() {
+    let r = Repo::new("ignored");
+    r.put("secret.env", "KEY=1\n");
+    r.git(&["add", "secret.env"]);
+    r.git(&["commit", "-qm", "chore: add secret.env"]);
+    let (slice, _) = r.built(1);
+    r.put("secret.env", "KEY=2\n");
+    let sha = hand_commit(&r, &slice, "feat: change secret.env");
+    // Untrack it and ignore it: the file stays on disk, ignored.
+    r.git(&["rm", "--cached", "-q", "secret.env"]);
+    r.put(".gitignore", "secret.env\n");
+    r.git(&["add", ".gitignore"]);
+    r.git(&["commit", "-qm", "chore: ignore secret.env"]);
+    let head = r.head();
+    let err = r.refused(&["plan", "--close", &slice, "--revert", &sha]);
+    assert!(err.contains("secret.env"), "{err}");
+    assert!(err.contains("ignored"), "{err}");
+    assert_eq!(r.head(), head);
+    assert_eq!(
+        std::fs::read_to_string(r.root().join("secret.env")).unwrap(),
+        "KEY=2\n"
+    );
+}
+
+/// int-j6y3t4#ac3: a merge commit is refused before reverting, with the
+/// way to do it by hand.
+#[test]
+fn a_merge_commit_is_refused_before_reverting() {
+    let r = Repo::new("merge");
+    let (slice, _) = r.built(1);
+    let base = r.head();
+    r.git(&["checkout", "-q", "-b", "side"]);
+    r.put("src/side.txt", "s\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "chore: side"]);
+    r.git(&["checkout", "-q", "-"]);
+    r.put("src/main.txt", "m\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "chore: main"]);
+    r.git(&[
+        "merge",
+        "--no-ff",
+        "-q",
+        "-m",
+        &format!("Merge side\n\nKtesio-Slice: {slice}"),
+        "side",
+    ]);
+    let merge = r.head();
+    assert_ne!(merge, base);
+    let err = r.refused(&["plan", "--close", &slice, "--revert", &merge]);
+    assert!(
+        err.contains("is a merge commit; revert it by hand with -m"),
+        "{err}"
+    );
+    assert_eq!(r.head(), merge);
+    assert!(r.porcelain().trim().is_empty(), "{}", r.porcelain());
+}
+
+/// int-j6y3t4#ac3: a `reject --revert` commit names the commits it undid in
+/// `Ktesio-Reverted:`, so `plan --close` stops listing them.
+#[test]
+fn reject_revert_names_what_it_reverted() {
+    let r = Repo::new("rejecttrailer");
+    let asm = built_on_assumption(&r);
+    let built = r.head();
+    let body = r.git(&["log", "-1", "--format=%B"]);
+    let slice = body
+        .lines()
+        .find_map(|l| l.strip_prefix("Ktesio-Slice: "))
+        .unwrap()
+        .to_string();
+    let out = r.ok(&["reject", &asm, "--revert", "--json"], "");
+    assert_eq!(out["reverted"], true, "{out}");
+    let msg = r.git(&["log", "-1", "--format=%B"]);
+    let lines: Vec<&str> = msg.lines().filter(|l| l.starts_with("Ktesio-")).collect();
+    assert!(lines[0].starts_with("Ktesio-Rejected: "), "{msg}");
+    assert!(lines[1].starts_with("Ktesio-Decision: "), "{msg}");
+    assert_eq!(
+        lines[2],
+        format!("Ktesio-Reverted: {}", &built[..12]),
+        "{msg}"
+    );
+    let listing = r.ok(&["plan", "--close", &slice, "--json"], "");
+    assert!(listed(&listing).is_empty(), "{listing}");
 }

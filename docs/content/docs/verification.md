@@ -89,13 +89,13 @@ Verify ends each task commit with these trailers:
 | `Ktesio-Checks` | on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...` |
 | `Ktesio-Assumption` | one line for each assumption the task builds on |
 | `Ktesio-Review` | on a slice's commits, the review lenses of the reply, as `correctness, adversarial, consistency`: the lenses to review the slice with, not a review that ran |
-| `Ktesio-Reverted` | on a slice revert made by `ktb plan --close SLICE --revert`: the short shas of the commits it undid |
+| `Ktesio-Reverted` | on a revert made by `ktb plan --close SLICE --revert` or `ktb reject --revert`: the short shas of the commits it undid |
 | `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too, in the trailer block git's message ends with. See [A test red by design](#a-test-red-by-design) |
 | the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
 
 The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`, so it lists planned tasks' commits, not free-text ones. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. `status` names a branch's slice and its lenses from `Ktesio-Slice` and `Ktesio-Review`. Don't edit or drop them.
 
-A revert made by `ktb reject --revert` carries `Ktesio-Rejected` and `Ktesio-Decision` instead. See [Reject and revert](#reject-and-revert). A revert made by `ktb plan --close SLICE --revert SHA` carries `Ktesio-Slice` and `Ktesio-Reverted`, the short shas it reverted, comma separated; `status` and `plan --close` skip such a commit as slice work, and a commit it names is no longer listed as the slice's. See [Back out what a slice committed](@/docs/planning.md#back-out-what-a-slice-committed).
+A revert made by `ktb reject --revert` carries `Ktesio-Rejected`, `Ktesio-Decision` and `Ktesio-Reverted` instead. See [Reject and revert](#reject-and-revert). A revert made by `ktb plan --close SLICE --revert SHA` carries `Ktesio-Slice` and `Ktesio-Reverted`, the short shas it reverted, comma separated; `status` and `plan --close` skip such a commit as slice work, and a commit it names is no longer listed as the slice's. See [Back out what a slice committed](@/docs/planning.md#back-out-what-a-slice-committed).
 
 ## Your own commit message
 
@@ -233,11 +233,11 @@ With `--revert`, it also undoes the code:
 1. It refuses when the working tree has uncommitted changes to tracked files. Commit or stash them first.
 2. It reverts every commit that carries `Ktesio-Assumption: <id>`, newest first, without committing.
 3. It restores `.ktesio/` to exactly `HEAD`, so every record survives, and stages the rejected decision. No other untracked file under `.ktesio/` is committed.
-4. It makes one commit, `Revert work built on rejected assumption <id>`, with `Ktesio-Rejected` and `Ktesio-Decision` trailers.
+4. It makes one commit, `Revert work built on rejected assumption <id>`, with `Ktesio-Rejected`, `Ktesio-Decision` and `Ktesio-Reverted` (the short shas it undid) trailers, so `plan --close` stops listing commits the reject already reverted.
 
 The records stay so the memory of what was tried, and why it was rejected, survives the rollback.
 
-If the revert hits a conflict or a hook refuses the commit, `reject` aborts it, puts tracked files back as they were and says so, with git's first line. The decision is already written, and the error gives the `git revert` command to run by hand.
+It refuses before writing anything when a commit is a merge (revert it by hand with `-m`) or touches an ignored local file the revert would overwrite. If the revert hits a conflict or a hook refuses the commit, `reject` aborts it, puts tracked files back as they were (edits made meanwhile are kept; if git refuses to reset, the error says the tree may hold part of the revert) and says so, with git's first line. The decision is already written, stays on disk as an untracked file, and the error gives the `git revert` command to run by hand.
 
 Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list the same commits yourself:
 

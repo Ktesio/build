@@ -159,7 +159,7 @@ Plans a slice from JSON: a tier and a run line for each task, parallel groups, a
 
 - `--file` reads the JSON from a file. Without it, `plan` reads stdin.
 - `--close` takes a slice id, drops the slice's unfinished tasks, keeps the done ones and closes it. It reads no plan. The reply lists the slice's commits in `commits`; in a terminal, one per line, short sha first. Listing reverts nothing.
-- `--revert` (with `--close`, repeatable) takes a commit of the slice, in full or a unique prefix, and reverts exactly the commits named, newest first, in one commit. It reads the branch's own commits, so list and revert before a squash merge. Run `ktb verify` or the repo's checks afterwards. See [Planning and the guard](@/docs/planning.md#back-out-what-a-slice-committed).
+- `--revert` (with `--close`, repeatable) takes a commit of the slice, in full or a unique prefix, and reverts exactly the commits named, newest first, in one commit. It reads the branch's own commits, so list and revert before a squash merge. Run `ktb verify` or the repo's checks afterwards. Rewriting history after a revert (rebase, cherry-pick) loses the "already reverted" tracking, and hand-reverting a ktb revert commit leaves its originals hidden from the list. See [Planning and the guard](@/docs/planning.md#back-out-what-a-slice-committed).
 
 See [Planning and the guard](@/docs/planning.md).
 

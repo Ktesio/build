@@ -40,6 +40,9 @@ pub(crate) enum Fail {
     Nothing,
     /// A git step failed: its name and the first line of git's stderr.
     Step(&'static str, String),
+    /// A step failed and putting tracked files back failed too (git's first
+    /// line): the tree may hold part of the revert.
+    Stuck(Box<Fail>, String),
 }
 
 impl Fail {
@@ -50,10 +53,21 @@ impl Fail {
                 return "nothing to commit: the commits change nothing outside .ktesio/, or are already reverted".into();
             }
             Fail::Step("git revert", w) => ("git revert failed (conflict?)", w),
-            Fail::Step("git commit", w) => ("git commit was refused (a hook?)", w),
+            Fail::Step("git commit", w) => ("git commit was refused", w),
             Fail::Step(s, w) => return format!("{s} failed{}", tail(w)),
+            Fail::Stuck(f, w) => {
+                return format!("{}; putting the files back failed{}", f.say(), tail(w));
+            }
         };
         format!("{what}{}", tail(hint))
+    }
+
+    /// What is left in the tree, for the end of an error.
+    pub(crate) fn left(&self) -> &'static str {
+        match self {
+            Fail::Stuck(..) => "the tree may hold part of the revert: check `git status`",
+            _ => "nothing was reverted",
+        }
     }
 }
 
@@ -101,13 +115,74 @@ pub(crate) fn require_clean(root: &Path) -> Result<()> {
     }
 }
 
+/// Refuse, before anything changes, a commit git cannot revert in one go (a
+/// merge needs `-m`) and a revert that would overwrite an ignored local file
+/// a named commit touches, such as a committed-then-untracked `secret.env`.
+pub(crate) fn refuse_unsafe(root: &Path, commits: &[String]) -> Result<()> {
+    let mut paths: Vec<String> = Vec::new();
+    for c in commits {
+        let short = &c[..c.len().min(12)];
+        let parents = run(root, &["rev-list", "--parents", "-n1", c]).unwrap_or_default();
+        if parents.split_whitespace().count() > 2 {
+            return Err(Error::usage(format!(
+                "{short} is a merge commit; revert it by hand with -m"
+            )));
+        }
+        let files = run(
+            root,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", c],
+        )
+        .unwrap_or_default();
+        for f in files.split('\0').filter(|f| !f.is_empty()) {
+            if !paths.iter().any(|p| p == f) {
+                paths.push(f.to_string());
+            }
+        }
+    }
+    let mut ignored: Vec<String> = Vec::new();
+    for chunk in paths.chunks(256) {
+        let mut a = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+        ];
+        a.extend(chunk.iter().map(String::as_str));
+        let out = run(root, &a).unwrap_or_default();
+        ignored.extend(
+            out.split('\0')
+                .filter(|f| !f.is_empty())
+                .map(|f| f.chars().filter(|c| !c.is_control()).collect::<String>()),
+        );
+    }
+    if ignored.is_empty() {
+        return Ok(());
+    }
+    let more = ignored.len().saturating_sub(3);
+    let names: Vec<&str> = ignored.iter().take(3).map(String::as_str).collect();
+    Err(Error::usage(format!(
+        "the commits touch ignored local files that a revert would overwrite: {}{}; move them aside first",
+        names.join(", "),
+        if more > 0 {
+            format!(" (and {more} more)")
+        } else {
+            String::new()
+        }
+    )))
+}
+
 /// `git revert --no-commit` over `commits` (newest first), `.ktesio/`
 /// restored to exactly HEAD (index and tree), the paths in `add` staged (a
 /// record written for this revert; no other `.ktesio/` file is), then one
 /// commit with `msg`. On any failure the revert is aborted and tracked
-/// state reset to the HEAD recorded first (the caller saw it clean, so
-/// nothing is lost; untracked files are not touched), whether git refused
-/// the revert or a hook refused the commit. Call [`require_clean`] first.
+/// state reset to the HEAD recorded first with `reset --merge` (the caller
+/// saw it clean; edits made since are kept, or the failure says the reset
+/// refused), whether git refused the revert or a hook refused the commit.
+/// Untracked files are not touched, the paths in `add` included. Call
+/// [`require_clean`] first.
 pub(crate) fn revert_keep_records(
     root: &Path,
     commits: &[String],
@@ -116,10 +191,21 @@ pub(crate) fn revert_keep_records(
 ) -> std::result::Result<(), Fail> {
     let head = run(root, &["rev-parse", "HEAD"]).map_err(|w| Fail::Step("git rev-parse", w))?;
     let head = head.trim();
+    // Back to HEAD. What `add` staged goes out of the index first, so a
+    // record written for this revert stays on disk, untracked: a reset
+    // would delete a staged file HEAD lacks. `--merge` keeps tracked edits
+    // made meanwhile; when git refuses it, say so rather than discard them.
     let undo = |f: Fail| {
+        if !add.is_empty() {
+            let mut a = vec!["reset", "-q", "--"];
+            a.extend(add);
+            let _ = git(root, &a);
+        }
         let _ = git(root, &["revert", "--abort"]);
-        let _ = git(root, &["reset", "-q", "--hard", head]);
-        f
+        match run(root, &["reset", "-q", "--merge", head]) {
+            Ok(_) => f,
+            Err(w) => Fail::Stuck(Box::new(f), w),
+        }
     };
     let mut args: Vec<&str> = vec!["revert", "--no-commit"];
     args.extend(commits.iter().map(String::as_str));
@@ -213,6 +299,7 @@ pub fn revert_slice(
         return Ok(commits);
     }
     require_clean(&repo.root)?;
+    refuse_unsafe(&repo.root, &commits)?;
     let short: Vec<&str> = commits.iter().map(|c| &c[..c.len().min(12)]).collect();
     let what = match commits.len() {
         1 => listed
@@ -231,17 +318,25 @@ pub fn revert_slice(
     revert_keep_records(&repo.root, &commits, &msg, &[]).map_err(|f| match f {
         Fail::Nothing => Error::usage(f.say()),
         f => Error::env(format!(
-            "{}; nothing was reverted; revert by hand: git revert {}",
+            "{}; {}; revert by hand: git revert {}",
             f.say(),
+            f.left(),
             commits.join(" ")
         )),
     })?;
+    let by = git(&repo.root, &["rev-parse", "--short=12", "HEAD"]).unwrap_or_default();
+    let by = by.trim();
+    let late = |e: Error| {
+        Error::env(format!(
+            "reverted in {by}, but counting its outcomes as wasted failed: {e}"
+        ))
+    };
     let mut q = store
         .conn
         .prepare_cached("UPDATE outcomes SET wasted=1 WHERE sha=?1")
-        .map_err(st)?;
+        .map_err(|e| late(st(e)))?;
     for c in &commits {
-        q.execute(params![c]).map_err(st)?;
+        q.execute(params![c]).map_err(|e| late(st(e)))?;
     }
     Ok(commits)
 }

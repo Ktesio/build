@@ -826,9 +826,25 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             } else {
                 ktesio_verify::revert_slice(&repo, &store, &args.slice, &reverts)?
             };
-            ktesio_index::sync(&repo, &cfg, &mut store, false)?;
+            // Past this point the revert commit exists: a failure says so.
+            let after = |step: &str, e: Error| {
+                if reverted.is_empty() {
+                    return e;
+                }
+                let by = model::git(&repo.root, &["rev-parse", "--short=12", "HEAD"])
+                    .unwrap_or_default();
+                let m = format!("reverted in {}, but {step} failed: {e}", by.trim());
+                match e {
+                    Error::Usage(_) => Error::usage(m),
+                    Error::Env(_) => Error::env(m),
+                }
+            };
+            ktesio_index::sync(&repo, &cfg, &mut store, false)
+                .map_err(|e| after("the index sync", e.into()))?;
             let host = host_key();
-            let mut out = ktesio_guard::plan(&repo, &cfg, &store, host, args)?;
+            let slice = args.slice.clone();
+            let mut out = ktesio_guard::plan(&repo, &cfg, &store, host, args)
+                .map_err(|e| after(&format!("closing {slice}"), e))?;
             out.reverted = reverted;
             emit(json, &out, || human_plan(&out))?;
             0
