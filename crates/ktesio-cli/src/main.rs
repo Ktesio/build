@@ -263,7 +263,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 let mut s = format!("{}  {}\n{took}", out.id, out.path);
                 for b in &out.built_on {
                     let shown = b.commits.len() + b.more;
-                    if shown == 0 && b.tasks.is_empty() {
+                    if shown == 0 && b.tasks.is_empty() && b.note.is_none() {
                         continue;
                     }
                     s.push_str(&format!("Built on {}:\n", b.id));
@@ -278,7 +278,15 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         s.push_str(&format!("  ... and {} more commits\n", b.more));
                     }
                     if !b.tasks.is_empty() {
-                        s.push_str(&format!("  tasks not done: {}\n", b.tasks.join(" ")));
+                        let more = if b.tasks_more > 0 {
+                            format!(" ... and {} more", b.tasks_more)
+                        } else {
+                            String::new()
+                        };
+                        s.push_str(&format!("  tasks not done: {}{more}\n", b.tasks.join(" ")));
+                    }
+                    if let Some(n) = &b.note {
+                        s.push_str(&format!("  note: {n}\n"));
                     }
                 }
                 s

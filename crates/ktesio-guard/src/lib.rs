@@ -29,9 +29,12 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<ktesio_model::RecordOut> {
     if let Some(ids) = superseded.filter(|i| !i.is_empty() && !out.existing) {
         let mut built = ktesio_model::built_on(repo, &ids)?;
         if built.iter().any(|b| !b.paths.is_empty()) {
-            let tasks = ktesio_store::unfinished_tasks(&repo.root);
+            let (tasks, note) = match unfinished_tasks(&repo.root) {
+                Ok(t) => (t, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
             for b in &mut built {
-                b.tasks = tasks
+                let mut hit: Vec<String> = tasks
                     .iter()
                     .filter(|(_, files)| {
                         files.iter().any(|f| {
@@ -41,6 +44,17 @@ pub fn record(repo: &Repo, a: RecordArgs) -> Result<ktesio_model::RecordOut> {
                     })
                     .map(|(id, _)| id.clone())
                     .collect();
+                b.tasks_more = hit.len().saturating_sub(ktesio_model::MAX_TASKS);
+                hit.truncate(ktesio_model::MAX_TASKS);
+                b.tasks = hit;
+                if !b.paths.is_empty()
+                    && let Some(n) = &note
+                {
+                    b.note = Some(match b.note.take() {
+                        Some(g) => format!("{g}; {n}"),
+                        None => n.clone(),
+                    });
+                }
             }
         }
         out.built_on = built;
@@ -1919,6 +1933,38 @@ fn cap_ask_conn(conn: &ktesio_store::rusqlite::Connection) -> Option<ktesio_mode
         },
     )
     .ok()
+}
+
+/// The unfinished tasks of this checkout's run state, each with its files,
+/// read without writing or migrating the cache. A missing cache has none; one
+/// that exists and cannot be read is an error that says so.
+fn unfinished_tasks(
+    root: &std::path::Path,
+) -> std::result::Result<Vec<(String, Vec<String>)>, String> {
+    use ktesio_store::rusqlite::{Connection, OpenFlags};
+    let db = root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    let bad = |e: ktesio_store::rusqlite::Error| format!("run state unreadable: {e}");
+    let conn = Connection::open_with_flags(
+        &db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(bad)?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    let mut q = conn
+        .prepare("SELECT id, files FROM tasks WHERE status!='done' ORDER BY slice, idx")
+        .map_err(bad)?;
+    let rows = q
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(bad)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(bad)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, files)| (id, serde_json::from_str(&files).unwrap_or_default()))
+        .collect())
 }
 
 /// [`open_slices`] and [`cap_ask`] without creating run state: nothing when

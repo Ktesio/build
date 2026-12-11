@@ -265,7 +265,7 @@ fn log(root: &Path, args: &[&str]) -> Option<String> {
     git(root, &a)
 }
 
-fn is_id(id: &str, prefix: &str) -> bool {
+pub(crate) fn is_id(id: &str, prefix: &str) -> bool {
     id.len() == prefix.len() + 6
         && id.starts_with(prefix)
         && id.bytes().skip(prefix.len()).all(crate::util::is_id_char)

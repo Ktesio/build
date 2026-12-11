@@ -143,30 +143,6 @@ CREATE TABLE IF NOT EXISTS team(
   first INTEGER NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL,
   PRIMARY KEY(member, kind, tier)) WITHOUT ROWID;
 "#;
-/// The unfinished tasks of this checkout's run state, each with its files,
-/// read without writing or migrating the cache. A missing or older cache
-/// has none.
-pub fn unfinished_tasks(root: &Path) -> Vec<(String, Vec<String>)> {
-    let path = root.join(".ktesio/cache").join(DB_FILE);
-    let Ok(conn) = Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return Vec::new();
-    };
-    let _ = conn.busy_timeout(BUSY);
-    let Ok(mut q) =
-        conn.prepare("SELECT id, files FROM tasks WHERE status!='done' ORDER BY slice, idx")
-    else {
-        return Vec::new();
-    };
-    let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
-        return Vec::new();
-    };
-    rows.flatten()
-        .map(|(id, files)| (id, serde_json::from_str(&files).unwrap_or_default()))
-        .collect()
-}
 
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
