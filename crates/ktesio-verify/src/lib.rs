@@ -130,6 +130,9 @@ pub struct VerifyOut {
     /// `[[status]]` move): in its commit, or in the tree when it stopped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
+    /// The slice's intent, carried to the id a status move gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice_intent: Option<ktesio_guard::SliceIntent>,
     pub ms: u64,
 }
 
@@ -401,6 +404,19 @@ fn not_named(
         let p = p.trim().trim_start_matches("./");
         !p.is_empty() && !p.contains('*') && scope.iter().any(|s| path_matches(s, p))
     };
+    let out: Vec<&String> = files
+        .iter()
+        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !claimed(f))
+        .collect();
+    // Records are read only when one is in question.
+    if records.is_none() && out.iter().any(|f| f.starts_with(".ktesio/")) {
+        *records = Some(repo.load(&Kind::ALL)?.0);
+    }
+    let records = records.as_deref().unwrap_or_default();
+    // A record written before a status move links the id the intent had.
+    if !t.intent.is_empty() && !records.is_empty() {
+        ids.extend(ktesio_model::status_aliases(records, &t.intent));
+    }
     let slices = |r: &ktesio_model::Record| {
         std::iter::once(r.meta.id.as_str())
             .chain(
@@ -413,15 +429,6 @@ fn not_named(
             .any(|i| ids.contains(i))
             || r.meta.paths.iter().any(|p| about(p))
     };
-    let out: Vec<&String> = files
-        .iter()
-        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !claimed(f))
-        .collect();
-    // Records are read only when one is in question.
-    if records.is_none() && out.iter().any(|f| f.starts_with(".ktesio/")) {
-        *records = Some(repo.load(&Kind::ALL)?.0);
-    }
-    let records = records.as_deref().unwrap_or_default();
     Ok(Some(
         out.into_iter()
             .filter(|f| {
@@ -1714,7 +1721,7 @@ pub fn verify(
             a.task
         )));
     }
-    let t = planned.clone().unwrap_or_else(|| Task {
+    let mut t = planned.clone().unwrap_or_else(|| Task {
         id: String::new(),
         goal: a.task.clone(),
         kind: ktesio_guard::kind_of(&a.task),
@@ -1722,8 +1729,20 @@ pub fn verify(
         status: "adhoc".into(),
         ..Default::default()
     });
+    // A status move gave the slice's intent a new id with the same text:
+    // the slice, the task's trailers and the checks it cites follow (#265).
+    let mut carried = None;
+    if planned.is_some() && !t.slice.is_empty() && !t.intent.is_empty() {
+        let (intents, _) = repo.load(&[Kind::Intent])?;
+        carried = ktesio_guard::carry_slice(store, &intents, &t.slice, &t.intent)?;
+        if let Some(c) = &carried {
+            t.intent = c.to.clone();
+        }
+    }
+    let t = t;
     let mut out = VerifyOut {
         next: "done".into(),
+        slice_intent: carried,
         ..Default::default()
     };
     // A merge in progress is concluded here as a merge and as nobody's
@@ -2050,12 +2069,18 @@ pub fn verify(
         && !t.acs.is_empty()
     {
         let mut missing = Vec::new();
+        // A test written before a status move cites the id the intent had.
+        let ids = ktesio_model::status_aliases(&records, &t.intent);
         for ac in &t.acs {
-            let needle = format!("{}#{}", t.intent, ktesio_model::ac_bare(ac));
-            let found = git(&repo.root, &["grep", "-l", "-F", "--untracked", &needle])
-                .is_some_and(|o| !o.trim().is_empty());
+            let bare = ktesio_model::ac_bare(ac);
+            let mut args = vec!["grep", "-l", "-F", "--untracked"];
+            let needles: Vec<String> = ids.iter().map(|id| format!("{id}#{bare}")).collect();
+            for n in &needles {
+                args.extend(["-e", n.as_str()]);
+            }
+            let found = git(&repo.root, &args).is_some_and(|o| !o.trim().is_empty());
             if !found {
-                missing.push(needle);
+                missing.push(needles[0].clone());
             }
         }
         if !missing.is_empty() {
@@ -2454,6 +2479,16 @@ pub fn verify(
                 .trim()
                 .to_string();
         }
+        if !out.sha.is_empty() {
+            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+                Ok(c) => {
+                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
+                }
+                Err(e) => out
+                    .flags
+                    .push(format!("slice not carried to the moved intent: {e}")),
+            }
+        }
         if !unnamed.is_empty() {
             out.flags.push(unnamed_flag(&unnamed, !out.sha.is_empty()));
         }
@@ -2603,6 +2638,14 @@ pub fn verify(
             match stopped_moves(repo, &t.intent) {
                 Ok(m) => out.moved = m,
                 Err(e) => out.flags.push(format!("status move not written: {e}")),
+            }
+            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+                Ok(c) => {
+                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
+                }
+                Err(e) => out
+                    .flags
+                    .push(format!("slice not carried to the moved intent: {e}")),
             }
         }
         let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());

@@ -241,6 +241,91 @@ pub struct PlanOut {
     /// the tree, carried by the slice's next task commit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
+    /// The slice's intent, carried to the id a status move gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice_intent: Option<SliceIntent>,
+}
+
+/// A slice's intent carried over to a new id: a status move (a `--state`
+/// restatement or a ktb move) supersedes the intent with one that says the
+/// same but for its status, and the slice follows (#265).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SliceIntent {
+    pub from: String,
+    pub to: String,
+}
+
+impl SliceIntent {
+    /// One line for a terminal.
+    pub fn human(&self) -> String {
+        format!(
+            "  intent {} is now {} (a status move); the slice follows it\n",
+            self.from, self.to
+        )
+    }
+    /// `a` then `b`: from the first, to the last.
+    pub fn then(a: Option<SliceIntent>, b: Option<SliceIntent>) -> Option<SliceIntent> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(SliceIntent {
+                from: a.from,
+                to: b.to,
+            }),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+/// Point `slice` at `to` while it still names `from`.
+fn set_slice_intent(
+    store: &Store,
+    slice: &str,
+    from: &str,
+    to: &str,
+) -> Result<Option<SliceIntent>> {
+    if slice.is_empty() || from.is_empty() || from == to {
+        return Ok(None);
+    }
+    let n = store
+        .conn
+        .execute(
+            "UPDATE slices SET intent=?3 WHERE id=?1 AND intent=?2",
+            params![slice, from, to],
+        )
+        .map_err(st)?;
+    Ok((n > 0).then(|| SliceIntent {
+        from: from.to_string(),
+        to: to.to_string(),
+    }))
+}
+
+/// Carry `slice` from `intent` to the intent a status move made of it,
+/// among `records` ([`ktesio_model::status_head`]). A rewrite with another
+/// body is not followed: the slice's checks were the old body's.
+pub fn carry_slice(
+    store: &Store,
+    records: &[Record],
+    slice: &str,
+    intent: &str,
+) -> Result<Option<SliceIntent>> {
+    let head = ktesio_model::status_head(records, intent);
+    set_slice_intent(store, slice, intent, head)
+}
+
+/// Carry `slice` from `intent` along the `moved` just written.
+pub fn follow_moves(
+    store: &Store,
+    slice: &str,
+    intent: &str,
+    moved: &[ktesio_model::Move],
+) -> Result<Option<SliceIntent>> {
+    let mut at = intent;
+    for _ in 0..moved.len() {
+        match moved.iter().find(|m| m.from_id == at) {
+            Some(m) => at = &m.id,
+            None => break,
+        }
+    }
+    set_slice_intent(store, slice, intent, at)
 }
 
 /// Write the move `event` causes for the live intent of `intent`, if its
@@ -446,6 +531,48 @@ pub fn plan(
     if !a.intent.is_empty() && (!valid_id(&a.intent) || repo.get(&a.intent)?.is_none()) {
         return Err(Error::usage(unknown_intent(&a.intent)));
     }
+    // A status move gave the intent a new id with the same text: the plan
+    // and the open slices for it follow (#265). The slice re-planned is
+    // carried from the id it holds; the others, so that a plan of the same
+    // tasks without `slice` still finds its slice.
+    let mut carried = None;
+    let mut followed_open: Vec<(String, String)> = Vec::new();
+    if !a.intent.is_empty() {
+        let (intents, _) = repo.load(&[Kind::Intent])?;
+        if !a.slice.is_empty() {
+            let held: String = store
+                .conn
+                .query_row("SELECT intent FROM slices WHERE id=?1", [&a.slice], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(st)?
+                .unwrap_or_default();
+            if !held.is_empty() {
+                carried = carry_slice(store, &intents, &a.slice, &held)?;
+            }
+        }
+        a.intent = ktesio_model::status_head(&intents, &a.intent).to_string();
+        for old in ktesio_model::status_aliases(&intents, &a.intent)
+            .iter()
+            .skip(1)
+        {
+            let mut q = store
+                .conn
+                .prepare("SELECT id FROM slices WHERE intent=?1 AND status='open'")
+                .map_err(st)?;
+            let ids: Vec<String> = q
+                .query_map([old], |r| r.get(0))
+                .map_err(st)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(st)?;
+            for id in ids {
+                if set_slice_intent(store, &id, old, &a.intent)?.is_some() {
+                    followed_open.push((id, old.clone()));
+                }
+            }
+        }
+    }
     // Planning the same tasks again without `slice` (after answering a card,
     // say) re-plans that open slice instead of copying its tasks.
     let reuse = if a.slice.is_empty() {
@@ -459,6 +586,14 @@ pub fn plan(
         (None, true) => ktesio_model::new_id("slc"),
         (None, false) => a.slice.clone(),
     };
+    if carried.is_none()
+        && let Some((_, old)) = followed_open.iter().find(|(id, _)| *id == slice)
+    {
+        carried = Some(SliceIntent {
+            from: old.clone(),
+            to: a.intent.clone(),
+        });
+    }
     // A re-plan continues the slice's tasks: each keeps its id and state.
     let old = if replan {
         old_tasks(store, &slice)?
@@ -1079,6 +1214,10 @@ pub fn plan(
             Vec::new()
         })
     };
+    let followed = follow_moves(store, &slice, &a.intent, &moved).unwrap_or_else(|e| {
+        warn.push(format!("slice not carried to the moved intent: {e}"));
+        None
+    });
     Ok(PlanOut {
         slice,
         tasks,
@@ -1089,6 +1228,7 @@ pub fn plan(
         dropped,
         status: String::new(),
         moved,
+        slice_intent: SliceIntent::then(carried, followed),
     })
 }
 
@@ -1175,6 +1315,19 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         .map_err(st)?;
     tx.commit().map_err(st)?;
     let mut warn = Vec::new();
+    // The slice follows its intent through a status move first (#265).
+    // Best effort: the close already stands.
+    let carried = if intent.is_empty() || was == "closed" {
+        None
+    } else {
+        repo.load(&[Kind::Intent])
+            .and_then(|(intents, _)| carry_slice(store, &intents, &a.slice, &intent))
+            .unwrap_or_else(|e| {
+                warn.push(format!("slice not carried to the moved intent: {e}"));
+                None
+            })
+    };
+    let intent = carried.as_ref().map_or(intent, |c| c.to.clone());
     let moved = if was == "closed" {
         Vec::new()
     } else {
@@ -1183,6 +1336,11 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
             Vec::new()
         })
     };
+    let followed = follow_moves(store, &a.slice, &intent, &moved).unwrap_or_else(|e| {
+        warn.push(format!("slice not carried to the moved intent: {e}"));
+        None
+    });
+    let slice_intent = SliceIntent::then(carried, followed);
     Ok(PlanOut {
         slice: a.slice.clone(),
         tasks: Vec::new(),
@@ -1193,6 +1351,7 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         dropped,
         status: "closed".into(),
         moved,
+        slice_intent,
     })
 }
 
