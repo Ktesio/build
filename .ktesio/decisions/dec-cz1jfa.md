@@ -2,6 +2,7 @@
 id = "dec-cz1jfa"
 kind = "decision"
 title = "Superseding a decision lists what was built on the old one"
+links = ["depends_on:dec-tpcrq0"]
 created = "2026-12-11"
 paths = ["crates/ktesio-cli/src"]
 tags = ["public-api"]
@@ -12,4 +13,4 @@ Superseding a decision lists what was built on the old one, read-only, the way `
 
 Why: a person replacing a choice can't see what the old one shaped, so they can't judge what the new direction must revisit.
 
-Not chosen: reverting from this list (see the pivot-revert decision); leaving it to `recall` and `git log`, which needs the paths and date by hand.
+Not chosen: reverting from this list (see dec-tpcrq0); leaving it to `recall` and `git log`, which needs the paths and date by hand.

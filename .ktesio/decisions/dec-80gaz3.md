@@ -2,6 +2,7 @@
 id = "dec-80gaz3"
 kind = "decision"
 title = "A change of direction has its own skill, ktb-pivot"
+links = ["depends_on:dec-tpcrq0", "depends_on:dec-cz1jfa"]
 created = "2026-12-11"
 paths = ["crates/ktesio-hosts/packages/skills/ktb-pivot"]
 tags = ["skills"]

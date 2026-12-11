@@ -42,11 +42,13 @@ The reply also carries the host, the tier models, the last sync and the counts o
 
 1. Answer a goal run's open cap question (`ktb run --answer ...`). This comes from this clone's run state.
 2. Fix invalid record files (`ktb check`).
-3. Resume the newest open slice that still has planned tasks (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped. When the slice's intent was rewritten with another body, the slice is stranded: `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one, to close it or plan the live one (or says the live one is already done or on hold). An intent restated by status only still resumes its slice.
+3. Resume the newest open slice that still has planned tasks (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped.
 4. In a repo with `[[status]]`: map the status tags it does not define (`ktb record intent --map-status`). See [Status rules](@/docs/statuses.md#renaming-old-tags).
 5. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
 6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
 7. Once every intent is done or on hold: answer open questions, then settle assumptions, then shape the next goal. `why` says how many are on hold (held, in a repo with `[[status]]`).
+
+A slice whose intent was rewritten with another body is stranded: its checks were the old body's, so it is not carried to the live intent. Instead of step 3, `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one (and another intent that supersedes it too, after a split), to close it or plan the live one, or says the live one is already done or on hold. A stranded slice is named even when its remaining tasks are all stopped or failed, with none planned. Closing it fires no `slice-closed` move, nor does verifying its last task, and `ktb plan` refuses to re-plan it under another intent: close it and plan the live one. An intent restated by status only still resumes its slice.
 
 Build order walks each goal's `depends_on` links in order, parts before the goal.
 
