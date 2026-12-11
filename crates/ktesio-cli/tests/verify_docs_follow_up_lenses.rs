@@ -192,3 +192,52 @@ fn a_follow_up_with_code_keeps_the_tasks_review() {
     assert_eq!(when, "task");
     assert!(lenses.iter().any(|l| l == "security"), "{lenses:?}");
 }
+
+/// int-1n2931#ac2: prose under a path a decision tags `security` keeps that
+/// tag in a follow-up of its own.
+#[test]
+fn tagged_prose_keeps_its_own_review() {
+    let r = Repo::new("tagged");
+    let t = done(&r);
+    r.record(&[
+        "decision",
+        "--title",
+        "Payment docs are checked",
+        "--path",
+        "docs/guide.md",
+        "--tag",
+        "security",
+    ]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "tag the guide"]);
+    r.put("docs/guide.md", "Guide: refunds take a week.\n");
+    r.git(&["add", "-A"]);
+    let (when, lenses) = r.review(&t);
+    assert_eq!(when, "task");
+    assert!(lenses.iter().any(|l| l == "security"), "{lenses:?}");
+}
+
+/// int-1n2931#ac2: a task's first verify that changes only prose still
+/// takes the tags of the code it planned.
+#[test]
+fn a_first_verify_of_prose_keeps_the_planned_tags() {
+    let r = Repo::new("first");
+    r.record(&[
+        "decision",
+        "--title",
+        "Sessions expire",
+        "--path",
+        "src/auth.rs",
+        "--tag",
+        "security",
+    ]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "the decision"]);
+    let p = r.plan(json!({"tasks": [
+        {"goal": "Expire sessions", "files": ["src/auth.rs", "docs/guide.md"]}
+    ]}));
+    r.put("docs/guide.md", "Guide: sessions expire.\n");
+    let (when, lenses) = r.review(p["tasks"][0]["id"].as_str().unwrap());
+    assert_eq!(when, "task");
+    assert!(lenses.iter().any(|l| l == "security"), "{lenses:?}");
+}

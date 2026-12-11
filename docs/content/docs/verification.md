@@ -191,7 +191,7 @@ Every verify reply carries `review`: the `lenses` to review the change through, 
 
 The risk tags that raise `security` are `security`, `auth`, `money`, `payment`, `migration`, `public-api` and `schema`.
 
-A task carries the tags of the files it changed and of the files it names. A follow-up on a done task that changes only records and prose (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`) carries only the tags of what it changed, as a `docs` task over those files does, so a docs fix after a risky task is reviewed with the slice.
+A task carries the tags of the files it changed and of the files it names. A follow-up on a done task that changes only records and prose (`.md`, `.markdown`, `.rst`, `.adoc`) carries only the tags of what it changed, as a `docs` task over those files does, so a docs fix after a risky task is reviewed with the slice.
 
 A UI file is UI code, a stylesheet, markup or a copy catalogue. A UI file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises `ux` and `copy`. With `copy` raised, `flags` also asks you to confirm that the copy matches the intent.
 

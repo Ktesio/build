@@ -676,10 +676,10 @@ pub fn leash_block(
     Ok(None)
 }
 
-/// A record or a prose document: no code runs from it.
+/// A record or a prose document: no code runs from it (`.mdx` runs JSX).
 fn is_words(f: &str) -> bool {
     f.starts_with(".ktesio/")
-        || [".md", ".mdx", ".markdown", ".rst", ".adoc"]
+        || [".md", ".markdown", ".rst", ".adoc"]
             .iter()
             .any(|e| f.to_ascii_lowercase().ends_with(e))
 }
