@@ -1030,6 +1030,78 @@ fn records_in(repo: &Repo, changed: &[String]) -> (Vec<(Kind, String, String)>, 
     (recs, other)
 }
 
+/// The one intent every record in `changed` is about, for a free-text
+/// commit of records alone: an intent is about itself, any other record
+/// about the intents its links and supersedes name, each taken at its live
+/// version. Empty when a file is no record, a record names no intent or
+/// another one, or the intent is new in this change (recording it builds
+/// nothing). An intent with no checks counts as built by a commit naming
+/// it, so one is never named here either.
+fn records_intent(repo: &Repo, records: &[ktesio_model::Record], changed: &[String]) -> String {
+    let mut one: Option<&str> = None;
+    for f in changed {
+        let Some(r) = records.iter().find(|r| r.path == *f) else {
+            return String::new();
+        };
+        let named: BTreeSet<&str> = if r.meta.kind == Kind::Intent {
+            [r.meta.id.as_str()].into()
+        } else {
+            r.meta
+                .links
+                .iter()
+                .map(|l| l.split_once(':').map_or(l.as_str(), |x| x.1.trim()))
+                .chain(r.meta.supersedes.iter().map(String::as_str))
+                .filter(|i| i.starts_with("int-"))
+                .map(|i| ktesio_model::live_intent(records, i))
+                .collect()
+        };
+        let [id] = named.into_iter().collect::<Vec<_>>()[..] else {
+            return String::new();
+        };
+        let id = ktesio_model::live_intent(records, id);
+        if one.is_some_and(|o| o != id) {
+            return String::new();
+        }
+        one = Some(id);
+    }
+    let Some(id) = one else {
+        return String::new();
+    };
+    let Some(live) = records.iter().find(|r| r.meta.id == id) else {
+        return String::new();
+    };
+    if ktesio_model::acs_of(&live.body).is_empty() {
+        return String::new();
+    }
+    // Its chain, down what each version supersedes: one must be in HEAD.
+    let committed = names(
+        repo,
+        &[
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "HEAD",
+            "--",
+            ".ktesio/intents",
+        ],
+    );
+    let mut at = vec![live];
+    // A bound, not a visited set: a chain is short, a cycle is no chain.
+    for _ in 0..64 {
+        let Some(r) = at.pop() else { break };
+        if committed.contains(&r.path) {
+            return id.to_string();
+        }
+        at.extend(
+            records
+                .iter()
+                .filter(|o| r.meta.supersedes.contains(&o.meta.id) && o.meta.kind == Kind::Intent),
+        );
+    }
+    String::new()
+}
+
 /// `a decision`, `2 decisions` or `3 records`.
 fn records_label(recs: &[(Kind, String, String)]) -> String {
     match recs {
@@ -1251,8 +1323,15 @@ fn commit_message(
 
 /// The trailers of a task's commit: its task, slice and intent ids, the
 /// checks a docs or chore task claims, its assumptions and the tracker ref.
+/// An id free text lacks is left out, never written empty (#270).
 fn trailers(cfg: &Config, t: &Task, intent_ref: &str) -> String {
-    let mut m = format!("Ktesio-Task: {}\nKtesio-Slice: {}\n", t.id, t.slice);
+    let mut m = String::new();
+    if !t.id.is_empty() {
+        m.push_str(&format!("Ktesio-Task: {}\n", t.id));
+    }
+    if !t.slice.is_empty() {
+        m.push_str(&format!("Ktesio-Slice: {}\n", t.slice));
+    }
     if !t.intent.is_empty() {
         m.push_str(&format!("Ktesio-Intent: {}\n", t.intent));
     }
@@ -1348,8 +1427,10 @@ fn ends_in_trailers(message: &str) -> bool {
 
 /// `Ktesio-Review:` naming the lenses this commit's diff raised, so any
 /// checkout of the branch knows its slice's review (`ktb status` `review`).
-fn review_trailer(r: &Review) -> String {
-    if r.lenses.is_empty() {
+/// None outside a slice: no review is planned there and nothing reads it,
+/// so it would only read as a review that ran (#270).
+fn review_trailer(r: &Review, t: &Task) -> String {
+    if r.lenses.is_empty() || t.slice.is_empty() {
         String::new()
     } else {
         format!("Ktesio-Review: {}\n", r.lenses.join(", "))
@@ -1365,6 +1446,13 @@ fn with_message(message: &str, generated: String) -> String {
     let message = message.trim();
     if message.is_empty() {
         return generated;
+    }
+    // Every message verify writes ends its text in a blank line, then its
+    // trailers. Free text may have none: the message then ends in that
+    // blank line, and its last paragraph is the goal's, whatever it says
+    // (#270).
+    if generated.ends_with("\n\n") {
+        return format!("{message}\n");
     }
     let trailers = generated
         .trim_end()
@@ -1746,6 +1834,15 @@ pub fn verify(
     let records = match loaded {
         Some(r) => r,
         None => repo.load(&Kind::ALL)?.0,
+    };
+    // Free text that changes one intent's records alone names it in its
+    // commit, and in the message offered for a hand commit (#270).
+    let t = match planned {
+        None if records_only && !merging => Task {
+            intent: records_intent(repo, &records, &files),
+            ..t
+        },
+        _ => t,
     };
     let gone: BTreeSet<&str> = records
         .iter()
@@ -2205,7 +2302,7 @@ pub fn verify(
                 let msg = with_message(
                     &a.message,
                     task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up)
-                        + &review_trailer(&out.review),
+                        + &review_trailer(&out.review, &t),
                 );
                 format!(
                     "stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
@@ -2260,7 +2357,7 @@ pub fn verify(
             } else {
                 let mut m =
                     task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up);
-                m.push_str(&review_trailer(&out.review));
+                m.push_str(&review_trailer(&out.review, &t));
                 for id in &warned {
                     m.push_str(&format!("Ktesio-Warn: {id}\n"));
                 }
@@ -2680,6 +2777,19 @@ mod tests {
                 assert_eq!(joined, want, "git differs on {m:?}");
             }
         }
+    }
+
+    /// int-p040h9#ac1: with no trailers, a goal paragraph that reads like
+    /// one stays out of the caller's message; real trailers still join it.
+    #[test]
+    fn a_callers_message_takes_only_real_trailers() {
+        let goal = "Add x\n\nKtesio-Intent: int-zzzzzz (see notes)\n\n".to_string();
+        assert_eq!(with_message("Custom", goal), "Custom\n");
+        let real = "Add x\n\nKtesio-Intent: int-zzzzzz\nKtesio-Warn: ctl-aaaaaa\n";
+        assert_eq!(
+            with_message("Custom", real.to_string()),
+            "Custom\n\nKtesio-Intent: int-zzzzzz\nKtesio-Warn: ctl-aaaaaa\n"
+        );
     }
 
     #[test]

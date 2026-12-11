@@ -83,16 +83,16 @@ Verify ends each task commit with these trailers:
 
 | Trailer | Value |
 | --- | --- |
-| `Ktesio-Task` | the task id |
-| `Ktesio-Slice` | the slice id |
-| `Ktesio-Intent` | the intent the slice delivers, when it has one |
+| `Ktesio-Task` | the task id. Free text has none, so its commit has no such line |
+| `Ktesio-Slice` | the slice id, likewise left out for free text |
+| `Ktesio-Intent` | the intent the slice delivers, when it has one. A free-text commit of records alone names the one intent they all are or link to, when that intent has checks and was committed before |
 | `Ktesio-Checks` | on a `docs` or `chore` task: the checks it meets, as `<intent-id>#ac1, ...` |
 | `Ktesio-Assumption` | one line for each assumption the task builds on |
-| `Ktesio-Review` | the review lenses of the reply, as `correctness, adversarial, consistency` |
+| `Ktesio-Review` | on a slice's commits, the review lenses of the reply, as `correctness, adversarial, consistency`: the lenses to review the slice with, not a review that ran |
 | `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too, in the trailer block git's message ends with. See [A test red by design](#a-test-red-by-design) |
 | the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
 
-The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. `status` names a branch's slice and its lenses from `Ktesio-Slice` and `Ktesio-Review`. Don't edit or drop them.
+The trailers are what later commands read. `digest` finds the commits built since the last digest by `Ktesio-Task`, so it lists planned tasks' commits, not free-text ones. `status` counts an intent as built from `Ktesio-Intent` and `Ktesio-Checks`. `reject` finds the commits built on an assumption by `Ktesio-Assumption`. `status` names a branch's slice and its lenses from `Ktesio-Slice` and `Ktesio-Review`. Don't edit or drop them.
 
 A revert made by `ktb reject --revert` carries `Ktesio-Rejected` and `Ktesio-Decision` instead. See [Reject and revert](#reject-and-revert).
 

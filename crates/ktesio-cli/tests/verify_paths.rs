@@ -249,7 +249,8 @@ fn free_text_verify_commits_only_what_is_tracked() {
     assert_eq!(r.committed(), ["src/keep.txt"], "{v}");
     assert!(has_flag(&v, "10 untracked file(s) (--tracked)"), "{v}");
     assert!(has_flag(&v, "(+5 more)"), "{v}");
-    assert!(r.body().contains("Ktesio-Task:"), "{}", r.body());
+    // int-p040h9#ac1: free text has no task id, so no empty trailer.
+    assert!(!r.body().contains("Ktesio-Task:"), "{}", r.body());
 
     let err = r.fails(&["verify", "Add more", "--tokens", "many", "--json"], 2);
     assert!(err.contains("--tokens takes a number"), "{err}");
