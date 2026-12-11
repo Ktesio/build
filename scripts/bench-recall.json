@@ -25,7 +25,7 @@
     ["does an existing decision automatically answer a new question", ["dec-pc30an"]],
     ["which fields describe what a record is about", ["dec-qj1mjh"]],
     ["which linux libc version do release builds target", ["dec-r7m2kq"]],
-    ["how is the model size chosen for each task", ["dec-sq44j4"]],
+    ["how is the model size chosen for each task", ["dec-aevv0x"]],
     ["is waiting for a human counted as a retry", ["dec-vtg0gp"]],
     ["how do we estimate token counts", ["dec-w6ypy2"]],
     ["how are dependencies between source files detected", ["dec-zrky64"]],
@@ -54,7 +54,7 @@
     ["how are questions matched to earlier decisions", ["dec-pc30an"]],
     ["what does the subject field mean on a record", ["dec-qj1mjh"]],
     ["are release binaries built on native machines or cross compiled", ["dec-r7m2kq"]],
-    ["when do we run the triage agent", ["dec-sq44j4"]],
+    ["when do we run the triage agent", ["dec-aevv0x"]],
     ["what happens when an assumption would be used up by a slice", ["dec-vtg0gp"]],
     ["why divide bytes by three and a half", ["dec-w6ypy2"]],
     ["how do we know which module uses which", ["dec-zrky64"]]

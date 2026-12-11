@@ -493,9 +493,6 @@ pub struct RecordOut {
     /// returned and nothing is written.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub existing: bool,
-    /// Bytes of a title too long to fit that now open the body.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub moved: usize,
     /// What a superseding record took from the records it replaces.
     #[serde(skip_serializing_if = "Inherited::is_empty")]
     pub inherited: Inherited,
@@ -593,21 +590,23 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
         return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
-    let inherited = carry(repo, &mut a)?;
-    // A title too long to fit is cut, never refused: the rest opens the body.
-    let (title, rest) = crate::record::fit_title(&a.title);
-    let moved = rest.len();
-    let body = if rest.is_empty() {
-        a.body
-    } else {
-        format!("{rest}\n\n{}", a.body.trim())
-    };
-    if moved > 0 && body.len() > crate::record::MAX_BODY {
+    // A title that does not fit is refused, never cut: a cut moved its
+    // tail into the body, where it read as a broken first line (#273).
+    let title = a.title.trim().to_string();
+    let max = crate::record::MAX_TITLE;
+    if title.contains('\n') {
         return Err(Error::usage(format!(
-            "the title's last {moved} bytes moved into the body and put it over {} bytes; shorten the title or split the record",
-            crate::record::MAX_BODY
+            "the title must be one line of at most {max} bytes: put the other lines in the body"
         )));
     }
+    if title.len() > max {
+        return Err(Error::usage(format!(
+            "the title is {} bytes, over the {max} allowed: shorten it and put the detail in the body",
+            title.len()
+        )));
+    }
+    let inherited = carry(repo, &mut a)?;
+    let body = a.body;
     let meta = Meta {
         id: String::new(),
         kind: a.kind,
@@ -637,18 +636,12 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
         let want = norm_title(&meta.title);
         if let Some(r) = all
             .iter()
-            // Two long titles may share their cut: what moved must match too.
-            .find(|r| {
-                !gone.contains(r.meta.id.as_str())
-                    && norm_title(&r.meta.title) == want
-                    && r.body.starts_with(rest.as_str())
-            })
+            .find(|r| !gone.contains(r.meta.id.as_str()) && norm_title(&r.meta.title) == want)
         {
             return Ok(RecordOut {
                 id: r.meta.id.clone(),
                 path: r.path.clone(),
                 existing: true,
-                moved: 0,
                 inherited: Inherited::default(),
             });
         }
@@ -658,7 +651,6 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
         id: r.meta.id,
         path: r.path,
         existing: false,
-        moved,
         inherited,
     })
 }

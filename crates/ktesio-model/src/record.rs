@@ -12,7 +12,7 @@ pub const KTESIO_DIR: &str = ".ktesio";
 /// Edge kinds a record may link with, as `rel:id`.
 pub const RELS: &[&str] = &["implements", "depends_on", "touches", "verified_by"];
 
-const MAX_TITLE: usize = 120;
+pub(crate) const MAX_TITLE: usize = 120;
 pub(crate) const MAX_BODY: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
