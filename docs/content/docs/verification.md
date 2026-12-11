@@ -60,7 +60,7 @@ A planned task's commit holds that task's own changes: its files, its slice's re
 In the commit:
 
 - every change under the task's `files`, each a path, a folder or a glob;
-- every staged path, whoever ran `git add`. Staging says a file belongs;
+- every path staged when verify starts, whoever ran `git add`. Staging says a file belongs, unless a task in its parallel group that isn't done names it: then it is that task's;
 - the records its slice wrote. A record under `.ktesio/` is the slice's when its id, links or supersedes name the slice's intent, one of its tasks or one of its assumptions, or when one of its `paths` falls under the task's files.
 
 Everything else stays out, tracked or new. Verify lists it in `left_out`, with a line in `flags`.
@@ -71,7 +71,7 @@ Everything else stays out, tracked or new. Verify lists it in `left_out`, with a
 - **Check tasks:** a task planned with kind `check` proves something, such as every lane passing after a merge. With nothing changed it passes on its checks and is done without a commit, and `flags` says so. A detected `cargo test` runs for the whole workspace, and a check that already passed on this tree is cached. A change in files it doesn't name still fails, and a task of any other kind that changes nothing fails.
 - **Checks see the whole tree:** they run on every change, the left-out ones too. So with `--commit`, a tracked change the commit would leave out holds it: verify answers `next: pause`, names the changes, counts no attempt, and gives the message for a hand commit. `git add` the ones that are the task's work and verify again; a check that passed with the same command is not run again. A change that is another session's holds the commit until that session commits it, or until you commit by hand. A record, a new untracked file, a file of a task in its parallel group that isn't done, and a commit of records alone don't hold it. `ktb run` verifies a group's tasks one after another, so there an edit to a later sibling's file goes unheld.
 - **No `files`:** a task with no `files` commits every change.
-- **Other sessions:** verify stages only the task's paths, so a file another session writes while the checks run stays out. A commit that fails leaves the index as it was.
+- **Other sessions:** verify stages and commits only the task's paths, so a file another task or session writes or stages while the checks run stays out. What they staged stays staged, and `left_out` names it. A commit that fails leaves the index as it was.
 - **Old untracked files:** `plan` notes the untracked files that exist when a slice starts. They stay out unless a task lists them in `files`.
 - **Tool droppings:** an untracked `node_modules`, `__pycache__`, `.pytest_cache`, `.DS_Store` or `*.pyc` that git doesn't ignore is never staged by verify. `left_out` names each one once, a folder or link by its own path. A `node_modules/` rule in `.gitignore` matches only a folder: write `node_modules` to ignore a link by that name too.
 
@@ -221,7 +221,7 @@ The `ktb-build` skill runs the review: one `ktb-review` agent per lens, each wit
 
 ## Reject and revert
 
-`ktb reject ASM` settles an assumption that turned out wrong. It writes a "Rejected:" decision that supersedes the assumption, with no `paths`, and lists the commits built on it. `--note T` puts your reason at the top of that decision.
+`ktb reject ASM` settles an assumption that turned out wrong. It writes a "Rejected:" decision that supersedes the assumption, with no `paths`, and lists the commits built on it. The decision opens with `Rejected <id>: "<title>" does not hold.`, then `--note T` as `Instead: T`, then the assumption's text quoted under "What it assumed, now ruled out", so nobody reads it as holding.
 
 ```sh
 ktb reject asm-… --note "fees are charged to the receiver" --revert

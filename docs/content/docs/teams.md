@@ -140,7 +140,7 @@ usd = 3.1
 
 ## Two sessions in one checkout
 
-`ktb verify --commit` commits a planned task's own changes and nothing else: the paths under the task's `files`, the paths you staged, and the records its slice wrote. Every other change in the tree stays out and is listed in `left_out`. Two sessions in one working tree, or two tasks running side by side, don't commit each other's work. See [Verification and review](@/docs/verification.md).
+`ktb verify --commit` commits a planned task's own changes and nothing else: the paths under the task's `files`, the paths you staged before it ran, and the records its slice wrote. Every other change in the tree stays out and is listed in `left_out`. Two sessions in one working tree, or two tasks running side by side, don't commit each other's work. See [Verification and review](@/docs/verification.md).
 
 > [!NOTE]
 > The checks still run on the whole tree. Another session's half-finished edit can fail your task's tests. Give each session its own git worktree when that matters: a worktree has its own `.ktesio/cache/`, so its own index and run state.

@@ -139,17 +139,17 @@ pub struct VerifyOut {
 /// left in the tree for this task's intent.
 ///
 /// Each move is pushed to `written` as it lands, so the caller can remove
-/// the files when a later step fails.
+/// the files when a later step fails. Returns the paths it staged.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
     t: &Task,
     msg: &str,
     written: &mut Vec<ktesio_model::Move>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if !ktesio_model::any_moves(&statuses) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let root = &repo.root;
     let (records, _) = repo.load(&Kind::ALL)?;
@@ -206,7 +206,7 @@ fn commit_moves(
         let spec: String = paths.iter().map(|p| format!(":(literal){p}\0")).collect();
         git_paths(repo, &["add", "-A"], &spec)?;
     }
-    Ok(())
+    Ok(paths)
 }
 
 /// The move a task that stopped with its retries spent causes
@@ -329,7 +329,9 @@ fn strays(store: &Store, t: &Task, a: &VerifyArgs, untracked: &[String]) -> Resu
 
 /// The changes in `files` that are not this planned task's work, however
 /// new: paths its `files` do not cover (on a done task, its slice's tasks'
-/// `files`) and that are not staged, and records its slice did not write.
+/// `files`) and that are not staged, or are staged but named by a task
+/// running beside it (its own staging, #266), and records its slice did
+/// not write.
 /// A record is the slice's when it names the slice's intent, a task or an
 /// assumption of it (its id, a link or a supersede), or one of its `paths`
 /// is in scope. `None`: free text, or a task that names no files (or `.`),
@@ -380,6 +382,16 @@ fn not_named(
         return Ok(None);
     }
     let staged = names(repo, &["diff", "--cached", "--name-only", "-z"]);
+    // A path a task running beside this one names is that task's, staged
+    // or not: staging is how its own verify, or its agent, takes it.
+    let mut beside = if staged.is_empty() {
+        Vec::new()
+    } else {
+        beside(store, t)?
+    };
+    // `.` or `**` names no file in particular.
+    beside.retain(|p| p != "." && p != "**");
+    let claimed = |f: &String| staged.contains(f) && !beside.iter().any(|o| path_matches(o, f));
     // Only a record path the scope covers: a folder or `**` would claim
     // another session's records.
     let about = |p: &str| {
@@ -400,7 +412,7 @@ fn not_named(
     };
     let out: Vec<&String> = files
         .iter()
-        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !staged.contains(f))
+        .filter(|f| !scope.iter().any(|s| path_matches(s, f)) && !claimed(f))
         .collect();
     // Records are read only when one is in question.
     if records.is_none() && out.iter().any(|f| f.starts_with(".ktesio/")) {
@@ -430,6 +442,17 @@ fn held_back(repo: &Repo, store: &Store, t: &Task, unnamed: &[String]) -> Result
         return Ok(Vec::new());
     }
     let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+    let others = beside(store, t)?;
+    Ok(code
+        .into_iter()
+        .filter(|f| tracked.contains(f) && !others.iter().any(|o| path_matches(o, f)))
+        .cloned()
+        .collect())
+}
+
+/// The `files` of the tasks that run beside `t` (its parallel group) and
+/// are not done: each commits its own.
+fn beside(store: &Store, t: &Task) -> Result<Vec<String>> {
     let mut q = store
         .conn
         .prepare_cached(
@@ -438,7 +461,7 @@ fn held_back(repo: &Repo, store: &Store, t: &Task, unnamed: &[String]) -> Result
                AND status NOT IN ('done', 'skipped', 'stopped')",
         )
         .map_err(st)?;
-    let others: Vec<String> = q
+    let others = q
         .query_map([&t.slice, &t.id], |r| r.get::<_, String>(0))
         .map_err(st)?
         .filter_map(|r| r.ok())
@@ -451,11 +474,7 @@ fn held_back(repo: &Repo, store: &Store, t: &Task, unnamed: &[String]) -> Result
         })
         .filter(|p| !p.is_empty())
         .collect();
-    Ok(code
-        .into_iter()
-        .filter(|f| tracked.contains(f) && !others.iter().any(|o| path_matches(o, f)))
-        .cloned()
-        .collect())
+    Ok(others)
 }
 
 /// The flag for changes left out because they are not the task's.
@@ -466,6 +485,93 @@ fn unnamed_flag(unnamed: &[String], committed: bool) -> String {
         "{} change(s) not the task's (outside its files, or records its slice did not write), left out{}: {}{}; `git add` the ones that are its work and verify again",
         unnamed.len(),
         if committed { " of the commit" } else { "" },
+        names.join(", "),
+        if more > 0 {
+            format!(" (+{more} more)")
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// The staged paths split into the task's (`own`, a path under its
+/// `scope`, the `moved` paths, and the old name of a rename it holds) and
+/// the rest, when there is any rest: `None` when everything staged is the
+/// task's, so the commit takes the index as it is.
+fn split_staged(
+    repo: &Repo,
+    own: &[String],
+    scope: &[String],
+    moved: &[String],
+) -> Result<Option<(Vec<String>, Vec<String>)>> {
+    // `R<score>\0old\0new\0`, `C<score>\0from\0to\0` or `<X>\0path\0`.
+    let listed = names(repo, &["diff", "--cached", "--name-status", "-M", "-z"]);
+    let mut staged = Vec::new();
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    let mut it = listed.into_iter();
+    while let (Some(st), Some(p)) = (it.next(), it.next()) {
+        if st.starts_with(['R', 'C']) {
+            let Some(to) = it.next() else { break };
+            if st.starts_with('R') {
+                renamed.push((p.clone(), to.clone()));
+                staged.push(p);
+            }
+            staged.push(to);
+        } else {
+            staged.push(p);
+        }
+    }
+    let scope: Vec<&str> = scope
+        .iter()
+        .map(|p| p.trim().trim_start_matches("./").trim_end_matches('/'))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let ours = |p: &String| {
+        own.contains(p) || moved.contains(p) || scope.iter().any(|s| path_matches(s, p))
+    };
+    let (mine, theirs): (Vec<String>, Vec<String>) = staged
+        .iter()
+        .cloned()
+        .partition(|p| ours(p) || renamed.iter().any(|(old, new)| old == p && ours(new)));
+    if theirs.is_empty() {
+        Ok(None)
+    } else if mine.is_empty() {
+        Err(Error::env(format!(
+            "git commit: nothing of the task's is staged, only other changes: {}",
+            theirs.join(", ")
+        )))
+    } else {
+        Ok(Some((mine, theirs)))
+    }
+}
+
+/// A cherry-pick or revert stopped in this checkout, for its commit.
+fn picking(repo: &Repo) -> bool {
+    ["CHERRY_PICK_HEAD", "REVERT_HEAD"]
+        .iter()
+        .any(|h| git(&repo.root, &["rev-parse", "-q", "--verify", h]).is_some())
+}
+
+/// A file under the git dir holding `msg`, for `git commit -F`: named by
+/// this process, so two verifies in one checkout never share one.
+fn msg_file(repo: &Repo, msg: &str) -> Result<std::path::PathBuf> {
+    let name = format!("KTESIO_COMMIT_MSG_{}", std::process::id());
+    let p = git(&repo.root, &["rev-parse", "--git-path", &name])
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| Error::env("git rev-parse --git-path failed"))?;
+    let p = repo.root.join(p);
+    std::fs::write(&p, msg).map_err(|e| Error::env(format!("{}: {e}", p.display())))?;
+    Ok(p)
+}
+
+/// The flag for changes staged that are not the task's, left staged.
+fn staged_flag(theirs: &[String]) -> String {
+    let names: Vec<&str> = theirs.iter().take(5).map(String::as_str).collect();
+    let more = theirs.len() - names.len();
+    format!(
+        "{} change(s) staged while the checks ran, not the task's: left staged and out of the commit: {}{}",
+        theirs.len(),
         names.join(", "),
         if more > 0 {
             format!(" (+{more} more)")
@@ -2102,24 +2208,71 @@ pub fn verify(
             };
             stage(repo, &stray)?;
             let msg = with_message(&a.message, msg);
-            if !merging && let Err(e) = commit_moves(repo, store, &t, &msg, &mut out.moved) {
-                // Nothing of this attempt stays staged or in the tree.
-                if let Some(tree) = &index {
-                    git(&repo.root, &["read-tree", tree.trim()]);
+            // A planned task's commit takes its own paths and the moves for
+            // it. What another task or session staged since the checks
+            // started is theirs: it stays staged and out of it (#266).
+            let only = if merging {
+                Ok(None)
+            } else {
+                commit_moves(repo, store, &t, &msg, &mut out.moved)
+                    .and_then(|moved| match &stray {
+                        // git refuses a partial commit while a cherry-pick
+                        // or revert stops: that one takes the index whole.
+                        Staging::Only(_) if picking(repo) => Ok(None),
+                        Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
+                        Staging::Except(_) => Ok(None),
+                    })
+                    // With others' changes staged, the message goes in a
+                    // file and the task's paths on stdin: `git commit
+                    // --only` takes just them.
+                    .and_then(|only| match only {
+                        Some(o) => msg_file(repo, &msg).map(|f| Some((o, f))),
+                        None => Ok(None),
+                    })
+            };
+            let only = match only {
+                Ok(only) => only,
+                Err(e) => {
+                    // Nothing of this attempt stays staged or in the tree.
+                    if let Some(tree) = &index {
+                        git(&repo.root, &["read-tree", tree.trim()]);
+                    }
+                    for m in out.moved.drain(..) {
+                        let _ = std::fs::remove_file(repo.root.join(&m.path));
+                    }
+                    return Err(e);
                 }
-                for m in out.moved.drain(..) {
-                    let _ = std::fs::remove_file(repo.root.join(&m.path));
-                }
-                return Err(e);
-            }
+            };
+            let (only, msg_file) = match only {
+                Some((o, f)) => (Some(o), Some(f)),
+                None => (None, None),
+            };
+            let file_arg = msg_file
+                .as_ref()
+                .map(|f| f.display().to_string())
+                .unwrap_or_default();
+            let stdin: String = match &only {
+                Some((mine, _)) => mine.iter().map(|p| format!(":(literal){p}\0")).collect(),
+                None => msg.clone(),
+            };
             // A merge keeps git's own message, minus its comment lines,
             // unless the person gave one.
-            let how: &[&str] = if merging && a.message.trim().is_empty() {
-                &["commit", "-q", "--no-edit", "--cleanup=strip"]
+            let how: Vec<&str> = if merging && a.message.trim().is_empty() {
+                vec!["commit", "-q", "--no-edit", "--cleanup=strip"]
             } else if merging {
-                &["commit", "-q", "-F", "-", "--cleanup=strip"]
+                vec!["commit", "-q", "-F", "-", "--cleanup=strip"]
+            } else if only.is_some() {
+                vec![
+                    "commit",
+                    "-q",
+                    "-F",
+                    &file_arg,
+                    "--only",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ]
             } else {
-                &["commit", "-q", "-F", "-"]
+                vec!["commit", "-q", "-F", "-"]
             };
             // A merge's message is not verify's, so its trailers go on by git.
             let warn: Vec<String> = warned
@@ -2130,7 +2283,7 @@ pub fn verify(
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo.root)
-                .args(how)
+                .args(&how)
                 .args(&warn)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -2138,10 +2291,29 @@ pub fn verify(
                 .spawn()
                 .and_then(|mut ch| {
                     use std::io::Write;
-                    ch.stdin.take().expect("piped").write_all(msg.as_bytes())?;
+                    ch.stdin
+                        .take()
+                        .expect("piped")
+                        .write_all(stdin.as_bytes())?;
                     ch.wait_with_output()
-                })
-                .map_err(|e| Error::env(format!("git commit: {e}")))?;
+                });
+            if let Some(f) = &msg_file {
+                let _ = std::fs::remove_file(f);
+            }
+            let ok = ok.map_err(|e| Error::env(format!("git commit: {e}")))?;
+            if let Some((_, theirs)) = &only {
+                // Staged since the checks started; the rest is named above.
+                let since: Vec<String> = theirs
+                    .iter()
+                    .filter(|p| !out.left_out.contains(p))
+                    .cloned()
+                    .collect();
+                if !since.is_empty() {
+                    out.flags.push(staged_flag(&since));
+                    out.left_out.extend(since);
+                    out.left_out.sort();
+                }
+            }
             if !ok.status.success() {
                 if let Some(tree) = &index {
                     git(&repo.root, &["read-tree", tree.trim()]);
@@ -2468,9 +2640,9 @@ mod tests {
         // A clause that fits is the subject.
         assert_eq!(
             subject_cut(
-                "add a test citing int-s55zrc#ac3: the packaged ktb-build skill names the merge steps"
+                "add a test citing int-2wrfgc#ac3: the packaged ktb-build skill names the merge steps"
             ),
-            "add a test citing int-s55zrc#ac3"
+            "add a test citing int-2wrfgc#ac3"
         );
         assert_eq!(
             subject_cut(
