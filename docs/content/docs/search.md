@@ -160,7 +160,7 @@ CI floors for the repo's own model, set in `FLOORS` in the script:
 
 | Command | Floor |
 | --- | --- |
-| `ktb recall` | hit@1 ≥ 62%, hit@5 ≥ 86% |
+| `ktb recall` | hit@1 ≥ 62%, hit@5 ≥ 84% |
 | `ktb pack` | hit@5 ≥ 80% |
 
 Each floor is above the no-model result, so broken embeddings fail CI.
