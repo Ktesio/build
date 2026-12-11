@@ -236,7 +236,7 @@ fn parse_task(out: &str, id: &str) -> Option<BranchTask> {
     };
     t.kind = kind;
     for (m, names) in &commits {
-        if value(m, "Ktesio-Slice:").iter().any(|s| *s == slice) {
+        if value(m, "Ktesio-Slice:").contains(&slice) {
             let names = names.strip_prefix("\0\n").unwrap_or(names);
             for f in names.split('\0') {
                 // `*` would read as a glob in the scope.
