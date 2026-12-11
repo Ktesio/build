@@ -120,6 +120,53 @@ pub fn named(root: &Path, id: &str) -> Option<BranchSlice> {
     parse(&out, Some(id))
 }
 
+/// A commit of a slice, as `plan --close` lists it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SliceCommit {
+    pub sha: String,
+    pub subject: String,
+    /// Its `Ktesio-Task:` trailer; empty when it has none.
+    pub task: String,
+}
+
+/// The commits reachable from HEAD whose trailer paragraph has the line
+/// `Ktesio-Slice: <slice>` exactly, newest first. A commit that reverts
+/// slice work (it carries `Ktesio-Reverted:`) is not one of the slice's own.
+pub fn slice_commits(root: &Path, slice: &str) -> Vec<SliceCommit> {
+    let Some(out) = git(root, &["log", "--format=%x01%H%x00%s%x00%B", "HEAD"]) else {
+        return Vec::new();
+    };
+    parse_slice_commits(&out, slice)
+}
+
+/// [`slice_commits`] over `git log`'s output: each commit after a `\x01`
+/// as sha, subject and message, split by NULs.
+fn parse_slice_commits(out: &str, slice: &str) -> Vec<SliceCommit> {
+    let mut v = Vec::new();
+    for c in out.split('\u{1}').filter(|c| !c.is_empty()) {
+        let mut f = c.splitn(3, '\0');
+        let (Some(sha), Some(subject), Some(msg)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let lines: Vec<&str> = last_paragraph(msg).lines().map(str::trim).collect();
+        let key = |k: &'static str| {
+            lines
+                .iter()
+                .filter_map(move |l| l.strip_prefix(k))
+                .map(str::trim)
+        };
+        if !key("Ktesio-Slice:").any(|s| s == slice) || key("Ktesio-Reverted:").next().is_some() {
+            continue;
+        }
+        v.push(SliceCommit {
+            sha: sha.trim().to_string(),
+            subject: subject.to_string(),
+            task: key("Ktesio-Task:").next().unwrap_or_default().to_string(),
+        });
+    }
+    v
+}
+
 /// A task this branch's commits carry, for a checkout whose run state
 /// lacks it (the slice was planned in another worktree or clone).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -410,5 +457,22 @@ mod tests {
         // A message of one paragraph has no trailer block: its subject is
         // never read as one.
         assert!(parse("\u{1}Ktesio-Slice: slc-cccccc\n", None).is_none());
+    }
+
+    #[test]
+    fn slice_commits_match_the_trailer_line_exactly() {
+        let log = "\u{1}aaa\0feat: c\0feat: c\n\nKtesio-Task: tsk-cccccc\nKtesio-Slice: slc-bbbbbb\n\
+\u{1}bbb\0fix: prose\0fix: prose\n\nKtesio-Slice: slc-bbbbbb is named here\n\nbody\n\
+\u{1}ccc\0feat: b\0feat: b\n\nKtesio-Slice: slc-bbbbbb\nRefs ABC-12\n\
+\u{1}ddd\0feat: x\0feat: x\n\nKtesio-Slice: slc-bbbbbbb\n\
+\u{1}eee\0Revert slice work\0Revert slice work\n\nKtesio-Slice: slc-bbbbbb\nKtesio-Reverted: ccc\n";
+        let v = parse_slice_commits(log, "slc-bbbbbb");
+        let shas: Vec<&str> = v.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(shas, ["aaa", "ccc"]);
+        assert_eq!(
+            (v[0].subject.as_str(), v[0].task.as_str()),
+            ("feat: c", "tsk-cccccc")
+        );
+        assert_eq!(v[1].task, "");
     }
 }

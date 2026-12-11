@@ -244,6 +244,15 @@ pub struct PlanOut {
     /// The slice's intent, carried to the id a status move gave it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice_intent: Option<SliceIntent>,
+    /// After `close`: the slice's commits on HEAD (those with its
+    /// `Ktesio-Slice:` trailer), newest first. Nothing is reverted by
+    /// listing them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<ktesio_model::SliceCommit>,
+    /// The commits `ktb plan --close --revert` undid, newest first (the CLI
+    /// fills it).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reverted: Vec<String>,
 }
 
 /// A slice's intent carried over to a new id: a status move (a `--state`
@@ -1243,6 +1252,8 @@ pub fn plan(
         status: String::new(),
         moved,
         slice_intent: SliceIntent::then(carried, followed),
+        commits: Vec::new(),
+        reverted: Vec::new(),
     })
 }
 
@@ -1384,6 +1395,8 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         status: "closed".into(),
         moved,
         slice_intent,
+        commits: ktesio_model::slice_commits(&repo.root, &a.slice),
+        reverted: Vec::new(),
     })
 }
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::{CheckArgs, Finding, active, check, leashes};
 use crate::digest_text::{Start, render};
+use crate::revert::{require_clean, revert_keep_records};
 use crate::{now, st};
 
 const DIGEST_KEY: &str = "digest_at";
@@ -532,16 +533,7 @@ pub fn reject(
         .unwrap_or_default();
     let commits: Vec<String> = rollback_list(repo, asm).into_iter().map(|c| c.0).collect();
     if revert && !commits.is_empty() {
-        let dirty = git(
-            &repo.root,
-            &["status", "--porcelain", "--untracked-files=no"],
-        )
-        .unwrap_or_default();
-        if !dirty.trim().is_empty() {
-            return Err(Error::usage(
-                "the working tree has changes; commit or stash them before reverting",
-            ));
-        }
+        require_clean(&repo.root)?;
     }
     let (_, d) = settle(repo, asm, title, note, false)?;
     {
@@ -557,31 +549,19 @@ pub fn reject(
     if revert && !commits.is_empty() {
         // Revert the code, keep the records: memory of what was tried and
         // why it was rejected must survive the rollback.
-        let mut args: Vec<&str> = vec!["revert", "--no-commit"];
-        args.extend(commits.iter().map(String::as_str));
-        let fail = |what: &str| {
-            let _ = git(&repo.root, &["revert", "--abort"]);
-            Error::env(format!(
-                "{what} failed (conflict?); decision {} is written; revert by hand: git revert {}",
-                d.meta.id,
-                commits.join(" ")
-            ))
-        };
-        if git(&repo.root, &args).is_none() {
-            return Err(fail("git revert"));
-        }
-        if git(&repo.root, &["cat-file", "-e", "HEAD:.ktesio"]).is_some() {
-            git(&repo.root, &["checkout", "HEAD", "--", ".ktesio"])
-                .ok_or_else(|| fail("restoring .ktesio"))?;
-        }
-        git(&repo.root, &["add", "--", ".ktesio"]).ok_or_else(|| fail("git add"))?;
         let short: Vec<&str> = commits.iter().map(|c| &c[..c.len().min(12)]).collect();
         let msg = format!(
             "Revert work built on rejected assumption {asm}\n\nReverts {}.\n\nKtesio-Rejected: {asm}\nKtesio-Decision: {}\n",
             short.join(", "),
             d.meta.id
         );
-        git(&repo.root, &["commit", "-q", "-m", &msg]).ok_or_else(|| fail("git commit"))?;
+        revert_keep_records(&repo.root, &commits, &msg).map_err(|what| {
+            Error::env(format!(
+                "{what} failed (conflict?); decision {} is written; revert by hand: git revert {}",
+                d.meta.id,
+                commits.join(" ")
+            ))
+        })?;
         reverted = true;
     }
     Ok(SettleOut {

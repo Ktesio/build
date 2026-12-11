@@ -50,8 +50,18 @@ const VALUED: &[&str] = &[
     "close",
 ];
 
+/// Options that take a value for one command only: `reject --revert` is a
+/// flag.
+const VALUED_FOR: &[(&str, &str)] = &[("plan", "revert")];
+
 impl Args {
+    #[cfg(test)]
     pub fn parse(argv: Vec<String>) -> Result<Args> {
+        Args::parse_for("", argv)
+    }
+
+    /// As [`Args::parse`], for the arguments of command `cmd`.
+    pub fn parse_for(cmd: &str, argv: Vec<String>) -> Result<Args> {
         let mut opts = Vec::new();
         let mut pos = Vec::new();
         let mut it = argv.into_iter();
@@ -74,7 +84,7 @@ impl Args {
             };
             match name.split_once('=') {
                 Some((k, v)) => opts.push((k.to_string(), Some(v.to_string()))),
-                None if VALUED.contains(&name) => {
+                None if VALUED.contains(&name) || VALUED_FOR.contains(&(cmd, name)) => {
                     let v = it
                         .next()
                         .ok_or_else(|| Error::usage(format!("--{name} needs a value")))?;
@@ -158,5 +168,11 @@ mod tests {
         assert!(a("--bogus").rest().is_err());
         assert!(a("x").done().is_err());
         assert!(Args::parse(vec!["--title".into()]).is_err());
+        // `--revert` takes a value for `plan` only: `reject --revert` is a flag.
+        let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let mut p = Args::parse_for("plan", argv("--close S --revert a1 --revert b2")).unwrap();
+        assert_eq!(p.values("revert").unwrap(), ["a1", "b2"]);
+        let mut r = Args::parse_for("reject", argv("--revert --json")).unwrap();
+        assert!(r.flag("revert") && r.flag("json"));
     }
 }
