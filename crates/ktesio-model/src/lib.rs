@@ -19,7 +19,8 @@ mod util;
 mod version;
 
 pub use branch::{
-    BranchSlice, BranchTask, LENSES, named as branch_slice, on_branch, task as branch_task,
+    BranchSlice, BranchTask, LENSES, SliceCommit, SliceHistory, SliceReverted,
+    named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
 };
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,

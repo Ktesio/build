@@ -93,6 +93,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when no check raises a doubt. One such doubt is a check that runs part of a vitest, jest or pytest suite whose config sets a coverage threshold with coverage on: the part run falls under the threshold though its tests pass, so the warning names the config and the flag that turns coverage off for one run (`--coverage.enabled=false`, `--coverage=false`, `--no-cov`). The config is looked for where the runner starts: the repo root, a `cd` dir, or `--dir`, `--root`, `--rootDir`, `-C` or `--prefix`; `--config` or `-c` names it outright. A test folder counts as the whole suite, and a workspace filter such as `pnpm --filter web` isn't followed.
 - **`dropped`:** the ids of unfinished tasks this call removed: the ones a re-plan left out, or all of them after `close`. It's absent when there are none.
 - **`status`:** `closed` in the reply to `close`. It's absent otherwise.
+- **`commits`:** in the reply to `close`, the slice's commits on HEAD (those with its `Ktesio-Slice:` trailer), newest first, each `{sha, subject, task}`. It reverts nothing. Backing commits out is `ktb plan --close SLICE --revert SHA` on the command line only; the reply then has `reverted`, the full shas, newest first.
 
 ## Verify output
 

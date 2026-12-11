@@ -31,7 +31,7 @@ fn main() -> ExitCode {
     if cmd == update::BG {
         return ExitCode::from(update::background());
     }
-    let res = Args::parse(argv.collect()).and_then(|a| run(&cmd, a));
+    let res = Args::parse_for(&cmd, argv.collect()).and_then(|a| run(&cmd, a));
     match res {
         Ok(code) => {
             update::notice(&cmd);
@@ -788,7 +788,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "plan" => {
             let file = a.value("file")?;
             let close = a.value("close")?;
+            let reverts = a.values("revert")?;
             a.done()?;
+            if !reverts.is_empty() && close.is_none() {
+                return Err(Error::usage(
+                    "--revert needs --close SLICE: it backs out commits of the slice you close",
+                ));
+            }
             let args: ktesio_guard::PlanArgs = if let Some(slice) = close {
                 if file.is_some() {
                     return Err(Error::usage("--close takes a slice id and no plan"));
@@ -813,9 +819,33 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 })?
             };
             let (repo, cfg, mut store) = open(&cwd)?;
-            ktesio_index::sync(&repo, &cfg, &mut store, false)?;
+            // Back the named commits out first: a refusal then leaves the
+            // slice open too, and the close's own records come after.
+            let reverted = if reverts.is_empty() {
+                Vec::new()
+            } else {
+                ktesio_verify::revert_slice(&repo, &store, &args.slice, &reverts)?
+            };
+            // Past this point the revert commit exists: a failure says so.
+            let after = |step: &str, e: Error| {
+                if reverted.is_empty() {
+                    return e;
+                }
+                let by = model::git(&repo.root, &["rev-parse", "--short=12", "HEAD"])
+                    .unwrap_or_default();
+                let m = format!("reverted in {}, but {step} failed: {e}", by.trim());
+                match e {
+                    Error::Usage(_) => Error::usage(m),
+                    Error::Env(_) => Error::env(m),
+                }
+            };
+            ktesio_index::sync(&repo, &cfg, &mut store, false)
+                .map_err(|e| after("the index sync", e.into()))?;
             let host = host_key();
-            let out = ktesio_guard::plan(&repo, &cfg, &store, host, args)?;
+            let slice = args.slice.clone();
+            let mut out = ktesio_guard::plan(&repo, &cfg, &store, host, args)
+                .map_err(|e| after(&format!("closing {slice}"), e))?;
+            out.reverted = reverted;
             emit(json, &out, || human_plan(&out))?;
             0
         }
@@ -1000,6 +1030,17 @@ fn human_plan(p: &ktesio_guard::PlanOut) -> String {
     };
     if !p.dropped.is_empty() {
         s.push_str(&format!("  dropped {}\n", p.dropped.join(" ")));
+    }
+    for c in &p.commits {
+        s.push_str(&format!(
+            "  {}  {}\n",
+            &c.sha[..c.sha.len().min(12)],
+            c.subject
+        ));
+    }
+    if !p.reverted.is_empty() {
+        let short: Vec<&str> = p.reverted.iter().map(|c| &c[..c.len().min(12)]).collect();
+        s.push_str(&format!("  reverted {} in one commit\n", short.join(", ")));
     }
     for t in &p.tasks {
         let tri = if t.needs_triage {
