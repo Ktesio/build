@@ -194,7 +194,7 @@ fn the_plans_own_intent_is_kept_bare() {
     let o = r.plan(now, &[format!("{a}#ac2")]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 
-    let mut got = r.stored();
-    got.sort();
-    assert_eq!(got, vec![r#"["ac1","ac2"]"#, r#"["ac2"]"#]);
+    // The same task for the restated intent re-plans the open slice, which
+    // followed the restatement (int-teqmv9#ac6): its ids are kept bare.
+    assert_eq!(r.stored(), vec![r#"["ac2"]"#]);
 }

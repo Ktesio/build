@@ -686,6 +686,53 @@ pub fn live_intent<'a>(records: &'a [Record], id: &'a str) -> &'a str {
     stands_for(&successors(&intents), id)
 }
 
+/// The live intent `id` stands for when it says what `id` says but for its
+/// status (each step a `--state` restatement or a ktb move, as
+/// [`crate::moves::same_intent`] reads it); else `id` itself. A slice
+/// follows its intent to this id (#265).
+pub fn status_head<'a>(records: &'a [Record], id: &'a str) -> &'a str {
+    let head = live_intent(records, id);
+    let find = |x: &str| {
+        records
+            .iter()
+            .find(|r| r.meta.id == x && r.meta.kind == Kind::Intent)
+    };
+    match (find(id), find(head)) {
+        (Some(a), Some(b)) if head != id && crate::moves::same_intent(a, b) => head,
+        _ => id,
+    }
+}
+
+/// `id` and the intents it superseded, back along `supersedes`, that say
+/// what it says but for their status: the ids a citation of its checks may
+/// name.
+pub fn status_aliases(records: &[Record], id: &str) -> Vec<String> {
+    let by_id: HashMap<&str, &Record> = records
+        .iter()
+        .filter(|r| r.meta.kind == Kind::Intent)
+        .map(|r| (r.meta.id.as_str(), r))
+        .collect();
+    let mut ids = vec![id.to_string()];
+    let Some(&head) = by_id.get(id) else {
+        return ids;
+    };
+    let mut i = 0;
+    while i < ids.len() && ids.len() < 16 {
+        let at = by_id.get(ids[i].as_str()).copied();
+        for old in at
+            .into_iter()
+            .flat_map(|r| &r.meta.supersedes)
+            .filter_map(|s| by_id.get(s.as_str()))
+        {
+            if crate::moves::same_intent(old, head) && !ids.contains(&old.meta.id) {
+                ids.push(old.meta.id.clone());
+            }
+        }
+        i += 1;
+    }
+    ids
+}
+
 /// The active intents `status` counts done: in a status flagged `done`, or
 /// done by their cited checks, trailers and dependencies.
 pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
@@ -1102,8 +1149,13 @@ pub fn progress(
     // Suggest an import only while nothing has been recorded yet.
     let import = import_source(root).filter(|_| records.is_empty());
     // Local state is a hint: ids must be valid, the intent active, and an
-    // intent whose checks are all cited needs no resume.
-    let slice = a.slice.filter(|s| {
+    // intent whose checks are all cited needs no resume. An intent a status
+    // move gave a new id is read as that id (#265).
+    let slice = a.slice.map(|mut s| {
+        s.intent = status_head(records, &s.intent).to_string();
+        s
+    });
+    let slice = slice.filter(|s| {
         s.planned > 0
             && s.id.len() == 10
             && s.id.starts_with("slc-")
