@@ -107,3 +107,16 @@ fn the_skill_triggers_on_a_change_of_direction_and_names_the_recipe() {
         assert!(text.contains(w), "the body names {w:?}: {text}");
     }
 }
+
+/// int-smtjxz#ac3: `ktb help` names the skill.
+#[test]
+fn help_names_the_pivot_skill() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ktb"))
+        .arg("help")
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("ktb-pivot"), "{text}");
+}

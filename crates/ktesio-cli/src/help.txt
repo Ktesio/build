@@ -9,6 +9,7 @@ Skills (Claude Code: /name, Codex: $name)
   ktb-digest   one screen: built, assumptions, cost
   ktb-migrate  move a BMAD or SpecKit repo over
   ktb-learn    turn repeated procedures into skills
+  ktb-pivot    change direction mid-build
 
 Commands
   ktb init [--host auto|claude|codex|copilot|zcode|opencode[,..]] [--yes] [--dry-run]

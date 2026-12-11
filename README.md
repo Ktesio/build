@@ -88,6 +88,7 @@ You then drive Ktesio Build from your agent, through eight skills. In Claude Cod
 | `ktb-sync` | refresh the index after edits, a pull or a branch switch |
 | `ktb-migrate` | import an existing BMAD or SpecKit repo |
 | `ktb-learn` | turn repeated procedures into skills |
+| `ktb-pivot` | change direction mid-build: supersede, close or re-plan, revert only what you name |
 | `ktb-help` | ask what to run next |
 
 ## Hosts
