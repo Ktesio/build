@@ -18,6 +18,36 @@ use ktesio_store::Store;
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+/// `ktesio_model::record`, and for a decision that supersedes decisions,
+/// what was built on them (dec-cz1jfa): the commits on HEAD since each was
+/// written that touch its paths, and this checkout's unfinished tasks whose
+/// files fall under them, by the rule `plan` uses to attach a decision to a
+/// task. Read-only. The one entry for the CLI and the MCP `record` tool.
+pub fn record(repo: &Repo, a: RecordArgs) -> Result<ktesio_model::RecordOut> {
+    let superseded = (a.kind == Kind::Decision).then(|| a.supersedes.clone());
+    let mut out = ktesio_model::record(repo, a)?;
+    if let Some(ids) = superseded.filter(|i| !i.is_empty() && !out.existing) {
+        let mut built = ktesio_model::built_on(repo, &ids)?;
+        if built.iter().any(|b| !b.paths.is_empty()) {
+            let tasks = ktesio_store::unfinished_tasks(&repo.root);
+            for b in &mut built {
+                b.tasks = tasks
+                    .iter()
+                    .filter(|(_, files)| {
+                        files.iter().any(|f| {
+                            let f = f.trim_start_matches("./");
+                            b.paths.iter().any(|p| path_matches(p, f))
+                        })
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+            }
+        }
+        out.built_on = built;
+    }
+    Ok(out)
+}
+
 pub use guard::{CallScore, Cost, Policy, score_call};
 pub use route::{Route, Signals, TIERS, rank, route, signals, tier_up};
 

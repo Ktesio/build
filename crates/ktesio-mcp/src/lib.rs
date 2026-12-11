@@ -336,7 +336,7 @@ impl Server {
             }
             "record" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                serde_json::to_value(model::record(repo, a)?)
+                serde_json::to_value(ktesio_guard::record(repo, a)?)
             }
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);

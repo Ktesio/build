@@ -215,7 +215,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 std::io::stdin().read_to_string(&mut body)?;
             }
             let repo = Repo::discover(&cwd)?;
-            let out = model::record(
+            let out = ktesio_guard::record(
                 &repo,
                 RecordArgs {
                     kind,
@@ -260,7 +260,28 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         took.join("; ")
                     )
                 };
-                format!("{}  {}\n{took}", out.id, out.path)
+                let mut s = format!("{}  {}\n{took}", out.id, out.path);
+                for b in &out.built_on {
+                    let shown = b.commits.len() + b.more;
+                    if shown == 0 && b.tasks.is_empty() {
+                        continue;
+                    }
+                    s.push_str(&format!("Built on {}:\n", b.id));
+                    for c in &b.commits {
+                        s.push_str(&format!(
+                            "  {}  {}\n",
+                            &c.sha[..c.sha.len().min(12)],
+                            c.subject
+                        ));
+                    }
+                    if b.more > 0 {
+                        s.push_str(&format!("  ... and {} more commits\n", b.more));
+                    }
+                    if !b.tasks.is_empty() {
+                        s.push_str(&format!("  tasks not done: {}\n", b.tasks.join(" ")));
+                    }
+                }
+                s
             })?;
             0
         }

@@ -497,6 +497,11 @@ pub struct RecordOut {
     /// What a superseding record took from the records it replaces.
     #[serde(skip_serializing_if = "Inherited::is_empty")]
     pub inherited: Inherited,
+    /// What was built on each decision this one supersedes. Filled by
+    /// `ktesio_guard::record`, which the CLI and MCP call; not by `record`,
+    /// so an import that supersedes many records runs no git per record.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub built_on: Vec<crate::impact::BuiltOn>,
 }
 
 /// Fields `record` filled from the superseded records, as written.
@@ -644,6 +649,7 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
                 path: r.path.clone(),
                 existing: true,
                 inherited: Inherited::default(),
+                built_on: Vec::new(),
             });
         }
     }
@@ -653,6 +659,7 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
         path: r.path,
         existing: false,
         inherited,
+        built_on: Vec::new(),
     })
 }
 
