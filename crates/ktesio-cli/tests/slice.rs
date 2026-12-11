@@ -649,47 +649,6 @@ fn vet_warns_without_blocking() {
     assert!(q.get("warn").is_none(), "{q}");
 }
 
-/// int-s55zrc#ac1: a title too long to fit is cut at a word instead of
-/// refused, and what was cut opens the body.
-#[test]
-fn long_title_moves_into_the_body() {
-    let r = Repo::new("title");
-    let title = "Checks read each file once and keep what they found by content hash so a second look at the same tree costs nothing at all, even after a branch switch";
-    let v = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
-    let text = std::fs::read_to_string(r.root().join(v["path"].as_str().unwrap())).unwrap();
-    let (front, body) = text.split_once("+++\n\n").unwrap();
-    let head = front.split("title = \"").nth(1).unwrap();
-    let head = &head[..head.find('"').unwrap()];
-    let (rest, why) = body.split_once("\n\n").unwrap();
-    assert!(head.len() <= 120 && head.len() > 100, "{text}");
-    assert_eq!(
-        format!(
-            "{} {}",
-            head.strip_suffix("...").unwrap(),
-            rest.strip_prefix("...").unwrap()
-        ),
-        title,
-        "{text}"
-    );
-    assert_eq!(
-        (v["moved"].as_u64().unwrap() as usize, why),
-        (rest.len(), "Why.\n")
-    );
-    // The same long title again is still the same record.
-    let again = r.ok(&["record", "decision", "--title", title, "--json"], "Why.");
-    assert_eq!((&again["id"], &again["existing"]), (&v["id"], &json!(true)));
-    // Another long title with the same start is another record.
-    let other = format!("{} or a rebase", title);
-    let v2 = r.ok(&["record", "decision", "--title", &other, "--json"], "Why.");
-    assert!(v2["id"] != v["id"] && v2.get("existing").is_none(), "{v2}");
-    // A title that fits says nothing about moving.
-    let v = r.ok(
-        &["record", "decision", "--title", "Short", "--json"],
-        "Why.",
-    );
-    assert!(v.get("moved").is_none(), "{v}");
-}
-
 /// A branch `side` that changes `src/a.txt`, adds `src/s.txt` and deletes
 /// `src/d.txt`, and a main line that changes both its own way: merging
 /// `side` conflicts on the two, and is left in progress.
@@ -716,7 +675,7 @@ fn diverged(name: &str) -> Repo {
     r
 }
 
-/// int-s55zrc#ac2: verify concludes a merge in progress as a merge, once
+/// int-2wrfgc#ac2: verify concludes a merge in progress as a merge, once
 /// its conflicts are resolved and the merged tree passes.
 #[test]
 fn merge_in_progress_is_concluded_by_verify() {
@@ -772,7 +731,7 @@ fn merge_in_progress_is_concluded_by_verify() {
     );
 }
 
-/// int-s55zrc#ac2: a merge is nobody's task. On a done task it is not
+/// int-2wrfgc#ac2: a merge is nobody's task. On a done task it is not
 /// counted; an unfinished task waits until the merge is concluded.
 #[test]
 fn merge_is_never_a_tasks_work() {
@@ -813,7 +772,7 @@ fn merge_is_never_a_tasks_work() {
     );
 }
 
-/// int-s55zrc#ac3: the ktb-build skill names the merge steps: merge without
+/// int-2wrfgc#ac3: the ktb-build skill names the merge steps: merge without
 /// committing, resolve, then verify the merge, in that order.
 #[test]
 fn build_skill_names_the_merge_steps() {

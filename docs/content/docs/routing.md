@@ -58,13 +58,13 @@ match is in none of the 4 files in scope: not sized
 
 ### Triage near a boundary
 
-Most tasks never reach a model for routing. A task goes to the `ktb-triage` agent only when nothing is learned or cached for its kind and one of these holds:
+Most tasks never reach a model for routing. A task goes to the `ktb-triage` agent only when nothing is learned for its kind, no task of its kind was triaged in this checkout, and one of these holds:
 
 - its score is the first one past a tier boundary (a score of 1 or 4);
 - it is vague: a goal of fewer than five words with no files;
 - its size is unknown: it lists a folder or glob that nothing narrows.
 
-The plan reply marks such a task `needs_triage`. The host dispatches `ktb-triage`, which picks a tier, an effort and a task kind. Pass the verdict back to `plan` as `triage` with the same `slice`. The verdict is cached per task kind, so the next task of that kind is routed without asking.
+The plan reply marks such a task `needs_triage`. The host dispatches `ktb-triage`, which picks a tier, an effort and a task kind. Pass the verdict back to `plan` as `triage` with the same `slice`. The verdict sets the tier and effort of that task only, and re-plans keep it while the task's goal, files and check stay the same, unless the task has escalated since or its kind has a learned tier. A later task of the same kind isn't sent to triage again, but keeps the tier its own signals give. Its `why` names the task that was triaged, for example `not triaged: tsk-…, also chore, was; tier from this task's own signals`.
 
 ## How each task runs on the host
 
@@ -105,7 +105,7 @@ Every verified attempt is stored as an outcome: task kind, tier, pass, first try
 - **Trying a cheaper tier:** about one task in ten runs one tier lower, to check whether that tier is now enough. It never goes below the floor. `why` prints this as `probing one tier down`.
 - **Floors:** risk tags keep a floor of `balanced`, whatever the history says.
 
-A learned tier also replaces a cached triage verdict for that kind.
+Once a kind has a learned tier, its tasks are no longer sent to triage, and a verdict stored for a task no longer overrides that tier.
 
 Until a kind has outcomes, `why` says so, for example `no feature outcomes recorded yet`. Commits made without `verify` teach the router nothing. Run state belongs to one checkout, so a new worktree or clone starts with no outcomes of its own: share them as in [Teams](#teams).
 
