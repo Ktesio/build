@@ -558,7 +558,8 @@ fn record_and_recall_at_a_terminal() {
         s.json(&["record", "decision", "--title", t], "Why.");
     }
 
-    // A record typed at a terminal reads no body; a long title is cut.
+    // A record typed at a terminal reads no body; a long title is refused
+    // (int-d188gs#ac1).
     let (code, out) = s.tty(&["record", "question", "--title", "Which locales?"], "");
     assert_eq!(code, 0, "{out}");
     let line = out.lines().find(|l| l.starts_with("qst-")).unwrap();
@@ -567,11 +568,8 @@ fn record_and_recall_at_a_terminal() {
     assert!(s.repo().join(path).is_file());
     let long = "word ".repeat(40);
     let (code, out) = s.tty(&["record", "question", "--title", long.trim()], "");
-    assert_eq!(code, 0, "{out}");
-    assert!(
-        out.contains("title cut to fit: ") && out.contains(" bytes moved into the body"),
-        "{out}"
-    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("over the 120 allowed"), "{out}");
 
     let (code, out) = s.tty(&["recall", "--full", &new], "");
     assert_eq!(code, 0, "{out}");

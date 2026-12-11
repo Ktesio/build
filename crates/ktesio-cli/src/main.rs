@@ -236,14 +236,6 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 },
             )?;
             emit(json, &out, || {
-                let cut = if out.moved > 0 {
-                    format!(
-                        "title cut to fit: {} bytes moved into the body\n",
-                        out.moved
-                    )
-                } else {
-                    String::new()
-                };
                 let i = &out.inherited;
                 let mut took = Vec::new();
                 if !i.tracker.is_empty() {
@@ -268,7 +260,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         took.join("; ")
                     )
                 };
-                format!("{}  {}\n{cut}{took}", out.id, out.path)
+                format!("{}  {}\n{took}", out.id, out.path)
             })?;
             0
         }
