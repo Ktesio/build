@@ -5,6 +5,7 @@
 //! host's model and effort for it, inline or subagent, parallel group; and
 //! for each call whether to ask, probe or assume, with a leash.
 
+mod coverage;
 mod guard;
 mod route;
 pub mod team;

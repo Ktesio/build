@@ -84,8 +84,35 @@ pub(crate) fn vet(root: &Path, env: &BTreeMap<String, String>, check: &str) -> V
         v.refuse = Some(r);
     } else if let Some(toks) = lex(check) {
         scan(root, env, check, &toks, &mut v);
+        if let Some(w) = crate::coverage::partial_run(root, &commands(&toks)) {
+            warn(&mut v, w);
+        }
     }
     v
+}
+
+/// Each command's words, in order, with a subshell's `(` and `)` as
+/// commands of their own; a redirect's file is none of them.
+fn commands(toks: &[Tok]) -> Vec<Vec<&str>> {
+    let (mut out, mut file) = (vec![Vec::new()], false);
+    for t in toks {
+        match t {
+            Tok::Word { text, .. } if !std::mem::take(&mut file) => {
+                if let Some(c) = out.last_mut() {
+                    c.push(text.as_str());
+                }
+            }
+            Tok::Word { .. } => {}
+            Tok::Op(o @ ("(" | ")")) => {
+                out.push(vec![*o]);
+                out.push(Vec::new());
+            }
+            Tok::Op(_) => out.push(Vec::new()),
+            Tok::Redirect(_) => file = true,
+        }
+    }
+    out.retain(|c| !c.is_empty());
+    out
 }
 
 fn needs_sh(check: &str) -> bool {
