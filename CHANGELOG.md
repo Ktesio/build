@@ -2,6 +2,45 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.32] - 2026-12-12
+
+You can change direction mid-build. A new `ktb-pivot` skill walks it end to end. `status` names a slice that a rewritten intent left behind. `plan --close` lists the slice's commits and backs out only the ones you name. Superseding a decision shows what was built on it.
+
+### Added
+
+- The `ktb-pivot` skill, for when you say "do it differently", "drop that" or "change of plan" mid-build. It walks the change in seven steps:
+  - read `status` and the slice;
+  - supersede the intent and decisions that changed, showing what was built on them;
+  - re-plan the slice after a status move, or close it after a rewrite;
+  - revert only the commits you name, none by default, and fix partial changes forward;
+  - then run `ktb-build` on the new intent.
+
+  `ktb init` installs it for every host. (#288)
+- `ktb plan --close SLICE` (and the MCP `plan` tool with `slice` and `close`) lists the slice's live commits in `commits`, as `{sha, subject, task}`, newest first. Revert commits and commits already reverted are left out. Nothing is reverted. (#286)
+- `ktb plan --close SLICE --revert SHA` (repeatable, CLI only) reverts exactly the named commits in one commit, with `Ktesio-Slice:` and `Ktesio-Reverted:` trailers. It keeps `.ktesio/` as at HEAD and counts their outcomes as wasted.
+  - It is refused, before any change, for an unknown slice, a sha that isn't one of the slice's live commits, a commit already reverted, a merge commit, a dirty tree, a git operation in progress, or a revert that would overwrite an ignored local file.
+  - A conflict or a refused commit leaves the tree as it was.
+  - Listing and reverting read the branch's own commits, so do them before a squash merge. (#286)
+- `ktb record decision --supersedes DEC` (CLI and MCP) replies with `built_on`, read-only. It lists the commits on HEAD that touch the old decision's `paths` since it was added, and the unfinished tasks whose files fall under them, bounded at 50 each. A `note` says when git or the run state couldn't be read. (#287)
+
+### Changed
+
+- `status` names an open slice whose intent was rewritten with another body, instead of dropping it silently:
+  - `next` is `ktb plan --close <slice>`, and `why` names the old and the live intent.
+  - `status --left` gives `left.slice` the new fields `done`, `unfinished`, `stranded` and `live`.
+  - A slice whose unfinished tasks are only stopped or failed is named too.
+  - Re-planning such a slice onto the new intent is refused. (#285)
+- `reject --revert` shares the revert helper with `plan --close --revert`:
+  - it stages only its own "Rejected:" decision, never other untracked records;
+  - a record a reverted commit deleted stays deleted;
+  - a refused commit keeps the decision file;
+  - its commit gains a `Ktesio-Reverted:` trailer. (#286)
+- The recall benchmark's hit@5 floor is 84% (was 86%), because one edge question moved when the course-correction records landed. With no model it measures 69%, so a broken model still fails. (#285)
+
+### Fixed
+
+- A slice stranded by an intent rewrite no longer fires `slice-closed` or `task-stopped` status moves on the rewritten intent, whether it is closed or its last task is verified. (#285)
+
 ## [0.0.31] - 2026-12-11
 
 `verify --commit` commits only a task's own paths, works on a slice's task from another worktree of the branch, and follows an intent to its new id after a status move. `record` refuses a long title instead of cutting it into the body, a rejected assumption's decision says it does not hold, and a triage verdict routes only the task it was given for.
@@ -488,6 +527,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.32]: https://github.com/Ktesio/build/releases/tag/v0.0.32
 [0.0.31]: https://github.com/Ktesio/build/releases/tag/v0.0.31
 [0.0.30]: https://github.com/Ktesio/build/releases/tag/v0.0.30
 [0.0.29]: https://github.com/Ktesio/build/releases/tag/v0.0.29
