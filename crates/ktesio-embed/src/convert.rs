@@ -3,6 +3,7 @@
 //! compact `model.kte` file.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -15,7 +16,13 @@ const FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetensors"];
 /// The largest model file fetched or read: the default model's weights are
 /// about 30 MB, the largest potion models about 130 MB.
 pub const MAX_FILE_BYTES: u64 = 1 << 30;
-/// Seconds one file of a model may take to download.
+/// The largest `tokenizer.json` read: it is parsed into a JSON tree several
+/// times its size. The default model's is under 1 MB.
+pub const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
+/// The most values a tensor may widen to as f32s (1 GiB of them), so an i8
+/// file under the cap cannot grow to four times its size in memory.
+const MAX_VALUES: usize = (MAX_FILE_BYTES / 4) as usize;
+/// Seconds one try at one file of a model may take (curl retries twice).
 const FETCH_TIMEOUT_S: &str = "600";
 
 /// Download `repo` (e.g. `minishlab/potion-base-8M`) into `dir`, convert it
@@ -52,6 +59,14 @@ pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
             let msg = String::from_utf8_lossy(&st.stderr);
             return Err(Error(format!("fetch {url}: {}", msg.trim())));
         }
+        // curl enforces --max-filesize up front only when the size is announced.
+        let len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(u64::MAX);
+        if len > MAX_FILE_BYTES {
+            let _ = fs::remove_file(&tmp);
+            return Err(Error(format!(
+                "fetch {url}: over the {MAX_FILE_BYTES}-byte limit for a model file"
+            )));
+        }
         fs::rename(&tmp, dir.join(f))?;
     }
     convert_dir(dir, dir)?;
@@ -62,9 +77,11 @@ pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
 /// A hub name stays one folder of the cache: no `..`, no path separator
 /// but the `/` that becomes `--`.
 pub(crate) fn check_name(repo: &str) -> Result<()> {
-    if !repo
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+    // An empty name would be the cache folder itself.
+    if repo.is_empty()
+        || !repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
         || repo.contains("..")
     {
         return Err(Error(format!("bad model name {repo:?}")));
@@ -80,16 +97,35 @@ pub(crate) fn remove_originals(dir: &Path) {
     }
 }
 
-/// Read a model file, refusing one over [`MAX_FILE_BYTES`] before reading it.
-fn read_capped(path: &Path) -> Result<Vec<u8>> {
-    let len = fs::metadata(path)?.len();
-    if len > MAX_FILE_BYTES {
-        return Err(Error(format!(
-            "{}: {len} bytes, over the {MAX_FILE_BYTES}-byte limit for a model file",
-            path.display()
-        )));
+/// Refuse anything but a regular file (after symlinks), before it is opened:
+/// a device such as `/dev/zero` never ends and a FIFO blocks the open.
+/// A symlink to a regular file is fine, as in a Hugging Face snapshot folder.
+pub(crate) fn regular(path: &Path) -> Result<u64> {
+    let meta = fs::metadata(path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+    if !meta.is_file() {
+        return Err(Error(format!("{}: not a regular file", path.display())));
     }
-    Ok(fs::read(path)?)
+    Ok(meta.len())
+}
+
+/// Read a model file of at most `cap` bytes: a larger one is refused before
+/// it is read, and the read stops at the cap if the file grows meanwhile.
+fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
+    let over = || {
+        Error(format!(
+            "{}: over the {cap}-byte limit for this model file",
+            path.display()
+        ))
+    };
+    if regular(path)? > cap {
+        return Err(over());
+    }
+    let mut buf = Vec::new();
+    fs::File::open(path)?.take(cap + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > cap {
+        return Err(over());
+    }
+    Ok(buf)
 }
 
 fn f16_to_f32(h: u16) -> f32 {
@@ -124,6 +160,19 @@ struct Tensor<'a> {
 impl Tensor<'_> {
     fn f32s(&self) -> Result<Vec<f32>> {
         let d = self.data;
+        let width = match self.dtype.as_str() {
+            "F64" => 8,
+            "F32" => 4,
+            "F16" | "BF16" => 2,
+            _ => 1,
+        };
+        if d.len() / width > MAX_VALUES {
+            return Err(Error(format!(
+                "a {} tensor of {} values, over the limit of {MAX_VALUES}",
+                self.dtype,
+                d.len() / width
+            )));
+        }
         Ok(match self.dtype.as_str() {
             "F32" => d
                 .chunks_exact(4)
@@ -208,8 +257,11 @@ fn tensors(bytes: &[u8]) -> Result<Vec<(String, Tensor<'_>)>> {
 /// `src` into `dst/model.kte`. The originals are kept. A model that does not
 /// fit its own shapes is an error, never a panic.
 pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
-    let tok: Value = serde_json::from_slice(&read_capped(&src.join("tokenizer.json"))?)
-        .map_err(|e| Error(format!("tokenizer.json: {e}")))?;
+    let tok: Value = serde_json::from_slice(&read_capped(
+        &src.join("tokenizer.json"),
+        MAX_TOKENIZER_BYTES,
+    )?)
+    .map_err(|e| Error(format!("tokenizer.json: {e}")))?;
     let model = &tok["model"];
     let scheme = match model["type"].as_str() {
         Some("WordPiece") => Scheme::WordPiece,
@@ -246,7 +298,7 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
             .as_array()
             .is_some_and(|a| a.iter().any(|x| x["type"] == "Lowercase"));
 
-    let bytes = read_capped(&src.join("model.safetensors"))?;
+    let bytes = read_capped(&src.join("model.safetensors"), MAX_FILE_BYTES)?;
     let ts = tensors(&bytes)?;
     let find = |want: &[&str]| {
         ts.iter()

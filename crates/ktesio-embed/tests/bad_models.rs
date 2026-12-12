@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ktesio_embed::{MAX_FILE_BYTES, MODEL_FILE, Model, convert_dir, fetch, open};
+use ktesio_embed::{
+    MAX_FILE_BYTES, MAX_TOKENIZER_BYTES, MODEL_FILE, Model, convert_dir, fetch, open,
+};
 use serde_json::{Value, json};
 
 struct Tmp(PathBuf);
@@ -330,16 +332,45 @@ fn truncated_and_corrupted_model_files_are_errors() {
 fn a_model_file_over_the_cap_is_not_read() {
     // int-p3rsze#ac1
     let t = Tmp::new("cap");
-    for big in ["model.safetensors", "tokenizer.json"] {
+    for (big, cap) in [
+        ("model.safetensors", MAX_FILE_BYTES),
+        ("tokenizer.json", MAX_TOKENIZER_BYTES),
+    ] {
         let dir = t.join(big);
         good(&dir, false);
         // Sparse: no disk is written for the hole.
         let f = fs::File::create(dir.join(big)).unwrap();
-        f.set_len(MAX_FILE_BYTES + 1).unwrap();
+        f.set_len(cap + 1).unwrap();
         drop(f);
         let e = convert_dir(&dir, &dir).unwrap_err();
-        assert!(e.0.contains("over the 1073741824-byte limit"), "{big}: {e}");
+        assert!(
+            e.0.contains(&format!("over the {cap}-byte limit")),
+            "{big}: {e}"
+        );
     }
+    assert_eq!(MAX_TOKENIZER_BYTES, 64 << 20);
+
+    // An i8 tensor under the file cap whose values would take four times
+    // its size as f32s is refused before it is widened.
+    let dir = t.join("widen");
+    good(&dir, false);
+    let values = (1u64 << 28) + 4;
+    let header = format!(
+        r#"{{"embeddings":{{"dtype":"I8","shape":[{},4],"data_offsets":[0,{values}]}}}}"#,
+        values / 4
+    );
+    let mut st = (header.len() as u64).to_le_bytes().to_vec();
+    st.extend_from_slice(header.as_bytes());
+    let f = fs::File::create(dir.join("model.safetensors")).unwrap();
+    use std::io::Write;
+    (&f).write_all(&st).unwrap();
+    f.set_len(st.len() as u64 + values).unwrap();
+    drop(f);
+    let e = convert_dir(&dir, &dir).unwrap_err();
+    assert!(
+        e.0.contains("a I8 tensor of 268435460 values, over the limit"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -394,31 +425,56 @@ fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
     if std::env::var_os("KTESIO_EMBED_CHILD").is_some() {
         let root = PathBuf::from(std::env::var("ROOT").unwrap());
         let cache = root.join("home/models");
+        let dir = cache.join("org--tiny");
         match std::env::var("MODE").unwrap().as_str() {
             "http" => {
                 // Plain http is refused before any connection.
-                let e = fetch("org/tiny", &cache.join("org--tiny")).unwrap_err();
+                let e = fetch("org/tiny", &dir).unwrap_err();
                 assert!(e.0.contains("rotocol"), "{e}");
-                assert!(!cache.join("org--tiny/config.json").exists());
+                assert!(!dir.join("config.json").exists());
             }
             "args" => {
                 // The stand-in curl fails; nothing is left behind.
-                let dir = cache.join("org--tiny");
                 let e = fetch("org/tiny", &dir).unwrap_err();
                 assert!(e.0.starts_with("fetch https://hub.invalid/"), "{e}");
                 assert!(!dir.join("config.json.part").exists());
             }
+            "big" => {
+                // The stand-in curl "succeeds" with a file over the cap, as
+                // a server that announces no size can make it.
+                let e = fetch("org/tiny", &dir).unwrap_err();
+                assert!(e.0.contains("over the 1073741824-byte limit"), "{e}");
+                assert!(!dir.join("config.json.part").exists());
+                assert!(!dir.join("config.json").exists());
+            }
             _ => {
                 // int-p3rsze#ac4: downloads left in the cache by an earlier
                 // run are converted and removed, as a fresh fetch removes them.
-                let dir = cache.join("org--left");
-                good(&dir, false);
+                let left = cache.join("org--left");
+                good(&left, false);
                 let m = open("org/left", false).unwrap();
                 assert_eq!(m.tokens("parse"), vec![1]);
-                assert!(dir.join(MODEL_FILE).is_file());
+                assert!(left.join(MODEL_FILE).is_file());
                 for f in ["config.json", "tokenizer.json", "model.safetensors"] {
-                    assert!(!dir.join(f).exists(), "{f} removed from the cache");
+                    assert!(!left.join(f).exists(), "{f} removed from the cache");
                 }
+                // A cached hub model that does not load is removed, so the
+                // next fetch starts over; so is one that does not convert.
+                let broken = cache.join("org--broken");
+                fs::create_dir_all(&broken).unwrap();
+                fs::write(broken.join(MODEL_FILE), b"KTE1 and then nothing").unwrap();
+                assert!(open("org/broken", false).is_err());
+                assert!(!broken.exists(), "a broken cached model is removed");
+                let bad = cache.join("org--bad");
+                write_model(&bad, &wordpiece(WORDS), b"garbage");
+                assert!(open("org/bad", false).is_err());
+                assert!(!bad.exists(), "an unconvertible download is removed");
+                // A missing model is only reported, and the cache is kept.
+                assert!(open("org/none", false).is_err());
+                assert!(left.join(MODEL_FILE).is_file());
+                // An empty name would be the cache folder itself.
+                assert_eq!(open("", false).err().unwrap().0, "bad model name \"\"");
+                assert!(left.join(MODEL_FILE).is_file());
             }
         }
         println!("child done");
@@ -430,7 +486,12 @@ fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
     let home = format!("{root}/home");
     let path = std::env::var("PATH").unwrap_or_default();
     let me = "fetch_is_https_only_bounded_and_cleans_only_the_cache";
-    let child = |mode: &str, endpoint: &str, path: &str| {
+    let child = |mode: &str, path: &str| {
+        let endpoint = if mode == "http" {
+            "http://127.0.0.1:9"
+        } else {
+            "https://hub.invalid"
+        };
         in_child(
             me,
             &[
@@ -442,35 +503,88 @@ fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
             ],
         )
     };
-    child("http", "http://127.0.0.1:9", &path);
-    child("left", "https://hub.invalid", &path);
+    child("left", &path);
 
-    // A stand-in curl on PATH notes the flags it was given.
-    let bin = t.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let args = t.join("curl-args");
-    fs::write(
-        bin.join("curl"),
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 22\n",
-            args.display()
-        ),
-    )
-    .unwrap();
+    // The checks below run curl, or a shell script standing in for it.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        child("http", &path);
+        // A stand-in curl on PATH notes the flags it was given; in "big" mode
+        // it writes a sparse file one byte over the cap and exits 0.
+        let bin = t.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let args = t.join("curl-args");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\n\
+             [ \"$MODE\" = big ] || exit 22\n\
+             /bin/dd if=/dev/null of=\"$out\" bs=1 seek={} 2>/dev/null\n",
+            args.display(),
+            MAX_FILE_BYTES + 1
+        );
+        fs::write(bin.join("curl"), script).unwrap();
         fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        child("args", bin.to_str().unwrap());
+        let got = fs::read_to_string(&args).unwrap();
+        let got: Vec<&str> = got.lines().collect();
+        let has = |flag: &str, value: &str| got.windows(2).any(|w| w == [flag, value]);
+        assert!(has("--proto", "=https,file"), "{got:?}");
+        assert!(has("--proto-redir", "=https"), "{got:?}");
+        assert!(
+            has("--max-filesize", &MAX_FILE_BYTES.to_string()),
+            "{got:?}"
+        );
+        assert!(has("--max-time", "600"), "{got:?}");
+        child("big", bin.to_str().unwrap());
     }
-    child("args", "https://hub.invalid", bin.to_str().unwrap());
-    let got = fs::read_to_string(&args).unwrap();
-    let got: Vec<&str> = got.lines().collect();
-    let has = |flag: &str, value: &str| got.windows(2).any(|w| w == [flag, value]);
-    assert!(has("--proto", "=https,file"), "{got:?}");
-    assert!(has("--proto-redir", "=https"), "{got:?}");
-    assert!(
-        has("--max-filesize", &MAX_FILE_BYTES.to_string()),
-        "{got:?}"
-    );
-    assert!(has("--max-time", "600"), "{got:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn devices_fifos_and_symlinks_out_are_handled() {
+    // int-p3rsze#ac1
+    use std::os::unix::fs::symlink;
+    let t = Tmp::new("special");
+    // A link to /dev/zero reports no size and never ends; it is refused.
+    for f in ["tokenizer.json", "model.safetensors"] {
+        let dir = t.join(&format!("zero-{f}"));
+        good(&dir, false);
+        fs::remove_file(dir.join(f)).unwrap();
+        symlink("/dev/zero", dir.join(f)).unwrap();
+        let e = convert_dir(&dir, &dir).unwrap_err();
+        assert!(e.0.ends_with("not a regular file"), "{f}: {e}");
+    }
+    // A FIFO would block the open forever; it is refused before.
+    let dir = t.join("fifo");
+    good(&dir, false);
+    fs::remove_file(dir.join("tokenizer.json")).unwrap();
+    let st = Command::new("mkfifo")
+        .arg(dir.join("tokenizer.json"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let e = convert_dir(&dir, &dir).unwrap_err();
+    assert!(e.0.ends_with("not a regular file"), "{e}");
+    let kte = t.join("fifo-kte");
+    fs::create_dir_all(&kte).unwrap();
+    let st = Command::new("mkfifo")
+        .arg(kte.join(MODEL_FILE))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let e = Model::load(&kte).err().unwrap();
+    assert!(e.0.ends_with("not a regular file"), "{e}");
+    // A link to a regular file elsewhere is fine, as in a Hugging Face
+    // snapshot folder whose files link to its blobs.
+    let blobs = t.join("blobs");
+    good(&blobs, false);
+    let snap = t.join("snapshot");
+    fs::create_dir_all(&snap).unwrap();
+    for f in ["tokenizer.json", "model.safetensors"] {
+        symlink(blobs.join(f), snap.join(f)).unwrap();
+    }
+    let m = open(snap.to_str().unwrap(), false).unwrap();
+    assert_eq!(m.tokens("parse"), vec![1]);
+    assert!(blobs.join("model.safetensors").is_file(), "blobs kept");
 }

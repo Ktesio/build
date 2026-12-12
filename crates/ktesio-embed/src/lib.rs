@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use convert::{MAX_FILE_BYTES, convert_dir, fetch};
+pub use convert::{MAX_FILE_BYTES, MAX_TOKENIZER_BYTES, convert_dir, fetch};
 
 /// The default model: small, English, 256 dimensions (~8 MB on disk once converted).
 pub const DEFAULT_MODEL: &str = "minishlab/potion-base-8M";
@@ -77,6 +77,7 @@ impl Model {
     /// Load `<dir>/model.kte`.
     pub fn load(dir: &Path) -> Result<Model> {
         let path = dir.join(MODEL_FILE);
+        convert::regular(&path)?;
         let f = fs::File::open(&path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
         // SAFETY: the file is only read; Ktesio Build replaces it by rename, never in place.
         let map = unsafe { memmap2::Mmap::map(&f)? };
@@ -277,30 +278,45 @@ pub fn model_dir(spec: &str) -> Option<PathBuf> {
 /// Load the model named by `spec`, fetching and converting it on first use
 /// when `fetch_ok`. Never fetches a local path, and never deletes a file in
 /// one: only a hub model's downloads in the cache are removed once converted.
+/// A hub model that fails to convert or load is removed from the cache, so
+/// the next fetch starts over instead of failing on the same files forever.
 pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
     let local = Path::new(spec).is_absolute() || spec.starts_with('.');
     if !local {
         convert::check_name(spec)?;
     }
     let dir = model_dir(spec).ok_or_else(|| Error("no cache folder (HOME unset)".into()))?;
-    if dir.join(MODEL_FILE).is_file() {
-        return Model::load(&dir);
-    }
-    if dir.join("model.safetensors").is_file() {
-        convert_dir(&dir, &dir)?;
-        if !local {
-            convert::remove_originals(&dir);
+    let has = |f: &str| dir.join(f).is_file();
+    let not_found = || Error(format!("model {spec} not found at {}", dir.display()));
+    if local {
+        if has(MODEL_FILE) {
+            return Model::load(&dir);
         }
-        return Model::load(&dir);
+        if has("model.safetensors") {
+            convert_dir(&dir, &dir)?;
+            return Model::load(&dir);
+        }
+        return Err(not_found());
     }
-    if !fetch_ok || local {
-        return Err(Error(format!(
-            "model {spec} not found at {}",
-            dir.display()
-        )));
+    // A hub model: `dir` is one checked folder inside ktb's cache.
+    let got = if has(MODEL_FILE) {
+        Model::load(&dir)
+    } else if has("model.safetensors") {
+        convert_dir(&dir, &dir).and_then(|()| {
+            convert::remove_originals(&dir);
+            Model::load(&dir)
+        })
+    } else if fetch_ok {
+        fetch(spec, &dir).and_then(|()| Model::load(&dir))
+    } else {
+        return Err(not_found());
+    };
+    // Another ktb may have finished the same model meanwhile: use it if so.
+    let got = got.or_else(|e| Model::load(&dir).map_err(|_| e));
+    if got.is_err() {
+        let _ = fs::remove_dir_all(&dir);
     }
-    fetch(spec, &dir)?;
-    Model::load(&dir)
+    got
 }
 
 /// Split code identifiers into words: `parseHTTPConfig_file` → `parse HTTP Config file`.
