@@ -476,6 +476,15 @@ pub fn est_tokens(s: &str) -> usize {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    pub(super) struct Rm(pub(super) std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// int-91p6h4#ac1: newlines and tabs stay; ESC, BEL, CR, C1 controls
     /// and bidi or zero-width characters go.
     #[test]
@@ -506,6 +515,7 @@ mod tests {
     #[test]
     fn framework_blocks() {
         let d = std::env::temp_dir().join(format!("kt-fw-{}", std::process::id()));
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(framework_block(&d), None);
         std::fs::write(
@@ -538,7 +548,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(framework_block(&d), Some(("BMAD", "AGENTS.md")));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// int-ztnfhj#ac1, int-ztnfhj#ac2: a title's own mark, not a word in it.
@@ -901,12 +910,14 @@ pub fn read_repo_file(
 
 #[cfg(test)]
 mod repo_file_tests {
+    use super::tests::Rm;
     use super::*;
 
     /// int-1f33gv#ac2: a read stops at its bound; a file over it is refused.
     #[test]
     fn reads_are_bounded() {
         let dir = std::env::temp_dir().join(format!("ktesio-repo-file-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("ten.txt");
         std::fs::write(&f, "0123456789").unwrap();
@@ -915,6 +926,5 @@ mod repo_file_tests {
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
         let e = repo_file(&dir, &dir).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "a folder");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

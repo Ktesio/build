@@ -8370,6 +8370,15 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// int-rm0p4w#ac4: a dated status opens a line, indented or not, or a
     /// sentence; a date in brackets, after a lower-case word or with no
     /// space after the stop does not.
@@ -8447,6 +8456,7 @@ mod tests {
     #[test]
     fn a_large_prd_is_split_into_parts() {
         let root = tmp("split");
+        let _rm = Rm(root.clone());
         std::fs::create_dir_all(root.join(".ktesio")).unwrap();
         let line =
             "the system must keep doing this one thing for every user, every time ".repeat(3);
@@ -8523,7 +8533,6 @@ mod tests {
         assert!(third.stale.is_empty(), "{:?}", third.stale);
         let head = third.items.iter().find(|i| i.state == "changed").unwrap();
         assert_eq!(head.changes.as_ref().unwrap().retires.len(), 1);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// int-0sv1ab#ac3: a dropped spec's intent, plan, clarifications and
@@ -8531,6 +8540,7 @@ mod tests {
     #[test]
     fn dropped_spec_arrives_as_history() {
         let root = tmp("dropped");
+        let _rm = Rm(root.clone());
         std::fs::create_dir_all(root.join(".ktesio")).unwrap();
         let old = "# Feature Specification: Old sync\n\n**Status**: Superseded\n\n## Summary\n\nPoll every minute.\n\n## Clarifications\n\n- Q: Which store? → A: Mongo\n";
         write(&root, "specs/001-old/spec.md", old);
@@ -8664,7 +8674,6 @@ mod tests {
                 .any(|r| !gone.contains(r.meta.id.as_str()) && r.meta.title == "Dropped: Old sync"),
             "no active record still calls it dropped"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// int-0sv1ab#ac2: parts are named after the feature a criteria list
@@ -8725,6 +8734,7 @@ mod tests {
     #[test]
     fn rules_block_reports_and_refreshes() {
         let root = tmp("rules-open");
+        let _rm = Rm(root.clone());
         write(&root, "AGENTS.md", "# R\n\n<!-- bmad:context -->\nno end\n");
         let (found, open) = rules_block(&root, "bmad", true).unwrap();
         assert!(found.is_empty(), "{found:?}");
@@ -8749,7 +8759,6 @@ mod tests {
             Some(true),
             "{text}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -8926,6 +8935,7 @@ mod tests {
     #[test]
     fn decisions_split_sub_sections_and_keys_stay_unique() {
         let root = tmp("sections");
+        let _rm = Rm(root.clone());
         write(
             &root,
             "c.md",
@@ -8963,12 +8973,12 @@ mod tests {
         assert!(c.out[c.out.len() - 1].source.starts_with("f.md@k~2#"));
         // A file is read once, even through a second path.
         assert!(c.read(&root.join("c.md")).is_none());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn bmad_nested_planning_folders_and_epic_headings() {
         let tmp = tmp("bmad");
+        let _rm = Rm(tmp.clone());
         let pa = tmp.join("_bmad-output/planning-artifacts");
         std::fs::create_dir_all(pa.join("architecture/arch-x/reviews")).unwrap();
         std::fs::create_dir_all(pa.join("prds/prd-x")).unwrap();
@@ -9020,7 +9030,6 @@ mod tests {
                 .any(|(_, t)| t.contains("Finding") || *t == "List"),
             "{got:?}"
         );
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A BMAD 6.12 repo: output in docs/_bmad from
@@ -9128,6 +9137,7 @@ mod tests {
     #[test]
     fn bmad_v6_layout() {
         let root = tmp("bmad-v6");
+        let _rm = Rm(root.clone());
         bmad_v6_like(&root);
         let mut c = Ctx::new(&root);
         let scaffold = bmad(&mut c);
@@ -9241,7 +9251,6 @@ mod tests {
             "{scaffold:?}"
         );
         assert!(!scaffold.contains(&"_bmad".to_string()), "{scaffold:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A leading `---` that is a Markdown rule is not front matter.
@@ -9259,6 +9268,7 @@ mod tests {
     #[test]
     fn speckit_realistic_layout() {
         let root = tmp("speckit");
+        let _rm = Rm(root.clone());
         write(
             &root,
             ".specify/memory/constitution.md",
@@ -9365,7 +9375,6 @@ mod tests {
             tasks_status("- [x] a\n- [X] b\n").as_deref(),
             Some("done (tasks.md 2/2)")
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

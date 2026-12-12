@@ -14,10 +14,27 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const BOGUS: &str = "[index]\nmodel = \"off\"\n\n[bogus]\nx = 1\n";
 
+/// A temp folder that is removed when dropped, also when a test fails.
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A repo with `toml` as its config, and a stamp holding `stamp` when given.
-fn repo_with(name: &str, toml: &str, stamp: Option<&[u8]>) -> PathBuf {
+fn repo_with(name: &str, toml: &str, stamp: Option<&[u8]>) -> Tmp {
     let dir = std::env::temp_dir().join(format!("ktesio-older-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let dir = Tmp(dir);
     std::fs::create_dir_all(dir.join(".ktesio")).unwrap();
     std::fs::write(dir.join("ktesio.toml"), toml).unwrap();
     if let Some(s) = stamp {
@@ -25,7 +42,7 @@ fn repo_with(name: &str, toml: &str, stamp: Option<&[u8]>) -> PathBuf {
     }
     let git = Command::new("git")
         .args(["init", "-q"])
-        .current_dir(&dir)
+        .current_dir(&*dir)
         .status()
         .unwrap();
     assert!(git.success());
@@ -33,7 +50,7 @@ fn repo_with(name: &str, toml: &str, stamp: Option<&[u8]>) -> PathBuf {
 }
 
 /// A repo with an unknown table, and a stamp naming `stamp` when given.
-fn repo(name: &str, stamp: Option<&str>) -> PathBuf {
+fn repo(name: &str, stamp: Option<&str>) -> Tmp {
     let text = stamp.map(|s| format!("{s}\n"));
     repo_with(name, BOGUS, text.as_deref().map(str::as_bytes))
 }
@@ -147,8 +164,8 @@ fn mcp_reply_carries_the_versions() {
     let dir = repo("mcp", Some("9.9.9 4f591eae"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_ktb"))
         .arg("mcp")
-        .current_dir(&dir)
-        .env("HOME", &dir)
+        .current_dir(&*dir)
+        .env("HOME", &*dir)
         .env("KTESIO_NO_UPDATE_CHECK", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

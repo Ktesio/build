@@ -162,6 +162,15 @@ mod tests {
     use super::*;
     use crate::{Signals, route};
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn outcome(s: &Store, kind: &str, tier: &str, first: bool) {
         s.conn
             .execute(
@@ -176,6 +185,7 @@ mod tests {
     fn a_teammates_outcomes_teach_this_router() {
         let root = std::env::temp_dir().join(format!("kt-team-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let _rm = Rm(root.clone());
         std::fs::create_dir_all(&root).unwrap();
         let cfg = ktesio_model::Config::default();
         // Medium-sized feature work routes to balanced by its signals.
@@ -207,7 +217,6 @@ mod tests {
         assert_eq!(r.tier, "fast", "{:?}", r.why);
         // Their own file never counts twice for them.
         assert_eq!(load(&root, &theirs).unwrap(), 0);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -771,13 +771,17 @@ mod unix {
     #[test]
     fn a_cache_from_the_future_is_checked_again() {
         let s = Sandbox::new("future");
-        s.index(&["0.0.1"]);
+        s.index(&["0.0.2"]);
         std::fs::create_dir_all(s.0.join("kh")).unwrap();
         std::fs::write(s.cache(), "checked 99999999999\nlatest 0.0.1\nnoted 0\n").unwrap();
         let shown = tty(&s, &s.0, &ktb(), &["--version"], &[]);
         assert!(!shown.contains("is out"), "{shown}");
         let cache = std::fs::read_to_string(s.cache()).unwrap();
         assert!(!cache.contains("checked 99999999999"), "{cache}");
+        // The background check wrote its answer: nothing writes into the
+        // sandbox once the test has removed it.
+        let cache = wait_for(&s.cache(), "latest 0.0.2");
+        assert!(cache.contains("latest 0.0.2"), "{cache}");
     }
 
     /// CI, a host driving ktb, or KTESIO_NO_UPDATE_CHECK turn the check
@@ -808,6 +812,9 @@ mod unix {
             &[("KTESIO_NO_UPDATE_CHECK", "0")],
         );
         assert!(shown.contains("ktb 99.0.0 is out"), "{shown}");
+        // Let that run's background check finish before the cache is reset.
+        let cache = wait_for(&s.cache(), "latest 9.9.9");
+        assert!(cache.contains("latest 9.9.9"), "{cache}");
         // `ktb update` itself never adds the notice.
         std::fs::write(s.cache(), body).unwrap();
         let shown = tty(&s, &s.0, &ktb(), &["update", "--dry-run"], &[]);

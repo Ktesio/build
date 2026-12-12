@@ -23,6 +23,15 @@ impl Drop for Ctx {
     }
 }
 
+/// Removes a folder a test made by hand when the test ends, failing or not.
+struct Rm(PathBuf);
+
+impl Drop for Rm {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn put(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -622,6 +631,7 @@ fn tiny_model(dir: &Path) {
 fn a_local_model_adds_vector_hits_when_no_file_is_named() {
     let model = std::env::temp_dir().join(format!("ktesio-ctx-model-{}", std::process::id()));
     let _ = fs::remove_dir_all(&model);
+    let _rm = Rm(model.clone());
     tiny_model(&model);
     let mut c = Ctx::empty(
         "vectors",
@@ -653,7 +663,6 @@ fn a_local_model_adds_vector_hits_when_no_file_is_named() {
         "Config parsing is done at start.",
     );
     let out = c.pack("parse config files", &[], &[], None);
-    let _ = fs::remove_dir_all(&model);
     assert!(index_summary(&c.store).unwrap()["vectors"] > 0);
     // With no file named, the best hits become the code in scope.
     let code = section(&out.pack, "Code in scope");

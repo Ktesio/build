@@ -168,6 +168,10 @@ impl Repo {
         r.git(&["init", "-q"]);
         r.git(&["config", "user.email", "t@example.com"]);
         r.git(&["config", "user.name", "T"]);
+        // A detached `git maintenance` or `gc` started by a commit would
+        // write into the repo after the test removed it.
+        r.git(&["config", "maintenance.auto", "false"]);
+        r.git(&["config", "gc.auto", "0"]);
         std::fs::write(r.root().join("README.md"), "# app\n").unwrap();
         r.git(&["add", "-A"]);
         r.git(&["commit", "-qm", "start"]);

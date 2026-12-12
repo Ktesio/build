@@ -289,11 +289,21 @@ pub fn write(store: &Store, run: Option<&str>, answer: &str) -> Result<String> {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// int-ctxn13#ac1: STOP and CONT reach the session's group and the
     /// listed agent groups, never what `1`, `0`, `-1` or a word would.
     #[test]
     fn stop_and_continue_skip_what_would_reach_beyond_the_agents() {
         let dir = std::env::temp_dir().join(format!("ktesio-cap-pids-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let pids = dir.join("run.pids");
         let me = std::process::id();
@@ -304,6 +314,5 @@ mod tests {
         std::fs::write(&pids, format!("1\n0\n-1\nabc\n{me}\n {other} \n")).unwrap();
         assert_eq!(groups(4242, &pids), [4242, other]);
         assert_eq!(groups(4242, &dir.join("none.pids")), [4242]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

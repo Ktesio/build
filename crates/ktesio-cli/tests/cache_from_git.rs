@@ -73,6 +73,15 @@ impl Drop for Repo {
     }
 }
 
+/// Removes a folder a test made by hand when the test ends, failing or not.
+struct Rm(PathBuf);
+
+impl Drop for Rm {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn cache(root: &Path) -> PathBuf {
     root.join(".ktesio/cache/index.db")
 }
@@ -239,6 +248,7 @@ fn a_committed_cache_folder_link_is_never_opened() {
 fn a_cache_git_cannot_vouch_for_is_moved_aside() {
     let dir = std::env::temp_dir().join(format!("ktesio-cachegit-nogit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _rm = Rm(dir.clone());
     std::fs::create_dir_all(dir.join(".ktesio")).unwrap();
     std::fs::write(dir.join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
     let db = cache(&dir);
@@ -253,7 +263,6 @@ fn a_cache_git_cannot_vouch_for_is_moved_aside() {
     drop(ktesio_store::Store::open(&dir).unwrap());
     assert!(planted(&dir.join(".ktesio/cache/index.db.unvetted")));
     assert!(!planted(&db), "a new cache");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// int-nw16mw#ac3: a read-only open vets an untracked cache, so git runs
