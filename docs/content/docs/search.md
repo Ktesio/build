@@ -32,7 +32,7 @@ Run state is never dropped, only added to:
 - `outcomes`, which routing learns from
 - `triaged` (`triage` holds what earlier builds stored by kind), `team`, `asm_uses`, `verify_cache`, `meta`
 
-A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on and `trusted_schema` off. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. `status` reads such a file not at all until then (`dec-46j2em`).
+A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. Where git cannot answer (no checkout, git missing), a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-46j2em`).
 
 ## What gets a vector
 

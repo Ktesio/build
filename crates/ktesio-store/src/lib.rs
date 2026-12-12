@@ -150,10 +150,20 @@ CREATE TABLE IF NOT EXISTS team(
 const VETTED: &str = "index.db.vetted";
 /// Where a cache that git tracks is moved, to start a new one.
 const FROM_GIT: &str = "index.db.from-git";
+/// Where a cache git cannot vouch for (no git here, or not a checkout), or
+/// one that is a symlink, is moved, to start a new one.
+const UNVETTED: &str = "index.db.unvetted";
+/// Held while a cache file is vetted, moved or created; never on the usual
+/// open of a vetted cache.
+const LOCK: &str = "vet.lock";
+/// A [`LOCK`] older than this was left by a `ktb` that died.
+const LOCK_STALE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What tells this cache file from a copy of it: device and inode on unix,
-/// the creation time elsewhere. A file checked out of git, or copied, gets
-/// a new one that a committed [`VETTED`] cannot name.
+/// the creation time elsewhere, else its real path. A file checked out of
+/// git, or copied, gets a new one that a committed [`VETTED`] cannot name.
+/// A bind mount, an overlay copy-up or a restored CI cache can change it
+/// too: such a file is vetted once more, and kept when git does not track it.
 fn file_id(path: &Path) -> Option<String> {
     let m = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
@@ -163,65 +173,167 @@ fn file_id(path: &Path) -> Option<String> {
     }
     #[cfg(not(unix))]
     {
-        let t = m
+        match m
             .created()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        Some(t.as_nanos().to_string())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        {
+            Some(t) => Some(t.as_nanos().to_string()),
+            None => Some(format!(
+                "path:{}",
+                std::fs::canonicalize(path).ok()?.display()
+            )),
+        }
     }
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// Whether this machine made or vetted the cache file at `path`.
 fn vetted(dir: &Path, path: &Path) -> bool {
-    file_id(path).is_some_and(|id| std::fs::read_to_string(dir.join(VETTED)).ok() == Some(id))
+    !is_link(path)
+        && file_id(path)
+            .is_some_and(|id| std::fs::read_to_string(dir.join(VETTED)).ok() == Some(id))
 }
 
-/// Whether git tracks the cache: one that came with a clone.
-fn tracked(root: &Path) -> bool {
+fn mark(dir: &Path, path: &Path) {
+    if let Some(id) = file_id(path) {
+        let m = dir.join(VETTED);
+        if std::fs::read_to_string(&m).ok().as_deref() != Some(id.as_str()) {
+            let _ = std::fs::write(m, id);
+        }
+    }
+}
+
+/// What git says of the cache files.
+#[derive(PartialEq)]
+enum Git {
+    Tracked,
+    Untracked,
+    /// No answer: git missing or failing, or no git checkout here.
+    Unknown,
+}
+
+fn tracked(root: &Path) -> Git {
     let names = [DB_FILE, "index.db-wal", "index.db-shm"].map(|n| format!(".ktesio/cache/{n}"));
     let mut args = vec!["ls-files", "-z", "--"];
     args.extend(names.iter().map(String::as_str));
-    ktesio_model::git(root, &args).is_some_and(|o| !o.is_empty())
+    match ktesio_model::git(root, &args) {
+        None => Git::Unknown,
+        Some(o) if o.is_empty() => Git::Untracked,
+        Some(_) => Git::Tracked,
+    }
 }
 
-/// A cache file this machine did not vet is checked once with git: one git
-/// tracks came with a clone, and its run state and index are anyone's, so
-/// it is moved aside and a new cache starts. Otherwise it is vetted as is.
-fn vet(root: &Path, dir: &Path, path: &Path) -> Result<()> {
-    // Checked again after git: another ktb may have vetted it meanwhile.
-    if vetted(dir, path) || !tracked(root) || vetted(dir, path) {
-        return Ok(());
+/// `.ktesio` or `.ktesio/cache` when it is a symlink. Git lists no file
+/// beyond a link, so a committed `.ktesio/cache -> elsewhere/` would pass
+/// [`tracked`] with whatever cache it points at: such a cache is never used.
+fn linked_dir(root: &Path) -> Option<&'static str> {
+    [".ktesio", ".ktesio/cache"]
+        .into_iter()
+        .find(|rel| is_link(&root.join(rel)))
+}
+
+/// Why a cache file not vetted here must not be used, and where it goes.
+fn untrusted(root: &Path, path: &Path) -> Option<(&'static str, String)> {
+    let p = format!(".ktesio/cache/{DB_FILE}");
+    if is_link(path) {
+        return Some((UNVETTED, format!("{p} is a symlink")));
     }
-    for n in ["-wal", "-shm"] {
-        let _ = std::fs::rename(
-            dir.join(format!("{DB_FILE}{n}")),
-            dir.join(format!("{FROM_GIT}{n}")),
-        );
+    match tracked(root) {
+        Git::Untracked => None,
+        Git::Tracked => Some((
+            FROM_GIT,
+            format!("git tracks {p}; a cache from a clone is not trusted"),
+        )),
+        Git::Unknown => Some((
+            UNVETTED,
+            format!(
+                "git could not say whether it tracks {p} (no git, or no checkout here), and this machine did not make it"
+            ),
+        )),
     }
-    // Never left in place to be vetted by the open that follows.
-    std::fs::rename(path, dir.join(FROM_GIT)).map_err(|e| {
+}
+
+/// [`LOCK`], taken by creating it; removed on drop.
+struct VetLock(PathBuf);
+
+impl VetLock {
+    fn take(dir: &Path) -> Result<VetLock> {
+        let p = dir.join(LOCK);
+        let t0 = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&p)
+            {
+                Ok(_) => return Ok(VetLock(p)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > LOCK_STALE);
+                    if stale {
+                        let _ = std::fs::remove_file(&p);
+                    } else if t0.elapsed() > BUSY {
+                        return Err(Error(format!(
+                            ".ktesio/cache/{LOCK}: another ktb is opening the cache; if none is running, remove the file"
+                        )));
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                Err(e) => return Err(Error(format!(".ktesio/cache/{LOCK}: {e}"))),
+            }
+        }
+    }
+}
+
+impl Drop for VetLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Move the cache file and its sidecars to `to`: a write-ahead log left
+/// beside a new cache would be replayed into it.
+fn move_aside(dir: &Path, path: &Path, to: &str) -> Result<()> {
+    let failed = |e: std::io::Error| {
         Error(format!(
-            "git tracks .ktesio/cache/{DB_FILE} and it could not be moved aside ({e}); \
-             untrack it: git rm -r --cached .ktesio/cache"
+            ".ktesio/cache/{DB_FILE} is not trusted and could not be moved aside ({e}); remove it, or untrack it: git rm -r --cached .ktesio/cache"
         ))
-    })?;
-    eprintln!(
-        "ktb: git tracks .ktesio/cache/{DB_FILE}; a cache from a clone is not trusted, so it \
-         was moved to .ktesio/cache/{FROM_GIT} and a new one started. \
-         Untrack it: git rm -r --cached .ktesio/cache"
-    );
-    Ok(())
+    };
+    for n in ["-wal", "-shm"] {
+        match std::fs::rename(
+            dir.join(format!("{DB_FILE}{n}")),
+            dir.join(format!("{to}{n}")),
+        ) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+    }
+    std::fs::rename(path, dir.join(to)).map_err(failed)
 }
 
-/// The cache opened read-only, for readers that must write nothing
-/// (`status`): `None` when there is none, or when it is one git tracks
-/// that no write has moved aside yet ([`Store::open`] does).
+/// The cache opened read-only, for readers that write no state (`status`):
+/// `None` when there is none, or when it is not vetted and git does not
+/// say it is untracked (a cache git tracks waits for [`Store::open`] to
+/// move it). An untracked one is vetted here, so git runs once.
 pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
     let dir = root.join(".ktesio/cache");
     let path = dir.join(DB_FILE);
-    if !path.is_file() || (!vetted(&dir, &path) && tracked(root)) {
+    if linked_dir(root).is_some() || is_link(&path) || !path.is_file() {
         return None;
+    }
+    if !vetted(&dir, &path) {
+        if tracked(root) != Git::Untracked {
+            return None;
+        }
+        mark(&dir, &path);
     }
     Some(
         Connection::open_with_flags(
@@ -233,34 +345,59 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
 }
 
 /// What a cache file may make SQLite do: no SQL functions with side
-/// effects from its schema (views, triggers, defaults), and no writes to
-/// its schema or shadow tables. Set before the first read.
+/// effects from its schema (views, triggers, defaults), no writes to its
+/// schema or shadow tables, and pages checked for cell sizes that point
+/// outside them. Set before the first read.
 fn harden(conn: &Connection) -> rusqlite::Result<()> {
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-    conn.execute_batch("PRAGMA trusted_schema=OFF;")
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;")
 }
 
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
     pub fn open(root: &Path) -> Result<Store> {
+        if let Some(rel) = linked_dir(root) {
+            return Err(Error(format!(
+                "{rel} is a symlink; ktb keeps its cache in a real folder inside the repo: \
+                 remove the link (git rm --cached {rel}, if it is committed) and run ktb again"
+            )));
+        }
         let dir = root.join(".ktesio/cache");
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(DB_FILE);
-        if path.exists() {
-            vet(root, &dir, &path)?;
+        // The usual open: a cache this machine made. Anything else is
+        // settled under the lock, one ktb at a time.
+        let lock = if vetted(&dir, &path) {
+            None
         } else {
-            // A new cache replays no write-ahead log it did not write.
-            let _ = std::fs::remove_file(dir.join("index.db-wal"));
-            let _ = std::fs::remove_file(dir.join("index.db-shm"));
-        }
+            let l = VetLock::take(&dir)?;
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A new cache replays no write-ahead log it did not
+                    // write; under the lock no other ktb is making it.
+                    for n in ["-wal", "-shm"] {
+                        let _ = std::fs::remove_file(dir.join(format!("{DB_FILE}{n}")));
+                    }
+                }
+                _ if vetted(&dir, &path) => {}
+                _ => {
+                    if let Some((to, why)) = untrusted(root, &path) {
+                        move_aside(&dir, &path, to)?;
+                        eprintln!(
+                            "ktb: {why}, so it was moved to .ktesio/cache/{to} and a new one started. \
+                             If git tracks it, untrack it: git rm -r --cached .ktesio/cache"
+                        );
+                    }
+                }
+            }
+            Some(l)
+        };
         let conn = Connection::open(&path)?;
         harden(&conn)?;
-        if let Some(id) = file_id(&path) {
-            let mark = dir.join(VETTED);
-            if std::fs::read_to_string(&mark).ok().as_deref() != Some(id.as_str()) {
-                let _ = std::fs::write(mark, id);
-            }
+        if lock.is_some() {
+            mark(&dir, &path);
         }
+        drop(lock);
         conn.busy_timeout(BUSY)?;
         wal(&conn)?;
         conn.execute_batch(

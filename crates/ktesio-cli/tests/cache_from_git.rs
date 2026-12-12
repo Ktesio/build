@@ -44,7 +44,16 @@ impl Repo {
         );
     }
     fn run(&self, cwd: &Path, args: &[&str]) -> Output {
-        let o = Command::new(env!("CARGO_BIN_EXE_ktb"))
+        let o = self.try_run(cwd, args);
+        assert!(
+            o.status.success(),
+            "ktb {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        o
+    }
+    fn try_run(&self, cwd: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ktb"))
             .args(args)
             .current_dir(cwd)
             .env_clear()
@@ -54,13 +63,7 @@ impl Repo {
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
             .stdin(Stdio::null())
             .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "ktb {args:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        o
+            .unwrap()
     }
 }
 
@@ -190,4 +193,81 @@ fn the_cache_connection_is_hardened() {
         .conn
         .execute_batch("PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=sql;");
     assert!(w.is_err(), "the schema was writable");
+}
+
+/// int-nw16mw#ac2: a committed `.ktesio/cache` that is a symlink to a
+/// folder holding a cache is never opened: git lists no file beyond a link,
+/// so `ls-files` would call that cache untracked.
+#[cfg(unix)]
+#[test]
+fn a_committed_cache_folder_link_is_never_opened() {
+    let r = Repo::new("dirlink");
+    r.run(&r.root(), &["sync", "--json"]);
+    plant(&cache(&r.root()));
+    let c = Connection::open(cache(&r.root())).unwrap();
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    drop(c);
+    // The planted cache moves to `evil/`, and `.ktesio/cache` links to it.
+    let evil = r.root().join("evil");
+    std::fs::create_dir_all(&evil).unwrap();
+    std::fs::rename(cache(&r.root()), evil.join("index.db")).unwrap();
+    std::fs::remove_dir_all(r.root().join(".ktesio/cache")).unwrap();
+    std::os::unix::fs::symlink("../evil", r.root().join(".ktesio/cache")).unwrap();
+    r.git(&r.root(), &["add", "-f", "evil/index.db", ".ktesio/cache"]);
+    r.git(&r.root(), &["commit", "-qm", "commit a linked cache"]);
+
+    let clone = r.dir.join("clone");
+    r.git(&r.dir, &["clone", "-q", "repo", "clone"]);
+    assert!(
+        planted(&cache(&clone)),
+        "the link reaches the planted cache"
+    );
+
+    assert!(ktesio_store::open_read_only(&clone).is_none());
+    let o = r.try_run(&clone, &["sync", "--json"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains(".ktesio/cache is a symlink"), "{err}");
+    assert!(err.contains("git rm --cached .ktesio/cache"), "{err}");
+    assert!(ktesio_store::Store::open(&clone).is_err());
+    assert!(planted(&clone.join("evil/index.db")), "left as it was");
+}
+
+/// int-nw16mw#ac2: where git cannot say (no checkout here), a cache this
+/// machine did not make is moved aside, not trusted; one it made is kept.
+#[test]
+fn a_cache_git_cannot_vouch_for_is_moved_aside() {
+    let dir = std::env::temp_dir().join(format!("ktesio-cachegit-nogit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".ktesio")).unwrap();
+    std::fs::write(dir.join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+    let db = cache(&dir);
+    drop(ktesio_store::Store::open(&dir).unwrap());
+    plant(&db);
+    // Made here: kept, without a git call to settle it.
+    drop(ktesio_store::Store::open(&dir).unwrap());
+    assert!(planted(&db));
+    // A copy from elsewhere (a tarball): its identity is not this file's.
+    std::fs::remove_file(dir.join(".ktesio/cache/index.db.vetted")).unwrap();
+    assert!(ktesio_store::open_read_only(&dir).is_none(), "unread");
+    drop(ktesio_store::Store::open(&dir).unwrap());
+    assert!(planted(&dir.join(".ktesio/cache/index.db.unvetted")));
+    assert!(!planted(&db), "a new cache");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// int-nw16mw#ac3: a read-only open vets an untracked cache, so git runs
+/// once, not on every `status`.
+#[test]
+fn a_read_only_open_vets_an_untracked_cache() {
+    let r = Repo::new("rovet");
+    r.run(&r.root(), &["sync", "--json"]);
+    let vetted = r.root().join(".ktesio/cache/index.db.vetted");
+    let id = std::fs::read_to_string(&vetted).unwrap();
+    std::fs::remove_file(&vetted).unwrap();
+    assert!(matches!(
+        ktesio_store::open_read_only(&r.root()),
+        Some(Ok(_))
+    ));
+    assert_eq!(std::fs::read_to_string(&vetted).unwrap(), id);
 }
