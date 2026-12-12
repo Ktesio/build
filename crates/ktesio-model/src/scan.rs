@@ -86,16 +86,29 @@ struct Entry {
     mode: u32,
     /// Conflicted, skip-worktree, intent-to-add or assume-valid.
     special: bool,
+    /// Conflicted or intent-to-add: `git grep --cached` doesn't read it.
+    unread: bool,
+}
+
+/// What [`index`] reads.
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Index {
+    entries: Vec<Entry>,
+    /// The index file's mtime (s, ns).
+    at: (i64, i64),
+    /// The worktree's own git dir.
+    gitdir: PathBuf,
+    /// The git dir linked worktrees share.
+    common: PathBuf,
 }
 
 fn be32(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
 
-/// The index of a repo whose `.git` is at `root`, the index file's mtime
-/// (s, ns) and the common git dir. `None` for anything this reader
-/// doesn't handle.
-fn index(root: &Path) -> Option<(Vec<Entry>, (i64, i64), PathBuf)> {
+/// The index of a repo whose `.git` is at `root`. `None` for anything
+/// this reader doesn't handle.
+fn index(root: &Path) -> Option<Index> {
     if [
         "GIT_DIR",
         "GIT_INDEX_FILE",
@@ -148,12 +161,16 @@ fn index(root: &Path) -> Option<(Vec<Entry>, (i64, i64), PathBuf)> {
         let id: [u8; 20] = b.get(i + 40..i + 60)?.try_into().ok()?;
         let flags = u16::from_be_bytes(b.get(i + 60..i + 62)?.try_into().ok()?);
         let mut j = i + 62;
-        let mut special = flags & 0x8000 != 0 || flags & 0x3000 != 0;
+        // Stage above 0; then assume-valid.
+        let mut unread = flags & 0x3000 != 0;
+        let mut special = unread || flags & 0x8000 != 0;
         if flags & 0x4000 != 0 {
             if ver < 3 {
                 return None;
             }
             let x = u16::from_be_bytes(b.get(j..j + 2)?.try_into().ok()?);
+            // Intent-to-add; then skip-worktree.
+            unread |= x & 0x2000 != 0;
             special |= x & 0x6000 != 0;
             j += 2;
         }
@@ -192,6 +209,7 @@ fn index(root: &Path) -> Option<(Vec<Entry>, (i64, i64), PathBuf)> {
             stat,
             mode,
             special,
+            unread,
         });
     }
     // A split index keeps entries in another file.
@@ -203,7 +221,12 @@ fn index(root: &Path) -> Option<(Vec<Entry>, (i64, i64), PathBuf)> {
         }
         e += 8 + be32(&b, e + 4)? as usize;
     }
-    Some((v, at, common))
+    Some(Index {
+        entries: v,
+        at,
+        gitdir,
+        common,
+    })
 }
 
 #[cfg(unix)]
@@ -294,7 +317,7 @@ fn parse(text: &str, fp: u64) -> HashMap<&str, Vec<&str>> {
 }
 
 fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Option<String> {
-    let (entries, at, _) = index(root)?;
+    let Index { entries, at, .. } = index(root)?;
     let fp = fingerprint(patterns);
     let file = root.join(CACHE);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -401,9 +424,9 @@ impl<'a> Blobs<'a> {
 /// Matched lines (`path NUL line NUL text`) of the files `target` holds,
 /// leaving out `skip`: the lines of one `git grep <rev>` (each path
 /// without its `<rev>:`) or `git grep --cached`, in the same order. A
-/// blob the scan cache holds is not grepped again; of the blobs grepped,
-/// only those the index holds now are added to it, so old revisions don't
-/// grow it.
+/// blob the scan cache holds at a path where the index holds it is not
+/// grepped again; a grepped blob is added only when the index holds it at
+/// that path, so old revisions don't grow it.
 pub(crate) fn blobs(
     root: &Path,
     target: Blobs,
@@ -437,10 +460,11 @@ fn grep_at(root: &Path, target: Blobs, patterns: &[&str], spec: &[&str]) -> Opti
     Some(s)
 }
 
-/// Paths, blob ids (hex) and whether each is a regular file, of the
-/// blobs in commit `rev`, in tree order (the order `git grep` reads them).
+/// Paths and blob ids (hex) of the regular files in commit `rev`, in tree
+/// order: the files `git grep <rev>` reads, in its order. It reads no
+/// symlink or submodule.
 #[cfg(unix)]
-fn ls_tree(root: &Path, rev: &str) -> Option<Vec<(String, String, bool)>> {
+fn ls_tree(root: &Path, rev: &str) -> Option<Vec<(String, String)>> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(root)
@@ -459,8 +483,8 @@ fn ls_tree(root: &Path, rev: &str) -> Option<Vec<(String, String, bool)>> {
         let (meta, path) = rec.split_once('\t')?;
         let mut f = meta.split(' ');
         let (mode, kind, id) = (f.next()?, f.next()?, f.next()?);
-        if kind == "blob" {
-            v.push((path.to_string(), id.to_string(), mode.starts_with("100")));
+        if kind == "blob" && mode.starts_with("100") {
+            v.push((path.to_string(), id.to_string()));
         }
     }
     Some(v)
@@ -473,11 +497,9 @@ fn ls_tree(root: &Path, rev: &str) -> Option<Vec<(String, String, bool)>> {
 /// unreadable one, a `core.attributesFile` setting or config from the
 /// environment all count as no. Not read: files a config `[include]`
 /// names, and an untracked `.gitattributes` below the top folder (that
-/// would take a walk of the tree). As in the work-tree cache, a blob's
-/// lines are taken to be the same at every path: only attributes that
-/// mark one path binary and not another could tell them apart.
+/// would take a walk of the tree).
 #[cfg(unix)]
-fn plain(root: &Path, common: &Path, entries: &[Entry]) -> bool {
+fn plain(root: &Path, gitdir: &Path, common: &Path, entries: &[Entry]) -> bool {
     let transforms = |t: &str| {
         ["filter", "encoding", "ident"]
             .iter()
@@ -502,7 +524,8 @@ fn plain(root: &Path, common: &Path, entries: &[Entry]) -> bool {
         .or_else(|| home.as_ref().map(|h| h.join(".config")))
         .map(|x| x.join("git"));
     let system = ["/etc", "/usr/local/etc", "/opt/homebrew/etc"].map(Path::new);
-    let mut configs = vec![common.join("config"), common.join("config.worktree")];
+    // A linked worktree keeps its config.worktree in its own git dir.
+    let mut configs = vec![common.join("config"), gitdir.join("config.worktree")];
     configs.extend(system.iter().map(|d| d.join("gitconfig")));
     configs.extend(home.map(|h| h.join(".gitconfig")));
     configs.extend(xdg.as_ref().map(|x| x.join("config")));
@@ -534,40 +557,51 @@ thread_local! {
 
 #[cfg(unix)]
 fn blobs_cached(root: &Path, target: Blobs, patterns: &[&str], skip: &[&str]) -> Option<String> {
-    let (entries, _, common) = index(root)?;
-    if !plain(root, &common, &entries) {
+    let Index {
+        entries,
+        gitdir,
+        common,
+        ..
+    } = index(root)?;
+    if !plain(root, &gitdir, &common, &entries) {
         return None;
     }
-    // Path, blob id and whether a cached answer may serve it: a regular
-    // file, and in the index neither conflicted nor marked (git decides
-    // those).
-    let list: Vec<(String, String, bool)> = match target {
+    // The files git grep reads, with their blob ids: regular files, and
+    // in the index neither conflicted nor intent-to-add.
+    let list: Vec<(String, String)> = match target {
         Blobs::Rev(r) => ls_tree(root, r)?,
         Blobs::Index => entries
             .iter()
-            .filter(|e| e.mode & 0o170000 != 0o160000)
-            .map(|e| {
-                let reg = !e.special && e.mode & 0o170000 == 0o100000;
-                (e.path.clone(), hex(&e.id), reg)
-            })
+            .filter(|e| !e.unread && e.mode & 0o170000 == 0o100000)
+            .map(|e| (e.path.clone(), hex(&e.id)))
             .collect(),
     };
+    // Git decides per path, from attributes, whether a file is binary, so
+    // a cached blob serves, and a grepped one is stored, only at the path
+    // where the index holds it as a plain regular file. Moved files and
+    // skip-worktree or assume-valid entries are grepped.
+    let held: HashMap<&str, String> = entries
+        .iter()
+        .filter(|e| !e.special && e.mode & 0o170000 == 0o100000)
+        .map(|e| (e.path.as_str(), hex(&e.id)))
+        .collect();
     let fp = fingerprint(patterns);
     let text = std::fs::read_to_string(root.join(CACHE)).unwrap_or_default();
     let old = parse(&text, fp);
     let mut seen = HashSet::new();
-    // Path, blob id, regular, served from the cache.
+    // Path, blob id, held by the index there, served from the cache.
     let mut rows: Vec<(&str, &str, bool, bool)> = Vec::new();
     let mut pick: Vec<&str> = Vec::new();
-    for (path, id, reg) in &list {
+    for (path, id) in &list {
         if skipped(skip, path) || !seen.insert(path.as_str()) {
             continue;
         }
-        let hit = *reg && old.contains_key(id.as_str());
+        let here = held.get(path.as_str()) == Some(id);
+        let hit = here && old.contains_key(id.as_str());
         if !hit {
             pick.push(path);
         }
-        rows.push((path, id, *reg, hit));
+        rows.push((path, id, here, hit));
     }
     #[cfg(all(test, unix))]
     GREPPED.with(|g| {
@@ -590,15 +624,9 @@ fn blobs_cached(root: &Path, target: Blobs, patterns: &[&str], skip: &[&str]) ->
         grep_at(root, target, patterns, &spec)?
     };
     let got = by_path(&fresh);
-    // Blobs the index holds as regular files: the only ones worth keeping.
-    let now: HashSet<String> = entries
-        .iter()
-        .filter(|e| !e.special && e.mode & 0o170000 == 0o100000)
-        .map(|e| hex(&e.id))
-        .collect();
     let mut out = String::with_capacity(fresh.len());
     let mut add: Vec<(&str, &[&str])> = Vec::new();
-    for (path, id, reg, hit) in &rows {
+    for (path, id, here, hit) in &rows {
         let lines: &[&str] = match old.get(id) {
             Some(v) if *hit => v,
             _ => got.get(path).map(Vec::as_slice).unwrap_or(&[]),
@@ -609,7 +637,7 @@ fn blobs_cached(root: &Path, target: Blobs, patterns: &[&str], skip: &[&str]) ->
             out.push_str(l);
             out.push('\n');
         }
-        if !hit && *reg && now.contains(*id) && !old.contains_key(id) {
+        if !hit && *here && !old.contains_key(id) {
             add.push((id, lines));
         }
     }
@@ -716,6 +744,15 @@ mod tests {
         std::fs::create_dir_all(wt.join(".ktesio")).unwrap();
         assert!(index(&wt).is_some());
         same(&wt, "linked worktree");
+        // A linked worktree's config.worktree lives in its own git dir.
+        let main = shared(&root);
+        git(&root, &["config", "extensions.worktreeConfig", "true"]);
+        git(
+            &wt,
+            &["config", "--worktree", "core.attributesFile", "/none"],
+        );
+        assert!(!shared(&wt), "the worktree's attributesFile is read");
+        assert_eq!(shared(&root), main, "the main worktree is apart");
         let sha = repo("sha256", &["--object-format=sha256"]);
         assert!(index(&sha).is_none());
         same(&sha, "sha256");
@@ -758,6 +795,12 @@ mod tests {
             let got = blobs(root, target, PATS, SKIP).unwrap();
             assert_eq!(got, full, "{when} {target:?}, round {round}");
         }
+    }
+
+    /// Blob scans may share the cache in this repo.
+    fn shared(root: &Path) -> bool {
+        let i = index(root).unwrap();
+        plain(root, &i.gitdir, &i.common, &i.entries)
     }
 
     fn cache_ids(root: &Path) -> HashSet<String> {
@@ -803,8 +846,7 @@ mod tests {
         }
         // The work tree reads entries the blob scans wrote.
         same(&root, "work tree after blob scans");
-        let (entries, _, common) = index(&root).unwrap();
-        let counted = plain(&root, &common, &entries);
+        let counted = shared(&root);
         std::fs::remove_file(root.join(CACHE)).unwrap();
         if counted {
             assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), usize::MAX);
@@ -817,12 +859,12 @@ mod tests {
         std::fs::remove_file(root.join(CACHE)).unwrap();
         tracked(&root, PATS, SKIP).unwrap();
         if counted {
-            // The symlink: git decides how to read it.
-            assert_eq!(grepped(&root, Blobs::Rev("HEAD")), 1);
-            assert_eq!(grepped(&root, Blobs::Index), 1);
-            // f1 and f4 as they were, never kept.
-            assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), 2);
-            assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), 2);
+            // Nothing changed; git reads no symlink.
+            assert_eq!(grepped(&root, Blobs::Rev("HEAD")), 0);
+            assert_eq!(grepped(&root, Blobs::Index), 0);
+            // f1 and f4 as they were, and f3 before its move, never kept.
+            assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), 3);
+            assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), 3);
             assert!(!cache_ids(&root).contains(&blob_id(&root, "HEAD~2:src/f4.rs")));
         }
         for t in revs.into_iter().chain([Blobs::Index]) {
@@ -840,19 +882,57 @@ mod tests {
         write(&root, ".ktesio/y.md", "// int-abcdef#ac8\n");
         git(&root, &["add", "-f", ".ktesio/y.md"]);
         same_blobs(&root, Blobs::Index, "staged");
+        if counted {
+            // Intent-to-add and the symlink are not read; f5 is new.
+            assert_eq!(grepped(&root, Blobs::Index), 0, "f5 stored");
+        }
         tracked(&root, PATS, SKIP).unwrap();
         same_blobs(&root, Blobs::Index, "staged, work tree scanned");
         same_blobs(&root, Blobs::Rev("HEAD"), "staged, HEAD");
 
         // An attribute that changes content on checkout: nothing is shared.
         write(&root, ".gitattributes", "*.md filter=none\n");
-        let (entries, _, common) = index(&root).unwrap();
-        assert!(!plain(&root, &common, &entries), "untracked at the top");
+        assert!(!shared(&root), "untracked at the top");
         git(&root, &["add", ".gitattributes"]);
-        let (entries, _, common) = index(&root).unwrap();
-        assert!(!plain(&root, &common, &entries), "tracked");
+        assert!(!shared(&root), "tracked");
         for t in revs.into_iter().chain([Blobs::Index]) {
             same_blobs(&root, t, "filter");
         }
+    }
+
+    /// int-ax39nt#ac3: git decides per path whether a file is binary, so a
+    /// blob moved out of a binary path is read there as git reads it, at
+    /// the staged move and in both commits, cold and warm.
+    #[test]
+    fn a_blob_moved_out_of_a_binary_path_matches_a_full_grep() {
+        let root = repo("binary", &[]);
+        let _gone = Gone(vec![root.clone()]);
+        write(&root, ".gitattributes", "*.bin binary\n");
+        write(&root, "notes.bin", "// int-abcdef#ac9\n");
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-qm", "two"]);
+        git(&root, &["mv", "notes.bin", "notes.md"]);
+        let staged = [Blobs::Rev("HEAD"), Blobs::Index];
+        let committed = [Blobs::Rev("HEAD~1"), Blobs::Rev("HEAD")];
+        for (when, targets) in [("staged", staged), ("committed", committed)] {
+            if when == "committed" {
+                git(&root, &["commit", "-qm", "three"]);
+            }
+            let _ = std::fs::remove_file(root.join(CACHE));
+            for t in targets {
+                same_blobs(&root, t, &format!("{when}, cold"));
+            }
+            let _ = std::fs::remove_file(root.join(CACHE));
+            tracked(&root, PATS, SKIP).unwrap();
+            for t in targets {
+                same_blobs(&root, t, &format!("{when}, warm"));
+            }
+        }
+        let full = full_blobs(&root, Blobs::Rev("HEAD"));
+        assert!(
+            full.contains("notes.md\u{0}1\u{0}// int-abcdef#ac9"),
+            "{full}"
+        );
+        assert!(!full_blobs(&root, Blobs::Rev("HEAD~1")).contains("notes.bin"));
     }
 }
