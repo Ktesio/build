@@ -80,6 +80,8 @@ fn bench_pack_prints_a_no_change_sync_and_a_parallel_recall_batch() {
     assert!(ms_after(sync, "median") > 0.0, "{sync}");
     assert!(ms_after(sync, "wall,") >= 0.0, "{sync}");
     assert!(sync.contains("2 runs"), "{sync}");
+    // The fixed generated record set, not a copy of this repo's records.
+    assert!(sync.contains("400 records"), "{sync}");
     let batch = line("8 parallel recall --text:");
     assert!(batch.ends_with("(measured only)"), "{batch}");
     assert!(ms_after(batch, "recall --text:") > 0.0, "{batch}");

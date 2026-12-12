@@ -5,21 +5,31 @@ Assembles a repo of at least 100k lines from the crate sources in the cargo
 registry (present after any build), indexes it, then times `ktb pack`
 end to end (process start, incremental sync, pack) for a few tasks.
 
-Then it adds this repo's own records and prints two more lines, measured only
-(nothing fails on them yet): a `ktb sync` with nothing to do, and 8
-`ktb recall --text` calls started at once, next to one call alone.
+Then it adds the 400 generated records cold-start.py times (bench_records.py)
+and prints two more lines, measured only (nothing fails on them yet): a
+`ktb sync` with nothing to do, and 8 `ktb recall --text` calls started at
+once, next to one call alone. Where Python has no `resource` module (Windows),
+both lines say "CPU n/a" and the pack budget still holds.
 
 Usage: bench-pack.py path/to/ktb [min_lines]
 BENCH_PACK_MODEL sets `[index] model` in the bench repo (default: ktb's own),
 BENCH_PACK_RUNS the runs of the no-change sync (default 5).
 """
-import os, shutil, subprocess, sys, tempfile, time, json, glob, resource, statistics
+import os, shutil, subprocess, sys, tempfile, time, json, glob, statistics
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bench_records import RECORDS, text, write_records  # noqa: E402
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 EXT = (".rs", ".ts", ".tsx", ".js", ".py", ".go", ".java", ".cs", ".kt")
 BUDGET_MS = 1000
 PARALLEL = 8
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-KINDS = ("intents", "decisions", "assumptions", "questions", "lessons", "contracts", "controls")
+# Fixed queries in the records' own words, so the batch searches the same text every run.
+QUERIES = [text(i * 5, 4) for i in range(PARALLEL)]
 
 def lines(d):
     n = 0
@@ -34,7 +44,10 @@ def lines(d):
     return n
 
 def cpu():
-    """User plus system seconds of every child this process has waited for."""
+    """User plus system seconds of every child this process has waited for;
+    None without `resource`."""
+    if resource is None:
+        return None
     r = resource.getrusage(resource.RUSAGE_CHILDREN)
     return r.ru_utime + r.ru_stime
 
@@ -46,22 +59,34 @@ def sync_no_change(repo, ktesio, env, runs):
         out = json.loads(subprocess.run([ktesio, "sync", "--json"], cwd=repo, env=env, check=True,
                                         capture_output=True, text=True).stdout)
         wall.append((time.perf_counter() - t) * 1000)
-        used.append((cpu() - c) * 1000)
+        if c is not None:
+            used.append((cpu() - c) * 1000)
         if out["files"] or out["removed"] or out["records"]:
             sys.exit(f"sync found changes in a repo with none: {out}")
-    return statistics.median(wall), statistics.median(used)
+    return statistics.median(wall), statistics.median(used) if used else None
 
 def recall_batch(repo, ktesio, env, queries):
     """Wall milliseconds until every query's `ktb recall --text` has answered,
-    all started at once, and the CPU milliseconds they used together."""
-    c, t = cpu(), time.perf_counter()
-    procs = [subprocess.Popen([ktesio, "recall", "--text", q, "--json"], cwd=repo, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) for q in queries]
-    for q, p in zip(queries, procs):
-        out, err = p.communicate()
+    all started at once, and the CPU milliseconds they used together (None
+    without `resource`). Every call is waited for, and any still running is
+    killed, before a failure is reported, so none outlives the temp repo."""
+    c, t, procs, errs = cpu(), time.perf_counter(), [], []
+    try:
+        for q in queries:
+            procs.append(subprocess.Popen([ktesio, "recall", "--text", q, "--json"], cwd=repo, env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
+        errs = [p.communicate()[1] for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    wall = (time.perf_counter() - t) * 1000
+    used = None if c is None else (cpu() - c) * 1000
+    for q, p, err in zip(queries, procs, errs):
         if p.returncode != 0:
             sys.exit(f"recall --text {q!r} exited {p.returncode}: {err.decode(errors='replace')}")
-    return (time.perf_counter() - t) * 1000, (cpu() - c) * 1000
+    return wall, used
 
 def main():
     ktesio = os.path.abspath(sys.argv[1])
@@ -128,27 +153,23 @@ def bench(ktesio, want, sized, repo):
     print(f"  pack after edit {ms:6.1f} ms wall")
     print(f"worst pack: {worst:.0f} ms (budget {BUDGET_MS} ms)")
 
-    # This repo's own records, committed and synced, so the lines below load as
-    # many records as a real repo does. Measured only: nothing fails on them yet.
-    records = 0
-    for kind in KINDS:
-        src = os.path.join(ROOT, ".ktesio", kind)
-        if os.path.isdir(src):
-            shutil.copytree(src, os.path.join(repo, ".ktesio", kind), dirs_exist_ok=True)
-            records += sum(f.endswith(".md") for f in os.listdir(src))
+    # A fixed set of 400 generated records, committed and synced, so the lines
+    # below load as many records as a real repo does and stay comparable across
+    # changes. Measured only: nothing fails on them yet.
+    write_records(repo)
     run("git", "add", "-A")
     run("git", "commit", "-qm", "records")
     run(ktesio, "sync", "--json")
     runs = int(os.environ.get("BENCH_PACK_RUNS") or 5)
     wall, used = sync_no_change(repo, ktesio, env, runs)
-    print(f"sync (no change): median {wall:.0f} ms wall, {used:.0f} ms CPU, "
-          f"{runs} runs, {records} records (measured only)")
-    with open(os.path.join(ROOT, "scripts", "bench-recall.json"), encoding="utf-8") as fh:
-        queries = [q for q, _ in json.load(fh)["recall"][:PARALLEL]]
-    one = statistics.median(recall_batch(repo, ktesio, env, [q])[0] for q in queries)
-    wall, used = recall_batch(repo, ktesio, env, queries)
-    print(f"{PARALLEL} parallel recall --text: {wall:.0f} ms wall for the batch, "
-          f"{used:.0f} ms CPU in all, one call alone {one:.0f} ms (measured only)")
+    used = "CPU n/a" if used is None else f"{used:.0f} ms CPU"
+    print(f"sync (no change): median {wall:.0f} ms wall, {used}, "
+          f"{runs} runs, {RECORDS} records (measured only)")
+    one = statistics.median(recall_batch(repo, ktesio, env, [q])[0] for q in QUERIES)
+    batch, used = recall_batch(repo, ktesio, env, QUERIES)
+    used = "CPU n/a" if used is None else f"{used:.0f} ms CPU in all"
+    print(f"{PARALLEL} parallel recall --text: {batch:.0f} ms wall for the batch, "
+          f"{used}, one call alone {one:.0f} ms (measured only)")
     if worst >= BUDGET_MS:
         sys.exit(1)
 
