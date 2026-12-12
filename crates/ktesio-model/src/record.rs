@@ -559,12 +559,17 @@ impl Repo {
                         bad.push((rel, e.to_string()));
                         continue;
                     }
-                    // Listed but gone: a link to nothing.
+                    // Listed but gone: a link to nothing, or removed.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        bad.push((rel, "a link to nothing".to_string()));
+                        bad.push((rel, "gone, or a link to nothing".to_string()));
                         continue;
                     }
-                    Err(e) => return Err(e.into()),
+                    // A link loop, a link through a file, no permission:
+                    // this file is unreadable, the others are not.
+                    Err(e) => {
+                        bad.push((rel, e.to_string()));
+                        continue;
+                    }
                 };
                 let parsed = parse(&text).and_then(|(m, b)| {
                     validate(&m, &b)?;

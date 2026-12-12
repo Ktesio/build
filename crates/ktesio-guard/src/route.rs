@@ -95,6 +95,17 @@ fn stem(p: &str) -> &str {
     n.split('.').next().unwrap_or(n)
 }
 
+/// Whether the folder holding `path` resolves inside the repo. A path a
+/// task names comes from records, and a committed `docs -> ~/.ssh` makes
+/// `docs/config` a file of the user's.
+fn folder_inside(root: &Path, path: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    match (path.parent().and_then(real), real(root)) {
+        (Some(d), Some(r)) => d.starts_with(r),
+        _ => false,
+    }
+}
+
 /// The most of a file [`holds`] reads; a larger one holds nothing.
 const MAX_HOLDS: u64 = 32 * 1024 * 1024;
 
@@ -210,6 +221,7 @@ pub fn signals(
         let inside = !Path::new(f).has_root() && !Path::new(f).is_absolute();
         if inside
             && !f.split('/').any(|c| c == "..")
+            && folder_inside(root, &p)
             && p.is_file()
             && (!narrowed || holds(root, &p, &t.matching))
         {
@@ -550,6 +562,10 @@ mod tests {
             assert!(!holds(&root, &root.join(f), "fn b"), "{f}");
             assert_eq!(lines_on_disk(&root, &root.join(f)), 0, "{f}");
         }
+        // A named path under a folder linked out of the repo.
+        link("docs", &out);
+        assert!(!folder_inside(&root, &root.join("docs/secret.rs")));
+        assert!(folder_inside(&root, &root.join("a.rs")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

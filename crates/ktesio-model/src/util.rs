@@ -769,6 +769,37 @@ pub fn repo_file(
     Ok(meta)
 }
 
+/// `O_NONBLOCK | O_NOCTTY` where their values are known; elsewhere none,
+/// and the identity check after the open still holds.
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64"
+    )
+))]
+const NONBLOCK_NOCTTY: i32 = 0o4000 | 0o400;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const NONBLOCK_NOCTTY: i32 = 0x0004 | 0x20000;
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios")),
+    not(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ))
+))]
+const NONBLOCK_NOCTTY: i32 = 0;
+
 /// The bytes of a [`repo_file`], at most `max` of them: a longer file is
 /// an `InvalidInput` error, read no further than one byte past `max`.
 pub fn read_repo_file(
@@ -782,10 +813,30 @@ pub fn read_repo_file(
     if meta.len() > max {
         return Err(too_large());
     }
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(path)?
-        .take(max + 1)
-        .read_to_end(&mut buf)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Swapped for a FIFO or a terminal after the check above, the open
+        // neither blocks nor takes a controlling terminal.
+        opts.custom_flags(NONBLOCK_NOCTTY);
+    }
+    let f = opts.open(path)?;
+    let got = f.metadata()?;
+    if !got.is_file() || got.len() > max {
+        return Err(Error::new(ErrorKind::InvalidInput, "changed while read"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // The file opened is the one checked, not one swapped in since.
+        if (got.dev(), got.ino()) != (meta.dev(), meta.ino()) {
+            return Err(Error::new(ErrorKind::InvalidInput, "changed while read"));
+        }
+    }
+    let mut buf = Vec::with_capacity(got.len() as usize);
+    f.take(max + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > max {
         return Err(too_large());
     }

@@ -269,7 +269,12 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         .filter_map(|p| {
             let meta = match ktesio_model::repo_file(root, &root.join(p)) {
                 Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                // A link that leaves the repo, or no longer resolves.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::InvalidInput
+                        || fs::symlink_metadata(root.join(p))
+                            .is_ok_and(|m| m.file_type().is_symlink()) =>
+                {
                     return Some(Err(p.as_str()));
                 }
                 Err(_) => return None,

@@ -169,6 +169,18 @@ fn sync_reads_no_file_through_a_link_out_of_the_repo() {
     // A full sync agrees.
     r.ok(&["sync", "--full"]);
     assert!(!r.index().0.contains(&"x.py".to_string()));
+
+    // A file indexed through a link inside the repo whose target goes.
+    r.put("lib/gone.py", "def gone_target():\n    pass\n");
+    r.link("via.py", Path::new("lib/gone.py"));
+    r.commit();
+    r.ok(&["sync"]);
+    assert!(r.index().0.contains(&"via.py".to_string()));
+    r.git(&["rm", "-q", "lib/gone.py"]);
+    r.ok(&["sync"]);
+    let (files, syms) = r.index();
+    assert!(!files.contains(&"via.py".to_string()), "{files:?}");
+    assert!(!syms.contains(&"gone_target".to_string()), "{syms:?}");
 }
 
 /// int-1f33gv#ac1, int-1f33gv#ac2: a link to `/dev/zero`, which reports
@@ -204,6 +216,11 @@ fn records_are_read_only_from_regular_files_in_the_repo() {
     );
     mkfifo(&r.root().join(".ktesio/decisions/dec-xxxxxx.md"));
     r.link(".ktesio/decisions/dec-vvvvvv.md", Path::new("nowhere.md"));
+    // A link to itself: a loop the reader must not stop at.
+    r.link(
+        ".ktesio/decisions/dec-tttttt.md",
+        Path::new("dec-tttttt.md"),
+    );
     // Questions live in a folder that a link takes elsewhere.
     std::fs::create_dir_all(r.outside().join("q")).unwrap();
     let q = text
@@ -218,7 +235,8 @@ fn records_are_read_only_from_regular_files_in_the_repo() {
     for want in [
         ".ktesio/decisions/dec-yyyyyy.md: a link out of the repo",
         ".ktesio/decisions/dec-xxxxxx.md: not a regular file",
-        ".ktesio/decisions/dec-vvvvvv.md: a link to nothing",
+        ".ktesio/decisions/dec-vvvvvv.md: gone, or a link to nothing",
+        ".ktesio/decisions/dec-tttttt.md: ",
         ".ktesio/questions: a link out of the repo",
     ] {
         assert!(invalid.contains(want), "{want} in {s}");
