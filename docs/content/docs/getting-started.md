@@ -50,7 +50,7 @@ cargo install ktesio-build      # from crates.io, builds from source
 brew install ktesio/tap/ktb     # macOS and Linux
 ```
 
-You can also download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). To build a checkout of the repository, run `cargo install --path crates/ktesio-cli`.
+You can also download the archive for your platform from [Releases](https://github.com/Ktesio/build/releases) and put `ktb` on your PATH. Builds cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64) and Windows (x86_64). `cargo install` needs Rust 1.90 or newer: run `rustup update` if it says your rustc is too old. To build a checkout of the repository, run `cargo install --path crates/ktesio-cli`.
 
 ### Verify a download
 

@@ -379,7 +379,13 @@ fn concurrent_syncs_write_one_move() {
     assert_eq!(moved, 1);
     assert_eq!(superseding(&r, "int-f00001"), 1);
     assert_eq!(r.status_of("int-f00001"), "review");
-    assert!(!r.root().join(".ktesio/cache/moves.lock").exists());
+    // The lock file stays; its OS lock was let go.
+    let lock = r.root().join(".ktesio/cache/moves.lock");
+    assert!(
+        ktesio_model::lock_file(&lock, std::time::Duration::ZERO)
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// int-qn0s8w#ac7: an intent whose record has an uncommitted edit that
