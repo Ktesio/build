@@ -114,7 +114,7 @@ It then reports what the tree itself shows, from tracked files. This is what a r
 | `skipped-test` | `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `it.skip(`, `describe.skip(`, `test.skip(`, `xit(`, `xdescribe(`, `t.Skip(` |
 | `unchecked` | `- [ ]` items in Markdown, except in templates |
 
-Markers and skipped tests count in code only: docs folders, Markdown and text files, changelogs, READMEs and man pages are left out. Each signal has a count and up to five locations. `.ktesio/` and the installed skill folders are not scanned.
+Markers and skipped tests count in code only: docs folders, Markdown and text files, changelogs, READMEs and man pages are left out. Each signal has a count and up to five locations. `.ktesio/`, the installed skill folders and the paths in `[index] skip` are not scanned for them.
 
 ## Digest
 

@@ -408,9 +408,10 @@ fn location(path: &str, no: &str, text: &str) -> String {
 }
 
 /// Matches over tracked files (cached per blob, see [`crate::scan`]):
-/// citations, and tree signals when asked. `None` when git could not run
-/// (no git, not a repo).
-fn scan(root: &Path, signals: bool) -> Option<(HashSet<String>, Vec<Signal>)> {
+/// citations, and tree signals when asked, outside the `[index] skip`
+/// paths in `skip` (citations are read everywhere). `None` when git could
+/// not run (no git, not a repo).
+fn scan(root: &Path, signals: bool, skip: &[String]) -> Option<(HashSet<String>, Vec<Signal>)> {
     // Always every pattern, so one cache serves both.
     let patterns: Vec<&str> = std::iter::once(CITE)
         .chain(SIGNALS.iter().copied())
@@ -427,7 +428,7 @@ fn scan(root: &Path, signals: bool) -> Option<(HashSet<String>, Vec<Signal>)> {
         if text.contains("int-") {
             citations(text, &mut cited);
         }
-        if !signals {
+        if !signals || skip.iter().any(|p| crate::util::path_matches(p, path)) {
             continue;
         }
         if let Some(k) = classify(path, text) {
@@ -573,7 +574,7 @@ pub struct Facts {
 /// [`Facts`] per active intent, as `view` shows them. One `git grep` and
 /// one `git log`.
 pub fn facts(root: &Path, records: &[Record], view: View) -> HashMap<String, Facts> {
-    graph_at(root, records, false, view)
+    graph_at(root, records, false, &[], view)
         .st
         .iter()
         .map(|s| {
@@ -770,7 +771,7 @@ pub fn status_aliases(records: &[Record], id: &str) -> Vec<String> {
 /// The active intents `status` counts done: in a status flagged `done`, or
 /// done by their cited checks, trailers and dependencies.
 pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
-    graph(root, records, false)
+    graph(root, records, false, &[])
         .st
         .iter()
         .filter(|s| s.done)
@@ -783,7 +784,7 @@ pub fn done_intents(root: &Path, records: &[Record]) -> HashSet<String> {
 /// checks: a commit, or dependencies done), whatever their status says.
 /// One `git grep` and one `git log`.
 pub fn done_and_built(root: &Path, records: &[Record]) -> (HashSet<String>, HashSet<String>) {
-    let g = graph(root, records, false);
+    let g = graph(root, records, false, &[]);
     let of = |f: fn(&State) -> bool| {
         g.st.iter()
             .filter(|s| f(s))
@@ -871,6 +872,8 @@ pub struct ProgressArgs<'a> {
     pub findings: usize,
     pub questions: usize,
     pub assumptions: usize,
+    /// `[index] skip`: tree signals leave these paths out.
+    pub index_skip: &'a [String],
 }
 
 /// `next`, and `left` when asked. At most two git processes.
@@ -906,11 +909,18 @@ impl Graph<'_> {
 }
 
 /// Intent states from records and git: one `git grep`, one `git log`.
-fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool) -> Graph<'a> {
-    graph_at(root, records, want_signals, View::Work { msg: "" })
+/// `skip`: the `[index] skip` paths, which tree signals leave out.
+fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool, skip: &[String]) -> Graph<'a> {
+    graph_at(root, records, want_signals, skip, View::Work { msg: "" })
 }
 
-fn graph_at<'a>(root: &Path, records: &'a [Record], want_signals: bool, view: View) -> Graph<'a> {
+fn graph_at<'a>(
+    root: &Path,
+    records: &'a [Record],
+    want_signals: bool,
+    skip: &[String],
+    view: View,
+) -> Graph<'a> {
     let gone: HashSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -973,7 +983,7 @@ fn graph_at<'a>(root: &Path, records: &'a [Record], want_signals: bool, view: Vi
         let scanned = match (rev, view) {
             (Some(r), _) => scan_rev(root, r),
             (None, View::Staged { .. }) => scan_staged(root),
-            (None, _) => scan(root, want_signals || empty),
+            (None, _) => scan(root, want_signals || empty, skip),
         };
         let logged = match log {
             Some(h) => h.join().ok().flatten(),
@@ -1076,7 +1086,7 @@ pub fn status_table(root: &Path, records: &[Record]) -> Option<StatusTable> {
     if !Statuses::load(root).custom {
         return None;
     }
-    table_of(&graph(root, records, false))
+    table_of(&graph(root, records, false, &[]))
 }
 
 fn table_of(g: &Graph) -> Option<StatusTable> {
@@ -1133,7 +1143,7 @@ pub fn progress(
     records: &[Record],
     a: ProgressArgs,
 ) -> (Next, Option<Left>, Option<StatusTable>) {
-    let g = graph(root, records, a.left);
+    let g = graph(root, records, a.left, a.index_skip);
     let table = table_of(&g);
     let Graph {
         st,
@@ -1550,7 +1560,7 @@ pub fn goal_view_skipping(
     goal: &str,
     skip: &[String],
 ) -> Option<GoalView> {
-    let g = graph(root, records, false);
+    let g = graph(root, records, false, &[]);
     if !g.ids.contains(goal) {
         return None;
     }
