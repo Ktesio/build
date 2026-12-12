@@ -248,17 +248,51 @@ fn built(repo: &Repo, since: i64) -> Vec<Built> {
         .collect()
 }
 
-/// Commits built on an assumption, newest first: (sha, subject).
-pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
-    let grep = format!("--grep=Ktesio-Assumption: {asm}");
-    git(&repo.root, &["log", "-F", &grep, "--format=%H%x1f%s"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            l.split_once('\x1f')
-                .map(|(a, b)| (a.to_string(), b.to_string()))
+/// Commits whose message holds `grep`, newest first, with the assumptions
+/// their `Ktesio-Assumption:` trailers name: (sha, subject, assumptions).
+fn assumption_commits(repo: &Repo, grep: &str) -> Vec<(String, String, Vec<String>)> {
+    let grep = format!("--grep={grep}");
+    let log = git(
+        &repo.root,
+        &["log", "-F", &grep, "--format=%H%x1f%s%x1f%b%x1e"],
+    )
+    .unwrap_or_default();
+    log.split('\x1e')
+        .filter_map(|c| {
+            let mut it = c.trim_start_matches('\n').splitn(3, '\x1f');
+            let sha = it.next()?.trim().to_string();
+            let subject = it.next()?.to_string();
+            let mut asms: Vec<String> = trailer(it.next().unwrap_or(""), "Ktesio-Assumption")
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            asms.sort();
+            asms.dedup();
+            (!sha.is_empty()).then_some((sha, subject, asms))
         })
         .collect()
+}
+
+/// Commits built on an assumption, newest first: (sha, subject). A commit
+/// counts when one of its `Ktesio-Assumption:` trailers is exactly `asm`.
+pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
+    assumption_commits(repo, &format!("Ktesio-Assumption: {asm}"))
+        .into_iter()
+        .filter(|c| c.2.iter().any(|a| a == asm))
+        .map(|(sha, subject, _)| (sha, subject))
+        .collect()
+}
+
+/// How many commits each assumption has built on it, by the same rule as
+/// `rollback_list`, from one walk of history rather than one per assumption.
+fn rollback_counts(repo: &Repo) -> HashMap<String, usize> {
+    let mut n = HashMap::new();
+    for (_, _, asms) in assumption_commits(repo, "Ktesio-Assumption:") {
+        for a in asms {
+            *n.entry(a).or_insert(0) += 1;
+        }
+    }
+    n
 }
 
 pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Result<DigestOut> {
@@ -296,10 +330,16 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
         out.moves = status_moves(repo, &records, since);
     }
     let act = active(&records);
-    for (id, used, leash) in leashes(store, &act)? {
+    let waiting = leashes(store, &act)?;
+    let counts = if waiting.is_empty() {
+        HashMap::new()
+    } else {
+        rollback_counts(repo)
+    };
+    for (id, used, leash) in waiting {
         let r = act.iter().find(|r| r.meta.id == id).expect("active");
         out.waiting.push(Waiting {
-            commits: rollback_list(repo, &id).len(),
+            commits: counts.get(&id).copied().unwrap_or(0),
             title: r.meta.title.clone(),
             confidence: r.meta.confidence.unwrap_or(0.0),
             id,
