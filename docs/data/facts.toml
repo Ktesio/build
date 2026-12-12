@@ -154,7 +154,7 @@ cap_wait = "30 minutes"
 # Source: crates/ktesio-mcp/src/lib.rs (the tool list) and crates/ktesio-hosts/packages/skills/.
 [surface]
 tools = ["status", "recall", "record", "sync", "pack", "plan", "verify", "check", "digest"]
-skills = ["ktb-build", "ktb-shape", "ktb-digest", "ktb-check", "ktb-sync", "ktb-migrate", "ktb-learn", "ktb-help"]
+skills = ["ktb-build", "ktb-shape", "ktb-digest", "ktb-check", "ktb-sync", "ktb-migrate", "ktb-learn", "ktb-pivot", "ktb-help"]
 record_kinds = ["intent", "decision", "contract", "assumption", "question", "lesson", "control"]
 
 # What each host can do. Source: crates/ktesio-hosts/src/caps.rs (`ktb doctor` prints the same).

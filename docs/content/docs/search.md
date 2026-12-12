@@ -192,6 +192,18 @@ The vector query embeds the same content words the bm25 query ranks on, with no 
 | after, this repo | 67% | 86% | 86% |
 | after, no model, this repo | 52% | 71% | 68% |
 
+The recall hit@5 floor has moved twice, from 88% to 86% and then to 84%. Each time, the records of one feature moved one expected record down the list:
+
+| | Recall hit@1 | Recall hit@5 | Pack hit@5 |
+| --- | --- | --- | --- |
+| 2026-12-08, with the OpenCode host's 15 records | 62% | 88% | 86% |
+| the same, no model | 53% | 71% | 70% |
+| 2026-12-11, with the records of the change-of-direction work | 66% | 84% | 86% |
+| the same, no model | 53% | 69% | 68% |
+
+- **To 86% (`dec-08m392`).** One answer went from fifth place to sixth, which left 51 of 58 questions in the top five. The floor passes at 50. Retuning the ranking to win one question back would fit the 58 questions, not search.
+- **To 84% (`dec-q290fg`).** One answer went from fifth place to ninth, which left 49 of 58. The floor passes at 49, so the measured result sits on it: the next record that moves a question fails CI. It is still 15 points above the no-model result.
+
 `--model` compares another model, or `off`, and only reports.
 
 To evaluate a new model:

@@ -1,6 +1,6 @@
 ---
 title: "Planning and the guard"
-description: "What plan takes and returns, how a slice is re-planned, amended and closed, and how the guard decides which calls to ask you about."
+description: "What plan takes and returns, how a slice is re-planned, amended and closed, how to change direction mid-build, and how the guard decides which calls to ask you about."
 weight: 26
 extra:
   group: "concepts"
@@ -48,7 +48,8 @@ Softer doubts come back in `warn`, once, and don't block:
 - a variable that isn't set where checks run;
 - a command that isn't on `PATH`;
 - another file from outside the repo;
-- an absolute path into this clone.
+- an absolute path into this clone;
+- a check that runs part of a vitest, jest or pytest suite whose config sets a coverage threshold: the part run falls under the threshold though its tests pass. The warning names the config and the flag that turns coverage off for one run. See [Plan output](@/docs/agents.md#plan-output).
 
 Fix a warned check with [amend](#amend-one-task) before you run the slice. A check that a re-plan leaves unchanged isn't vetted again.
 
@@ -67,6 +68,8 @@ A re-plan continues the slice's tasks. A task that carries the `id` of an earlie
 | failed | it keeps its attempts and its tier |
 | changed, stopped or skipped | it starts over |
 | left out of the new plan | it is dropped, unless it is done. The reply names it in `dropped` |
+
+A slice keeps its intent on a re-plan. When that intent got a new id from a status move, the slice follows it, and the reply says so in `slice_intent`. When it was rewritten with another body, the slice is stranded, and a re-plan that names another intent is refused: close the slice and plan the live intent. See [Change direction mid-build](#change-direction-mid-build).
 
 ## Amend one task
 
@@ -113,6 +116,28 @@ The command refuses, and leaves the tree, the index and HEAD as they were, when 
 The "already reverted" tracking reads `Ktesio-Reverted:` trailers on the branch, so rewriting history after a revert (a rebase or a cherry-pick that drops or rewords the trailer) loses it. Reverting a ktb revert commit by hand leaves its original commits hidden from the list.
 
 A clean revert can still break the build, since later work may rely on what it removed. Run `ktb verify` or the repo's checks after it. A commit that only partly holds is better fixed forward in a task of the next slice.
+
+## Change direction mid-build
+
+Sometimes the plan changes after work was planned or committed: you want it done another way, or dropped. No record is edited. You supersede the records that changed, re-plan or close the open slice, and revert only the commits you name.
+
+The `ktb-pivot` skill walks these steps in your agent. Each one is a command you can run yourself:
+
+1. **Read where things stand.** `ktb status` names the open slice, and its `next` says so when a rewrite stranded it. `ktb recall --text "<topic>"` finds the intent and the decisions the change touches.
+2. **Supersede what changed.** Record the intent again with `--supersedes`, its new body and its checks. For each decision that no longer holds, run `ktb record decision --supersedes ID`: the reply's `built_on` lists the commits and the unfinished tasks built on the old choice. See [Superseding](@/docs/records.md#superseding).
+3. **Re-plan or close the open slice.** Which one depends on how the intent changed:
+
+   | The intent got | The open slice | Do |
+   | --- | --- | --- |
+   | another status only (`--state`) | follows the intent to its new id | [re-plan](#re-planning) it, or [amend](#amend-one-task) its tasks |
+   | another body | is stranded: its tasks were planned for the old body's checks | [close it](#close-a-slice) with `ktb plan --close SLICE`, then plan the live intent |
+
+4. **Back out code only when you say so.** The close lists the slice's commits. Name the ones to revert with `--revert SHA`. None is reverted by default. See [Back out what a slice committed](#back-out-what-a-slice-committed). When only part of a commit is wrong, leave it and fix it forward in a task of the next slice. After a revert, run the repo's checks before you plan again.
+5. **Build the live intent**, with `ktb-build`.
+
+The skill asks you, in one message, which intent or decisions change and whether the slice's finished work still holds. With nobody there to answer, it reverts nothing.
+
+A guess that turned out wrong is not a change of direction. Settle that assumption with `ktb reject ASM`, and add `--revert` to undo the commits built on it. See [Reject and revert](@/docs/verification.md#reject-and-revert).
 
 ## Goals are planned part by part
 

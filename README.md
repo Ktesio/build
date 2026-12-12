@@ -77,7 +77,7 @@ ktb doctor    # what each host can do here, and the fallback when it can't
 
 `init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again is safe: it rewrites only files whose content changed. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
 
-You then drive Ktesio Build from your agent, through eight skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
+You then drive Ktesio Build from your agent, through nine skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
 | Skill | Use it to |
 | --- | --- |

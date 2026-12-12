@@ -81,7 +81,7 @@ ktb doctor    # what each host can do here, and the fallback when it can't
 
 Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
-## The eight skills
+## The nine skills
 
 You drive Ktesio Build from your agent, through skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
@@ -97,7 +97,7 @@ You drive Ktesio Build from your agent, through skills. In Claude Code a skill i
 | `ktb-pivot` | change direction mid-build: supersede, close or re-plan, revert only what you name |
 | `ktb-help` | ask what to run next |
 
-Every skill calls `ktb` commands, and you can run those yourself. [CLI](@/docs/cli.md) lists them.
+Every skill calls `ktb` commands, and you can run those yourself. [CLI](@/docs/cli.md) lists them. [Change direction mid-build](@/docs/planning.md#change-direction-mid-build) has the steps `ktb-pivot` walks.
 
 ## Your first build
 

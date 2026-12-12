@@ -57,7 +57,7 @@ Ktesio Build's own prompt cost has ceilings too, checked in CI by `crates/ktesio
 | --- | --- |
 | `cost` | one row per tier: `tier`, `tasks`, `first_try` and `tokens`. `tasks` counts verified attempts on that tier, and `first_try` the ones that passed first time |
 | `planning_share` | planning tokens over all tokens. Planning tokens are what the host passed to `plan` as `tokens` |
-| `wasted_share` | tokens spent on work that was later rolled back, over all tokens. Work is rolled back when you reject the assumption it was built on |
+| `wasted_share` | tokens spent on work that was later rolled back, over all tokens. Work is rolled back when you reject the assumption it was built on, or back its commits out with `ktb plan --close SLICE --revert SHA` |
 | `estimated` | true when any count is an estimate. The table in `text` then has an `Estimated` column |
 | `estimated_tasks`, `estimated_tokens` | on each tier's row: how many of its attempts, and how many of its tokens, are estimates |
 
