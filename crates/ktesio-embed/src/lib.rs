@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use convert::{convert_dir, fetch};
+pub use convert::{MAX_FILE_BYTES, convert_dir, fetch};
 
 /// The default model: small, English, 256 dimensions (~8 MB on disk once converted).
 pub const DEFAULT_MODEL: &str = "minishlab/potion-base-8M";
@@ -97,31 +97,49 @@ impl Model {
         } else {
             Scheme::WordPiece
         };
+        // Every count and offset comes from the file, so each is checked
+        // against its length: a bad file is an error, never a panic.
+        let truncated = || Error(format!("{}: truncated", path.display()));
+        // A vocabulary entry takes at least its two length bytes.
+        if n > (b.len() - 24) / 2 {
+            return Err(truncated());
+        }
         let mut at = 24;
         let mut vocab = HashMap::with_capacity(n);
         for i in 0..n {
-            let len = u16::from_le_bytes([b[at], b[at + 1]]) as usize;
+            let len = b.get(at..at + 2).ok_or_else(truncated)?;
+            let len = u16::from_le_bytes([len[0], len[1]]) as usize;
             at += 2;
-            let s = std::str::from_utf8(&b[at..at + len]).map_err(|e| Error(e.to_string()))?;
+            let s = b.get(at..at + len).ok_or_else(truncated)?;
+            let s = std::str::from_utf8(s).map_err(|e| Error(e.to_string()))?;
             vocab.insert(s.into(), i as u32);
             at += len;
         }
-        at = at.div_ceil(4) * 4;
-        let weights_at = (flags & 2 != 0).then(|| {
-            let w = at;
-            at += 4 * n;
-            w
-        });
-        let mapping_at = (flags & 4 != 0).then(|| {
-            let m = at;
-            at += 4 * n;
-            m
-        });
-        let scales_at = at;
-        at += 4 * rows;
-        let rows_at = at;
-        if b.len() < rows_at + rows * dim {
-            return Err(Error(format!("{}: truncated", path.display())));
+        let at = at.div_ceil(4) * 4;
+        let table = 4 * n;
+        let weights_at = (flags & 2 != 0).then_some(at);
+        let mapping_at =
+            (flags & 4 != 0).then(|| at + if weights_at.is_some() { table } else { 0 });
+        let scales_at = mapping_at.or(weights_at).map_or(at, |t| t + table);
+        let rows_at = rows
+            .checked_mul(4)
+            .and_then(|s| scales_at.checked_add(s))
+            .filter(|&r| r <= b.len())
+            .ok_or_else(truncated)?;
+        rows.checked_mul(dim)
+            .and_then(|s| rows_at.checked_add(s))
+            .filter(|&end| end <= b.len())
+            .ok_or_else(truncated)?;
+        // Every token must point at a row, as `row` reads it unchecked.
+        let corrupt = |why: &str| Error(format!("{}: {why}", path.display()));
+        match mapping_at {
+            Some(m) => {
+                if (0..n).any(|i| u32_at(b, m + 4 * i) as usize >= rows) {
+                    return Err(corrupt("a token maps past the last row"));
+                }
+            }
+            None if n > rows => return Err(corrupt("fewer rows than tokens")),
+            None => {}
         }
         let id = format!("{:016x}", fnv(&b[..b.len().min(1 << 20)]) ^ b.len() as u64);
         Ok(Model {
@@ -257,17 +275,25 @@ pub fn model_dir(spec: &str) -> Option<PathBuf> {
 }
 
 /// Load the model named by `spec`, fetching and converting it on first use
-/// when `fetch_ok`. Never fetches a local path.
+/// when `fetch_ok`. Never fetches a local path, and never deletes a file in
+/// one: only a hub model's downloads in the cache are removed once converted.
 pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
+    let local = Path::new(spec).is_absolute() || spec.starts_with('.');
+    if !local {
+        convert::check_name(spec)?;
+    }
     let dir = model_dir(spec).ok_or_else(|| Error("no cache folder (HOME unset)".into()))?;
     if dir.join(MODEL_FILE).is_file() {
         return Model::load(&dir);
     }
     if dir.join("model.safetensors").is_file() {
         convert_dir(&dir, &dir)?;
+        if !local {
+            convert::remove_originals(&dir);
+        }
         return Model::load(&dir);
     }
-    if !fetch_ok || Path::new(spec).is_absolute() || spec.starts_with('.') {
+    if !fetch_ok || local {
         return Err(Error(format!(
             "model {spec} not found at {}",
             dir.display()
@@ -345,7 +371,7 @@ pub(crate) mod tests {
         let d = std::env::temp_dir().join(format!("ktesio-embed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         tiny_model(&d);
-        assert!(!d.join("model.safetensors").exists(), "originals removed");
+        assert!(d.join("model.safetensors").exists(), "originals kept");
         let m = Model::load(&d).unwrap();
         assert_eq!(m.dim(), 8);
         assert_eq!(m.tokens("Payments"), vec![9, 10, 5]);

@@ -12,23 +12,35 @@ use crate::{Error, MAGIC, MODEL_FILE, Result, Scheme};
 
 const FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetensors"];
 
-/// Download `repo` (e.g. `minishlab/potion-base-8M`) into `dir` and convert it.
+/// The largest model file fetched or read: the default model's weights are
+/// about 30 MB, the largest potion models about 130 MB.
+pub const MAX_FILE_BYTES: u64 = 1 << 30;
+/// Seconds one file of a model may take to download.
+const FETCH_TIMEOUT_S: &str = "600";
+
+/// Download `repo` (e.g. `minishlab/potion-base-8M`) into `dir`, convert it
+/// and remove the downloaded files.
 pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
-    if !repo
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
-        || repo.contains("..")
-    {
-        return Err(Error(format!("bad model name {repo:?}")));
-    }
+    check_name(repo)?;
     fs::create_dir_all(dir)?;
     let base =
         std::env::var("KTESIO_HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".into());
     for f in FILES {
         let url = format!("{base}/{repo}/resolve/main/{f}");
         let tmp = dir.join(format!("{f}.part"));
+        // https only (file:// for local mirrors and tests), on redirects too,
+        // bounded in size and time, as `ktb update` fetches.
         let st = Command::new("curl")
-            .args(["-fsSL", "--retry", "2", "--connect-timeout", "10", "-o"])
+            .args([
+                "--proto",
+                "=https,file",
+                "--proto-redir",
+                "=https",
+                "--max-filesize",
+            ])
+            .arg(MAX_FILE_BYTES.to_string())
+            .args(["-fsSL", "--retry", "2", "--connect-timeout", "10"])
+            .args(["--max-time", FETCH_TIMEOUT_S, "-o"])
             .arg(&tmp)
             .arg(&url)
             .stdin(Stdio::null())
@@ -42,7 +54,42 @@ pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
         }
         fs::rename(&tmp, dir.join(f))?;
     }
-    convert_dir(dir, dir)
+    convert_dir(dir, dir)?;
+    remove_originals(dir);
+    Ok(())
+}
+
+/// A hub name stays one folder of the cache: no `..`, no path separator
+/// but the `/` that becomes `--`.
+pub(crate) fn check_name(repo: &str) -> Result<()> {
+    if !repo
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        || repo.contains("..")
+    {
+        return Err(Error(format!("bad model name {repo:?}")));
+    }
+    Ok(())
+}
+
+/// Remove the model2vec files `fetch` downloaded into a cache folder once
+/// `model.kte` is written. Never called on a folder the user named.
+pub(crate) fn remove_originals(dir: &Path) {
+    for f in FILES {
+        let _ = fs::remove_file(dir.join(f));
+    }
+}
+
+/// Read a model file, refusing one over [`MAX_FILE_BYTES`] before reading it.
+fn read_capped(path: &Path) -> Result<Vec<u8>> {
+    let len = fs::metadata(path)?.len();
+    if len > MAX_FILE_BYTES {
+        return Err(Error(format!(
+            "{}: {len} bytes, over the {MAX_FILE_BYTES}-byte limit for a model file",
+            path.display()
+        )));
+    }
+    Ok(fs::read(path)?)
 }
 
 fn f16_to_f32(h: u16) -> f32 {
@@ -119,14 +166,14 @@ fn tensors(bytes: &[u8]) -> Result<Vec<(String, Tensor<'_>)>> {
     if bytes.len() < 8 {
         return Err(Error("safetensors: too short".into()));
     }
-    let n = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
-    let header: Value = serde_json::from_slice(
-        bytes
-            .get(8..8 + n)
-            .ok_or_else(|| Error("safetensors: bad header".into()))?,
-    )
-    .map_err(|e| Error(format!("safetensors header: {e}")))?;
-    let data = &bytes[8 + n..];
+    let end = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
+        .ok()
+        .and_then(|n| n.checked_add(8))
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| Error("safetensors: bad header".into()))?;
+    let header: Value = serde_json::from_slice(&bytes[8..end])
+        .map_err(|e| Error(format!("safetensors header: {e}")))?;
+    let data = &bytes[end..];
     let mut out = Vec::new();
     for (name, t) in header.as_object().into_iter().flatten() {
         if name == "__metadata__" {
@@ -158,9 +205,10 @@ fn tensors(bytes: &[u8]) -> Result<Vec<(String, Tensor<'_>)>> {
 }
 
 /// Convert a model2vec folder (`model.safetensors`, `tokenizer.json`) in
-/// `src` into `dst/model.kte`, then remove the originals when `src == dst`.
+/// `src` into `dst/model.kte`. The originals are kept. A model that does not
+/// fit its own shapes is an error, never a panic.
 pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
-    let tok: Value = serde_json::from_slice(&fs::read(src.join("tokenizer.json"))?)
+    let tok: Value = serde_json::from_slice(&read_capped(&src.join("tokenizer.json"))?)
         .map_err(|e| Error(format!("tokenizer.json: {e}")))?;
     let model = &tok["model"];
     let scheme = match model["type"].as_str() {
@@ -190,14 +238,15 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
         Scheme::WordPiece => model["unk_token"]
             .as_str()
             .and_then(|u| vocab.iter().find(|(_, w)| w == u).map(|(i, _)| *i)),
-        Scheme::Unigram => model["unk_id"].as_u64().map(|x| x as u32),
-    };
+        Scheme::Unigram => model["unk_id"].as_u64().and_then(|x| u32::try_from(x).ok()),
+    }
+    .filter(|&u| (u as usize) < n);
     let lowercase = tok["normalizer"]["lowercase"].as_bool().unwrap_or(false)
         || tok["normalizer"]["normalizers"]
             .as_array()
             .is_some_and(|a| a.iter().any(|x| x["type"] == "Lowercase"));
 
-    let bytes = fs::read(src.join("model.safetensors"))?;
+    let bytes = read_capped(&src.join("model.safetensors"))?;
     let ts = tensors(&bytes)?;
     let find = |want: &[&str]| {
         ts.iter()
@@ -210,6 +259,21 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
         return Err(Error("embeddings must be 2-D".into()));
     };
     let vals = emb.f32s()?;
+    if rows == 0 || dim == 0 || rows.checked_mul(dim) != Some(vals.len()) {
+        return Err(Error(format!(
+            "embeddings: shape [{rows}, {dim}] does not fit its {} values",
+            vals.len()
+        )));
+    }
+    let fits = |what: &str, x: usize| {
+        u32::try_from(x).map_err(|_| Error(format!("{what}: {x} is too large")))
+    };
+    let header = [
+        fits("dimensions", dim)?,
+        fits("vocabulary", n)?,
+        fits("rows", rows)?,
+        unk.map_or(0, |u| u + 1),
+    ];
     let weights = find(&["weights"]).map(|t| t.f32s()).transpose()?;
     let mapping = find(&["mapping"]).map(|t| t.ints()).transpose()?;
     if mapping.is_none() && rows < n {
@@ -218,7 +282,7 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
 
     let mut out = Vec::with_capacity(32 + n * 12 + rows * (dim + 4));
     out.extend_from_slice(MAGIC);
-    for x in [dim as u32, n as u32, rows as u32, unk.map_or(0, |u| u + 1)] {
+    for x in header {
         out.extend_from_slice(&x.to_le_bytes());
     }
     let flags = u8::from(lowercase)
@@ -226,10 +290,13 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
         | if mapping.is_some() { 4 } else { 0 };
     out.extend_from_slice(&[flags, scheme as u8, 0, 0]);
     for (_, w) in &vocab {
-        let w = w.as_bytes();
-        let len = w.len().min(u16::MAX as usize);
+        // A longer piece is cut on a char boundary, so the file stays UTF-8.
+        let mut len = w.len().min(u16::MAX as usize);
+        while !w.is_char_boundary(len) {
+            len -= 1;
+        }
         out.extend_from_slice(&(len as u16).to_le_bytes());
-        out.extend_from_slice(&w[..len]);
+        out.extend_from_slice(&w.as_bytes()[..len]);
     }
     while out.len() % 4 != 0 {
         out.push(0);
@@ -266,11 +333,6 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
     let tmp = dst.join(format!("{MODEL_FILE}.tmp{}", std::process::id()));
     fs::write(&tmp, &out)?;
     fs::rename(&tmp, dst.join(MODEL_FILE))?;
-    if src == dst {
-        for f in FILES {
-            let _ = fs::remove_file(src.join(f));
-        }
-    }
     Ok(())
 }
 

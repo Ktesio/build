@@ -118,11 +118,9 @@ fn open_converts_a_local_folder_once_and_embeds() {
     );
     let m = open(spec, false).unwrap();
     assert!(dir.join(MODEL_FILE).is_file());
+    // int-p3rsze#ac4: the user's folder keeps its files.
     for f in ["model.safetensors", "tokenizer.json", "config.json"] {
-        assert!(
-            !dir.join(f).exists(),
-            "{f} removed after converting in place"
-        );
+        assert!(dir.join(f).is_file(), "{f} kept after converting in place");
     }
     // The second open loads the converted file.
     let again = open(spec, false).unwrap();
