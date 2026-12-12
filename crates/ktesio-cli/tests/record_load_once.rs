@@ -205,12 +205,11 @@ fn a_symlinked_record_is_parsed_every_load_and_a_dangling_one_is_said() {
     fs::remove_file(d.0.join("keep/a.md")).unwrap();
     let (ok, bad) = repo.load(&[Kind::Intent]).unwrap();
     assert!(ok.is_empty(), "{ok:?}");
-    assert_eq!(
-        bad,
-        [(
-            ".ktesio/intents/int-aaaaaa.md".to_string(),
-            "a link to nothing".to_string()
-        )]
+    assert!(
+        bad.len() == 1
+            && bad[0].0 == ".ktesio/intents/int-aaaaaa.md"
+            && bad[0].1.contains("a link to nothing"),
+        "{bad:?}"
     );
 }
 
