@@ -53,6 +53,10 @@ fn set(caps: &mut [Cap], name: &str, state: State, how: String, fallback: &str) 
 }
 
 const REINIT: &str = "run `ktb init`";
+/// A rules or MCP file ktb cannot read: init refuses to rewrite it.
+const UNREADABLE: &str = "save it as UTF-8 text (or move it aside), then run `ktb init`";
+/// A plan init would stop on (a file it cannot read or parse).
+const BLOCKED: &str = "fix the file it names (or move it aside), then run `ktb init`";
 const CLI_TWINS: &str = "use the CLI twins: ktb status | recall | record";
 
 pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
@@ -135,27 +139,30 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     if let Some(r) = &repo {
         k.push(
             match hosts::block_current(&r.root, "AGENTS.md", &hosts::rules_for(&r.root)) {
-                Some(true) => row("rules", State::Yes, "AGENTS.md block is current", ""),
-                Some(false) => row(
+                Ok(Some(true)) => row("rules", State::Yes, "AGENTS.md block is current", ""),
+                Ok(Some(false)) => row(
                     "rules",
                     State::Partial,
                     "AGENTS.md block is out of date",
                     REINIT,
                 ),
-                None => row(
+                Ok(None) => row(
                     "rules",
                     State::No,
                     "no Ktesio Build block in AGENTS.md, so hosts may skip the ktb skills",
                     REINIT,
                 ),
+                Err(e) => row("rules", State::No, format!("unreadable: {e}"), UNREADABLE),
             },
         );
         // What a rerun would touch, so the fix can be judged before it runs.
         // Planned only when the stamp is behind.
+        // A plan init would stop on gets that error and its own fallback,
+        // so the row never sends the person to an init that refuses.
         let would = || match hosts::pending(&r.root, &env) {
-            Some(p) if !p.is_empty() => {
+            Ok(Some(p)) if !p.is_empty() => {
                 const SHOWN: usize = 4;
-                format!(
+                let what = format!(
                     "; `ktb init` would change {} file{}: {}{}",
                     p.len(),
                     if p.len() == 1 { "" } else { "s" },
@@ -164,9 +171,11 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                         0 => String::new(),
                         more => format!(" and {more} more"),
                     }
-                )
+                );
+                (what, REINIT)
             }
-            _ => String::new(),
+            Ok(_) => (String::new(), REINIT),
+            Err(e) => (format!("; `ktb init` would stop: {e}"), BLOCKED),
         };
         k.push(match hosts::stale(&r.root) {
             None => row(
@@ -175,24 +184,33 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 format!("what ktb {VERSION} installs"),
                 "",
             ),
-            Some(hosts::Stale::Older(v)) if v.is_empty() => row(
-                "installed files",
-                State::Partial,
-                format!("no .ktesio/installed stamp{}", would()),
-                REINIT,
-            ),
-            Some(hosts::Stale::Older(v)) if v == VERSION => row(
-                "installed files",
-                State::Partial,
-                format!("not what ktb {VERSION} installs{}", would()),
-                REINIT,
-            ),
-            Some(hosts::Stale::Older(v)) => row(
-                "installed files",
-                State::Partial,
-                format!("from ktb {v}; this is ktb {VERSION}{}", would()),
-                REINIT,
-            ),
+            Some(hosts::Stale::Older(v)) if v.is_empty() => {
+                let (what, fix) = would();
+                row(
+                    "installed files",
+                    State::Partial,
+                    format!("no .ktesio/installed stamp{what}"),
+                    fix,
+                )
+            }
+            Some(hosts::Stale::Older(v)) if v == VERSION => {
+                let (what, fix) = would();
+                row(
+                    "installed files",
+                    State::Partial,
+                    format!("not what ktb {VERSION} installs{what}"),
+                    fix,
+                )
+            }
+            Some(hosts::Stale::Older(v)) => {
+                let (what, fix) = would();
+                row(
+                    "installed files",
+                    State::Partial,
+                    format!("from ktb {v}; this is ktb {VERSION}{what}"),
+                    fix,
+                )
+            }
             Some(hosts::Stale::Newer(v)) => row(
                 "installed files",
                 State::Partial,
@@ -377,13 +395,20 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
     }
     match h {
         Host::Claude => {
-            if !hosts::claude_md_ok(root) {
-                extra.push(row(
+            match hosts::claude_md_ok(root) {
+                Ok(true) => {}
+                Ok(false) => extra.push(row(
                     "rules import",
                     State::No,
                     "CLAUDE.md does not import AGENTS.md",
                     REINIT,
-                ));
+                )),
+                Err(e) => extra.push(row(
+                    "rules import",
+                    State::No,
+                    format!("unreadable: {e}"),
+                    UNREADABLE,
+                )),
             }
             match mcp_entry(hosts::mcp_json_cmd(root, ".mcp.json"), ".mcp.json") {
                 Ok(()) => set(
@@ -393,7 +418,10 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     ".mcp.json (Claude Code asks once to approve project servers)".into(),
                     "",
                 ),
-                Err(why) => set(caps, "mcp client", State::No, why, REINIT),
+                Err(m) => {
+                    let (why, fix) = m.with(REINIT);
+                    set(caps, "mcp client", State::No, why, fix)
+                }
             }
             let n = AGENTS
                 .iter()
@@ -421,8 +449,9 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             } else {
                 (".agents/mcp.json", ".zcode/agents", "md")
             };
-            if let Err(why) = mcp_entry(hosts::mcp_json_cmd(root, mcp), mcp) {
-                set(caps, "mcp client", State::No, why, REINIT);
+            if let Err(m) = mcp_entry(hosts::mcp_json_cmd(root, mcp), mcp) {
+                let (why, fix) = m.with(REINIT);
+                set(caps, "mcp client", State::No, why, fix);
             }
             let n = AGENTS
                 .iter()
@@ -443,8 +472,11 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             // The entry sits in .opencode/opencode.jsonc when that file exists.
             let ent = hosts::opencode_mcp_entry(root);
             let file = ent.rel;
-            match mcp_entry(ent.cmd, file) {
-                Err(why) => set(caps, "mcp client", State::No, why, REINIT),
+            match mcp_entry(Ok(ent.cmd), file) {
+                Err(m) => {
+                    let (why, fix) = m.with(REINIT);
+                    set(caps, "mcp client", State::No, why, fix)
+                }
                 // init keeps the user's other members; name them so an
                 // `environment` or `enabled: false` is not unseen.
                 Ok(()) if !ent.extra.is_empty() => set(
@@ -505,7 +537,10 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "project not trusted, so Codex skips .codex/config.toml".into(),
                     "trust the project in Codex, or use the CLI twins",
                 ),
-                (Err(why), _) => match hosts::codex_deleted(root) {
+                (Err(m), _) if m.unreadable => {
+                    set(caps, "mcp client", State::No, m.why, UNREADABLE)
+                }
+                (Err(m), _) => match hosts::codex_deleted(root) {
                     Some(c) => set(
                         caps,
                         "mcp client",
@@ -513,7 +548,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                         format!("{} deleted in {c}", hosts::CODEX_TOML),
                         hosts::CODEX_RESTORE,
                     ),
-                    None => set(caps, "mcp client", State::No, why, CLI_TWINS),
+                    None => set(caps, "mcp client", State::No, m.why, CLI_TWINS),
                 },
             }
             let home = env.host_home(h);
@@ -546,16 +581,44 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
 /// Whether an MCP entry's command (`cmd`, from `file`) is the current one.
 /// An entry from before the rename to `ktb` gets its own message: init
 /// rewrites it.
-fn mcp_entry(cmd: Option<String>, file: &str) -> std::result::Result<(), String> {
-    match cmd.as_deref() {
-        Some(hosts::MCP_CMD) => Ok(()),
-        Some(hosts::OLD_CMD) => Err(format!(
-            "{file} still starts `{}`, renamed to `{}`",
-            hosts::OLD_CMD,
-            hosts::MCP_CMD
-        )),
-        Some(c) => Err(format!("{file} starts `{c}`, not `{}`", hosts::MCP_CMD)),
-        None => Err(format!("no ktesio entry in {file}")),
+fn mcp_entry(cmd: Result<Option<String>>, file: &str) -> std::result::Result<(), Miss> {
+    let miss = |why: String| {
+        Err(Miss {
+            why,
+            unreadable: false,
+        })
+    };
+    match cmd {
+        Err(e) => Err(Miss {
+            why: format!("unreadable: {e}"),
+            unreadable: true,
+        }),
+        Ok(cmd) => match cmd.as_deref() {
+            Some(hosts::MCP_CMD) => Ok(()),
+            Some(hosts::OLD_CMD) => miss(format!(
+                "{file} still starts `{}`, renamed to `{}`",
+                hosts::OLD_CMD,
+                hosts::MCP_CMD
+            )),
+            Some(c) => miss(format!("{file} starts `{c}`, not `{}`", hosts::MCP_CMD)),
+            None => miss(format!("no ktesio entry in {file}")),
+        },
+    }
+}
+
+/// Why an MCP entry is not the current one; `unreadable` when its file
+/// exists but cannot be read, so `ktb init` would refuse it.
+struct Miss {
+    why: String,
+    unreadable: bool,
+}
+
+impl Miss {
+    /// The reason and its fallback: `usual`, unless init would refuse the
+    /// file.
+    fn with(self, usual: &'static str) -> (String, &'static str) {
+        let fix = if self.unreadable { UNREADABLE } else { usual };
+        (self.why, fix)
     }
 }
 
