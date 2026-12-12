@@ -27,7 +27,7 @@ The `ktb-build` skill walks a host through these steps. Each step maps to comman
 
 `plan` reads each check and never runs it. It refuses a plan whose check can't work. Pass the returned `slice` back to re-plan, to amend one task or to close the slice. [Planning and the guard](@/docs/planning.md) covers each of these, and the input shape is in [For agents](@/docs/agents.md#plan-input).
 
-When you change your mind mid-build, the `ktb-pivot` skill supersedes the records that changed, re-plans or closes the open slice, and reverts only the commits you name. See [Change direction mid-build](@/docs/planning.md#change-direction-mid-build).
+When you change direction mid-build, the `ktb-pivot` skill supersedes the records that changed, re-plans or closes the open slice, and reverts only the commits you name. See [Change direction mid-build](@/docs/planning.md#change-direction-mid-build).
 
 ## Guard: the cost of being wrong
 

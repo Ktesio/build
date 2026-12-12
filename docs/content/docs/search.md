@@ -184,6 +184,8 @@ Record search weighs a title over a body, drops question words and embeds no `ac
 | after, ten more PRs | 67% | 91% | 89% |
 | after, no model, this repo | 59% | 76% | 73% |
 
+The recall hit@5 floor moved from 88% to 86% on 2026-12-08 (`dec-08m392`). The OpenCode host's 15 records pushed one expected answer from fifth place to sixth. That left 51 of 58 questions in the top five: 87.9%, just under the 88% floor. Measured that day: recall hit@1 62% and hit@5 88%, pack hit@5 86%. With no model: 53%, 71% and 70%. The 86% floor needs 50 of 58. Retuning the ranking to win that one question back would fit it to these 58 questions and would not make search better.
+
 The vector query embeds the same content words the bm25 query ranks on, with no question or stop words: the model's embedding is a mean over tokens, and "is", "the" or "how" pull every question towards the same records (`dec-haw8kc`). Measured 2026-12-10, after 0.0.29 had left recall hit@1 at its floor:
 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
@@ -192,17 +194,14 @@ The vector query embeds the same content words the bm25 query ranks on, with no 
 | after, this repo | 67% | 86% | 86% |
 | after, no model, this repo | 52% | 71% | 68% |
 
-The recall hit@5 floor has moved twice, from 88% to 86% and then to 84%. Each time, the records of one feature moved one expected record down the list:
+The recall hit@5 floor moved again on 2026-12-11, from 86% to 84% (`dec-q290fg`). The records of one feature, [stranded slices](@/docs/status.md#how-next-is-chosen), pushed one expected answer from fifth place to ninth, which left 49 of 58 questions in the top five:
 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
 | --- | --- | --- | --- |
-| 2026-12-08, with the OpenCode host's 15 records | 62% | 88% | 86% |
-| the same, no model | 53% | 71% | 70% |
-| 2026-12-11, with the records of the change-of-direction work | 66% | 84% | 86% |
-| the same, no model | 53% | 69% | 68% |
+| this repo | 66% | 84% (49 of 58) | 86% |
+| no model, this repo | 53% | 69% | 68% |
 
-- **To 86% (`dec-08m392`).** One answer went from fifth place to sixth, which left 51 of 58 questions in the top five. The floor passes at 50. Retuning the ranking to win one question back would fit the 58 questions, not search.
-- **To 84% (`dec-q290fg`).** One answer went from fifth place to ninth, which left 49 of 58. The floor passes at 49, so the measured result sits on it: the next record that moves a question fails CI. It is still 15 points above the no-model result.
+The 84% floor needs 49 of 58, so there is no headroom: the next record that pushes one more answer out of the top five fails CI. The floor is still 15 points above the no-model result.
 
 `--model` compares another model, or `off`, and only reports.
 
