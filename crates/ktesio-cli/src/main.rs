@@ -264,7 +264,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 };
                 let mut s = format!("{}  {}\n{took}", out.id, out.path);
                 for b in &out.built_on {
-                    let shown = b.commits.len() + b.more;
+                    let shown = b.commits.len() + b.more + b.path_only;
                     if shown == 0 && b.tasks.is_empty() && b.note.is_none() {
                         continue;
                     }
@@ -278,6 +278,24 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     }
                     if b.more > 0 {
                         s.push_str(&format!("  ... and {} more commits\n", b.more));
+                    }
+                    if b.path_only > 0 {
+                        let what = if b.path_only == 1 {
+                            "other commit touches"
+                        } else {
+                            "other commits touch"
+                        };
+                        s.push_str(&format!(
+                            "  {} {what} its paths without citing it, newest:\n",
+                            b.path_only
+                        ));
+                        for c in &b.path_only_newest {
+                            s.push_str(&format!(
+                                "    {}  {}\n",
+                                &c.sha[..c.sha.len().min(12)],
+                                c.subject
+                            ));
+                        }
                     }
                     if !b.tasks.is_empty() {
                         let more = if b.tasks_more > 0 {
