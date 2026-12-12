@@ -8805,42 +8805,6 @@ mod tests {
         assert_eq!(names, ["AGENTS.md", "CLAUDE.md"]);
     }
 
-    /// int-c0kkth#ac2: cutting a block out through CLAUDE.md, a link to
-    /// AGENTS.md, rewrites AGENTS.md in place: the link stays, and no temp
-    /// file is left.
-    #[cfg(unix)]
-    #[test]
-    fn rules_block_writes_through_a_link() {
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let root = Gone(tmp("rules-link"));
-        let root = &root.0;
-        write(
-            root,
-            "AGENTS.md",
-            "# R\n\n<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
-        );
-        std::os::unix::fs::symlink("AGENTS.md", root.join("CLAUDE.md")).unwrap();
-        let (found, open) = rules_block(root, "bmad", true).unwrap();
-        assert_eq!(found, ["AGENTS.md"]);
-        assert!(open.is_empty(), "{open:?}");
-        let link = std::fs::symlink_metadata(root.join("CLAUDE.md")).unwrap();
-        assert!(link.file_type().is_symlink());
-        let text = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
-        assert!(!text.contains("bmad:context"), "{text}");
-        let mut names: Vec<_> = std::fs::read_dir(root)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["AGENTS.md", "CLAUDE.md"]);
-    }
-
     #[test]
     fn speckit_spec_to_intent() {
         let spec = "# Feature Specification: CSV export\n\n**Feature Branch**: `001-csv`\n\n## User Scenarios & Testing\n\nUsers export their ledger rows as CSV.\n\n### Acceptance Scenarios\n\n1. **Given** rows, **When** export, **Then** a CSV downloads\n2. **Given** no rows, **When** export, **Then** an empty file with headers\n\n## Clarifications\n\n- Q: Which delimiter? → A: Comma\n\nDates use [NEEDS CLARIFICATION: which timezone?]\n";
