@@ -1,6 +1,7 @@
 //! What a decision shaped: the commits on HEAD made since it was written
-//! that touch its paths. Read-only; `record` shows it when a decision is
-//! superseded, so the person sees what the new direction must revisit.
+//! that touch its paths and cite it, and how many others touch them.
+//! Read-only; `record` shows it when a decision is superseded, so the
+//! person sees what the new direction must revisit.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -19,6 +20,10 @@ pub const MAX_COMMITS: usize = 50;
 /// `tasks_more`.
 pub const MAX_TASKS: usize = 50;
 
+/// Commits that touch a decision's paths without citing it, listed per
+/// decision; the rest are counted in `path_only`.
+pub const MAX_PATH_ONLY: usize = 3;
+
 /// A subject longer than this is clipped, with a `…`.
 const MAX_SUBJECT: usize = 100;
 
@@ -36,11 +41,19 @@ pub struct BuiltCommit {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BuiltOn {
     pub id: String,
-    /// Newest first, at most `MAX_COMMITS` over the whole reply.
+    /// Commits that touch the decision's paths and cite it: they change a
+    /// record that cites it, or their message names it or one of its
+    /// intents. Newest first, at most `MAX_COMMITS` over the whole reply.
     pub commits: Vec<BuiltCommit>,
     /// Commits left out of `commits`.
     #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
+    /// Commits that touch the decision's paths without citing it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub path_only: usize,
+    /// The newest of those, at most `MAX_PATH_ONLY`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path_only_newest: Vec<BuiltCommit>,
     /// Unfinished tasks of this checkout whose files fall under the
     /// decision's paths, at most `MAX_TASKS`; filled by the caller that can
     /// read the run state.
@@ -195,22 +208,94 @@ fn shallow(root: &Path) -> HashSet<String> {
 struct Walk {
     commits: Vec<BuiltCommit>,
     more: usize,
+    path_only: usize,
+    path_only_newest: Vec<BuiltCommit>,
     note: Option<String>,
 }
 
+/// How a commit cites a decision: the files of the records that cite it,
+/// and the ids its message may name (the decision and its intents).
+#[derive(Default)]
+struct Cites {
+    records: Vec<String>,
+    ids: Vec<String>,
+}
+
+/// `text` names `id` as a whole word: no letter, digit or `-` touches it.
+fn names(text: &str, id: &str) -> bool {
+    let b = text.as_bytes();
+    let edge = |c: Option<&u8>| c.is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'-');
+    text.match_indices(id)
+        .any(|(i, _)| edge(i.checked_sub(1).and_then(|j| b.get(j))) && edge(b.get(i + id.len())))
+}
+
+/// `r` cites `id`: a link or `supersedes` to it, or its id in the body.
+fn cites(r: &Record, id: &str) -> bool {
+    r.meta.id != id
+        && (r
+            .meta
+            .links
+            .iter()
+            .any(|l| l.split_once(':').is_some_and(|(_, t)| t == id))
+            || r.meta.supersedes.iter().any(|s| s == id)
+            || names(&r.body, id))
+}
+
+/// What counts as citing decision `d` among `all` records: the files of
+/// the records that cite it, and the ids a message may name: `d`, the
+/// intents it links to, the intents that cite it, and the intents that
+/// restate any of those (along `supersedes`).
+fn cites_of(all: &[Record], d: &Record) -> Cites {
+    let records = all
+        .iter()
+        .filter(|r| cites(r, &d.meta.id))
+        .map(|r| r.path.clone())
+        .collect();
+    let mut ids: Vec<String> = vec![d.meta.id.clone()];
+    let is_intent = |id: &str| Kind::from_id(id) == Some(Kind::Intent);
+    for l in &d.meta.links {
+        if let Some((_, t)) = l.split_once(':')
+            && is_intent(t)
+            && !ids.iter().any(|i| i == t)
+        {
+            ids.push(t.to_string());
+        }
+    }
+    for r in all {
+        if r.meta.kind == Kind::Intent && cites(r, &d.meta.id) && !ids.contains(&r.meta.id) {
+            ids.push(r.meta.id.clone());
+        }
+    }
+    loop {
+        let more: Vec<String> = all
+            .iter()
+            .filter(|r| r.meta.kind == Kind::Intent && !ids.contains(&r.meta.id))
+            .filter(|r| r.meta.supersedes.iter().any(|s| ids[1..].contains(s)))
+            .map(|r| r.meta.id.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        ids.extend(more);
+    }
+    Cites { records, ids }
+}
+
 /// Commits on HEAD that touch `paths` (normalised) since decision `d` was
-/// written, newest first: at most `limit` of them, and how many more there
-/// were. The range starts after the commit that added the decision's file;
-/// a decision not committed yet has no such commit, so every commit is read
-/// and kept when its committer date (UTC) is on or after the decision's
-/// `created`. Shallow roots are skipped. A repo without commits has none;
-/// a failing or missing git is said in `note`.
-fn commits(repo: &Repo, d: &Record, paths: &[String], limit: usize) -> Walk {
+/// written and cite it (`c`), newest first: at most `limit` of them, and
+/// how many more there were; the ones that only touch the paths are
+/// counted, with the newest `MAX_PATH_ONLY`. The range starts after the
+/// commit that added the decision's file; a decision not committed yet has
+/// no such commit, so every commit is read and kept when its committer
+/// date (UTC) is on or after the decision's `created`. Shallow roots are
+/// skipped. A repo without commits has none; a failing or missing git is
+/// said in `note`.
+fn commits(repo: &Repo, d: &Record, paths: &[String], c: &Cites, limit: usize) -> Walk {
     let specs = pathspecs(paths);
     if specs.is_empty() {
         return Walk::default();
     }
-    match walk(repo, d, &specs, limit) {
+    match walk(repo, d, &specs, c, limit) {
         Ok(w) => w,
         Err(note) => Walk {
             note: Some(note),
@@ -223,6 +308,7 @@ fn walk(
     repo: &Repo,
     d: &Record,
     specs: &[String],
+    c: &Cites,
     limit: usize,
 ) -> std::result::Result<Walk, String> {
     let root = repo.root.as_path();
@@ -274,9 +360,57 @@ fn walk(
             Some(sha)
         })
         .collect();
-    let shown = &shas[..shas.len().min(limit)];
-    let mut commits = Vec::new();
-    if !shown.is_empty() {
+    // Which of them cite the decision: they change a record that cites it,
+    // or their message names it or one of its intents.
+    let mut citing: HashSet<String> = HashSet::new();
+    if !shas.is_empty() {
+        let mut base = vec!["log", "--no-show-signature", "--format=%H"];
+        if !added.is_empty() {
+            base.push(&range);
+        }
+        if !c.records.is_empty() {
+            let files: Vec<String> = c.records.iter().map(|p| format!(":(literal){p}")).collect();
+            let mut args = base.clone();
+            args.push("--");
+            args.extend(files.iter().map(String::as_str));
+            citing.extend(run_ok(root, &args)?.lines().map(str::to_string));
+        }
+        let greps: Vec<String> = c.ids.iter().map(|i| format!("--grep={i}")).collect();
+        let mut args = base;
+        args.push("--fixed-strings");
+        args.extend(greps.iter().map(String::as_str));
+        args.push("--");
+        args.extend(specs.iter().map(String::as_str));
+        let named = run_ok(root, &args)?;
+        // A fixed string can sit inside a longer word: read each message
+        // for the whole id.
+        let listed: HashSet<&str> = shas.iter().copied().collect();
+        let named: Vec<&str> = named.lines().filter(|s| listed.contains(s)).collect();
+        if !named.is_empty() {
+            let mut args = vec![
+                "log",
+                "--no-walk=unsorted",
+                "--no-show-signature",
+                "-z",
+                "--format=%H%x1f%B",
+            ];
+            args.extend(named.iter().copied());
+            args.push("--");
+            for m in run_ok(root, &args)?.split('\0') {
+                if let Some((sha, msg)) = m.trim_start_matches('\n').split_once('\x1f')
+                    && c.ids.iter().any(|i| names(msg, i))
+                {
+                    citing.insert(sha.to_string());
+                }
+            }
+        }
+    }
+    let (cited, others): (Vec<&str>, Vec<&str>) =
+        shas.iter().copied().partition(|s| citing.contains(*s));
+    let shown = &cited[..cited.len().min(limit)];
+    let newest = &others[..others.len().min(MAX_PATH_ONLY)];
+    let mut read = std::collections::HashMap::new();
+    if !shown.is_empty() || !newest.is_empty() {
         let mut args = vec![
             "log",
             "--no-walk=unsorted",
@@ -284,23 +418,31 @@ fn walk(
             "-z",
             "--format=%H%x1f%s%x1f%B",
         ];
-        args.extend(shown.iter().copied());
+        args.extend(shown.iter().chain(newest).copied());
         args.push("--");
         let out = run_ok(root, &args)?;
         for c in out.split('\0') {
             let mut f = c.trim_start_matches('\n').splitn(3, '\x1f');
             if let (Some(sha), Some(subject), Some(msg)) = (f.next(), f.next(), f.next()) {
-                commits.push(BuiltCommit {
-                    sha: sha.to_string(),
-                    subject: subject_of(subject),
-                    task: task_of(msg),
-                });
+                read.insert(
+                    sha.to_string(),
+                    BuiltCommit {
+                        sha: sha.to_string(),
+                        subject: subject_of(subject),
+                        task: task_of(msg),
+                    },
+                );
             }
         }
     }
+    let pick = |list: &[&str]| -> Vec<BuiltCommit> {
+        list.iter().filter_map(|s| read.get(*s).cloned()).collect()
+    };
     Ok(Walk {
-        more: shas.len() - shown.len(),
-        commits,
+        more: cited.len() - shown.len(),
+        commits: pick(shown),
+        path_only: others.len(),
+        path_only_newest: pick(newest),
         note: None,
     })
 }
@@ -310,23 +452,28 @@ fn walk(
 /// decisions are left out; the unfinished tasks are for the caller to fill
 /// from `paths`.
 pub fn built_on(repo: &Repo, superseded: &[String]) -> Result<Vec<BuiltOn>> {
-    let (all, _) = repo.load(&[Kind::Decision])?;
+    let (all, _) = repo.load(&Kind::ALL)?;
     let mut out: Vec<BuiltOn> = Vec::new();
     let mut left = MAX_COMMITS;
     for id in superseded {
         if out.iter().any(|b| &b.id == id) {
             continue;
         }
-        let Some(d) = all.iter().find(|r| &r.meta.id == id) else {
+        let Some(d) = all
+            .iter()
+            .find(|r| &r.meta.id == id && r.meta.kind == Kind::Decision)
+        else {
             continue;
         };
         let paths = normal_paths(&d.meta.paths);
-        let w = commits(repo, d, &paths, left);
+        let w = commits(repo, d, &paths, &cites_of(&all, d), left);
         left -= w.commits.len();
         out.push(BuiltOn {
             id: id.clone(),
             commits: w.commits,
             more: w.more,
+            path_only: w.path_only,
+            path_only_newest: w.path_only_newest,
             note: w.note,
             paths,
             ..BuiltOn::default()
@@ -361,6 +508,29 @@ mod tests {
         ] {
             assert_eq!(task_of(&format!("a\n\nKtesio-Task: {bad}\n")), "", "{bad}");
         }
+    }
+
+    #[test]
+    fn an_id_is_named_only_as_a_whole_word() {
+        // int-66hah2#ac3
+        for ok in [
+            "dec-abc123",
+            "As dec-abc123 says.",
+            "(dec-abc123)",
+            "x dec-abc123#ac1",
+        ] {
+            assert!(names(ok, "dec-abc123"), "{ok}");
+        }
+        for bad in [
+            "dec-abc1234",
+            "xdec-abc123",
+            "dec-abc123-x",
+            "-dec-abc123",
+            "dec-abc12",
+        ] {
+            assert!(!names(bad, "dec-abc123"), "{bad}");
+        }
+        assert!(names("dec-abc1234 then dec-abc123", "dec-abc123"));
     }
 
     #[test]
