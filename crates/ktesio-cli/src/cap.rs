@@ -75,19 +75,22 @@ pub fn reset(store: &Store, run: &str, part: &str) -> Result<()> {
     Ok(())
 }
 
+/// The session's process group and the nested groups it listed that may
+/// be signalled ([`ktesio_hosts::listed_groups`]).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn groups(pgid: u32, pids: &std::path::Path) -> Vec<u32> {
+    let mut groups = vec![pgid];
+    if let Ok(t) = std::fs::read_to_string(pids) {
+        groups.extend(ktesio_hosts::listed_groups(&t));
+    }
+    groups
+}
+
 /// Signal the session's process group and the nested groups it listed.
 fn signal(sig: &str, pgid: u32, pids: &std::path::Path) {
     #[cfg(unix)]
     {
-        let mut groups = vec![pgid.to_string()];
-        if let Ok(t) = std::fs::read_to_string(pids) {
-            groups.extend(
-                t.lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty()),
-            );
-        }
-        for g in groups {
+        for g in groups(pgid, pids) {
             let _ = std::process::Command::new("kill")
                 .args(["-s", sig, "--", &format!("-{g}")])
                 .stderr(std::process::Stdio::null())
@@ -280,4 +283,23 @@ pub fn write(store: &Store, run: Option<&str>, answer: &str) -> Result<String> {
         )
         .map_err(st)?;
     Ok(format!("{id}: {answer} for {part}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// int-ctxn13#ac1: STOP and CONT reach the session's group and the
+    /// listed agent groups, never what `1`, `0`, `-1` or a word would.
+    #[test]
+    fn stop_and_continue_skip_what_would_reach_beyond_the_agents() {
+        let dir = std::env::temp_dir().join(format!("ktesio-cap-pids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pids = dir.join("run.pids");
+        let me = std::process::id();
+        std::fs::write(&pids, format!("1\n0\n-1\nabc\n{me}\n 777 \n")).unwrap();
+        assert_eq!(groups(4242, &pids), [4242, 777]);
+        assert_eq!(groups(4242, &dir.join("none.pids")), [4242]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

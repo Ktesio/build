@@ -97,6 +97,32 @@ pub struct ExecOut {
 /// starts; set by a goal run for the session it starts.
 pub const PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
 
+/// The process groups a [`PIDS_ENV`] file lists that may be signalled: a
+/// line holding only a pid above 1 that fits a `pid_t`, never this process
+/// or its own group. The file sits in the repo, where an agent can write,
+/// and `kill -- -1` reaches every process of the user, `-0` ktb's own group.
+pub fn listed_groups(text: &str) -> Vec<u32> {
+    let own = [std::process::id(), own_group()];
+    text.lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .filter(|n| *n > 1 && *n <= i32::MAX as u32 && !own.contains(n))
+        .collect()
+}
+
+#[cfg(unix)]
+fn own_group() -> u32 {
+    unsafe extern "C" {
+        // POSIX: takes nothing, always succeeds.
+        safe fn getpgrp() -> i32;
+    }
+    getpgrp() as u32
+}
+
+#[cfg(not(unix))]
+fn own_group() -> u32 {
+    std::process::id()
+}
+
 /// End the process groups listed in a [`PIDS_ENV`] file, then remove the
 /// file. [`exec`] takes each child off the list once it is reaped, so what
 /// is left, once the session that wrote it is gone, are orphaned agents.
@@ -106,7 +132,7 @@ pub fn kill_listed(file: &Path) {
     };
     let _ = std::fs::remove_file(file);
     #[cfg(unix)]
-    for pid in t.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+    for pid in listed_groups(&t) {
         let _ = Command::new("kill")
             .args(["-s", "KILL", "--", &format!("-{pid}")])
             .stderr(Stdio::null())
@@ -1120,6 +1146,20 @@ fn cmd_usage(stdout: &str) -> (String, Usage) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-ctxn13#ac1: a pids file is read as pids above 1 that fit a
+    /// `pid_t`, never ktb's own pid or group: `kill -- -1` would reach every
+    /// process of the user and `-0` ktb's own group.
+    #[test]
+    fn listed_groups_skip_what_would_reach_beyond_the_agents() {
+        let me = std::process::id();
+        let text = format!(
+            "1\n0\n-1\nabc\n\n{me}\n{}\n 4242 \n2147483648\n99999999999\n1 2\n4243\n",
+            own_group()
+        );
+        assert_eq!(listed_groups(&text), [4242, 4243]);
+        assert!(own_group() > 0);
+    }
 
     /// int-0kt6cz#ac1: hosts that take deny rules get one per DENY entry.
     #[test]
