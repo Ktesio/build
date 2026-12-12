@@ -1212,14 +1212,15 @@ fn parse_kind(s: &str) -> Result<Kind> {
     })
 }
 
-/// Print JSON (one line) or the human screen.
+/// Print JSON (one line) or the human screen, which shows commit subjects
+/// and record text: what a terminal would act on is left out.
 pub fn emit<T: Serialize>(json: bool, v: &T, human: impl FnOnce() -> String) -> Result<()> {
     let mut out = std::io::stdout().lock();
     if json {
         serde_json::to_writer(&mut out, v).map_err(|e| Error::env(e.to_string()))?;
         out.write_all(b"\n")?;
     } else {
-        out.write_all(human().as_bytes())?;
+        out.write_all(model::printable(&human()).as_bytes())?;
     }
     Ok(())
 }

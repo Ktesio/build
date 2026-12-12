@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::error::Result;
 use crate::record::{Kind, Record, Repo};
+use crate::util::is_format;
 
 /// Commits listed across all superseded decisions of one reply; what is cut
 /// is counted in each decision's `more`.
@@ -96,13 +97,6 @@ fn pathspecs(paths: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-/// Characters that change how a line reads or prints, besides control
-/// characters: bidi marks and overrides, zero-width and line separators.
-fn is_format(c: char) -> bool {
-    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
-        | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// A commit subject made safe to print and capped in length.

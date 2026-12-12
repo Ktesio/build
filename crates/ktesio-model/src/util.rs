@@ -31,6 +31,25 @@ pub(crate) fn is_id_char(c: u8) -> bool {
     ALPHABET.contains(&c)
 }
 
+/// Characters that change how a line reads or prints, besides control
+/// characters: bidi marks and overrides, zero-width and line separators.
+pub(crate) fn is_format(c: char) -> bool {
+    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Text from commits and records made safe for a terminal: control
+/// characters other than newline and tab are dropped (ESC opens the
+/// sequences that move the cursor, retitle the window or write the
+/// clipboard), and so are the [`is_format`] characters.
+pub fn printable(s: &str) -> String {
+    let keep = |c: char| (c == '\n' || c == '\t' || !c.is_control()) && !is_format(c);
+    if s.chars().all(keep) {
+        return s.to_string();
+    }
+    s.chars().filter(|c| keep(*c)).collect()
+}
+
 /// Today's UTC date as YYYY-MM-DD, without a date crate.
 pub fn today() -> String {
     date(
@@ -446,6 +465,17 @@ pub fn est_tokens(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-91p6h4#ac1: newlines and tabs stay; ESC, BEL, CR, C1 controls
+    /// and bidi or zero-width characters go.
+    #[test]
+    fn printable_keeps_lines_and_drops_what_a_terminal_acts_on() {
+        assert_eq!(printable("a\tb\nc · é"), "a\tb\nc · é");
+        assert_eq!(
+            printable("\u{1b}]52;c;eA==\u{7}x\r\u{9b}2J\u{202E}y\u{200B}z\u{7f}"),
+            "]52;c;eA==x2Jyz"
+        );
+    }
 
     #[test]
     fn framework_blocks() {
