@@ -50,6 +50,8 @@ The reply also carries the host, the tier models, the last sync and the counts o
 
 A slice whose intent was rewritten with another body is stranded: its checks were the old body's, so it is not carried to the live intent. Instead of step 3, `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one (and another intent that supersedes it too, after a split), to close it or plan the live one, or says the live one is already done or on hold. A stranded slice is named even when its remaining tasks are all stopped or failed, with none planned. Closing it fires no `slice-closed` move, nor does verifying its last task, and `ktb plan` refuses to re-plan it under another intent: close it and plan the live one. An intent restated by status only still resumes its slice.
 
+[Change direction mid-build](@/docs/planning.md#change-direction-mid-build) has the steps. The `ktb-pivot` skill walks them.
+
 Build order walks each goal's `depends_on` links in order, parts before the goal.
 
 A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`.
@@ -100,7 +102,7 @@ To drop an intent, supersede it with a decision that says why.
 | `parts` | for a goal: parts done over all parts |
 | `waits` | the unfinished intents it waits on |
 
-`left` also names the open slice under `left.slice`: its `id`, `intent`, `planned`, `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent. Only the newest open slice with planned tasks is considered, so an older stranded slice shows once the newer ones are done or closed. The text form prints the counts and a `stranded: <old> was rewritten as <live>` line.
+`left` also names the open slice under `left.slice`: its `id` and `intent`, its `planned`, `stopped`, `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent. Only one slice is named: the newest open one that has planned tasks or is stranded. So an older stranded slice shows once the newer ones are done or closed. The text form prints the planned, done and unfinished counts and a `stranded: <old> was rewritten as <live>` line.
 
 `left` also lists the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a BMAD or SpecKit source to import.
 
@@ -202,7 +204,7 @@ ktb reject asm-… --note "fees are charged to the receiver"
 - **`ktb accept ASM`** turns the assumption into a decision with the same title, links, paths, tags and subject. The decision supersedes the assumption.
 - **`ktb reject ASM`** writes a "Rejected:" decision with the reason and the assumption's links, tags and subject, but no paths: it records what was tried, not how the code is, so no later change makes it `stale`. It lists the commits built on the assumption. With `--revert`, it reverts their code in one commit and keeps every record. [Reject and revert](@/docs/verification.md#reject-and-revert) has the steps.
 
-`--note T` goes at the top of the decision's body. Both replies carry the decision's `id` and `path` and the `commits` built on the assumption. An assumption that is already settled can't be settled again.
+`--note T` goes at the top of the decision's body. Both replies carry the decision's `id` and `path` and the `commits` built on the assumption. With `--revert`, the reject's reply also has `reverted: true`. An assumption that is already settled can't be settled again.
 
 Through MCP, `digest` settles too: pass `accept` or `reject` with the assumption id, and `note` and `revert` as needed. The `ktb-digest` skill shows the digest and asks you about the assumptions closest to their leash.
 

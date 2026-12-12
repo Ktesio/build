@@ -81,7 +81,7 @@ ktb doctor    # what each host can do here, and the fallback when it can't
 
 Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
-## The eight skills
+## The nine skills
 
 You drive Ktesio Build from your agent, through skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
@@ -114,7 +114,7 @@ The skill then walks the four steps: plan, guard, run, settle.
 3. **Run.** Each task runs on its tier. `ktb verify` then runs the task's check and the repo's tests, and makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** The skill ends with the digest: the commits it made, the assumptions waiting for you and the tokens spent by tier. Settle each assumption with `ktb accept` or `ktb reject`.
 
-[How it works](@/docs/how-it-works.md) covers each step. For work bigger than one change, shape it first with `ktb-shape`. When you don't know what to run, ask `ktb-help`, or run `ktb status`: its `next` names one action and the command for it.
+[How it works](@/docs/how-it-works.md) covers each step. For work bigger than one change, shape it first with `ktb-shape`. When you change direction mid-build, run `ktb-pivot`: see [Change direction mid-build](@/docs/planning.md#change-direction-mid-build). When you don't know what to run, ask `ktb-help`, or run `ktb status`: its `next` names one action and the command for it.
 
 If the repo already uses BMAD or SpecKit, run `ktb-migrate` before the first build. See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 

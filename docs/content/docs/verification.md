@@ -230,7 +230,7 @@ ktb reject asm-… --note "fees are charged to the receiver" --revert
 
 With `--revert`, it also undoes the code:
 
-1. It refuses when the working tree has uncommitted changes to tracked files. Commit or stash them first.
+1. It refuses when the working tree has uncommitted changes to tracked files, or while a revert, cherry-pick, merge or rebase is in progress. Commit or stash the changes first, or finish or abort that operation.
 2. It reverts every commit that carries `Ktesio-Assumption: <id>`, newest first, without committing.
 3. It restores `.ktesio/` to exactly `HEAD`, so every record survives, and stages the rejected decision. No other untracked file under `.ktesio/` is committed.
 4. It makes one commit, `Revert work built on rejected assumption <id>`, with `Ktesio-Rejected`, `Ktesio-Decision` and `Ktesio-Reverted` (the short shas it undid) trailers, so `plan --close` stops listing commits the reject already reverted.

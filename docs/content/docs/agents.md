@@ -90,9 +90,11 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`calls[]`:** each with `text`, `policy` (`assume`, `probe`, `ask` or `settled`), `cost`, `leash`, `id` (the record written for it, or the decision that settles it), `subject` (on asks) and `why`.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
 - **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
-- **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when no check raises a doubt. One such doubt is a check that runs part of a vitest, jest or pytest suite whose config sets a coverage threshold with coverage on: the part run falls under the threshold though its tests pass, so the warning names the config and the flag that turns coverage off for one run (`--coverage.enabled=false`, `--coverage=false`, `--no-cov`). The config is looked for where the runner starts: the repo root, a `cd` dir, or `--dir`, `--root`, `--rootDir`, `-C` or `--prefix`; `--config` or `-c` names it outright. A test folder counts as the whole suite, and a workspace filter such as `pnpm --filter web` isn't followed.
+- **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when there is nothing to warn about. One doubt is a check that runs part of a vitest, jest or pytest suite whose config sets a coverage threshold with coverage on: the part run falls under the threshold though its tests pass, so the warning names the config and the flag that turns coverage off for one run (`--coverage.enabled=false`, `--coverage=false`, `--no-cov`). The config is looked for where the runner starts: the repo root, a `cd` dir, or `--dir`, `--root`, `--rootDir`, `-C` or `--prefix`; `--config` or `-c` names it outright. A test folder counts as the whole suite, and a workspace filter such as `pnpm --filter web` isn't followed. `warn` also carries lines about the slice itself. The reply to `close` on a slice stranded by an intent rewrite says that no `slice-closed` move was written: see [Close a slice](@/docs/planning.md#close-a-slice). Any plan or close says when a status move could not be written, or when the slice could not be carried to its intent's new id.
 - **`dropped`:** the ids of unfinished tasks this call removed: the ones a re-plan left out, or all of them after `close`. It's absent when there are none.
 - **`status`:** `closed` in the reply to `close`. It's absent otherwise.
+- **`moved`:** in a repo whose `[[status]]` table has moves, the intents this call moved to another status. It's absent otherwise. See [What shows the statuses](@/docs/statuses.md#what-shows-the-statuses).
+- **`slice_intent`:** `{from, to}`, the old and the new intent id, when a status change (a move or `--state`) gave the slice's intent a new id and the slice followed it. It's absent otherwise. See [Moves](@/docs/statuses.md#moves). An intent rewritten with another body is not followed: see [Change direction mid-build](@/docs/planning.md#change-direction-mid-build).
 - **`commits`:** in the reply to `close`, the slice's commits on HEAD (those with its `Ktesio-Slice:` trailer), newest first, each `{sha, subject, task}`. It reverts nothing. Backing commits out is `ktb plan --close SLICE --revert SHA` on the command line only; the reply then has `reverted`, the full shas, newest first.
 
 ## Verify output
@@ -111,6 +113,8 @@ Pass `tokens` with what the host reported for the task, or 0 when the task neede
 - `review`: `lenses` and `when` (`task` or `slice`). `ux` and `copy` are among them only when a UI file changed outside its comments. See [Review lenses](@/docs/verification.md#review-lenses).
 - `next`
 - `tier`: set on escalate
+- `moved`: in a repo whose `[[status]]` table has moves, the intents this verify moved to another status. See [What shows the statuses](@/docs/statuses.md#what-shows-the-statuses)
+- `slice_intent`: `{from, to}`, the old and the new intent id, when a status change (a move or `--state`) gave the slice's intent a new id and the slice followed it. See [Moves](@/docs/statuses.md#moves)
 - `ms`
 
 ## Exit codes

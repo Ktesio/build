@@ -47,7 +47,7 @@ For every host:
 | --- | --- |
 | `ktesio.toml` | the config: `[budgets]` and one `[tiers.<host>]` table per host. An existing file keeps your edits. `init` only appends the table of a host that has none. See [Configuration](@/docs/configuration.md) |
 | `.ktesio/cache/` | the local index and run state, git-ignored through `.ktesio/.gitignore` |
-| `.agents/skills/<name>/SKILL.md` | the eight skills, one source for every host |
+| `.agents/skills/<name>/SKILL.md` | the nine skills, one source for every host |
 | `AGENTS.md` | the managed rules block (see below) |
 | `.ktesio/installed` | the `ktb` version and a hash of the packaged skills, agents and rules. Written by a run that covers every host in `ktesio.toml`, or one whose left-out hosts have nothing to change. See [Updating](@/docs/getting-started.md#updating) |
 
