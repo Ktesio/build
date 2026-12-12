@@ -98,29 +98,39 @@ pub struct ExecOut {
 pub const PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
 
 /// The process groups a [`PIDS_ENV`] file lists that may be signalled: a
-/// line holding only a pid above 1 that fits a `pid_t`, never this process
-/// or its own group. The file sits in the repo, where an agent can write,
-/// and `kill -- -1` reaches every process of the user, `-0` ktb's own group.
+/// line holding only a pid above 1 that fits a `pid_t`, never this process,
+/// its parent (the shell or agent that started ktb) or either one's group.
+/// The file sits in the repo, where an agent can write, and `kill -- -1`
+/// reaches every process of the user, `-0` ktb's own group.
 pub fn listed_groups(text: &str) -> Vec<u32> {
-    let own = [std::process::id(), own_group()];
+    let own = protected();
     text.lines()
         .filter_map(|l| l.trim().parse::<u32>().ok())
         .filter(|n| *n > 1 && *n <= i32::MAX as u32 && !own.contains(n))
         .collect()
 }
 
+/// This process, its parent and their process groups.
 #[cfg(unix)]
-fn own_group() -> u32 {
+fn protected() -> [u32; 4] {
     unsafe extern "C" {
         // POSIX: takes nothing, always succeeds.
         safe fn getpgrp() -> i32;
+        // POSIX: any pid; -1 when there is no such process.
+        safe fn getpgid(pid: i32) -> i32;
     }
-    getpgrp() as u32
+    let parent = std::os::unix::process::parent_id();
+    [
+        std::process::id(),
+        getpgrp() as u32,
+        parent,
+        getpgid(parent as i32) as u32,
+    ]
 }
 
 #[cfg(not(unix))]
-fn own_group() -> u32 {
-    std::process::id()
+fn protected() -> [u32; 4] {
+    [std::process::id(); 4]
 }
 
 /// End the process groups listed in a [`PIDS_ENV`] file, then remove the
@@ -1147,18 +1157,50 @@ fn cmd_usage(stdout: &str) -> (String, Usage) {
 mod tests {
     use super::*;
 
+    /// Two pids that are none of the protected ones.
+    fn others() -> (u32, u32) {
+        let own = protected();
+        let mut free = (40_000u32..).filter(|n| !own.contains(n));
+        (free.next().unwrap(), free.next().unwrap())
+    }
+
     /// int-ctxn13#ac1: a pids file is read as pids above 1 that fit a
-    /// `pid_t`, never ktb's own pid or group: `kill -- -1` would reach every
-    /// process of the user and `-0` ktb's own group.
+    /// `pid_t`, never ktb's own pid or group, nor its parent's: `kill -- -1`
+    /// would reach every process of the user, `-0` ktb's own group, and the
+    /// parent is the shell or agent that started it.
+    #[cfg(unix)]
     #[test]
     fn listed_groups_skip_what_would_reach_beyond_the_agents() {
-        let me = std::process::id();
+        let [me, group, _, parent_group] = protected();
+        let parent = std::os::unix::process::parent_id();
+        let (a, b) = others();
         let text = format!(
-            "1\n0\n-1\nabc\n\n{me}\n{}\n 4242 \n2147483648\n99999999999\n1 2\n4243\n",
-            own_group()
+            "1\n0\n-1\nabc\n\n{me}\n{group}\n{parent}\n{parent_group}\n {a} \n2147483648\n99999999999\n1 2\n{b}\n"
         );
-        assert_eq!(listed_groups(&text), [4242, 4243]);
-        assert!(own_group() > 0);
+        assert_eq!(listed_groups(&text), [a, b]);
+        assert!(group > 0 && parent > 0);
+    }
+
+    /// int-ctxn13#ac1: `kill_listed` ends a listed agent's group and nothing
+    /// that `1` or `0` would reach (this test process included).
+    #[cfg(unix)]
+    #[test]
+    fn kill_listed_ends_only_the_listed_agent() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut sleeper = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("ktesio-kill-listed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        std::fs::write(&file, format!("1\n0\n{}\n", sleeper.id())).unwrap();
+        kill_listed(&file);
+        let status = sleeper.wait().unwrap();
+        assert_eq!(status.signal(), Some(9), "{status:?}");
+        assert!(!file.exists(), "the list is removed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// int-0kt6cz#ac1: hosts that take deny rules get one per DENY entry.

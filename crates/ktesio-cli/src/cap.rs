@@ -297,8 +297,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pids = dir.join("run.pids");
         let me = std::process::id();
-        std::fs::write(&pids, format!("1\n0\n-1\nabc\n{me}\n 777 \n")).unwrap();
-        assert_eq!(groups(4242, &pids), [4242, 777]);
+        // A pid none of the protected ones is: the filter passes it alone.
+        let other = (40_000u32..)
+            .find(|n| ktesio_hosts::listed_groups(&n.to_string()) == [*n])
+            .unwrap();
+        std::fs::write(&pids, format!("1\n0\n-1\nabc\n{me}\n {other} \n")).unwrap();
+        assert_eq!(groups(4242, &pids), [4242, other]);
         assert_eq!(groups(4242, &dir.join("none.pids")), [4242]);
         let _ = std::fs::remove_dir_all(&dir);
     }
