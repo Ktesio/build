@@ -724,8 +724,9 @@ pub fn plan(
         .iter()
         .map(|t| at(&t.task, "triage"))
         .collect::<Result<_>>()?;
-    // Teammates' shared outcomes inform routing (a few small files).
-    team::load(&repo.root, store)?;
+    // Teammates' shared outcomes inform routing (a few small files). A
+    // file that can't be trusted is left out and named, never fatal.
+    warn.extend(team::load(&repo.root, store)?.skipped);
     let (records, _) = repo.load(&Kind::ALL)?;
     if !a.intent.is_empty() && !a.tasks.is_empty() {
         // A goal is built part by part, so commits and checks name the
