@@ -85,7 +85,7 @@ pub struct StatusMove {
 
 /// Intent records committed since `since` that changed an intent's status.
 fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Vec<StatusMove> {
-    let mut args = vec!["log".to_string()];
+    let mut args = vec!["log".to_string(), "--no-show-signature".to_string()];
     args.extend(since_arg(since));
     args.extend(
         [
@@ -215,7 +215,7 @@ fn since_arg(since: i64) -> Option<String> {
 
 /// Commits since `since` that carry Ktesio Build trailers.
 fn built(repo: &Repo, since: i64) -> Vec<Built> {
-    let mut args = vec!["log".to_string()];
+    let mut args = vec!["log".to_string(), "--no-show-signature".to_string()];
     args.extend(since_arg(since));
     args.extend([
         "-F".into(),
@@ -228,8 +228,8 @@ fn built(repo: &Repo, since: i64) -> Vec<Built> {
     };
     log.split('\x1e')
         .filter_map(|c| {
-            let mut it = c.trim_start_matches('\n').splitn(3, '\x1f');
-            let sha = it.next()?.trim().to_string();
+            let mut it = c.splitn(3, '\x1f');
+            let sha = record_sha(it.next()?);
             let subject = it.next()?.to_string();
             let body = it.next().unwrap_or("");
             (!sha.is_empty()).then(|| Built {
@@ -248,19 +248,36 @@ fn built(repo: &Repo, since: i64) -> Vec<Built> {
         .collect()
 }
 
+/// The sha that starts a `%H%x1f...%x1e` log record: its last line, so
+/// any lines git prints before it (gpg's, under `log.showSignature` on a
+/// git that ignores `--no-show-signature`) are skipped.
+fn record_sha(field: &str) -> String {
+    field.trim().lines().last().unwrap_or("").trim().to_string()
+}
+
 /// Commits whose message holds `grep`, newest first, with the assumptions
 /// their `Ktesio-Assumption:` trailers name: (sha, subject, assumptions).
 fn assumption_commits(repo: &Repo, grep: &str) -> Vec<(String, String, Vec<String>)> {
     let grep = format!("--grep={grep}");
     let log = git(
         &repo.root,
-        &["log", "-F", &grep, "--format=%H%x1f%s%x1f%b%x1e"],
+        &[
+            "log",
+            "--no-show-signature",
+            "-F",
+            &grep,
+            "--format=%H%x1f%s%x1f%b%x1e",
+        ],
     )
     .unwrap_or_default();
+    parse_assumption_log(&log)
+}
+
+fn parse_assumption_log(log: &str) -> Vec<(String, String, Vec<String>)> {
     log.split('\x1e')
         .filter_map(|c| {
-            let mut it = c.trim_start_matches('\n').splitn(3, '\x1f');
-            let sha = it.next()?.trim().to_string();
+            let mut it = c.splitn(3, '\x1f');
+            let sha = record_sha(it.next()?);
             let subject = it.next()?.to_string();
             let mut asms: Vec<String> = trailer(it.next().unwrap_or(""), "Ktesio-Assumption")
                 .into_iter()
@@ -274,9 +291,19 @@ fn assumption_commits(repo: &Repo, grep: &str) -> Vec<(String, String, Vec<Strin
 }
 
 /// Commits built on an assumption, newest first: (sha, subject). A commit
-/// counts when one of its `Ktesio-Assumption:` trailers is exactly `asm`.
+/// counts when one of its `Ktesio-Assumption:` trailers is exactly `asm`,
+/// however the trailer is spaced. Git preselects on the bare id, which
+/// every such commit holds, so this keeps the commits `rollback_counts`
+/// counts for `asm`.
 pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
-    assumption_commits(repo, &format!("Ktesio-Assumption: {asm}"))
+    rollback_filter(assumption_commits(repo, asm), asm)
+}
+
+fn rollback_filter(
+    commits: Vec<(String, String, Vec<String>)>,
+    asm: &str,
+) -> Vec<(String, String)> {
+    commits
         .into_iter()
         .filter(|c| c.2.iter().any(|a| a == asm))
         .map(|(sha, subject, _)| (sha, subject))
@@ -681,5 +708,27 @@ mod tests {
         let b = "x\n\nKtesio-Task: tsk-1\nKtesio-Assumption: asm-a\nKtesio-Assumption: asm-b\n";
         assert_eq!(trailer(b, "Ktesio-Task"), ["tsk-1"]);
         assert_eq!(trailer(b, "Ktesio-Assumption"), ["asm-a", "asm-b"]);
+    }
+
+    /// gpg lines before a sha (`log.showSignature`) are skipped, and a
+    /// trailer with no space or two spaces after the colon names its id
+    /// for both the count and the list.
+    #[test]
+    fn assumption_log_records() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let c = "c".repeat(40);
+        let log = format!(
+            "gpg: Signature made Sun Dec 13\ngpg: Good signature\n{a}\x1fone\x1fx\n\nKtesio-Assumption:asm-x\n\x1e\n\
+             {b}\x1ftwo\x1fKtesio-Assumption:  asm-x\nKtesio-Assumption: asm-x\n\x1e\n\
+             {c}\x1fthree\x1fsee asm-x\nKtesio-Assumption: asm-xy\n\x1e\n"
+        );
+        let commits = parse_assumption_log(&log);
+        assert_eq!(commits.len(), 3);
+        assert_eq!(commits[0].0, a);
+        assert_eq!(commits[0].2, ["asm-x"]);
+        assert_eq!(commits[1].2, ["asm-x"]);
+        let list = rollback_filter(commits, "asm-x");
+        assert_eq!(list, [(a, "one".to_string()), (b, "two".to_string())]);
     }
 }
