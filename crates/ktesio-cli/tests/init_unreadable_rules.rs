@@ -113,6 +113,36 @@ fn row<'a>(v: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {name} row: {v}"))
 }
 
+/// The `name` row of `host` (a key such as `claude` or `codex`).
+fn host_row<'a>(v: &'a Value, host: &str, name: &str) -> &'a Value {
+    v["hosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| {
+            h["host"]
+                .as_str()
+                .is_some_and(|k| k.eq_ignore_ascii_case(host))
+        })
+        .flat_map(|h| h["caps"].as_array().into_iter().flatten())
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("no {host} {name} row: {v}"))
+}
+
+/// `row` says `rel` is unreadable, and its fallback is not a bare
+/// `ktb init`, which would refuse the file.
+fn says_unreadable(row: &Value, rel: &str) {
+    let how = row["how"].as_str().unwrap();
+    assert!(how.contains("unreadable") && how.contains(rel), "{row}");
+    assert!(
+        !row["fallback"]
+            .as_str()
+            .unwrap()
+            .starts_with("run `ktb init`"),
+        "{row}"
+    );
+}
+
 fn doctor(r: &Repo) -> Value {
     let o = r.run(&["doctor", "--json"]);
     serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(&o)))
@@ -122,45 +152,59 @@ fn corrupt(root: &Path, rel: &str) {
     std::fs::write(root.join(rel), BAD).unwrap();
 }
 
-/// int-c0kkth#ac1: after a good init, doctor reports an AGENTS.md or
-/// CLAUDE.md it cannot read as unreadable, not as a block `ktb init` would
-/// fix.
+/// int-c0kkth#ac1: after a good init, doctor reports an AGENTS.md,
+/// CLAUDE.md, `.mcp.json`, `.agents/mcp.json` or `.codex/config.toml` it
+/// cannot read as unreadable, not as something `ktb init` would fix. With
+/// the stamp behind, the installed files row names the file init would
+/// stop on instead of sending the person to `ktb init`.
 #[test]
 fn doctor_names_an_unreadable_rules_file() {
     let r = Repo::new("doctor-unreadable");
-    let o = r.run(&["init", "--yes", "--host", "claude", "--json"]);
+    let o = r.run(&["init", "--yes", "--host", "claude,zcode,codex", "--json"]);
     assert!(o.status.success(), "{}", text(&o));
+    let keep = |rel: &str| r.bytes(rel);
+    let put_back = |rel: &str, b: &[u8]| std::fs::write(r.root().join(rel), b).unwrap();
 
+    let agents = keep("AGENTS.md");
     corrupt(&r.root(), "AGENTS.md");
     let v = doctor(&r);
     let rules = row(&v, "rules");
     assert_eq!(rules["state"], "no", "{rules}");
+    says_unreadable(rules, "AGENTS.md");
+    // A stamp behind this ktb plans a rerun; that plan stops on AGENTS.md.
+    std::fs::remove_file(r.root().join(".ktesio/installed")).unwrap();
+    let v = doctor(&r);
+    let inst = row(&v, "installed files");
+    let how = inst["how"].as_str().unwrap();
     assert!(
-        rules["how"].as_str().unwrap().contains("unreadable"),
-        "{rules}"
+        how.contains("would stop") && how.contains("AGENTS.md"),
+        "{inst}"
     );
     assert!(
-        rules["how"].as_str().unwrap().contains("AGENTS.md"),
-        "{rules}"
-    );
-    assert!(
-        !rules["fallback"]
+        !inst["fallback"]
             .as_str()
             .unwrap()
             .starts_with("run `ktb init`"),
-        "{rules}"
+        "{inst}"
     );
+    put_back("AGENTS.md", &agents);
 
-    std::fs::write(r.root().join("AGENTS.md"), "# Rules\n").unwrap();
+    let claude = keep("CLAUDE.md");
     corrupt(&r.root(), "CLAUDE.md");
-    let v = doctor(&r);
-    let import = row(&v, "rules import");
-    assert!(
-        import["how"].as_str().unwrap().contains("unreadable"),
-        "{import}"
-    );
-    assert!(
-        import["how"].as_str().unwrap().contains("CLAUDE.md"),
-        "{import}"
-    );
+    says_unreadable(row(&doctor(&r), "rules import"), "CLAUDE.md");
+    put_back("CLAUDE.md", &claude);
+
+    for (rel, host) in [
+        (".mcp.json", "claude"),
+        (".agents/mcp.json", "zcode"),
+        (".codex/config.toml", "codex"),
+    ] {
+        let was = keep(rel);
+        corrupt(&r.root(), rel);
+        let v = doctor(&r);
+        let mcp = host_row(&v, host, "mcp client");
+        assert_eq!(mcp["state"], "no", "{mcp}");
+        says_unreadable(mcp, rel);
+        put_back(rel, &was);
+    }
 }

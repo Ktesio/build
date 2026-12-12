@@ -75,7 +75,7 @@ Details that matter when you read the diff:
 - `ktb init --dry-run` lists what a run would create, update or remove, and writes nothing.
 - Inside a host, `init` never prompts. An agent passes `--yes` after asking you.
 - `init` never writes through a symlink that leads out of the repo.
-- `init` stops with exit 3 and names the file when `AGENTS.md`, `CLAUDE.md` or an MCP config exists but cannot be read (not UTF-8, no permission). It writes nothing, so the file keeps its bytes. Only a missing file counts as empty. `ktb doctor` shows such a file as `unreadable`.
+- `init` stops with exit 3 and names the file when `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.agents/mcp.json` or `.codex/config.toml` exists but cannot be read (not UTF-8, no permission). It writes nothing, so the file keeps its bytes. Only a missing file counts as empty. `ktb doctor` shows such a file as `unreadable`. An OpenCode config it cannot read is `skipped` with a note to add the entry by hand.
 - When `.ktesio/installed` names a newer `ktb` than the one running, `init` stops before it writes older files over newer ones. Run `ktb update` first. See [Updating](@/docs/getting-started.md#updating).
 - The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import.
 
@@ -156,7 +156,7 @@ Rows for Ktesio Build itself:
 | `records` | how many record files are valid, and the first invalid one |
 | `cache ignored` | whether `.ktesio/.gitignore` ignores `cache/` |
 | `rules` | whether the `AGENTS.md` block is there and current |
-| `installed files` | whether the skills and agents are what this `ktb` installs. When they are behind, it names the files `ktb init` would change: the first four and a count of the rest |
+| `installed files` | whether the skills and agents are what this `ktb` installs. When they are behind, it names the files `ktb init` would change: the first four and a count of the rest, or the file `ktb init` would stop on |
 | `rules conflict` | shown when `AGENTS.md` or `CLAUDE.md` also has a BMAD or SpecKit workflow block |
 | `other workflows` | BMAD or SpecKit folders, skills, commands or Claude Code plugins that compete with the `ktb` skills, and the folders an import would read BMAD documents from |
 | `old names` | shown when `kb-*` files from before the rename are left |
@@ -173,7 +173,7 @@ Rows for each host that is in `ktesio.toml` or detected on the machine:
 | `installed` | shown when the host isn't in `ktesio.toml`, with the `ktb init --host` command to add it |
 | `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode, OpenCode) |
 | `tier profiles` | how many of the three profiles are in Codex's home folder |
-| `rules import` | shown when `CLAUDE.md` doesn't import `AGENTS.md` |
+| `rules import` | shown when `CLAUDE.md` doesn't import `AGENTS.md`, or can't be read |
 | capability rows | the table below, with `skills` and `mcp client` tested on this machine. For Codex, `mcp client` is `partial` until you trust the project |
 
 On OpenCode, `cli` is `partial` below OpenCode 2, with "needs OpenCode 2 or newer". `mcp client` is `no` when the ktesio entry is missing or runs another command, and `partial` when it carries keys beyond `type` and `command`. `subagents` is `partial` while any of the five files in `.opencode/agents/` is missing.
