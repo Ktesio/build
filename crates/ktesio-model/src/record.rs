@@ -828,12 +828,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     name.push(format!(".tmp{}", std::process::id()));
     let tmp = real.with_file_name(name);
     let res = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if let Some(p) = &perms {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            o.mode(p.mode() & 0o777);
+        }
+        let mut f = o.open(&tmp)?;
+        // Before any byte goes in, so the temp is never more open than the file.
+        if let Some(p) = perms {
+            f.set_permissions(p)?;
+        }
+        #[cfg(all(test, unix))]
+        MODE_AT_WRITE.with(|m| {
+            use std::os::unix::fs::PermissionsExt;
+            m.set(f.metadata().ok().map(|x| x.permissions().mode() & 0o777));
+        });
         f.write_all(bytes)?;
         drop(f);
-        if let Some(p) = perms {
-            fs::set_permissions(&tmp, p)?;
-        }
         rename(&tmp, &real)
     })();
     if res.is_err() {
@@ -860,6 +873,12 @@ fn follow_links(path: &Path) -> PathBuf {
 thread_local! {
     /// Makes the next renames in `write_atomic` fail, on this thread only.
     static FAIL_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// The temp file's mode just before `write_atomic` writes into it.
+    static MODE_AT_WRITE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1071,8 +1090,9 @@ mod tests {
         assert_eq!(d.names(), ["AGENTS.md", "dir"]);
     }
 
-    /// int-c0kkth#ac2: a write keeps the file's permissions, leaves a file
-    /// it cannot open for writing alone, and names a missing folder's path.
+    /// int-c0kkth#ac2: a write keeps the file's permissions, the temp file
+    /// included before any byte goes in, leaves a file it cannot open for
+    /// writing alone, and names a missing folder's path.
     #[cfg(unix)]
     #[test]
     fn a_write_keeps_permissions() {
@@ -1087,6 +1107,22 @@ mod tests {
             fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o751
         );
+        // A 0o600 file of tokens: the temp is 0o600 before any byte goes in.
+        let secret = d.0.join(".mcp.json");
+        fs::write(&secret, "{}").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        MODE_AT_WRITE.with(|m| m.set(None));
+        FAIL_RENAME.with(|f| f.set(true));
+        let e = write_atomic(&secret, b"{\"token\":1}");
+        FAIL_RENAME.with(|f| f.set(false));
+        assert!(e.is_err());
+        assert_eq!(MODE_AT_WRITE.with(|m| m.get()), Some(0o600));
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "{}");
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_file(&secret).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o444)).unwrap();
         // A process that can write anyway (root) cannot show this.
         if fs::OpenOptions::new().write(true).open(&p).is_err() {
