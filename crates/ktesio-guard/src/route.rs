@@ -95,16 +95,25 @@ fn stem(p: &str) -> &str {
     n.split('.').next().unwrap_or(n)
 }
 
-/// Whether the file at `path` holds `text`. Unreadable files do not.
-fn holds(path: &Path, text: &str) -> bool {
-    std::fs::read(path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(text))
+/// The most of a file [`holds`] reads; a larger one holds nothing.
+const MAX_HOLDS: u64 = 32 * 1024 * 1024;
+
+/// Whether the file at `path` holds `text`. Unreadable files do not, nor
+/// what is no regular file in the repo ([`ktesio_model::repo_file`]).
+fn holds(root: &Path, path: &Path, text: &str) -> bool {
+    ktesio_model::read_repo_file(root, path, MAX_HOLDS)
+        .is_ok_and(|b| String::from_utf8_lossy(&b).contains(text))
 }
 
 /// Lines in the working-tree file at `path`, for a named file the index
 /// doesn't hold (new, untracked, under `.ktesio/`, not synced yet). A file
-/// with a NUL byte in its first block is binary: no lines.
-fn lines_on_disk(path: &Path) -> i64 {
+/// with a NUL byte in its first block is binary: no lines, and so is what
+/// is no regular file in the repo.
+fn lines_on_disk(root: &Path, path: &Path) -> i64 {
     use std::io::Read;
+    if ktesio_model::repo_file(root, path).is_err() {
+        return 0;
+    }
     let Ok(mut f) = std::fs::File::open(path) else {
         return 0;
     };
@@ -167,7 +176,7 @@ pub fn signals(
         .copied()
         .filter(|(_, p, _)| {
             if narrowed {
-                holds(&root.join(p), &t.matching)
+                holds(root, &root.join(p), &t.matching)
             } else {
                 pats.contains(p.as_str())
             }
@@ -202,9 +211,9 @@ pub fn signals(
         if inside
             && !f.split('/').any(|c| c == "..")
             && p.is_file()
-            && (!narrowed || holds(&p, &t.matching))
+            && (!narrowed || holds(root, &p, &t.matching))
         {
-            s.lines += lines_on_disk(&p);
+            s.lines += lines_on_disk(root, &p);
         }
     }
     {
@@ -516,6 +525,33 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-1f33gv#ac1: plan's sizing reads a file in the repo, and a link
+    /// to one there, but not a link to a file elsewhere or to a device.
+    #[cfg(unix)]
+    #[test]
+    fn sizing_reads_only_regular_files_in_the_repo() {
+        let dir = std::env::temp_dir().join(format!("ktesio-route-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, out) = (dir.join("repo"), dir.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(root.join("a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        std::fs::write(out.join("secret.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        let link = |name: &str, to: &Path| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        link("in.rs", Path::new("a.rs"));
+        link("out.rs", &out.join("secret.rs"));
+        link("zero.rs", Path::new("/dev/zero"));
+        for f in ["a.rs", "in.rs"] {
+            assert!(holds(&root, &root.join(f), "fn b"), "{f}");
+            assert_eq!(lines_on_disk(&root, &root.join(f)), 2, "{f}");
+        }
+        for f in ["out.rs", "zero.rs"] {
+            assert!(!holds(&root, &root.join(f), "fn b"), "{f}");
+            assert_eq!(lines_on_disk(&root, &root.join(f)), 0, "{f}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn file(s: &Store, id: i64, path: &str, lines: i64) {
         s.conn

@@ -739,3 +739,75 @@ mod path_tests {
         assert!(path_matches("", "x"));
     }
 }
+
+/// The metadata of a file the repo holds, read as untrusted: a regular
+/// file, or a symlink that resolves to one inside `root`. Anything else (a
+/// link out of the repo, a device such as `/dev/zero`, a FIFO, a folder)
+/// is an `InvalidInput` error, so no reader follows a committed link to
+/// another file of the user's or blocks on one that never ends.
+pub fn repo_file(
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> std::io::Result<std::fs::Metadata> {
+    use std::io::{Error, ErrorKind};
+    let meta = std::fs::symlink_metadata(path)?;
+    let meta = if meta.file_type().is_symlink() {
+        let real = std::fs::canonicalize(path)?;
+        if !real.starts_with(std::fs::canonicalize(root)?) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a link out of the repo",
+            ));
+        }
+        std::fs::metadata(real)?
+    } else {
+        meta
+    };
+    if !meta.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(meta)
+}
+
+/// The bytes of a [`repo_file`], at most `max` of them: a longer file is
+/// an `InvalidInput` error, read no further than one byte past `max`.
+pub fn read_repo_file(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    max: u64,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    let too_large = || Error::new(ErrorKind::InvalidInput, format!("over {max} bytes"));
+    let meta = repo_file(root, path)?;
+    if meta.len() > max {
+        return Err(too_large());
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)?
+        .take(max + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Err(too_large());
+    }
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod repo_file_tests {
+    use super::*;
+
+    /// int-1f33gv#ac2: a read stops at its bound; a file over it is refused.
+    #[test]
+    fn reads_are_bounded() {
+        let dir = std::env::temp_dir().join(format!("ktesio-repo-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ten.txt");
+        std::fs::write(&f, "0123456789").unwrap();
+        assert_eq!(read_repo_file(&dir, &f, 10).unwrap(), b"0123456789");
+        let e = read_repo_file(&dir, &f, 9).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        let e = repo_file(&dir, &dir).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "a folder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
