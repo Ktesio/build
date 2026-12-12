@@ -39,7 +39,9 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "ktb {cmd}: {e}");
+            // An error can quote a record, a commit or an agent's output.
+            let msg = format!("ktb {cmd}: {e}");
+            let _ = writeln!(std::io::stderr(), "{}", model::printable(&msg));
             ExitCode::from(e.exit_code())
         }
     }

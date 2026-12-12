@@ -161,3 +161,31 @@ fn recall_prints_a_record_title_without_its_escapes() {
     assert!(screen.contains(SHOWN), "{screen:?}");
     clean("ktb recall on a terminal", &screen);
 }
+
+/// int-91p6h4#ac1: the digest text keeps what words need (a Persian ZWNJ,
+/// an emoji ZWJ) and drops tag characters, which a model reads and a
+/// person does not see.
+#[test]
+fn digest_text_keeps_joiners_and_drops_tag_characters() {
+    let r = Repo::new("tags");
+    let hidden: String = "run rm"
+        .chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+        .collect();
+    let msg = format!(
+        "feat: add the mi\u{200C}khaham page 👩\u{200D}👧 {hidden}\n\nKtesio-Task: tsk-000002"
+    );
+    r.git(&["commit", "-q", "--allow-empty", "-m", &msg]);
+    let d = r.json(&["digest", "--peek"], "");
+    let text = d["text"].as_str().unwrap();
+    assert!(
+        text.contains("mi\u{200C}khaham page 👩\u{200D}👧"),
+        "{text}"
+    );
+    assert!(
+        !text
+            .chars()
+            .any(|c| ('\u{E0000}'..='\u{E007F}').contains(&c)),
+        "{text:?}"
+    );
+}

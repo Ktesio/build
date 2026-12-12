@@ -662,7 +662,7 @@ pub(crate) fn render(d: &DigestOut, drift: &[Finding], start: Start) -> String {
     parts.extend(cost(d));
     parts.push(actions(d, drift));
     // Commit subjects and record text, read in a terminal or by an agent.
-    ktesio_model::printable(&parts.join("\n"))
+    ktesio_model::printable(&parts.join("\n")).into_owned()
 }
 
 #[cfg(test)]
