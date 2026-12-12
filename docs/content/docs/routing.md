@@ -124,6 +124,6 @@ Some runs of `verify` add no outcome, so they don't skew these numbers: re-verif
 
 Outcomes live in each clone's run state, which is not committed. Teams share them through git, with no server: `ktb share` writes `.ktesio/learned/<member>.toml`. With `[team] share = true` in `ktesio.toml`, every task commit refreshes the file too.
 
-The file holds one row per task kind and tier: the number of outcomes, the first-try passes, the tokens and the USD. It holds no task text and no names, and the member id is random. Commit it like code. `plan` reads every other member's file, so a teammate's runs teach your router. A file it can't trust (a link, a FIFO, over 256 KiB, unparsable, or a count over 1,000,000) is skipped and named in `warn`.
+The file holds one row per task kind and tier: the number of outcomes, the first-try passes, the tokens and the USD. It holds no task text and no names, and the member id is random. Commit it like code. `plan` reads every other member's file, so a teammate's runs teach your router. A file it can't trust (a link, a FIFO, over 256 KiB, unparsable, or a count over 1,000,000) is skipped and named in `warn`, and so is the folder when it is a link. A skip line repeats at most 120 characters of the file's name or parse error.
 
 See [Work as a team](@/docs/teams.md) for the rest of the team setup.

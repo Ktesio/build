@@ -152,35 +152,64 @@ fn read_file(p: &Path) -> std::result::Result<File, String> {
     if text.len() as u64 > MAX_BYTES {
         return Err(too_big());
     }
-    let f =
-        toml::from_str::<File>(&text).map_err(|e| format!("does not parse: {}", e.message()))?;
+    let f = toml::from_str::<File>(&text)
+        .map_err(|e| format!("does not parse: {}", shown(e.message())))?;
     if f.row.iter().any(|r| r.n > MAX_N) {
         return Err(format!("a count over {MAX_N}"));
     }
     Ok(f)
 }
 
+/// The longest piece of a learned file's text or name a skip line repeats.
+const SHOWN: usize = 120;
+
+/// Text from a teammate's file, fit for one reply line: control characters
+/// (newlines too) as `?`, at most [`SHOWN`] characters.
+fn shown(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .take(SHOWN)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    if text.chars().nth(SHOWN).is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// Load every other member's file into the `team` table. A file that is not
 /// a regular file, is too large, does not parse or holds a count out of
-/// range is skipped and named in [`Loaded::skipped`], never fatal.
+/// range is skipped and named in [`Loaded::skipped`], never fatal. So is
+/// the folder itself when it is a link or not a folder.
 pub fn load(root: &Path, store: &Store) -> Result<Loaded> {
     let me = member(store)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join(DIR))
-        .map(|d| d.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
+    let mut out = Loaded::default();
+    let dir = root.join(DIR);
+    let mut files: Vec<PathBuf> = match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.file_type().is_dir() => std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default(),
+        Ok(_) => {
+            out.skipped
+                .push(format!("team folder {DIR} skipped: not a folder"));
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    };
     files.retain(|p| p.extension().is_some_and(|e| e == "toml"));
     // This clone's own file is never read back.
     files.retain(|p| p.file_stem().is_none_or(|s| s != me.as_str()));
     files.sort();
     store.conn.execute("DELETE FROM team", []).map_err(st)?;
-    let mut out = Loaded::default();
     for p in files {
         let f = match read_file(&p) {
             Ok(f) => f,
             Err(why) => {
                 let rel = p.strip_prefix(root).unwrap_or(&p);
-                out.skipped
-                    .push(format!("team file {} skipped: {why}", rel.display()));
+                out.skipped.push(format!(
+                    "team file {} skipped: {why}",
+                    shown(&rel.to_string_lossy())
+                ));
                 continue;
             }
         };

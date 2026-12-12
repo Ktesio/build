@@ -270,7 +270,9 @@ pub struct PlanOut {
     /// Questions moved to the ledger (not load-bearing now).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ledger: Vec<String>,
-    /// Checks that look broken; fix them with `amend` before running.
+    /// Checks that look broken; fix them with `amend` before running. Also
+    /// each teammate learned file plan skipped (`team file … skipped: …`),
+    /// to fix or delete, and lines about the slice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warn: Vec<String>,
     /// Unfinished tasks this call removed: left out of a re-plan, or
