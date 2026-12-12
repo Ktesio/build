@@ -5691,7 +5691,12 @@ fn story_key(k: &str) -> bool {
 /// the text before them stays as it was, byte for byte.
 fn append_statuses(root: &Path, list: &[ktesio_model::Status]) -> Result<()> {
     let p = root.join(ktesio_model::CONFIG_FILE);
-    let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+    // Only a missing file counts as empty: an unreadable one is kept.
+    let mut text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(Error::env(format!("{}: {e}", p.display()))),
+    };
     if !text.is_empty() {
         if !text.ends_with('\n') {
             text.push('\n');
@@ -5714,7 +5719,7 @@ fn append_statuses(root: &Path, list: &[ktesio_model::Status]) -> Result<()> {
             text.push_str("next = false\n");
         }
     }
-    std::fs::write(&p, text).map_err(|e| Error::env(format!("{}: {e}", p.display())))
+    Ok(ktesio_model::write_atomic(&p, text.as_bytes())?)
 }
 
 /// A TOML basic string.
@@ -6427,7 +6432,7 @@ fn rules_block(root: &Path, from: &str, remove: bool) -> Result<(Vec<String>, Ve
         };
         found.push(f.to_string());
         if remove {
-            std::fs::write(&p, new)?;
+            ktesio_model::write_atomic(&p, new.as_bytes())?;
         }
     }
     if remove && !found.is_empty() {
@@ -6435,8 +6440,10 @@ fn rules_block(root: &Path, from: &str, remove: bool) -> Result<(Vec<String>, Ve
         for f in RULE_FILES {
             if matches!(ktesio_hosts::block_current(root, f, &body), Ok(Some(false))) {
                 let p = root.join(f);
-                let text = std::fs::read_to_string(&p)?;
-                std::fs::write(&p, ktesio_hosts::with_block(&text, &body))?;
+                let text = std::fs::read_to_string(&p)
+                    .map_err(|e| Error::env(format!("{}: {e}", p.display())))?;
+                let text = ktesio_hosts::with_block(&text, &body);
+                ktesio_model::write_atomic(&p, text.as_bytes())?;
             }
         }
     }
@@ -8760,6 +8767,42 @@ mod tests {
             Some(true),
             "{text}"
         );
+    }
+
+    /// int-c0kkth#ac2: cutting a block out through CLAUDE.md, a link to
+    /// AGENTS.md, rewrites AGENTS.md in place: the link stays, and no temp
+    /// file is left.
+    #[cfg(unix)]
+    #[test]
+    fn rules_block_writes_through_a_link() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Gone(tmp("rules-link"));
+        let root = &root.0;
+        write(
+            root,
+            "AGENTS.md",
+            "# R\n\n<!-- bmad:context -->\nx\n<!-- /bmad:context -->\n",
+        );
+        std::os::unix::fs::symlink("AGENTS.md", root.join("CLAUDE.md")).unwrap();
+        let (found, open) = rules_block(root, "bmad", true).unwrap();
+        assert_eq!(found, ["AGENTS.md"]);
+        assert!(open.is_empty(), "{open:?}");
+        let link = std::fs::symlink_metadata(root.join("CLAUDE.md")).unwrap();
+        assert!(link.file_type().is_symlink());
+        let text = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        assert!(!text.contains("bmad:context"), "{text}");
+        let mut names: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["AGENTS.md", "CLAUDE.md"]);
     }
 
     #[test]

@@ -1634,11 +1634,17 @@ fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
     };
     if !dry {
         if let Some(p) = abs.parent() {
-            fs::create_dir_all(p)?;
+            fs::create_dir_all(p).map_err(|e| at(p, e))?;
         }
-        fs::write(abs, content)?;
+        // Old or new, never half written; the error names the file.
+        ktesio_model::write_atomic(abs, content.as_bytes())?;
     }
     Ok(state)
+}
+
+/// An I/O error that names the path it is about.
+fn at(path: &Path, e: std::io::Error) -> ktesio_model::Error {
+    ktesio_model::Error::env(format!("{}: {e}", path.display()))
 }
 
 /// `planned` is what this run writes to a path: a dry run has not written
@@ -1655,7 +1661,7 @@ fn link(
             return Ok(StepState::Unchanged);
         }
         if !dry {
-            fs::remove_file(abs)?;
+            fs::remove_file(abs).map_err(|e| at(abs, e))?;
             make_link(abs, target, copy_from)?;
         }
         return Ok(StepState::Updated);
@@ -1674,7 +1680,7 @@ fn link(
     }
     if !dry {
         if let Some(p) = abs.parent() {
-            fs::create_dir_all(p)?;
+            fs::create_dir_all(p).map_err(|e| at(p, e))?;
         }
         make_link(abs, target, copy_from)?;
     }
@@ -1684,20 +1690,22 @@ fn link(
 /// Remove an old-name install: a link or file outright, a skill folder
 /// only down to what init put there.
 fn remove(abs: &Path, dry: bool) -> Result<(StepState, &'static str)> {
-    let meta = fs::symlink_metadata(abs)?;
+    let meta = fs::symlink_metadata(abs).map_err(|e| at(abs, e))?;
     if !meta.is_dir() {
         if !dry {
-            fs::remove_file(abs)?;
+            fs::remove_file(abs).map_err(|e| at(abs, e))?;
         }
         return Ok((StepState::Removed, ""));
     }
-    let others = fs::read_dir(abs)?
+    let others = fs::read_dir(abs)
+        .map_err(|e| at(abs, e))?
         .flatten()
         .any(|e| e.file_name() != "SKILL.md");
     if !dry {
-        fs::remove_file(abs.join("SKILL.md"))?;
+        let skill = abs.join("SKILL.md");
+        fs::remove_file(&skill).map_err(|e| at(&skill, e))?;
         if !others {
-            fs::remove_dir(abs)?;
+            fs::remove_dir(abs).map_err(|e| at(abs, e))?;
         }
     }
     Ok((
@@ -1716,10 +1724,11 @@ fn make_link(abs: &Path, target: &str, copy_from: &Path) -> Result<()> {
         return Ok(());
     }
     let _ = target;
-    fs::create_dir_all(abs)?;
-    for ent in fs::read_dir(copy_from)? {
-        let ent = ent?;
-        fs::copy(ent.path(), abs.join(ent.file_name()))?;
+    fs::create_dir_all(abs).map_err(|e| at(abs, e))?;
+    for ent in fs::read_dir(copy_from).map_err(|e| at(copy_from, e))? {
+        let ent = ent.map_err(|e| at(copy_from, e))?;
+        let to = abs.join(ent.file_name());
+        fs::copy(ent.path(), &to).map_err(|e| at(&to, e))?;
     }
     Ok(())
 }
@@ -1754,7 +1763,7 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                     StepState::Created
                 };
                 if !dry && s == StepState::Created {
-                    fs::create_dir_all(abs)?;
+                    fs::create_dir_all(abs).map_err(|e| at(abs, e))?;
                 }
                 (rel, s, "")
             }
@@ -1916,5 +1925,62 @@ mod tests {
             format!("# Mine\n\n{RULES_BEGIN}\ntwo\n{RULES_END}\ntail\n"),
             "replaced in place, text after kept"
         );
+    }
+
+    /// int-c0kkth#ac2: init's file writes name the path they fail on, keep
+    /// what was there, leave no temp file, and write through an in-repo
+    /// link (CLAUDE.md pointing at AGENTS.md) without replacing it.
+    #[test]
+    fn a_failed_write_names_the_file() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let d = Gone(std::env::temp_dir().join(format!("ktesio-atomic-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&d.0);
+        fs::create_dir_all(d.0.join(".codex")).unwrap();
+        let file = |rel: &str| Op::File {
+            rel: rel.into(),
+            abs: d.0.join(rel),
+            content: Some("new\n".into()),
+            user: false,
+        };
+        // `.mcp.json` is a folder, and `.agents` a file where a folder goes.
+        fs::create_dir_all(d.0.join(".mcp.json/x")).unwrap();
+        fs::write(d.0.join(".agents"), "keep\n").unwrap();
+        for rel in [".mcp.json", ".agents/mcp.json"] {
+            let e = apply(&[file(rel)], false, false).unwrap_err().to_string();
+            let named = if rel == ".mcp.json" { rel } else { ".agents" };
+            assert!(e.contains(named), "{rel}: {e}");
+        }
+        assert!(d.0.join(".mcp.json/x").is_dir());
+        assert_eq!(fs::read_to_string(d.0.join(".agents")).unwrap(), "keep\n");
+        fs::write(d.0.join(".codex/config.toml"), "old\n").unwrap();
+        apply(&[file(".codex/config.toml")], false, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.0.join(".codex/config.toml")).unwrap(),
+            "new\n"
+        );
+        let names: Vec<_> = fs::read_dir(d.0.join(".codex"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, ["config.toml"]);
+        #[cfg(unix)]
+        {
+            fs::write(d.0.join("AGENTS.md"), "old\n").unwrap();
+            std::os::unix::fs::symlink("AGENTS.md", d.0.join("CLAUDE.md")).unwrap();
+            apply(&[file("CLAUDE.md")], false, false).unwrap();
+            assert!(
+                fs::symlink_metadata(d.0.join("CLAUDE.md"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(fs::read_to_string(d.0.join("AGENTS.md")).unwrap(), "new\n");
+        }
     }
 }
