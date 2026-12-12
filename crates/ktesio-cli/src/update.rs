@@ -400,6 +400,29 @@ fn installed_exe(exe: &Path, m: Method) -> PathBuf {
     exe.to_path_buf()
 }
 
+/// Whether what the package manager says is installed holds `latest`.
+/// `ktb --version` prints one version. `brew list --versions ktb` lists
+/// every version still in the Cellar, and keeps the old ones when cleanup
+/// is off (`HOMEBREW_NO_INSTALL_CLEANUP`), as in `ktb 0.0.33 0.0.34`; a
+/// formula revision shows as `0.0.34_1`.
+fn has_latest(m: Method, said: &str, latest: &str) -> bool {
+    if m != Method::Brew {
+        return said == format!("ktb {latest}");
+    }
+    let mut words = said.split_whitespace();
+    words.next() == Some("ktb")
+        && words.any(|v| {
+            v.strip_prefix(latest)
+                .is_some_and(|rest| rest.is_empty() || is_revision(rest))
+        })
+}
+
+/// A Homebrew formula revision suffix: `_` and digits.
+fn is_revision(s: &str) -> bool {
+    s.strip_prefix('_')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Run `<exe> init --host <hosts> --json` in `root` and count its steps;
 /// with `dry`, as `init --dry-run`, which writes nothing. Without `init`
 /// (no `--init`), name the command that writes them.
@@ -599,7 +622,7 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default();
-            if said != format!("ktb {}", out.latest) {
+            if !has_latest(m, &said, &out.latest) {
                 return Err(Error::env(format!(
                     "`{}` left {said:?}, not ktb {}; the {} package may lag the release by a few minutes, so try again later",
                     out.command,
@@ -934,6 +957,27 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-c0kkth#ac4: brew may list older versions, in any order, and a
+    /// formula revision; the latest must be one of them, as a whole word.
+    #[test]
+    fn brew_list_with_old_versions_holds_the_latest() {
+        let brew = |said| has_latest(Method::Brew, said, "0.0.34");
+        assert!(brew("ktb 0.0.34"));
+        assert!(brew("ktb 0.0.33 0.0.34"));
+        assert!(brew("ktb 0.0.34 0.0.33"));
+        assert!(brew("ktb 0.0.33 0.0.34_1"));
+        assert!(!brew("ktb 0.0.33"));
+        assert!(!brew("ktb 0.0.340"));
+        assert!(!brew("ktb 0.0.34_"));
+        assert!(!brew("ktb 0.0.34-rc1"));
+        assert!(!brew("ktbx 0.0.34"));
+        assert!(!brew("0.0.34"));
+        assert!(!brew(""));
+        // `ktb --version` prints exactly one version.
+        assert!(has_latest(Method::Cargo, "ktb 0.0.34", "0.0.34"));
+        assert!(!has_latest(Method::Cargo, "ktb 0.0.33 0.0.34", "0.0.34"));
+    }
 
     /// int-e7wcqn#ac1, int-e7wcqn#ac3: a dry run's text lists the files, and says when a newer
     /// ktb's init would do the refresh instead. int-vg9cj4#ac2, int-vg9cj4#ac3: only `--init`

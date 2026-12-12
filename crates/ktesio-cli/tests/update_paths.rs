@@ -594,6 +594,20 @@ mod unix {
         );
     }
 
+    /// int-c0kkth#ac4: with Homebrew's cleanup off, `brew list --versions`
+    /// keeps the old version next to the new one; the upgrade still counts.
+    #[test]
+    fn brew_that_keeps_old_versions_is_a_success() {
+        let s = Sandbox::new("brewold");
+        s.index(&["9.9.9"]);
+        exec(&s.0.join("fake/brew"), BREW);
+        let exe = brew_exe(&s);
+        let o = brew(&s, &exe, &s.0, &[("BREW_SAYS", "ktb 0.0.1 9.9.9")]);
+        assert!(o.status.success(), "{o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+    }
+
     #[test]
     fn brew_that_fails_or_lags_is_an_error() {
         let s = Sandbox::new("brewbad");
