@@ -53,6 +53,9 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 | Retrieval quality | recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
+| Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 5, digest 6, plan 5, verify 8, `verify --commit` 18 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
+
+`spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap, listing the calls. It also fails when a command starts fewer than its cap, so a change that cuts a count must lower the cap in the same PR.
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
 
@@ -67,6 +70,8 @@ cargo llvm-cov --workspace --summary-only
 ```
 
 Add `--show-missing-lines` to list the lines no test reaches. A test helper that clears the environment for `ktb` must pass `LLVM_PROFILE_FILE` through, or that `ktb`'s lines go uncounted.
+
+A test that makes a folder under the temp dir, in `tests/` or in a unit test module, removes it in a `Drop`, so it goes when an assertion fails too; a `let _ = remove_dir_all(&dir)` at the end of a test is skipped when one fails. A helper that runs `ktb` on a terminal through `script` sets `KTESIO_NO_UPDATE_CHECK=1`, and a test that starts the update check on purpose waits for its write, or the detached check writes into the folder after it is gone. `crates/ktesio-cli/tests/temp_cleanup.rs` checks the first two rules.
 
 ## End-to-end fixtures
 

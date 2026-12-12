@@ -31,11 +31,21 @@ pub(crate) fn lost_block(repo: &Repo, changed: &[String]) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// int-0sv1ab#ac7
     #[test]
     fn rules_block_removed_by_a_task_fails() {
         let d = std::env::temp_dir().join(format!("kt-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(&d).unwrap();
         let repo = Repo::new(d.clone());
         let g = |args: &[&str]| {
@@ -70,6 +80,5 @@ mod tests {
         // Removed on purpose and committed: not this task's doing.
         g(&["commit", "-qam", "drop the block"]);
         assert_eq!(lost_block(&repo, &changed), None);
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

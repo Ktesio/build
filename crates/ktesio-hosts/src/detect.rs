@@ -367,10 +367,20 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn detects_from_env_and_files() {
         let d = std::env::temp_dir().join(format!("ktesio-detect-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         fs::create_dir_all(d.join("home/.codex")).unwrap();
         fs::create_dir_all(d.join("repo")).unwrap();
         fs::write(d.join("repo/CLAUDE.md"), "x").unwrap();
@@ -390,7 +400,6 @@ mod tests {
         assert!(!det[1].active && det[1].home.is_some() && det[1].found());
         assert_eq!(tiers_for(Host::Codex, &env).deep.model, "default");
         assert!(!codex_trusted(&d.join("repo"), &env));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
