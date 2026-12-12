@@ -1696,9 +1696,26 @@ mod tests {
         }
     }
 
-    fn facts_repo(name: &str) -> (std::path::PathBuf, Vec<Record>) {
+    /// A temp repo that is removed when dropped, also when a test fails.
+    struct Tmp(std::path::PathBuf);
+
+    impl std::ops::Deref for Tmp {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn facts_repo(name: &str) -> (Tmp, Vec<Record>) {
         let root = std::env::temp_dir().join(format!("ktesio-facts-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let root = Tmp(root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         git_in(&root, &["init", "-q"]);
         std::fs::write(root.join("src/a.rs"), "// int-aaaaaa#ac1\n").unwrap();

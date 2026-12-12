@@ -765,6 +765,14 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         let d = std::env::temp_dir().join(format!("ktesio-detect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        // Removes the folder when the test ends, also when it fails.
+        struct Rm(std::path::PathBuf);
+        impl Drop for Rm {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _rm = Rm(d.clone());
         std::fs::write(d.join("Cargo.toml"), "").unwrap();
         std::fs::write(
             d.join("package.json"),

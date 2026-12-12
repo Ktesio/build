@@ -68,6 +68,7 @@ impl Repo {
             .env("HOME", self.dir.join("home"))
             .env("PATH", path)
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
             .env("TERM", "dumb")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

@@ -113,6 +113,12 @@ impl Repo {
     }
 }
 
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// The text of one `## ` section of a pack, without its heading.
 fn section<'a>(pack: &'a str, title: &str) -> &'a str {
     let Some(start) = pack.find(&format!("\n## {title}\n")) else {

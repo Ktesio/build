@@ -7,13 +7,29 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-fn repo(name: &str, toml: &str) -> PathBuf {
+/// A temp folder that is removed when dropped, also when a test fails.
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn repo(name: &str, toml: &str) -> Tmp {
     let dir = std::env::temp_dir().join(format!("ktesio-opencode-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
     std::fs::create_dir_all(dir.join("home")).unwrap();
     std::fs::write(dir.join("repo/ktesio.toml"), toml).unwrap();
-    dir
+    Tmp(dir)
 }
 
 fn init(dir: &Path, host: &str) {
@@ -88,7 +104,7 @@ const TIERS: &str = "fast = { model = \"default\", effort = \"low\" }\nbalanced 
 
 /// A git repo with the given tier tables and a fake `zcode` on PATH. Nothing
 /// starts a real host: runs are dry (opencode_run.rs runs a fake one).
-fn run_repo(name: &str, hosts: &[&str]) -> PathBuf {
+fn run_repo(name: &str, hosts: &[&str]) -> Tmp {
     let mut t = String::from("[index]\nmodel = \"off\"\n");
     for h in hosts {
         t.push_str(&format!("\n[tiers.{h}]\n{TIERS}"));
