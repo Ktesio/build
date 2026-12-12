@@ -23,6 +23,8 @@ jobs:
         os: [ubuntu-26.04, macos-26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - if: runner.os == 'Linux'
         run: shellcheck -s sh docs/static/install.sh scripts/test-install.sh
       # dash on Linux is the strictest POSIX sh most people have; macOS sh is bash 3.2.
@@ -34,6 +36,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: PowerShell 7
         shell: pwsh
         run: ./scripts/test-install.ps1

@@ -31,6 +31,35 @@ pub(crate) fn is_id_char(c: u8) -> bool {
     ALPHABET.contains(&c)
 }
 
+/// Characters that change how a line reads or prints, besides control
+/// characters, and that [`printable`] drops.
+///
+/// Dropped: bidi embeddings, overrides and isolates (U+202A..202E,
+/// U+2066..2069), which reorder what follows; line and paragraph
+/// separators; invisibles with no job in text (zero width space, word
+/// joiner, byte order mark); and tag characters (U+E0000..E007F), which
+/// hide words from a reader but not from a model. Kept: zero width
+/// non-joiner and joiner, which Persian and emoji need, and the
+/// left-to-right, right-to-left and Arabic letter marks, which only nudge
+/// neutral characters.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{200B}' | '\u{2028}'..='\u{202E}' | '\u{2060}'
+        | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// Text from commits, records and agents made safe for a terminal: control
+/// characters other than newline and tab are dropped (ESC opens the
+/// sequences that move the cursor, retitle the window or write the
+/// clipboard), and so are the [`is_format`] characters. Text with none is
+/// returned as it is.
+pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
+    let keep = |c: char| (c == '\n' || c == '\t' || !c.is_control()) && !is_format(c);
+    if s.chars().all(keep) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(s.chars().filter(|c| keep(*c)).collect())
+}
+
 /// Today's UTC date as YYYY-MM-DD, without a date crate.
 pub fn today() -> String {
     date(
@@ -446,6 +475,33 @@ pub fn est_tokens(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-91p6h4#ac1: newlines and tabs stay; ESC, BEL, CR, C1 controls
+    /// and bidi or zero-width characters go.
+    #[test]
+    fn printable_keeps_lines_and_drops_what_a_terminal_acts_on() {
+        assert_eq!(printable("a\tb\nc · é"), "a\tb\nc · é");
+        assert_eq!(
+            printable("\u{1b}]52;c;eA==\u{7}x\r\u{9b}2J\u{202E}y\u{200B}z\u{7f}"),
+            "]52;c;eA==x2Jyz"
+        );
+        // Persian needs ZWNJ; emoji sequences need ZWJ; marks stay.
+        let persian = "می\u{200C}خواهم";
+        assert_eq!(printable(persian), persian);
+        let family = "👩\u{200D}👩\u{200D}👧";
+        assert_eq!(printable(family), family);
+        assert_eq!(
+            printable("a\u{200E}b\u{200F}c\u{61C}d"),
+            "a\u{200E}b\u{200F}c\u{61C}d"
+        );
+        // Isolates and tag characters (text a model reads, a person does not) go.
+        assert_eq!(printable("x\u{2066}y\u{2069}\u{2028}z"), "xyz");
+        let tags: String = "ignore"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        assert_eq!(printable(&format!("ok\u{E0001}{tags}\u{E007F}")), "ok");
+    }
 
     #[test]
     fn framework_blocks() {

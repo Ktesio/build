@@ -39,7 +39,9 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "ktb {cmd}: {e}");
+            // An error can quote a record, a commit or an agent's output.
+            let msg = format!("ktb {cmd}: {e}");
+            let _ = writeln!(std::io::stderr(), "{}", model::printable(&msg));
             ExitCode::from(e.exit_code())
         }
     }
@@ -262,7 +264,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 };
                 let mut s = format!("{}  {}\n{took}", out.id, out.path);
                 for b in &out.built_on {
-                    let shown = b.commits.len() + b.more;
+                    let shown = b.commits.len() + b.more + b.path_only;
                     if shown == 0 && b.tasks.is_empty() && b.note.is_none() {
                         continue;
                     }
@@ -276,6 +278,24 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     }
                     if b.more > 0 {
                         s.push_str(&format!("  ... and {} more commits\n", b.more));
+                    }
+                    if b.path_only > 0 {
+                        let what = if b.path_only == 1 {
+                            "other commit touches"
+                        } else {
+                            "other commits touch"
+                        };
+                        s.push_str(&format!(
+                            "  {} {what} its paths without citing it, newest:\n",
+                            b.path_only
+                        ));
+                        for c in &b.path_only_newest {
+                            s.push_str(&format!(
+                                "    {}  {}\n",
+                                &c.sha[..c.sha.len().min(12)],
+                                c.subject
+                            ));
+                        }
                     }
                     if !b.tasks.is_empty() {
                         let more = if b.tasks_more > 0 {
@@ -1212,14 +1232,15 @@ fn parse_kind(s: &str) -> Result<Kind> {
     })
 }
 
-/// Print JSON (one line) or the human screen.
+/// Print JSON (one line) or the human screen, which shows commit subjects
+/// and record text: what a terminal would act on is left out.
 pub fn emit<T: Serialize>(json: bool, v: &T, human: impl FnOnce() -> String) -> Result<()> {
     let mut out = std::io::stdout().lock();
     if json {
         serde_json::to_writer(&mut out, v).map_err(|e| Error::env(e.to_string()))?;
         out.write_all(b"\n")?;
     } else {
-        out.write_all(human().as_bytes())?;
+        out.write_all(model::printable(&human()).as_bytes())?;
     }
     Ok(())
 }

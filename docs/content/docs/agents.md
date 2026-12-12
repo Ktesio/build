@@ -18,7 +18,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | --- | --- |
 | `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`, and `review` on a branch with a slice: see [Review lenses](@/docs/verification.md#review-lenses). With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
-| `record` | writes a record and returns its id and path, and `inherited` when `supersedes` filled `ref`, `source` or `paths`. A decision that supersedes decisions also gets `built_on`: the commits and unfinished tasks built on the old ones, bounded and with a `note` when a list may be short. Assumptions need `confidence` (0–1) and `leash` |
+| `record` | writes a record and returns its id and path, and `inherited` when `supersedes` filled `ref`, `source` or `paths`. A decision that supersedes decisions also gets `built_on`: the commits that cite the old ones and the unfinished tasks on their paths, with a count of commits that only touch the paths, bounded and with a `note` when a list may be short. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |
 | `pack` | the context for a task, cut to the tier budget. Call it before reading code |
 | `plan` | tiers, run lines and parallel groups for a slice, and a policy for each call |
@@ -102,7 +102,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 Pass `tokens` with what the host reported for the task, or 0 when the task needed no model. Left out, the task gets its tier's estimate: see [What digest reports](@/docs/budgets.md#what-digest-reports).
 
 - `pass`
-- `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool takes no timeout: set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
+- `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool's schema does not list a timeout, but a call that passes `"timeout": N` (seconds above 0) gets it as `--timeout N` does. To change it for every call, set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
 - in each `ran[]` entry, also: `why` it ran (`the task's check`, `[verify] commands`, a rule, a coverage floor, a control, or found in the build files), and on a failed check `failed` (the tests its output names as failing) and `infra: true` when the machine failed, not the code
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit, or a `warn` control that failed (the commit names it as `Ktesio-Warn`)

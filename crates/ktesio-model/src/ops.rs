@@ -159,6 +159,7 @@ fn progress(
             findings,
             questions: open.questions,
             assumptions: open.assumptions,
+            index_skip: &cfg.index.skip,
         },
     )
 }

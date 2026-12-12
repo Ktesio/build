@@ -1548,6 +1548,62 @@ fn leaves_repo(abs: &Path, rel: &str) -> bool {
     }
 }
 
+/// Whether the folder a link is made or a file removed in resolves outside
+/// the repo. The path itself may be a link: replacing or removing one
+/// touches only the link, wherever it points.
+fn folder_leaves_repo(abs: &Path, rel: &str) -> bool {
+    match (abs.parent(), rel.rsplit_once('/')) {
+        (Some(dir), Some((rel_dir, _))) => leaves_repo(dir, rel_dir),
+        _ => false,
+    }
+}
+
+/// A repo step that would act outside the repo through a symlink, with
+/// the note naming that link: a folder made, a file written, a link made or
+/// a file removed. User-level steps keep their own `--yes` gate.
+fn outside(op: &Op) -> Option<(&String, String)> {
+    let (rel, abs, out) = match op {
+        Op::Dir { rel, abs } => (rel, abs, leaves_repo(abs, rel)),
+        Op::File {
+            rel,
+            abs,
+            content: Some(_),
+            user: false,
+        } => (rel, abs, leaves_repo(abs, rel)),
+        Op::Link { rel, abs, .. }
+        | Op::Remove {
+            rel,
+            abs,
+            user: false,
+        } => (rel, abs, folder_leaves_repo(abs, rel)),
+        _ => return None,
+    };
+    if !out {
+        return None;
+    }
+    // The first part of the path that is a link names it.
+    let root = abs.to_str().and_then(|a| a.strip_suffix(rel.as_str()));
+    let mut at = String::new();
+    let link = rel.split('/').find_map(|part| {
+        at = if at.is_empty() {
+            part.to_string()
+        } else {
+            format!("{at}/{part}")
+        };
+        let p = Path::new(root?).join(&at);
+        fs::symlink_metadata(p)
+            .is_ok_and(|m| m.file_type().is_symlink())
+            .then(|| at.clone())
+    });
+    Some((
+        rel,
+        match link {
+            Some(l) => format!("`{l}` resolves outside the repo"),
+            None => "resolves outside the repo".to_string(),
+        },
+    ))
+}
+
 fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
     let state = match fs::read(abs) {
         Ok(cur) if cur == content.as_bytes() => return Ok(StepState::Unchanged),
@@ -1660,6 +1716,14 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
         })
     };
     for op in ops {
+        if let Some((rel, note)) = outside(op) {
+            steps.push(Step {
+                path: rel.clone(),
+                state: StepState::Skipped,
+                note,
+            });
+            continue;
+        }
         let (path, state, note) = match op {
             Op::Dir { rel, abs } => {
                 let s = if abs.is_dir() {
@@ -1693,8 +1757,6 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                         ""
                     };
                     (rel, s, note)
-                } else if !*user && leaves_repo(abs, rel) {
-                    (rel, StepState::Skipped, "resolves outside the repo")
                 } else {
                     (rel, write_if_changed(abs, c, dry)?, "")
                 }

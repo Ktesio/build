@@ -608,6 +608,18 @@ fn index_rows_read_the_cache() {
         }
     }
     std::fs::write(cache.join("index.db"), vec![b'x'; 4096]).unwrap();
+    // Made on this machine (int-nw16mw#ac2): this sandbox is no git
+    // checkout, so a cache it did not vet would be moved aside instead.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(cache.join("index.db")).unwrap();
+        std::fs::write(
+            cache.join("index.db.vetted"),
+            format!("{}:{}", m.dev(), m.ino()),
+        )
+        .unwrap();
+    }
     let (v, _) = s.doctor(&[]);
     let idx = own(&v, "index");
     assert_eq!(idx["state"], "no", "{idx}");

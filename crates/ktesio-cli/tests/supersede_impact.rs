@@ -1,6 +1,8 @@
 //! Superseding a decision lists what was built on it (dec-cz1jfa): the
 //! commits on HEAD since it was written that touch its paths, and this
-//! checkout's unfinished tasks whose files fall under them.
+//! checkout's unfinished tasks whose files fall under them. Since
+//! int-66hah2 a commit is listed only when it also cites the decision, so
+//! `decide` links each decision to `int-aaaaaa` and `commit` names it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -169,20 +171,28 @@ impl Repo {
             .unwrap();
         String::from_utf8_lossy(&o.stdout).replace('\r', "")
     }
-    /// Record a decision about `paths`; its id.
+    /// Record a decision about `paths`, implementing `int-aaaaaa`; its id.
     fn decide(&self, title: &str, paths: &[&str]) -> String {
-        let mut args = vec!["record", "decision", "--title", title];
+        // int-66hah2#ac1: commits that name the decision's intent cite it.
+        let mut args = vec![
+            "record",
+            "decision",
+            "--title",
+            title,
+            "--link",
+            "implements:int-aaaaaa",
+        ];
         for p in paths {
             args.extend(["--path", p]);
         }
         args.push("--json");
         s(&self.ok(&args, "Because.\n")["id"]).to_string()
     }
-    /// Commit `rel` with `msg`.
+    /// Commit `rel` with `msg`, whose body names `int-aaaaaa`.
     fn commit(&self, rel: &str, text: &str, msg: &str) -> String {
         self.put(rel, text);
         self.git(&["add", rel]);
-        self.git(&["commit", "-qm", msg]);
+        self.git(&["commit", "-qm", &citing(msg)]);
         self.git(&["rev-parse", "HEAD"])
     }
     /// Commit `rel` with `msg` as of `date`, as a clock that ran behind would.
@@ -190,7 +200,7 @@ impl Repo {
         self.put(rel, text);
         self.git(&["add", rel]);
         let o = Command::new("git")
-            .args(["commit", "-qm", msg])
+            .args(["commit", "-qm", &citing(msg)])
             .env("GIT_COMMITTER_DATE", date)
             .env("GIT_AUTHOR_DATE", date)
             .current_dir(self.root())
@@ -248,13 +258,23 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
+/// `msg` with a paragraph naming `int-aaaaaa` after its subject, so the
+/// last paragraph (where a task trailer is read) stays as it was.
+fn citing(msg: &str) -> String {
+    match msg.split_once("\n\n") {
+        Some((subject, rest)) => format!("{subject}\n\nBuilds int-aaaaaa.\n\n{rest}"),
+        None => format!("{msg}\n\nBuilds int-aaaaaa."),
+    }
+}
+
 fn names(v: &Value) -> Vec<&str> {
     v.as_array().unwrap().iter().map(s).collect()
 }
 
 #[test]
 fn the_reply_lists_the_commits_and_unfinished_tasks_built_on_the_decision() {
-    // int-nsn91y#ac1: the commits that touch its paths, with their task.
+    // int-nsn91y#ac1, int-66hah2#ac1: the commits that touch its paths and
+    // cite it, with their task.
     // int-nsn91y#ac2: the unfinished tasks whose files fall under them.
     let r = Repo::new("json");
     let old = r.decide("Money is integer cents", &["src/money.rs"]);
@@ -285,7 +305,7 @@ fn the_reply_lists_the_commits_and_unfinished_tasks_built_on_the_decision() {
 
 #[test]
 fn a_folder_or_glob_path_covers_what_is_below_it() {
-    // int-nsn91y#ac1 and #ac2: the same path rule as `plan`'s.
+    // int-nsn91y#ac1, int-nsn91y#ac2: the same path rule as `plan`'s.
     let r = Repo::new("globs");
     let folder = r.decide("Money lives in src/pay", &["src/pay"]);
     let glob = r.decide("Handlers are ts", &["web/**/*.ts"]);
@@ -308,7 +328,8 @@ fn a_folder_or_glob_path_covers_what_is_below_it() {
 
 #[test]
 fn a_broad_path_is_capped_and_says_how_many_more() {
-    // int-nsn91y#ac1: the list stays short; `more` counts the rest.
+    // int-nsn91y#ac1, int-66hah2#ac1: the list stays short; `more` counts
+    // the rest.
     let r = Repo::new("cap");
     let old = r.decide("The counter is one file", &["src/n.txt"]);
     for i in 0..53 {
@@ -409,7 +430,7 @@ fn nothing_to_list_is_no_error_and_other_kinds_get_no_built_on() {
 
 #[test]
 fn the_mcp_record_reply_carries_built_on() {
-    // int-nsn91y#ac1 and #ac2 over MCP: the same reply as the CLI's.
+    // int-nsn91y#ac1, int-nsn91y#ac2 over MCP: the same reply as the CLI's.
     let r = Repo::new("mcp");
     let old = r.decide("Money is integer cents", &["src/money.rs"]);
     let sha = r.commit("src/money.rs", "cents\n", "Count in cents");
@@ -572,7 +593,9 @@ fn a_reply_stays_small_and_a_commit_message_cannot_dress_it_up() {
     assert_eq!(lb["commits"].as_array().unwrap().len(), 20, "{out}");
     assert_eq!(lb["more"], 10, "{out}");
     assert_eq!(lc["commits"], json!([]), "{out}");
-    assert_eq!(lc["more"], 61, "{out}");
+    // int-66hah2#ac2: the first commit (src/a.txt) cites nothing.
+    assert_eq!(lc["more"], 60, "{out}");
+    assert_eq!(lc["path_only"], 1, "{out}");
     assert_eq!(lc["tasks"].as_array().unwrap().len(), 50, "{out}");
     assert_eq!(lc["tasks_more"], 2, "{out}");
     let oldest = la["commits"].as_array().unwrap().last().unwrap();
