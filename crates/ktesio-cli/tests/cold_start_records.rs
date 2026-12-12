@@ -28,7 +28,7 @@ fn ms_after(line: &str, label: &str) -> f64 {
 /// int-qfs6ja#ac2: the cold-start script times `status` and `recall <id>`
 /// in a repo with 400 records and prints their CPU figure, its exit code
 /// depends only on the empty-repo median, and `docs/data/facts.toml` shows
-/// the figure as measured only.
+/// the figure as measured only, outside the ceilings CI enforces.
 #[test]
 fn cold_start_prints_the_400_record_cpu_and_fails_only_on_the_empty_repo() {
     let out = Command::new("python3")
@@ -65,12 +65,19 @@ fn cold_start_prints_the_400_record_cpu_and_fails_only_on_the_empty_repo() {
         "{stdout}"
     );
 
+    // The site lists it as measured only, never among the ceilings CI enforces.
     let facts = std::fs::read_to_string(root().join("docs/data/facts.toml")).unwrap();
-    let row = facts
-        .split("[[ceilings]]")
-        .find(|r| r.contains("400 records"))
-        .expect("facts.toml has a ceilings row for the 400 records");
+    let rows: Vec<&str> = facts.split("\n[[").collect();
+    let row = rows
+        .iter()
+        .find(|r| r.starts_with("measured_only]]") && r.contains("400 records"))
+        .expect("facts.toml has a measured_only row for the 400 records");
     assert!(row.contains("held = \"scripts/cold-start.py\""), "{row}");
-    assert!(row.contains("measured only"), "{row}");
     assert!(row.contains("ms CPU"), "{row}");
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.starts_with("ceilings]]") && r.contains("400 records")),
+        "the 400-record figure is not a ceiling yet"
+    );
 }
