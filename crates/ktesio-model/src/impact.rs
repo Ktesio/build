@@ -243,8 +243,10 @@ fn cites(r: &Record, id: &str) -> bool {
 
 /// What counts as citing decision `d` among `all` records: the files of
 /// the records that cite it, and the ids a message may name: `d`, the
-/// intents it links to, the intents that cite it, and the intents that
-/// restate any of those (along `supersedes`).
+/// intents it links to, the intents that cite it, and every intent on
+/// those intents' `supersedes` chains, older and newer. Decisions are not
+/// followed: a commit that names a decision `d` replaced built on that
+/// older choice, and one that names a decision replacing `d` came after.
 fn cites_of(all: &[Record], d: &Record) -> Cites {
     let records = all
         .iter()
@@ -267,12 +269,27 @@ fn cites_of(all: &[Record], d: &Record) -> Cites {
         }
     }
     loop {
-        let more: Vec<String> = all
-            .iter()
-            .filter(|r| r.meta.kind == Kind::Intent && !ids.contains(&r.meta.id))
-            .filter(|r| r.meta.supersedes.iter().any(|s| ids[1..].contains(s)))
-            .map(|r| r.meta.id.clone())
-            .collect();
+        let mut more: Vec<String> = Vec::new();
+        for r in all.iter().filter(|r| r.meta.kind == Kind::Intent) {
+            let mine = ids[1..].contains(&r.meta.id);
+            // Newer: an intent that restates one in the set.
+            if !mine && r.meta.supersedes.iter().any(|s| ids[1..].contains(s)) {
+                more.push(r.meta.id.clone());
+            }
+            // Older: the intents one in the set restates.
+            if mine {
+                more.extend(
+                    r.meta
+                        .supersedes
+                        .iter()
+                        .filter(|s| is_intent(s) && !ids.contains(s))
+                        .cloned(),
+                );
+            }
+        }
+        more.sort();
+        more.dedup();
+        more.retain(|m| !ids.contains(m));
         if more.is_empty() {
             break;
         }
@@ -364,44 +381,34 @@ fn walk(
     // or their message names it or one of its intents.
     let mut citing: HashSet<String> = HashSet::new();
     if !shas.is_empty() {
-        let mut base = vec!["log", "--no-show-signature", "--format=%H"];
-        if !added.is_empty() {
-            base.push(&range);
-        }
         if !c.records.is_empty() {
             let files: Vec<String> = c.records.iter().map(|p| format!(":(literal){p}")).collect();
-            let mut args = base.clone();
+            let mut args = vec!["log", "--no-show-signature", "--format=%H"];
+            if !added.is_empty() {
+                args.push(&range);
+            }
             args.push("--");
             args.extend(files.iter().map(String::as_str));
             citing.extend(run_ok(root, &args)?.lines().map(str::to_string));
         }
+        // One walk with the messages: a fixed string can sit inside a
+        // longer word, so each message is read for the whole id.
         let greps: Vec<String> = c.ids.iter().map(|i| format!("--grep={i}")).collect();
-        let mut args = base;
+        let mut args = vec!["log", "--no-show-signature", "-z", "--format=%H%x1f%B"];
+        if !added.is_empty() {
+            args.push(&range);
+        }
         args.push("--fixed-strings");
         args.extend(greps.iter().map(String::as_str));
         args.push("--");
         args.extend(specs.iter().map(String::as_str));
-        let named = run_ok(root, &args)?;
-        // A fixed string can sit inside a longer word: read each message
-        // for the whole id.
         let listed: HashSet<&str> = shas.iter().copied().collect();
-        let named: Vec<&str> = named.lines().filter(|s| listed.contains(s)).collect();
-        if !named.is_empty() {
-            let mut args = vec![
-                "log",
-                "--no-walk=unsorted",
-                "--no-show-signature",
-                "-z",
-                "--format=%H%x1f%B",
-            ];
-            args.extend(named.iter().copied());
-            args.push("--");
-            for m in run_ok(root, &args)?.split('\0') {
-                if let Some((sha, msg)) = m.trim_start_matches('\n').split_once('\x1f')
-                    && c.ids.iter().any(|i| names(msg, i))
-                {
-                    citing.insert(sha.to_string());
-                }
+        for m in run_ok(root, &args)?.split('\0') {
+            if let Some((sha, msg)) = m.trim_start_matches('\n').split_once('\x1f')
+                && listed.contains(sha)
+                && c.ids.iter().any(|i| names(msg, i))
+            {
+                citing.insert(sha.to_string());
             }
         }
     }
