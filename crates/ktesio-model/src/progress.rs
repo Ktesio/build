@@ -408,9 +408,10 @@ fn location(path: &str, no: &str, text: &str) -> String {
 }
 
 /// Matches over tracked files (cached per blob, see [`crate::scan`]):
-/// citations, and tree signals when asked, outside the `[index] skip`
-/// paths in `skip` (citations are read everywhere). `None` when git could
-/// not run (no git, not a repo).
+/// citations, and tree signals when asked. A signal under one of the paths
+/// or globs in `skip` (the repo's `[index] skip` list, not the index's
+/// built-in skips) is matched but not counted; citations count everywhere.
+/// `None` when git could not run (no git, not a repo).
 fn scan(root: &Path, signals: bool, skip: &[String]) -> Option<(HashSet<String>, Vec<Signal>)> {
     // Always every pattern, so one cache serves both.
     let patterns: Vec<&str> = std::iter::once(CITE)
@@ -428,10 +429,12 @@ fn scan(root: &Path, signals: bool, skip: &[String]) -> Option<(HashSet<String>,
         if text.contains("int-") {
             citations(text, &mut cited);
         }
-        if !signals || skip.iter().any(|p| crate::util::path_matches(p, path)) {
+        if !signals {
             continue;
         }
-        if let Some(k) = classify(path, text) {
+        if let Some(k) = classify(path, text)
+            && !skip.iter().any(|p| crate::util::path_matches(p, path))
+        {
             let s = sig.entry(k).or_insert_with(|| Signal {
                 kind: k.into(),
                 ..Default::default()

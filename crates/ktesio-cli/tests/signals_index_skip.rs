@@ -80,16 +80,16 @@ impl Repo {
         );
         serde_json::from_slice(&o.stdout).unwrap()
     }
-    /// Code with a marker and a skipped test in `src/`, `vendor/` and
+    /// Code with a marker and a skipped test in `src/`, `extern/` and
     /// `gen/`, and `[index] skip` set to `skip`.
     fn tree(&self, skip: &str) {
         let code = "// TODO: finish\nfn a() {}\n#[ignore]\nfn slow() {}\n";
         self.write("src/lib.rs", code);
-        self.write("vendor/dep/lib.rs", code);
+        self.write("extern/dep/lib.rs", code);
         self.write("gen/out/api.rs", code);
         self.write("gen/out/notes.txt", "- [ ] nothing here\n");
         self.write("docs/plan.md", "- [ ] ship it\n");
-        self.write("vendor/dep/todo.md", "- [ ] theirs\n");
+        self.write("extern/dep/todo.md", "- [ ] theirs\n");
         self.commit("start");
         self.ktb(&["init", "--host", "claude"]);
         self.write(
@@ -120,13 +120,13 @@ fn signal(v: &Value, kind: &str) -> Value {
 fn skipped_paths_and_globs_give_no_signals() {
     // int-0xqas5#ac1: a folder and a glob, as the index reads them.
     let r = Repo::new("skip");
-    r.tree(r#"["vendor", "gen/**/*.rs"]"#);
+    r.tree(r#"["extern", "gen/**/*.rs"]"#);
     let st = r.ktb(&["status", "--left"]);
     let marker = signal(&st, "marker");
     assert_eq!(marker["n"], 1, "{st}");
     assert!(marker["top"].to_string().contains("src/lib.rs:1"), "{st}");
     assert_eq!(signal(&st, "skipped-test")["n"], 1, "{st}");
-    // `vendor/dep/todo.md` is under a skipped folder; `docs/plan.md` is not.
+    // `extern/dep/todo.md` is under a skipped folder; `docs/plan.md` is not.
     let unchecked = signal(&st, "unchecked");
     assert_eq!(unchecked["n"], 1, "{st}");
     assert!(
@@ -159,17 +159,50 @@ fn without_skip_every_path_counts() {
 fn a_citation_under_a_skipped_path_still_counts() {
     // int-0xqas5#ac2: only signals skip those paths.
     let r = Repo::new("cite");
-    r.tree(r#"["vendor"]"#);
+    r.tree(r#"["extern"]"#);
     r.write(
         ".ktesio/intents/int-aaaaaa.md",
         "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Work A\"\ncreated = \"2026-12-01\"\n+++\n\nWhy.\nac1: it works\n",
     );
-    r.write("vendor/dep/tests.rs", "// int-aaaaaa#ac1\nfn t() {}\n");
+    r.write("extern/dep/tests.rs", "// int-aaaaaa#ac1\nfn t() {}\n");
     r.commit("Work A\n\nKtesio-Intent: int-aaaaaa");
     let st = r.ktb(&["status", "--left"]);
     let left = st["left"]["intents"].as_array().unwrap();
     assert!(
         left.iter().all(|i| i["id"] != "int-aaaaaa"),
         "int-aaaaaa is built and its check cited: {st}"
+    );
+}
+
+#[test]
+fn the_index_built_in_skips_do_not_apply_to_signals() {
+    // int-0xqas5#ac1: only the listed paths are dropped; `vendor/` is one
+    // of the index's own skips, and its marker still counts.
+    let r = Repo::new("builtin");
+    r.write("vendor/lib/a.rs", "// TODO: theirs\nfn a() {}\n");
+    r.tree(r#"["extern", "gen/**/*.rs"]"#);
+    let st = r.ktb(&["status", "--left"]);
+    let marker = signal(&st, "marker");
+    assert_eq!(marker["n"], 2, "{st}");
+    assert!(
+        marker["top"].to_string().contains("vendor/lib/a.rs:1"),
+        "{st}"
+    );
+}
+
+#[test]
+fn the_docs_say_which_skips_apply() {
+    // int-0xqas5#ac3
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/content/docs");
+    let status = std::fs::read_to_string(docs.join("status.md")).unwrap();
+    assert!(
+        status.contains("listed in `[index] skip`") || status.contains("list in `[index] skip`"),
+        "status.md"
+    );
+    assert!(status.contains("built-in skips"), "status.md");
+    let config = std::fs::read_to_string(docs.join("configuration.md")).unwrap();
+    assert!(
+        config.contains("`status` does not count tree signals"),
+        "configuration.md"
     );
 }

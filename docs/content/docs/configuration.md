@@ -92,7 +92,7 @@ What `ktb sync` reads and how it embeds. See [Context packs](@/docs/context.md).
 | Key | Default | What it does |
 | --- | --- | --- |
 | `model` | `"minishlab/potion-base-8M"` | the embedding model: a hub name (`org/name`), a local folder, or `"off"` |
-| `skip` | `[]` | extra paths or globs to skip, on top of `.gitignore` and the built-in skips. `status --left` leaves them out of its tree signals too |
+| `skip` | `[]` | extra paths or globs to skip, on top of `.gitignore` and the built-in skips. `status` does not count tree signals (markers, skipped tests, unchecked boxes) under these paths; the built-in skips do not apply there |
 | `max_file_kb` | `1024` | files larger than this are skipped |
 
 ## `[verify]`

@@ -10,6 +10,6 @@ paths = ["crates/ktesio-model/src/progress.rs"]
 
 Out of scope: the built-in folders tree signals already skip.
 
-ac1: `status --left`, and the `next` of a repo with no intents, drop matches under an `[index] skip` path or glob from the `marker`, `skipped-test` and `unchecked` signals, matched as the index matches them.
+ac1: `status --left`, and the `next` of a repo with no intents, drop matches under a path or glob listed in `[index] skip` from the `marker`, `skipped-test` and `unchecked` signals, each entry matched as the index matches it (`path_matches`); the index's built-in skips are not applied.
 ac2: a test under an `[index] skip` path that cites `int-xxxxxx#acN` still counts for that check.
 ac3: `docs/content/docs/status.md` and `configuration.md` say so.
