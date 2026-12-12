@@ -1,25 +1,39 @@
 //! Workflow checkouts drop the job's token once cloned, so later steps
 //! cannot read it from git's config.
 
-const WORKFLOWS: &[(&str, &str)] = &[
-    ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
-    (
-        "docs.yml",
-        include_str!("../../../.github/workflows/docs.yml"),
-    ),
-    (
-        "install.yml",
-        include_str!("../../../.github/workflows/install.yml"),
-    ),
-    (
-        "pr-title.yml",
-        include_str!("../../../.github/workflows/pr-title.yml"),
-    ),
-    (
-        "release.yml",
-        include_str!("../../../.github/workflows/release.yml"),
-    ),
-];
+/// Every workflow in `.github/workflows/`, read when the test runs, so a new
+/// one is checked too: (file name, text).
+fn workflows() -> Vec<(String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(&p).unwrap())
+        })
+        .collect();
+    out.sort();
+    assert!(out.len() >= 5, "found {} workflows", out.len());
+    out
+}
+
+/// Whether a step drops its token: `persist-credentials` set to exactly
+/// `false` (not `"false"`, an expression or a typo).
+fn drops_token(step: &str) -> bool {
+    let set: Vec<&str> = step
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("persist-credentials:"))
+        .map(str::trim)
+        .collect();
+    assert!(
+        set.iter().all(|v| *v == "false"),
+        "persist-credentials must be false:\n{step}"
+    );
+    set == ["false"]
+}
 
 /// Each checkout step: the job it is in, and the step's lines.
 fn checkouts(text: &str) -> Vec<(String, String)> {
@@ -61,10 +75,10 @@ fn checkouts(text: &str) -> Vec<(String, String)> {
 fn checkouts_keep_no_token_unless_a_step_needs_it() {
     let mut kept = Vec::new();
     let mut seen = 0;
-    for (file, text) in WORKFLOWS {
+    for (file, text) in &workflows() {
         for (job, step) in checkouts(text) {
             seen += 1;
-            if step.contains("persist-credentials: false") {
+            if drops_token(&step) {
                 continue;
             }
             kept.push(format!("{file} {job}"));
@@ -85,11 +99,12 @@ fn checkouts_keep_no_token_unless_a_step_needs_it() {
 /// git's config; it uploads with `gh` and `GH_TOKEN`.
 #[test]
 fn the_publish_job_drops_its_write_token() {
-    let release = WORKFLOWS.iter().find(|w| w.0 == "release.yml").unwrap().1;
+    let all = workflows();
+    let release = &all.iter().find(|w| w.0 == "release.yml").unwrap().1;
     let publish: Vec<_> = checkouts(release)
         .into_iter()
         .filter(|(job, _)| job == "publish")
         .collect();
     assert_eq!(publish.len(), 1);
-    assert!(publish[0].1.contains("persist-credentials: false"));
+    assert!(drops_token(&publish[0].1));
 }
