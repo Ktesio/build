@@ -799,14 +799,75 @@ impl Repo {
     }
 }
 
-/// Write via a temp file + rename so readers never see a partial file.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    {
+/// Write `bytes` to `path` through a temp file and a rename, so a reader or
+/// a failed write never sees a partial file: it is the old file or the new
+/// one. A symlink is followed, so the file it points at is replaced and the
+/// link stays. An existing file keeps its permissions, and one that cannot
+/// be opened for writing is left alone, as `fs::write` would. On any error
+/// the temp file is removed and the error names `path`.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let named =
+        |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    let real = follow_links(path);
+    let perms = match fs::metadata(&real) {
+        Ok(m) => {
+            // A rename would replace a file the person made read-only.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&real)
+                .map_err(named)?;
+            Some(m.permissions())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(named(e)),
+    };
+    let Some(name) = real.file_name() else {
+        return Err(named(std::io::ErrorKind::InvalidInput.into()));
+    };
+    let mut name = name.to_os_string();
+    name.push(format!(".tmp{}", std::process::id()));
+    let tmp = real.with_file_name(name);
+    let res = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
+        drop(f);
+        if let Some(p) = perms {
+            fs::set_permissions(&tmp, p)?;
+        }
+        rename(&tmp, &real)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path)
+    res.map_err(named)
+}
+
+/// `path` with its symlinks followed to the file they name (a dangling link
+/// to the file it would create). A loop stops after 40 links.
+fn follow_links(path: &Path) -> PathBuf {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(to) = fs::read_link(&p) else { break };
+        p = match p.parent() {
+            Some(dir) => dir.join(to),
+            None => to,
+        };
+    }
+    p
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes the next renames in `write_atomic` fail, on this thread only.
+    static FAIL_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_RENAME.with(|f| f.get()) {
+        return Err(std::io::Error::other("rename failed (test)"));
+    }
+    fs::rename(from, to)
 }
 
 #[cfg(test)]
@@ -958,6 +1019,112 @@ mod tests {
         assert_eq!(
             (out.as_str(), n),
             ("```\n~~~\nStatus: x\n```\nStatus: done\n", 1)
+        );
+    }
+
+    /// A temp folder removed when the test ends.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let d = std::env::temp_dir()
+                .join(format!("ktesio-model-atomic-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            Scratch(d)
+        }
+        /// Every file name in the folder, sorted.
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<String> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-c0kkth#ac2: when the final rename fails the original file is
+    /// intact, no temp file is left and the error names the path.
+    #[test]
+    fn a_failed_rename_keeps_the_original() {
+        let d = Scratch::new("rename");
+        let p = d.0.join("AGENTS.md");
+        fs::write(&p, "# old\n").unwrap();
+        FAIL_RENAME.with(|f| f.set(true));
+        let e = write_atomic(&p, b"# new\n").unwrap_err();
+        FAIL_RENAME.with(|f| f.set(false));
+        assert!(e.to_string().contains(&p.display().to_string()), "{e}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "# old\n");
+        assert_eq!(d.names(), ["AGENTS.md"]);
+        // A real failure: the target is a folder.
+        fs::create_dir(d.0.join("dir")).unwrap();
+        let e = write_atomic(&d.0.join("dir"), b"x").unwrap_err();
+        assert!(e.to_string().contains("dir"), "{e}");
+        assert_eq!(d.names(), ["AGENTS.md", "dir"]);
+        write_atomic(&p, b"# new\n").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "# new\n");
+        assert_eq!(d.names(), ["AGENTS.md", "dir"]);
+    }
+
+    /// int-c0kkth#ac2: a write keeps the file's permissions, leaves a file
+    /// it cannot open for writing alone, and names a missing folder's path.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Scratch::new("perms");
+        let p = d.0.join("run.sh");
+        fs::write(&p, "old").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o751)).unwrap();
+        write_atomic(&p, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o444)).unwrap();
+        // A process that can write anyway (root) cannot show this.
+        if fs::OpenOptions::new().write(true).open(&p).is_err() {
+            let e = write_atomic(&p, b"newer").unwrap_err();
+            assert!(e.to_string().contains("run.sh"), "{e}");
+            assert_eq!(fs::read_to_string(&p).unwrap(), "new");
+        }
+        let gone = d.0.join("no/such.toml");
+        let e = write_atomic(&gone, b"x").unwrap_err();
+        assert!(e.to_string().contains("no/such.toml"), "{e}");
+        assert_eq!(d.names(), ["run.sh"]);
+    }
+
+    /// int-c0kkth#ac2: writing through a symlink (CLAUDE.md pointing at
+    /// AGENTS.md) replaces the file it names and keeps the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_keeps_it() {
+        let d = Scratch::new("link");
+        fs::write(d.0.join("AGENTS.md"), "# old\n").unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", d.0.join("CLAUDE.md")).unwrap();
+        write_atomic(&d.0.join("CLAUDE.md"), b"# new\n").unwrap();
+        let link = fs::symlink_metadata(d.0.join("CLAUDE.md")).unwrap();
+        assert!(link.file_type().is_symlink());
+        assert_eq!(
+            fs::read_to_string(d.0.join("AGENTS.md")).unwrap(),
+            "# new\n"
+        );
+        assert_eq!(d.names(), ["AGENTS.md", "CLAUDE.md"]);
+        // A dangling link gets the file it names.
+        std::os::unix::fs::symlink("new.md", d.0.join("ghost.md")).unwrap();
+        write_atomic(&d.0.join("ghost.md"), b"x").unwrap();
+        assert_eq!(fs::read_to_string(d.0.join("new.md")).unwrap(), "x");
+        assert!(
+            fs::symlink_metadata(d.0.join("ghost.md"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
         );
     }
 }
