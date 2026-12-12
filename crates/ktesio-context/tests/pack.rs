@@ -631,11 +631,16 @@ fn a_superseded_record_is_never_a_recall_answer() {
     assert_eq!(ids, ["dec-bbbbbb"], "{ids:?}");
 }
 
-/// The ids `ktb recall --text` pages from for `limit` and `skip`, and the
-/// page itself.
-fn recall_page(c: &Ctx, q: &str, limit: usize, skip: usize) -> Vec<String> {
+/// The page `ktb recall --text` shows for `limit` and `skip`.
+fn recall_page(
+    c: &Ctx,
+    model: Option<&ktesio_embed::Model>,
+    q: &str,
+    limit: usize,
+    skip: usize,
+) -> Vec<String> {
     let (page, fetch) = ktesio_model::search_window(Some(limit), Some(skip));
-    recall_text(&c.store, None, q, fetch)
+    recall_text(&c.store, model, q, fetch)
         .unwrap()
         .into_iter()
         .skip(skip)
@@ -685,27 +690,37 @@ fn a_small_recall_page_is_the_top_of_the_default_one() {
     }
     c.pack("x", &[], &[], Some("fast"));
     let q = "cache eviction";
-    assert_eq!(recall_page(&c, q, 10, 0), ["dec-ffffff"]);
-    assert_eq!(recall_page(&c, q, 1, 0), ["dec-ffffff"]);
-    assert_eq!(recall_page(&c, q, 3, 0), ["dec-ffffff"]);
+    assert_eq!(recall_page(&c, None, q, 10, 0), ["dec-ffffff"]);
+    assert_eq!(recall_page(&c, None, q, 1, 0), ["dec-ffffff"]);
+    assert_eq!(recall_page(&c, None, q, 3, 0), ["dec-ffffff"]);
 }
 
 /// int-qfs6ja#ac5 (recall ranking): every page of a search cuts the same
 /// order, past the fixed ranking depth too, so pages never overlap or skip
-/// a match.
+/// a match. Two lists that rank the matches in opposite orders: the full
+/// text one puts short records first, the vector one (`configs` is one
+/// more `config` to the model, no match to full text) long ones. Fusing
+/// the two at a depth that grows with the page gave each page its own
+/// order.
 #[test]
 fn recall_pages_cut_one_order() {
-    let mut c = Ctx::empty("pages", "");
+    let model = std::env::temp_dir().join(format!("ktesio-ctx-pmodel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&model);
+    let _rm = Rm(model.clone());
+    tiny_model(&model);
+    let mut c = Ctx::empty(
+        "pages",
+        &format!("[index]\nmodel = {:?}\n", model.display().to_string()),
+    );
     let r = c.dir.clone();
     for i in 0..30 {
-        let pad = "and more words ".repeat(i);
         rec(
             &r,
             &format!("dec-m{i:05}"),
             "decision",
             &format!("Note {i}"),
             "",
-            &format!("The ledger rounds to cents {pad}."),
+            &format!("config {}money money money", "configs ".repeat(i)),
         );
     }
     for i in 0..40 {
@@ -719,14 +734,18 @@ fn recall_pages_cut_one_order() {
         );
     }
     c.pack("x", &[], &[], Some("fast"));
-    let q = "ledger";
-    let all = recall_text(&c.store, None, q, 1_000).unwrap();
+    let m = ktesio_index::model(&c.store, &c.cfg, false).unwrap();
+    let q = "config";
+    let all = recall_text(&c.store, Some(&m), q, 1_000).unwrap();
     assert_eq!(all.len(), 30, "{all:?}");
-    assert_eq!(recall_page(&c, q, 3, 0), all[..3]);
-    assert_eq!(recall_page(&c, q, 10, 0), all[..10]);
-    assert_eq!(recall_page(&c, q, 10, 10), all[10..20]);
-    assert_eq!(recall_page(&c, q, 10, 20), all[20..]);
-    assert_eq!(recall_page(&c, q, 4, 25), all[25..29]);
+    // The vector list is in the ranking.
+    assert_ne!(all, recall_text(&c.store, None, q, 1_000).unwrap());
+    let page = |limit, skip| recall_page(&c, Some(&m), q, limit, skip);
+    assert_eq!(page(3, 0), all[..3]);
+    assert_eq!(page(10, 0), all[..10]);
+    assert_eq!(page(10, 10), all[10..20]);
+    assert_eq!(page(10, 20), all[20..]);
+    assert_eq!(page(4, 25), all[25..29]);
 }
 
 /// A tiny WordPiece model folder (the format `ktesio_embed::convert_dir` reads).
