@@ -471,8 +471,11 @@ fn ls_tree(root: &Path, rev: &str) -> Option<Vec<(String, String, bool)>> {
 /// a blob's matches as the work tree showed them its matches in git.
 /// Careful, not exact: those words anywhere in an attributes file, an
 /// unreadable one, a `core.attributesFile` setting or config from the
-/// environment all count as no. Files a config `[include]` names are not
-/// read.
+/// environment all count as no. Not read: files a config `[include]`
+/// names, and an untracked `.gitattributes` below the top folder (that
+/// would take a walk of the tree). As in the work-tree cache, a blob's
+/// lines are taken to be the same at every path: only attributes that
+/// mark one path binary and not another could tell them apart.
 #[cfg(unix)]
 fn plain(root: &Path, common: &Path, entries: &[Entry]) -> bool {
     let transforms = |t: &str| {
@@ -508,7 +511,7 @@ fn plain(root: &Path, common: &Path, entries: &[Entry]) -> bool {
     }) {
         return false;
     }
-    let mut files = vec![common.join("info/attributes")];
+    let mut files = vec![common.join("info/attributes"), root.join(".gitattributes")];
     files.extend(system.iter().map(|d| d.join("gitattributes")));
     files.extend(xdg.map(|x| x.join("attributes")));
     let ok = |f: &Path, missing_ok: bool| match std::fs::read_to_string(f) {
@@ -843,9 +846,11 @@ mod tests {
 
         // An attribute that changes content on checkout: nothing is shared.
         write(&root, ".gitattributes", "*.md filter=none\n");
+        let (entries, _, common) = index(&root).unwrap();
+        assert!(!plain(&root, &common, &entries), "untracked at the top");
         git(&root, &["add", ".gitattributes"]);
         let (entries, _, common) = index(&root).unwrap();
-        assert!(!plain(&root, &common, &entries));
+        assert!(!plain(&root, &common, &entries), "tracked");
         for t in revs.into_iter().chain([Blobs::Index]) {
             same_blobs(&root, t, "filter");
         }
