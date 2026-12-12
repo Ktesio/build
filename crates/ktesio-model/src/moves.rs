@@ -984,7 +984,7 @@ mod tests {
         assert!(write(&repo, &d, "abc1234").unwrap().is_empty());
         assert_eq!(superseding(&repo, "int-aaaaaa"), 1);
         assert!(
-            Lock::take_within(&dir, Duration::ZERO).is_ok(),
+            Lock::take_within(&dir, Duration::from_secs(2)).is_ok(),
             "the lock is released"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -1072,7 +1072,9 @@ mod tests {
         );
         drop(held);
         assert!(dir.join(LOCK).exists());
-        let again = Lock::take_within(&dir, Duration::ZERO).unwrap();
+        // Not ZERO: a test forking a child at this moment holds a copy of
+        // the descriptor until its exec closes it.
+        let again = Lock::take_within(&dir, Duration::from_secs(2)).unwrap();
         drop(again);
         let _ = fs::remove_dir_all(&dir);
     }

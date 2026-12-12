@@ -382,7 +382,7 @@ fn concurrent_syncs_write_one_move() {
     // The lock file stays; its OS lock was let go.
     let lock = r.root().join(".ktesio/cache/moves.lock");
     assert!(
-        ktesio_model::lock_file(&lock, std::time::Duration::ZERO)
+        ktesio_model::lock_file(&lock, std::time::Duration::from_secs(2))
             .unwrap()
             .is_some()
     );

@@ -78,7 +78,7 @@ fn pid_path(path: &Path) -> PathBuf {
 fn note_pid(file: &File, path: &Path) {
     let pid = format!("{}\n", std::process::id());
     if cfg!(windows) {
-        let _ = fs::write(pid_path(path), pid);
+        write_sidecar(&pid_path(path), &pid);
     } else {
         let mut f = file;
         let _ = f
@@ -86,6 +86,15 @@ fn note_pid(file: &File, path: &Path) {
             .and_then(|_| f.rewind())
             .and_then(|_| f.write_all(pid.as_bytes()));
     }
+}
+
+/// Write the pid sidecar, but never through a symlink: a committed
+/// `<file>.pid` link must not get the pid written over its target.
+fn write_sidecar(p: &Path, pid: &str) {
+    if fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let _ = fs::write(p, pid);
 }
 
 #[cfg(test)]
@@ -131,7 +140,9 @@ mod tests {
             .unwrap()
             .set_modified(future)
             .unwrap();
-        assert!(lock_file(&p, Duration::ZERO).unwrap().is_some());
+        // Not ZERO: a test forking a child at this moment holds a copy of
+        // the descriptor until its exec closes it.
+        assert!(lock_file(&p, Duration::from_secs(2)).unwrap().is_some());
     }
 
     #[cfg(unix)]
@@ -146,5 +157,22 @@ mod tests {
         let e = lock_file(&p, Duration::ZERO).unwrap_err();
         assert!(e.to_string().contains("symlink"), "{e}");
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    /// The Windows pid sidecar is never written through a symlink either.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_pid_sidecar_is_left_alone() {
+        let t = tmp("sidecar");
+        fs::create_dir_all(&t.0).unwrap();
+        let target = t.0.join("target");
+        fs::write(&target, "keep").unwrap();
+        let side = t.0.join("x.lock.pid");
+        std::os::unix::fs::symlink(&target, &side).unwrap();
+        write_sidecar(&side, "42\n");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        let plain = t.0.join("y.lock.pid");
+        write_sidecar(&plain, "42\n");
+        assert_eq!(fs::read_to_string(&plain).unwrap(), "42\n");
     }
 }
