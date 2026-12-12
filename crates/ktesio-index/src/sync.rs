@@ -261,18 +261,24 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         })?
         .collect::<std::result::Result<_, _>>()?
     };
-    let on_disk: HashSet<&str> = paths.iter().map(String::as_str).collect();
-    let removed: Vec<(String, i64)> = known
-        .iter()
-        .filter(|(p, _)| !on_disk.contains(p.as_str()))
-        .map(|(p, v)| (p.clone(), v.0))
-        .collect();
 
-    // 2. Stat, then hash, then parse only what changed (in parallel).
-    let parsed: Vec<Parsed> = paths
+    // 2. Stat, then hash, then parse only what changed (in parallel). A
+    // link out of the repo, or to what is no regular file, is refused.
+    let seen: Vec<std::result::Result<Parsed, &str>> = paths
         .par_iter()
         .filter_map(|p| {
-            let meta = fs::metadata(root.join(p)).ok()?;
+            let meta = match ktesio_model::repo_file(root, &root.join(p)) {
+                Ok(m) => m,
+                // A link that leaves the repo, or no longer resolves.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::InvalidInput
+                        || fs::symlink_metadata(root.join(p))
+                            .is_ok_and(|m| m.file_type().is_symlink()) =>
+                {
+                    return Some(Err(p.as_str()));
+                }
+                Err(_) => return None,
+            };
             let (size, mt) = (meta.len() as i64, mtime(&meta));
             let prev = known.get(p);
             if !full && prev.is_some_and(|k| k.1 == size && k.2 == mt) {
@@ -281,16 +287,16 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             if meta.len() > max {
                 return None;
             }
-            let bytes = fs::read(root.join(p)).ok()?;
+            let bytes = ktesio_model::read_repo_file(root, &root.join(p), max).ok()?;
             let hash = xxh3_64(&bytes) as i64;
             if !full && prev.is_some_and(|k| k.3 == hash) {
-                return Some(Parsed {
+                return Some(Ok(Parsed {
                     path: p.clone(),
                     hash,
                     size,
                     mtime: mt,
                     info: None,
-                });
+                }));
             }
             let src = String::from_utf8_lossy(&bytes);
             let info = if extract::is_generated(&src) {
@@ -301,14 +307,30 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             } else {
                 extract::extract(p, &src)
             };
-            Some(Parsed {
+            Some(Ok(Parsed {
                 path: p.clone(),
                 hash,
                 size,
                 mtime: mt,
                 info: Some(info.unwrap_or_default()),
-            })
+            }))
         })
+        .collect();
+    let mut on_disk: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut parsed: Vec<Parsed> = Vec::with_capacity(seen.len());
+    for s in seen {
+        match s {
+            Ok(p) => parsed.push(p),
+            // Refused now, so whatever an earlier sync read through it goes.
+            Err(p) => {
+                on_disk.remove(p);
+            }
+        }
+    }
+    let removed: Vec<(String, i64)> = known
+        .iter()
+        .filter(|(p, _)| !on_disk.contains(p.as_str()))
+        .map(|(p, v)| (p.clone(), v.0))
         .collect();
 
     let changed: Vec<&Parsed> = parsed.iter().filter(|p| p.info.is_some()).collect();

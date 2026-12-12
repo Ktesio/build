@@ -27,6 +27,7 @@ Sync is incremental. An unchanged file costs a `stat`, and text that was embedde
 - files git ignores;
 - anything listed in `[index] skip`;
 - files larger than `[index] max_file_kb` (1,024 KB by default).
+- a symlink that resolves outside the repo, and anything that is not a regular file, such as a device or a FIFO: never opened, and dropped from the index if an earlier sync read it.
 
 ### When to run it
 

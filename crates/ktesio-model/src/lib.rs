@@ -53,6 +53,7 @@ pub use util::{
     closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches, printable,
     resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,
 };
+pub use util::{read_repo_file, repo_file};
 pub use version::{STAMP_FILE, Ver, newer, stamp_newer, stamp_text, ver};
 
 /// Version of this build, shared by every crate.
