@@ -21,6 +21,6 @@ Live-only moves dec-06c2yb up into fifth place and pushes dec-0ncvrj out of it, 
 
 It differs from the earlier compact try (hit@1 66% to 64%): that one dropped superseded hits after the limit, so the list held fewer live hits; this one keeps the list full. No benchmark question expects only a superseded record: the four that accept dec-ygf6h9 or dec-k9jye2 also accept the record that replaced it.
 
-Next levers for margin: a fixed candidate depth for each list in place of k*2, which also stops superseded hits from filling a small page's full-text list (with no model, limit 1 and two superseded hits on top return nothing), then the column weights of dec-knhkz7.
+Next levers for margin: a fixed candidate depth for each list in place of k*2, which also stops superseded hits from filling a small page's full-text list (with no model, limit 1 and four superseded hits on top return nothing: the list holds 2 x (limit + skip + 1) hits), then the column weights of dec-knhkz7.
 
 Decided by Islam on 2026-12-12: run the ranking experiment now, first in its lane, and keep it only if the gates pass.
