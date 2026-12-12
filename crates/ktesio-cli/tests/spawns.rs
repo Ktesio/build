@@ -1,7 +1,7 @@
 //! How many git processes each command starts. A `git` shim first on PATH
-//! logs every call, then runs the real git; each command must stay at or
-//! under the count it had when this guard was added. Work that makes a
-//! command start fewer lowers its cap here.
+//! logs every call, then runs the real git; each command must start exactly
+//! its cap. Over the cap fails as a regression; under it fails until the
+//! change that cut the count lowers the cap here.
 
 #![cfg(unix)]
 
@@ -11,9 +11,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// The most git processes each command may start, as measured in the repo
-/// [`Repo::new`] makes. Lower a cap when a change makes the command start
-/// fewer; never raise one without a measured reason.
+/// The git processes each command starts in the repo [`Repo::new`] makes.
+/// The test fails on any other count: lower a cap in the change that makes
+/// the command start fewer; never raise one without a measured reason.
 const CAPS: &[(&str, usize)] = &[
     ("sync", 2),
     ("status", 2),
@@ -160,7 +160,7 @@ fn cap(name: &str) -> usize {
 
 /// int-qfs6ja#ac1: status, pack, `recall --text`, `recall <id>`, sync,
 /// check, digest, plan and verify each start no more git processes than
-/// they did when this guard was added.
+/// their cap, and a cap left above the count fails until it is lowered.
 #[test]
 fn commands_start_no_more_git_processes_than_their_cap() {
     let r = Repo::new();
@@ -230,17 +230,20 @@ fn commands_start_no_more_git_processes_than_their_cap() {
         .map(|(n, c)| format!("{n} {}", c.len()))
         .collect();
     eprintln!("git calls: {}", counts.join(", "));
-    let over: Vec<String> = seen
+    // A count over its cap is a regression; one under it means the cap was
+    // not lowered with the change that cut it, and a cap left high lets the
+    // count slip back unnoticed.
+    let off: Vec<String> = seen
         .iter()
-        .filter(|(n, calls)| calls.len() > cap(n))
+        .filter(|(n, calls)| calls.len() != cap(n))
         .map(|(n, calls)| {
-            format!(
-                "{n}: {} git calls, cap {}:\n  {}",
-                calls.len(),
-                cap(n),
-                calls.join("\n  ")
-            )
+            let (got, max) = (calls.len(), cap(n));
+            if got < max {
+                format!("{n}: {got} git calls, cap {max}: lower the cap to {got}")
+            } else {
+                format!("{n}: {got} git calls, cap {max}:\n  {}", calls.join("\n  "))
+            }
         })
         .collect();
-    assert!(over.is_empty(), "{}", over.join("\n"));
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }

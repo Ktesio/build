@@ -55,7 +55,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
 | Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 5, digest 6, plan 5, verify 8, `verify --commit` 18 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
-`spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap. A change that makes a command start fewer lowers its cap in the same PR.
+`spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap, listing the calls. It also fails when a command starts fewer than its cap, so a change that cuts a count must lower the cap in the same PR.
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
 
