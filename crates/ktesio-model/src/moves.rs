@@ -837,6 +837,15 @@ mod tests {
     use super::*;
     use crate::record::parse;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn status(name: &str, on: &[(&str, &str)]) -> crate::status::Status {
         crate::status::Status {
             name: name.into(),
@@ -1035,6 +1044,7 @@ mod tests {
     fn written_move_is_a_marked_restatement() {
         let dir = std::env::temp_dir().join(format!("ktb-moves-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let _rm = Rm(dir.clone());
         std::fs::create_dir_all(dir.join(".ktesio/intents")).unwrap();
         let repo = Repo::new(&dir);
         let st = table(&[("built", "review")]);
@@ -1058,7 +1068,6 @@ mod tests {
             body.lines().last(),
             Some("Moved: work -> review on built (abc1234)")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -1084,6 +1093,7 @@ mod tests {
         // A sync and a verify (or two syncs) that both saw the event: the
         // second finds the intent moved and writes nothing.
         let dir = tmp("repeat");
+        let _rm = Rm(dir.clone());
         let repo = Repo::new(&dir);
         let st = table(&[("built", "review")]);
         let recs = vec![intent("int-aaaaaa", "status-work")];
@@ -1093,12 +1103,12 @@ mod tests {
         assert!(write(&repo, &d, "abc1234").unwrap().is_empty());
         assert_eq!(superseding(&repo, "int-aaaaaa"), 1);
         assert!(!dir.join(LOCK).exists(), "the lock is released");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn concurrent_writers_never_fork_a_chain() {
         let dir = tmp("race");
+        let _rm = Rm(dir.clone());
         let st = table(&[("built", "review")]);
         let recs = vec![intent("int-aaaaaa", "status-work")];
         put(&dir, &recs[0]);
@@ -1116,12 +1126,12 @@ mod tests {
         });
         assert_eq!(n, 1);
         assert_eq!(superseding(&Repo::new(&dir), "int-aaaaaa"), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_status_changed_in_place_is_not_moved() {
         let dir = tmp("in-place");
+        let _rm = Rm(dir.clone());
         let repo = Repo::new(&dir);
         let st = table(&[("built", "review")]);
         let recs = vec![intent("int-aaaaaa", "status-work")];
@@ -1132,7 +1142,6 @@ mod tests {
         let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
         assert_eq!(d.len(), 1);
         assert!(write(&repo, &d, "").unwrap().is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1164,6 +1173,7 @@ mod tests {
     #[test]
     fn the_lock_waits_and_is_released() {
         let dir = tmp("lock");
+        let _rm = Rm(dir.clone());
         let held = Lock::take(&dir).unwrap();
         let e = Lock::take_within(&dir, Duration::from_millis(60))
             .err()
@@ -1184,7 +1194,6 @@ mod tests {
         let taken = Lock::take_within(&dir, Duration::ZERO).unwrap();
         drop(taken);
         assert!(!dir.join(LOCK).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1361,6 +1370,7 @@ mod tests {
     #[test]
     fn a_broken_status_table_is_an_error() {
         let dir = tmp("config");
+        let _rm = Rm(dir.clone());
         assert!(!Statuses::try_load(&dir).unwrap().custom);
         fs::write(
             dir.join(crate::config::CONFIG_FILE),
@@ -1371,7 +1381,6 @@ mod tests {
         assert!(e.msg().contains("lunch"), "{}", e.msg());
         // The reader that falls back still does, for status and check.
         assert!(!Statuses::load(&dir).custom);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
