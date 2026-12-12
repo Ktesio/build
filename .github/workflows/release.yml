@@ -33,6 +33,8 @@ jobs:
       release: ${{ steps.v.outputs.release }}
       skip: ${{ steps.v.outputs.skip }}
     steps:
+      # Keeps its read-only token: `git ls-remote` below needs it on a
+      # private repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
@@ -95,6 +97,8 @@ jobs:
       NAME: ktb-${{ needs.meta.outputs.version }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
           targets: ${{ matrix.target }}
@@ -141,6 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             CHANGELOG.md
             scripts/release-notes.sh
@@ -200,6 +205,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
       - if: needs.meta.outputs.release != 'true'
         run: cargo publish --workspace --locked --dry-run
