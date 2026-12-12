@@ -18,6 +18,9 @@ pub const RELS: &[&str] = &["implements", "depends_on", "touches", "verified_by"
 
 pub(crate) const MAX_TITLE: usize = 120;
 pub(crate) const MAX_BODY: usize = 8 * 1024;
+/// The most of a record file read: far over any valid record, and a bound
+/// on what a committed giant or endless file costs.
+const MAX_FILE: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -442,6 +445,14 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
     }
 }
 
+/// Whether a kind's folder resolves outside the repo (canonical `root`)
+/// through a link, `.ktesio` or the folder itself: it holds none of the
+/// repo's records.
+fn linked_out(dir: &Path, root: Option<&Path>) -> bool {
+    root.zip(fs::canonicalize(dir).ok())
+        .is_some_and(|(r, d)| !d.starts_with(r))
+}
+
 /// A repo with a `.ktesio/` folder. Reads are lazy: nothing is opened
 /// until an operation needs it. `load` keeps what it parsed, per kind, for
 /// as long as the folder's files stay as they were; clones share it.
@@ -608,16 +619,26 @@ impl Repo {
         for e in stamp.iter().flatten() {
             let name = e.name.strip_suffix(".md").unwrap_or(&e.name);
             let rel = Self::rel(k, name);
-            let text = match fs::read_to_string(self.root.join(&rel)) {
+            let text = match self.read(&self.root.join(&rel)) {
                 Ok(t) => t,
-                // A symlink to nothing is said, as before; a file gone
-                // since the listing is left to the next load.
+                // Not a regular file in the repo, or over the bound.
+                Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
+                    bad.push((rel, err.to_string()));
+                    continue;
+                }
+                // A symlink to nothing is said; a file gone since the
+                // listing is left to the next load.
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound && e.link => {
-                    bad.push((rel, "a link to nothing".to_string()));
+                    bad.push((rel, "gone, or a link to nothing".to_string()));
                     continue;
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err.into()),
+                // A link loop, a link through a file, no permission: this
+                // file is unreadable, the others are not.
+                Err(err) => {
+                    bad.push((rel, err.to_string()));
+                    continue;
+                }
             };
             self.cache.parsed.fetch_add(1, Ordering::Relaxed);
             let parsed = parse(&text).and_then(|(m, b)| {
@@ -681,7 +702,13 @@ impl Repo {
             return Ok(None);
         };
         let rel = Self::rel(k, id);
-        match fs::read_to_string(self.root.join(&rel)) {
+        if linked_out(
+            &self.kind_dir(k),
+            fs::canonicalize(&self.root).ok().as_deref(),
+        ) {
+            return Err(Error::usage(format!("{rel}: a link out of the repo")));
+        }
+        match self.read(&self.root.join(&rel)) {
             Ok(t) => {
                 let (meta, body) = parse(&t).map_err(|e| Error::usage(format!("{rel}: {e}")))?;
                 Ok(Some(Record {
@@ -691,8 +718,20 @@ impl Repo {
                 }))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                Err(Error::usage(format!("{rel}: {e}")))
+            }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// A record file's text: a regular file in the repo ([`crate::repo_file`])
+    /// of at most [`MAX_FILE`] bytes, in UTF-8; anything else is an
+    /// `InvalidInput` error.
+    fn read(&self, path: &Path) -> std::io::Result<String> {
+        let b = crate::util::read_repo_file(&self.root, path, MAX_FILE)?;
+        String::from_utf8(b)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not UTF-8"))
     }
 
     /// All records of the given kinds, sorted by id. Files that fail to
@@ -702,12 +741,21 @@ impl Repo {
     pub fn load(&self, kinds: &[Kind]) -> Result<(Vec<Record>, Vec<Invalid>)> {
         let mut ok = Vec::new();
         let mut bad = Vec::new();
+        let base = fs::canonicalize(&self.root).ok();
         let mut seen: Vec<Kind> = Vec::new();
         for &k in kinds {
             if seen.contains(&k) {
                 continue;
             }
             seen.push(k);
+            // A kind folder linked out of the repo holds no records of it.
+            if linked_out(&self.kind_dir(k), base.as_deref()) {
+                bad.push((
+                    format!("{KTESIO_DIR}/{}", k.dir()),
+                    "a link out of the repo".to_string(),
+                ));
+                continue;
+            }
             let l = self.load_kind(k)?;
             ok.extend(l.ok.iter().cloned());
             bad.extend(l.bad.iter().cloned());
