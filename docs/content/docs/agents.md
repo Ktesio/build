@@ -102,7 +102,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 Pass `tokens` with what the host reported for the task, or 0 when the task needed no model. Left out, the task gets its tier's estimate: see [What digest reports](@/docs/budgets.md#what-digest-reports).
 
 - `pass`
-- `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool takes no timeout: set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
+- `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool's schema does not list a timeout, but a call that passes `"timeout": N` (seconds above 0) gets it as `--timeout N` does. To change it for every call, set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
 - in each `ran[]` entry, also: `why` it ran (`the task's check`, `[verify] commands`, a rule, a coverage floor, a control, or found in the build files), and on a failed check `failed` (the tests its output names as failing) and `infra: true` when the machine failed, not the code
 - `flags`: things to look at that aren't failures, such as untracked files left out of the commit, or a `warn` control that failed (the commit names it as `Ktesio-Warn`)
