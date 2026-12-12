@@ -97,6 +97,26 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
     let [old] = supersedes.as_slice() else {
         return Err(Error::usage("--state needs one --supersedes ID"));
     };
+    let name = status.name.clone();
+    restate_live(&repo, &statuses, &name, old, title, None)
+}
+
+/// Restate the live intent `old` stands for with status `state`, all under
+/// the moves lock: no move written meanwhile can leave `old` with a second
+/// live successor. A move written before the lock is taken is followed
+/// (`resolved_from`). `wait` overrides the lock's 30 s wait.
+fn restate_live(
+    repo: &Repo,
+    statuses: &Statuses,
+    state: &str,
+    old: &str,
+    title: Option<String>,
+    wait: Option<std::time::Duration>,
+) -> Result<Restated> {
+    let lock = match wait {
+        Some(w) => ktesio_model::MovesLock::take_within(&repo.root, w)?,
+        None => ktesio_model::MovesLock::take(&repo.root)?,
+    };
     // No stdin: the body is the old record's. An agent's shell leaves stdin
     // an open pipe that never closes, so reading it would never return.
     let (all, _) = repo.load(&Kind::ALL)?;
@@ -108,9 +128,9 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
         .any(|s| s.on.iter().any(|(e, _)| e == "deps-done"));
     let before = deps_moves
         .then(|| ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }));
-    let mut out = restate(&repo, find(&all, live)?, &status.name, title, true)?;
+    let mut out = restate(repo, find(&all, live)?, state, title, true)?;
     if live != old {
-        out.resolved_from = old.clone();
+        out.resolved_from = old.to_string();
     }
     if let Some(before) = before {
         let (all, _) = repo.load(&Kind::ALL)?;
@@ -120,8 +140,8 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
             only: Some(&["deps-done"]),
             ..Default::default()
         };
-        let due = ktesio_model::due(&statuses, &all, &seen);
-        out.deps_moved = ktesio_model::write_moves(&repo, &due, &out.out.id)?;
+        let due = ktesio_model::due(statuses, &all, &seen);
+        out.deps_moved = ktesio_model::write_moves_held(repo, &lock, &due, &out.out.id)?;
     }
     Ok(out)
 }
@@ -499,4 +519,76 @@ pub fn map_status(cwd: &Path, a: &mut Args) -> Result<Mapped> {
         restated,
         next,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A temp folder, removed when the test ends however it ends.
+    struct Tmp(std::path::PathBuf);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn intent(repo: &Repo, status: &str, supersedes: Vec<String>) -> String {
+        ktesio_model::record(
+            repo,
+            RecordArgs {
+                kind: Kind::Intent,
+                title: "Work".to_string(),
+                body: "Why.\nac1: it works\n".to_string(),
+                supersedes,
+                tags: vec![format!("status-{status}")],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    /// int-ax39nt#ac2: while a writer holds the moves lock and writes a
+    /// move Y of intent X, restating X ends in an error and writes nothing,
+    /// so X keeps one live successor, Y. Once the lock is let go, restating
+    /// X follows the move and supersedes Y.
+    #[test]
+    fn a_restate_waits_for_the_moves_lock() {
+        let dir = std::env::temp_dir().join(format!("ktb-restate-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".ktesio/intents")).unwrap();
+        let _tmp = Tmp(dir.clone());
+        let repo = Repo::new(&dir);
+        let statuses = Statuses::of(&Config::default());
+        let x = intent(&repo, "open", Vec::new());
+
+        let held = ktesio_model::MovesLock::take(&repo.root).unwrap();
+        let wait = Some(Duration::from_millis(60));
+        let e = restate_live(&repo, &statuses, "done", &x, None, wait)
+            .expect_err("restated under a held lock");
+        assert!(e.msg().contains("moves.lock"), "{}", e.msg());
+        let y = intent(&repo, "in-progress", vec![x.clone()]);
+        drop(held);
+
+        let by = |id: &str| -> Vec<String> {
+            let (all, _) = repo.load(&Kind::ALL).unwrap();
+            all.iter()
+                .filter(|r| r.meta.supersedes.iter().any(|s| s == id))
+                .map(|r| r.meta.id.clone())
+                .collect()
+        };
+        assert_eq!(by(&x), std::slice::from_ref(&y));
+
+        // Not ZERO: a test forking a child at this moment holds a copy of
+        // the descriptor until its exec closes it.
+        let wait = Some(Duration::from_secs(2));
+        let out = restate_live(&repo, &statuses, "done", &x, None, wait).unwrap();
+        assert_eq!(out.resolved_from, x);
+        assert_eq!(by(&x), std::slice::from_ref(&y));
+        assert_eq!(by(&y), [out.out.id]);
+    }
 }
