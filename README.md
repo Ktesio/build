@@ -136,6 +136,8 @@ A tool that sits in every session has to be cheap to keep there. CI fails a chan
 | Each skill or agent file | under 1,200 tokens | |
 | Line coverage of the workspace | at least 90% | 96% |
 
+CI also prints, with no limit yet, the CPU time of `ktb status` and `ktb recall <id>` on 400 records: 33 ms and 23 ms on 12 December 2026, a release build on an Apple silicon Mac under load.
+
 Measured figures are one run each: cold start and pack on 29 November 2026, on the v0.0.6 release build on an Apple silicon Mac; coverage from the CI job. There is no async runtime and no vector database, and search makes no network call. [Development](https://build.ktesio.dev/docs/development/) has every limit and the script that holds it.
 
 ## Benchmarks
