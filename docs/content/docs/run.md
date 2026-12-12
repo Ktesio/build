@@ -54,7 +54,7 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | the attempt is stuck: it changes no file for `[run] stall_s` seconds, or passes `[run] timeout_s` | the attempt is stopped and the task escalates straight away. Its tokens still count |
 | the host finishes but never exits | the process is ended, and its result still counts |
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
-| the checks pass, but the commit would leave out tracked changes | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
+| the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 
 A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going.
 
@@ -64,7 +64,7 @@ Each task in the reply has a `status`:
 | --- | --- |
 | `done` | verified and committed |
 | `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash` |
-| `paused` | an assumption must be settled first, or its commit is held over tracked changes it would leave out |
+| `paused` | an assumption must be settled first, or its commit is held over changes it would leave out |
 | `skipped` | a task it depends on stopped or paused |
 | `capped` | a goal run's cap was reached before it started |
 | `planned` | a dry run |

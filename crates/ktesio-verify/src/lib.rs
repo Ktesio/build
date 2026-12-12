@@ -448,25 +448,258 @@ fn not_named(
     ))
 }
 
-/// The tracked changes among `unnamed` that the checks ran with and the
-/// commit would leave out: not records, and not the files of a task that
-/// runs beside this one (its parallel group, not done), which commits its
-/// own. Read only when some are left.
-fn held_back(repo: &Repo, store: &Store, t: &Task, unnamed: &[String]) -> Result<Vec<String>> {
-    let code: Vec<&String> = unnamed
-        .iter()
-        .filter(|f| !f.starts_with(".ktesio/"))
-        .collect();
-    if code.is_empty() {
-        return Ok(Vec::new());
-    }
-    let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+/// What the commit would leave out that holds it, as (`ran_with`,
+/// `citing`): tracked changes, and files new since the slice that the
+/// commit's own code names, which the checks ran with; and changes that
+/// cite the task's checks, the proof its commit claims. Never records,
+/// nor the files of a task that runs beside this one (its parallel group,
+/// not done), which commits its own. Read only when some are left.
+fn held_back(
+    repo: &Repo,
+    store: &Store,
+    t: &Task,
+    h: Held,
+) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let others = beside(store, t)?;
-    Ok(code
-        .into_iter()
-        .filter(|f| tracked.contains(f) && !others.iter().any(|o| path_matches(o, f)))
-        .cloned()
-        .collect())
+    let untracked: BTreeSet<&str> = h.untracked.iter().map(String::as_str).collect();
+    let code: Vec<&String> = h
+        .unnamed
+        .iter()
+        .filter(|f| !f.starts_with(".ktesio/") && !is_junk(f))
+        .filter(|f| !others.iter().any(|o| path_matches(o, f)))
+        .collect();
+    let (mut ran_with, mut citing) = (BTreeSet::new(), BTreeSet::new());
+    if code.is_empty() {
+        return Ok((ran_with, citing));
+    }
+    if h.checked {
+        let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+        ran_with.extend(
+            code.iter()
+                .filter(|f| tracked.contains(f))
+                .map(|f| f.to_string()),
+        );
+        // A file new since the slice that the commit's own code names as
+        // a path or module (an import) is what they ran with (#290).
+        let mut new: Vec<(&String, &str)> = code
+            .iter()
+            .filter(|f| untracked.contains(f.as_str()) && !unscanned(f))
+            .filter_map(|f| name_of(f).map(|n| (*f, n)))
+            .collect();
+        if !new.is_empty() {
+            let mine: Vec<&String> = h
+                .committed
+                .iter()
+                .filter(|f| !f.starts_with(".ktesio/") && !unscanned(f))
+                .collect();
+            each_added(repo, &mine, &untracked, |_, text| {
+                new.retain(|(f, n)| {
+                    let named = names_file(text, n);
+                    if named {
+                        ran_with.insert(f.to_string());
+                    }
+                    !named
+                });
+            });
+        }
+    }
+    if !t.intent.is_empty() && !t.acs.is_empty() {
+        let ids = ktesio_model::status_aliases(h.records, &t.intent);
+        let needles: Vec<String> = ids
+            .iter()
+            .flat_map(|id| {
+                t.acs
+                    .iter()
+                    .map(move |ac| format!("{id}#{}", ktesio_model::ac_bare(ac)))
+            })
+            .collect();
+        let scan: Vec<&String> = code.into_iter().filter(|f| !unscanned(f)).collect();
+        each_added(repo, &scan, &untracked, |f, text| {
+            if needles.iter().any(|n| cites(text, n)) {
+                citing.insert(f.to_string());
+            }
+        });
+    }
+    Ok((ran_with, citing))
+}
+
+/// What [`held_back`] weighs a planned commit's left-out changes against.
+struct Held<'a> {
+    unnamed: &'a [String],
+    untracked: &'a [String],
+    /// The paths the commit would take.
+    committed: &'a [String],
+    records: &'a [ktesio_model::Record],
+    /// Checks ran on code the commit holds, so a tracked change or a new
+    /// file it names may be what they passed on.
+    checked: bool,
+}
+
+/// Prose, images, logs and build output: neither an import nor a test.
+fn unscanned(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    let ext = name.rsplit_once('.').map_or("", |x| x.1);
+    matches!(
+        ext,
+        "md" | "markdown"
+            | "txt"
+            | "rst"
+            | "adoc"
+            | "org"
+            | "log"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "ico"
+            | "pdf"
+            | "map"
+    ) || p
+        .split('/')
+        .rev()
+        .skip(1)
+        .any(|d| matches!(d, "dist" | "build" | "out" | "target" | "coverage"))
+}
+
+/// The word a file goes by where code uses it: its name less the last
+/// extension, or its folder's name for a folder's entry file. Under four
+/// characters it names nothing in particular.
+fn name_of(path: &str) -> Option<&str> {
+    let mut parts = path.rsplit('/');
+    let file = parts.next()?;
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let stem = if matches!(stem, "index" | "mod" | "lib" | "main" | "__init__") {
+        parts.next()?
+    } else {
+        stem
+    };
+    (stem.chars().count() >= 4).then_some(stem)
+}
+
+/// `text` names `w` as a path or module: a whole word (no letter, digit,
+/// `_` or `-` after it) right after `/`, a quote, `::`, or `mod`,
+/// `import`, `from`, `use` or `require` and a space.
+fn names_file(text: &str, w: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    !w.is_empty()
+        && text.match_indices(w).any(|(i, _)| {
+            let before = &text[..i];
+            !text[i + w.len()..].chars().next().is_some_and(word)
+                && (before.ends_with(['/', '\'', '"', '`'])
+                    || before.ends_with("::")
+                    || ["mod ", "import ", "from ", "use ", "require "]
+                        .iter()
+                        .any(|k| before.ends_with(k)))
+        })
+}
+
+/// `text` cites `id#acN` as `status` counts a citation: no digit after it.
+fn cites(text: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && text.match_indices(needle).any(|(i, _)| {
+            !text
+                .as_bytes()
+                .get(i + needle.len())
+                .is_some_and(u8::is_ascii_digit)
+        })
+}
+
+/// Calls `f` with each path's added text, one at a time: an untracked
+/// file's text (up to 200 files of 1 MiB, none with a NUL byte), a
+/// tracked file's lines added against HEAD.
+fn each_added(
+    repo: &Repo,
+    paths: &[&String],
+    untracked: &BTreeSet<&str>,
+    mut f: impl FnMut(&str, &str),
+) {
+    let (new, old): (Vec<&String>, Vec<&String>) =
+        paths.iter().partition(|p| untracked.contains(p.as_str()));
+    for p in new.into_iter().take(200) {
+        let path = repo.root.join(p);
+        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 1 << 20) {
+            continue;
+        }
+        if let Ok(b) = std::fs::read(&path) {
+            if !b.contains(&0) {
+                f(p, &String::from_utf8_lossy(&b));
+            }
+        }
+    }
+    if old.is_empty() {
+        return;
+    }
+    // Header paths come back as git writes them: `b/<path>`, a tab after
+    // one with a space, or C-quoted. Prefixes are set, since a config's
+    // `diff.noprefix` or `diff.mnemonicPrefix` would change them.
+    let mut by_header: std::collections::HashMap<String, &String> = Default::default();
+    for p in &old {
+        by_header.insert(format!("b/{p}"), p);
+        by_header.insert(format!("\"b/{}\"", c_quote(p)), p);
+    }
+    let specs: Vec<String> = old.iter().map(|p| format!(":(literal){p}")).collect();
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "HEAD",
+        "--",
+    ];
+    args.extend(specs.iter().map(String::as_str));
+    let diff = git(&repo.root, &args).unwrap_or_default();
+    let (mut cur, mut header, mut text) = (None::<&String>, false, String::new());
+    for l in diff.lines() {
+        if l.starts_with("diff --git ") {
+            if let Some(c) = cur.take() {
+                f(c, &text);
+            }
+            (header, text) = (true, String::new());
+        } else if header && l.starts_with("@@") {
+            header = false;
+        } else if header {
+            if let Some(h) = l.strip_prefix("+++ ") {
+                cur = by_header.get(h.trim_end_matches('\t')).copied();
+            }
+        } else if let (Some(_), Some(added)) = (cur, l.strip_prefix('+')) {
+            text.push_str(added);
+            text.push('\n');
+        }
+    }
+    if let Some(c) = cur {
+        f(c, &text);
+    }
+}
+
+/// A path as git C-quotes it with `core.quotePath=false`.
+fn c_quote(p: &str) -> String {
+    let mut s = String::new();
+    for c in p.chars() {
+        match c {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            '\t' => s.push_str("\\t"),
+            '\n' => s.push_str("\\n"),
+            '\r' => s.push_str("\\r"),
+            '\x07' => s.push_str("\\a"),
+            '\x08' => s.push_str("\\b"),
+            '\x0b' => s.push_str("\\v"),
+            '\x0c' => s.push_str("\\f"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                s.push_str(&format!("\\{:03o}", c as u32))
+            }
+            c => s.push(c),
+        }
+    }
+    s
 }
 
 /// The `files` of the tasks that run beside `t` (its parallel group) and
@@ -2218,22 +2451,25 @@ pub fn verify(
         };
     }
     // The checks ran on the whole tree. A tracked change the commit would
-    // leave out may be what they passed on, so that commit could fail them
-    // on its own: hold it until a person or agent says whose it is. Like a
-    // leash pause, a hold is no attempt, so `ktb run` never escalates or
-    // stashes over another session's edit. A commit of records alone, or
-    // one no check ran for, risks nothing.
-    if failure.is_empty()
-        && a.commit
-        && !merging
-        && !check_only
-        && !records_only
-        && !out.ran.is_empty()
-        && !unnamed.is_empty()
-    {
-        let held = held_back(repo, store, &t, &unnamed)?;
+    // leave out, or a new file its lines name, may be what they passed on,
+    // so that commit could fail them on its own; a change citing the task's
+    // checks is the proof its commit claims. Hold it until a person or
+    // agent says whose it is. Like a leash pause, a hold is no attempt, so
+    // `ktb run` never escalates or stashes over another session's edit. A
+    // commit of records alone, or one no check ran for, risks only the
+    // citations.
+    if failure.is_empty() && a.commit && !merging && !check_only && !unnamed.is_empty() {
+        let h = Held {
+            unnamed: &unnamed,
+            untracked: &untracked,
+            committed: &files,
+            records: &records,
+            checked: !records_only && !out.ran.is_empty(),
+        };
+        let (ran_with, citing) = held_back(repo, store, &t, h)?;
+        let held: Vec<&String> = ran_with.union(&citing).collect();
         if !held.is_empty() {
-            let names: Vec<&str> = held.iter().take(8).map(String::as_str).collect();
+            let names: Vec<&str> = held.iter().take(8).map(|s| s.as_str()).collect();
             let more = held.len() - names.len();
             let intent_ref = repo
                 .get(&t.intent)
@@ -2245,10 +2481,24 @@ pub fn verify(
                 &a.message,
                 task_message(repo, cfg, &t, &intent_ref, &files, records_only, follow_up),
             );
+            let why = match (ran_with.is_empty(), citing.is_empty()) {
+                (false, true) => "the checks passed with them, so it may fail them on its own",
+                (true, _) => {
+                    "they cite its checks, so it would claim checks without the tests behind them"
+                }
+                (false, false) => {
+                    "the checks passed with them and some cite its checks, so it may not hold up on its own"
+                }
+            };
+            let hand = if citing.is_empty() {
+                "when the commit holds up without them"
+            } else {
+                "when it holds up without them and they are not the tests behind its checks"
+            };
             out.pass = false;
             out.next = "pause".into();
             out.failure = format!(
-                "commit held: the checks passed with {} tracked change(s) outside the task's files, which its commit would leave out, so it may fail them on its own: {}{}. `git add` the ones that are this task's work and verify again; a check that passed with the same command is not run again. If they are another session's, wait for it to commit them; or, when the commit holds up without them, commit by hand: stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
+                "commit held: it would leave out {} change(s) outside the task's files, and {why}: {}{}. `git add` the ones that are this task's work and verify again; a check that passed with the same command is not run again. If they are another session's, wait for it to commit them; or, {hand}, commit by hand: stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
                 held.len(),
                 names.join(", "),
                 if more > 0 {
@@ -2714,6 +2964,41 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-j8j0f3#ac1, int-j8j0f3#ac3: what names a new file as a path or
+    /// module, and the near misses.
+    #[test]
+    fn a_new_file_is_named_as_a_path_or_module() {
+        assert_eq!(name_of("src/test-body-settle.ts"), Some("test-body-settle"));
+        assert_eq!(name_of("src/rowset/index.ts"), Some("rowset"));
+        assert_eq!(name_of("pkg/rows/__init__.py"), Some("rows"));
+        assert_eq!(name_of("src/settle/mod.rs"), Some("settle"));
+        assert_eq!(name_of("src/ab.ts"), None);
+        assert_eq!(name_of("index.ts"), None);
+        let n = "test-body-settle";
+        assert!(names_file("import x from './test-body-settle';", n));
+        assert!(names_file(
+            "import x from \"../test/test-body-settle.js\";",
+            n
+        ));
+        assert!(names_file("mod settle;", "settle"));
+        assert!(names_file("use crate::settle::x;", "settle"));
+        assert!(names_file("from rows import x", "rows"));
+        assert!(names_file("#include \"rows.h\"", "rows"));
+        assert!(!names_file("the plan is to settle", "plan"));
+        assert!(!names_file("unsettled", "settle"));
+        assert!(!names_file("'./settle_all'", "settle"));
+        assert!(!names_file("'./settle-old'", "settle"));
+        assert!(!names_file("anything", ""));
+        assert!(cites("// int-abc123#ac1\n", "int-abc123#ac1"));
+        assert!(cites("// int-abc123#ac1b\n", "int-abc123#ac1"));
+        assert!(!cites("// int-abc123#ac12\n", "int-abc123#ac1"));
+        assert!(unscanned("docs/plan.md"));
+        assert!(unscanned("web/dist/app.js"));
+        assert!(!unscanned("src/build.rs"));
+        assert!(!unscanned("src/out.ts"));
+        assert_eq!(c_quote("a \"b\"\\c\td"), "a \\\"b\\\"\\\\c\\td");
+    }
 
     fn subject_cut(s: &str) -> String {
         subject_cut_to(s, SUBJECT).into_owned()
