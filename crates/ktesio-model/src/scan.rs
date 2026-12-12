@@ -396,6 +396,15 @@ mod tests {
         }
     }
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn repo(name: &str, init: &[&str]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("ktesio-scan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -421,6 +430,7 @@ mod tests {
     #[test]
     fn cache_matches_a_full_grep() {
         let root = repo("match", &[]);
+        let _rm = Rm(root.clone());
         same(&root, "cold");
         let t = std::fs::read_to_string(root.join(CACHE)).unwrap();
         assert_eq!(parse(&t, fingerprint(PATS)).len(), 301, "every clean blob");
@@ -441,23 +451,22 @@ mod tests {
         write(&root, "src/new2.rs", "// TODO intent to add\n");
         git(&root, &["add", "-N", "src/new2.rs"]);
         same(&root, "intent to add");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn linked_worktree_and_sha256_are_read_right() {
         let root = repo("wt", &[]);
+        let _rm = Rm(root.clone());
         let wt = root.with_extension("wt");
         let _ = std::fs::remove_dir_all(&wt);
+        let _rm_wt = Rm(wt.clone());
         git(&root, &["worktree", "add", "-q", wt.to_str().unwrap()]);
         std::fs::create_dir_all(wt.join(".ktesio")).unwrap();
         assert!(index(&wt).is_some());
         same(&wt, "linked worktree");
         let sha = repo("sha256", &["--object-format=sha256"]);
+        let _rm_sha = Rm(sha.clone());
         assert!(index(&sha).is_none());
         same(&sha, "sha256");
-        for d in [&root, &wt, &sha] {
-            let _ = std::fs::remove_dir_all(d);
-        }
     }
 }

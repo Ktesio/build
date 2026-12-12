@@ -594,6 +594,15 @@ pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn tools_parse_and_names_match_cli() {
         let t = tools();
@@ -617,6 +626,7 @@ mod tests {
     fn rules_switch_reaches_a_running_session() {
         let d = std::env::temp_dir().join(format!("ktesio-mcp-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(d.join(".ktesio")).unwrap();
         std::fs::write(d.join("ktesio.toml"), "").unwrap();
         let agents = d.join("AGENTS.md");
@@ -665,7 +675,6 @@ mod tests {
             .unwrap();
         assert_eq!(init["result"]["instructions"], INSTRUCTIONS);
         assert_eq!(call(&mut fresh, "status").len(), 1);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// int-t2jm62#ac1: a server that outlived an upgrade (the repo's stamp
@@ -674,6 +683,7 @@ mod tests {
     fn an_outlived_server_says_to_restart() {
         let d = std::env::temp_dir().join(format!("ktesio-mcp-old-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(d.join(".ktesio")).unwrap();
         std::fs::write(d.join("ktesio.toml"), "").unwrap();
         std::fs::write(d.join(".ktesio/installed"), "99.0.0 00000000\n").unwrap();
@@ -697,13 +707,13 @@ mod tests {
         // prints this same note).
         let cli = ktesio_hosts::stale_note(&d).unwrap();
         assert!(cli.ends_with("Run `ktb update`."), "{cli}");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn protocol_roundtrip() {
         let d = std::env::temp_dir().join(format!("ktesio-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(d.join(".ktesio")).unwrap();
         std::fs::write(d.join("ktesio.toml"), "").unwrap();
         let mut s = Server::new(d.clone());
@@ -744,7 +754,6 @@ mod tests {
             s.handle(&json!({"jsonrpc":"2.0","id":"ktesio-roots-9","result":{"roots":[]}}))
                 .is_none()
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// int-rs4tbk#ac1: root URIs as Claude Code writes them (Node's

@@ -59,6 +59,12 @@ impl Repo {
     }
 }
 
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 const OFF: &str = "[index]\nmodel = \"off\"\n";
 const AGENTS: [&str; 5] = [
     "ktb-fast",
