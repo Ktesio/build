@@ -6433,7 +6433,7 @@ fn rules_block(root: &Path, from: &str, remove: bool) -> Result<(Vec<String>, Ve
     if remove && !found.is_empty() {
         let body = ktesio_hosts::rules_for(root);
         for f in RULE_FILES {
-            if ktesio_hosts::block_current(root, f, &body) == Some(false) {
+            if matches!(ktesio_hosts::block_current(root, f, &body), Ok(Some(false))) {
                 let p = root.join(f);
                 let text = std::fs::read_to_string(&p)?;
                 std::fs::write(&p, ktesio_hosts::with_block(&text, &body))?;
@@ -8745,7 +8745,8 @@ mod tests {
         let text = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
         assert!(!text.contains("bmad:context"), "{text}");
         assert_eq!(
-            ktesio_hosts::block_current(&root, "CLAUDE.md", &ktesio_hosts::rules_for(&root)),
+            ktesio_hosts::block_current(&root, "CLAUDE.md", &ktesio_hosts::rules_for(&root))
+                .unwrap(),
             Some(true),
             "{text}"
         );

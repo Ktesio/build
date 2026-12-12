@@ -218,17 +218,17 @@ pub fn not_added<'a>(picked: &[Host], found: &'a [crate::Detected]) -> Vec<&'a c
 }
 
 /// The repo files `ktb init` (no `--host`, no `--yes`) would create,
-/// update or remove here, the stamp aside. `None` when that can't be
-/// planned (no host, or a file init would not parse). Writes nothing, but
-/// reads every installed file: for doctor, not for commands that must stay
-/// cheap in any repo.
-pub fn pending(root: &Path, env: &Env) -> Option<Vec<String>> {
+/// update or remove here, the stamp aside. `Ok(None)` with no host to
+/// plan for; the plan's error (a file init cannot read or parse) when init
+/// would stop. Writes nothing, but reads every installed file: for doctor,
+/// not for commands that must stay cheap in any repo.
+pub fn pending(root: &Path, env: &Env) -> Result<Option<Vec<String>>> {
     let hosts = auto_hosts(root, &crate::detect(root, env));
     if hosts.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let (_, ops) = plan(root, &hosts, env, false).ok()?;
-    let steps = apply(&ops, true, false).ok()?;
+    let (_, ops) = plan(root, &hosts, env, false)?;
+    let steps = apply(&ops, true, false)?;
     let mut paths = Vec::new();
     for (op, st) in ops.iter().zip(steps) {
         let changed = matches!(
@@ -239,7 +239,7 @@ pub fn pending(root: &Path, env: &Env) -> Option<Vec<String>> {
             paths.push(st.path);
         }
     }
-    Some(paths)
+    Ok(Some(paths))
 }
 
 /// What to tell a person whose installed files don't match this ktb, and
@@ -392,7 +392,8 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
     let mut doc: serde_json::Value = match fs::read_to_string(&abs) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?,
-        Err(_) => serde_json::json!({}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(unreadable(rel, &e)),
     };
     if doc.pointer("/mcpServers/ktesio") == Some(&want) {
         return Ok(Op::File {
@@ -1046,7 +1047,7 @@ fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
             }
             String::new()
         }
-        Err(_) => String::new(),
+        Err(e) => return Err(unreadable(rel, &e)),
     };
     let mut doc: DocumentMut = text
         .parse()
@@ -1116,50 +1117,71 @@ pub fn with_block(text: &str, body: &str) -> String {
     s
 }
 
-/// Whether `rel` holds the current block: `None` when it has none.
-pub fn block_current(root: &Path, rel: &str, body: &str) -> Option<bool> {
-    let text = fs::read_to_string(root.join(rel)).ok()?;
-    text.contains(MARK_BEGIN)
-        .then(|| with_block(&text, body) == text)
+/// The text of a file init edits in place, empty when it does not exist.
+/// Any other read error (not UTF-8, no permission, a folder) stops init:
+/// a file it cannot read is never rewritten from nothing.
+fn read_or_empty(abs: &Path, rel: &str) -> Result<String> {
+    match fs::read_to_string(abs) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(unreadable(rel, &e)),
+    }
 }
 
-fn block_op(root: &Path, rel: &str, body: &str) -> Op {
+fn unreadable(rel: &str, e: &std::io::Error) -> Error {
+    Error::env(format!("{rel}: {e}; ktb init leaves it alone"))
+}
+
+/// Whether `rel` holds the current block: `None` when it has none or does
+/// not exist, an error when it cannot be read.
+pub fn block_current(root: &Path, rel: &str, body: &str) -> Result<Option<bool>> {
+    let text = read_or_empty(&root.join(rel), rel)?;
+    Ok(text
+        .contains(MARK_BEGIN)
+        .then(|| with_block(&text, body) == text))
+}
+
+fn block_op(root: &Path, rel: &str, body: &str) -> Result<Op> {
     let abs = root.join(rel);
-    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let text = read_or_empty(&abs, rel)?;
     let want = with_block(&text, body);
-    Op::File {
+    Ok(Op::File {
         rel: rel.into(),
         abs,
         content: (want != text).then_some(want),
         user: false,
-    }
+    })
 }
 
 /// CLAUDE.md imports AGENTS.md, unless it already does or is AGENTS.md
 /// itself (a symlink), so the rules live in one place.
-fn claude_md_op(root: &Path) -> Op {
+fn claude_md_op(root: &Path) -> Result<Op> {
     let rel = "CLAUDE.md";
     let abs = root.join(rel);
     let same = fs::canonicalize(&abs)
         .ok()
         .zip(fs::canonicalize(root.join("AGENTS.md")).ok())
         .is_some_and(|(a, b)| a == b);
-    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let text = read_or_empty(&abs, rel)?;
     let imported = text.lines().any(|l| l.trim() == CLAUDE_IMPORT) && !text.contains(MARK_BEGIN);
     if same || imported {
-        return Op::File {
+        return Ok(Op::File {
             rel: rel.into(),
             abs,
             content: None,
             user: false,
-        };
+        });
     }
     block_op(root, rel, &format!("{CLAUDE_IMPORT}\n"))
 }
 
-/// Whether Claude Code reaches the rules: CLAUDE.md imports AGENTS.md, or is it.
-pub fn claude_md_ok(root: &Path) -> bool {
-    matches!(claude_md_op(root), Op::File { content: None, .. })
+/// Whether Claude Code reaches the rules: CLAUDE.md imports AGENTS.md, or
+/// is it. An error when CLAUDE.md cannot be read.
+pub fn claude_md_ok(root: &Path) -> Result<bool> {
+    Ok(matches!(
+        claude_md_op(root)?,
+        Op::File { content: None, .. }
+    ))
 }
 
 /// Whether `text` is a skill or agent init wrote as `old`: its front
@@ -1288,7 +1310,7 @@ fn plan_in(
         ));
     }
     // Every host reads AGENTS.md (Claude Code through the import below).
-    ops.push(block_op(root, "AGENTS.md", &rules_for(root)));
+    ops.push(block_op(root, "AGENTS.md", &rules_for(root))?);
     for h in hosts {
         let tiers = cfg
             .tiers
@@ -1297,7 +1319,7 @@ fn plan_in(
             .unwrap_or_else(|| tiers_for(*h, env));
         match h {
             Host::Claude => {
-                ops.push(claude_md_op(root));
+                ops.push(claude_md_op(root)?);
                 for (name, _) in SKILLS {
                     let rel = format!(".claude/skills/{name}");
                     ops.push(Op::Link {
@@ -1787,35 +1809,35 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
 }
 
 /// The command of the `ktesio` MCP entry in a JSON config (`.mcp.json`,
-/// `.agents/mcp.json`), if there is one.
-pub fn mcp_json_cmd(root: &Path, rel: &str) -> Option<String> {
-    let t = fs::read_to_string(root.join(rel)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&t).ok()?;
-    Some(
-        v.pointer("/mcpServers/ktesio/command")?
-            .as_str()?
-            .to_string(),
-    )
+/// `.agents/mcp.json`), if there is one. An error when the file exists but
+/// cannot be read, as init refuses it.
+pub fn mcp_json_cmd(root: &Path, rel: &str) -> Result<Option<String>> {
+    let t = read_or_empty(&root.join(rel), rel)?;
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else {
+        return Ok(None);
+    };
+    Ok(v.pointer("/mcpServers/ktesio/command")
+        .and_then(|c| c.as_str())
+        .map(str::to_string))
 }
 
 /// The command of the `ktesio` MCP entry in `.codex/config.toml`, if any.
-pub fn codex_mcp_cmd(root: &Path) -> Option<String> {
-    let t = fs::read_to_string(root.join(".codex/config.toml"))
-        .ok()?
-        .parse::<toml::Table>()
-        .ok()?;
-    Some(
-        t.get("mcp_servers")?
-            .get("ktesio")?
-            .get("command")?
-            .as_str()?
-            .to_string(),
-    )
+/// An error when the file exists but cannot be read.
+pub fn codex_mcp_cmd(root: &Path) -> Result<Option<String>> {
+    let rel = ".codex/config.toml";
+    let Ok(t) = read_or_empty(&root.join(rel), rel)?.parse::<toml::Table>() else {
+        return Ok(None);
+    };
+    Ok(t.get("mcp_servers")
+        .and_then(|s| s.get("ktesio"))
+        .and_then(|k| k.get("command"))
+        .and_then(|c| c.as_str())
+        .map(str::to_string))
 }
 
 /// Whether `.codex/config.toml` has the current ktesio MCP entry.
 pub fn codex_has_mcp(root: &Path) -> bool {
-    codex_mcp_cmd(root).as_deref() == Some(MCP_CMD)
+    matches!(codex_mcp_cmd(root), Ok(Some(c)) if c == MCP_CMD)
 }
 
 #[cfg(test)]
