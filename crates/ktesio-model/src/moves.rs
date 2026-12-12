@@ -471,15 +471,26 @@ impl Mark {
         Mark::parse(&fs::read_to_string(root.join(MARK)).unwrap_or_default())
     }
 
-    /// Best effort: without the mark, the next `sync` reads the window
-    /// again, and the re-check under the lock keeps it from moving twice.
-    fn save(&self, root: &Path) {
+    /// Through a temp file and a rename, so a full disk or a read-only
+    /// folder leaves the old mark whole: a truncated one would read as a
+    /// first run and skip the window. A failed save costs a re-read: the
+    /// next `sync` reads the window again, and the re-check under the lock
+    /// keeps it from moving twice.
+    fn save(&self, root: &Path) -> std::io::Result<()> {
         let p = root.join(MARK);
         if let Some(d) = p.parent() {
-            let _ = fs::create_dir_all(d);
+            fs::create_dir_all(d)
+                .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", d.display())))?;
         }
-        let _ = fs::write(&p, self.render());
+        crate::record::write_atomic(&p, self.render().as_bytes())
     }
+}
+
+/// What `sync` moved, and why its mark was not saved, when it was not.
+#[derive(Debug, Default)]
+pub struct Synced {
+    pub moved: Vec<Move>,
+    pub warning: Option<String>,
 }
 
 /// Where an intent's status began, for `sync`'s window.
@@ -590,17 +601,17 @@ fn path_set(out: Option<String>) -> HashSet<String> {
 /// tree and left for the person or the next task commit; a move of an
 /// earlier run that is gone from the tree uncommitted (`git clean`) is
 /// written again. A first run only marks HEAD. Runs under the move lock.
-pub fn sync(repo: &Repo) -> Result<Vec<Move>> {
+pub fn sync(repo: &Repo) -> Result<Synced> {
     let statuses = Statuses::try_load(&repo.root)?;
     if !any(&statuses) {
-        return Ok(Vec::new());
+        return Ok(Synced::default());
     }
     let root = &repo.root;
     let Some(head) = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
         .map(|h| h.trim().to_string())
         .filter(|h| is_sha(h))
     else {
-        return Ok(Vec::new());
+        return Ok(Synced::default());
     };
     let _lock = Lock::take(root)?;
     let mark = Mark::read(root);
@@ -641,18 +652,22 @@ pub fn sync(repo: &Repo) -> Result<Vec<Move>> {
         }
         records = repo.load(&Kind::ALL)?.0;
     }
-    let finish = |pending: Vec<Pending>, moved: &[Move]| {
+    // The moves are written either way; a mark that was not saved is
+    // reported, since the next sync then reads this window again.
+    let finish = |pending: Vec<Pending>, moved: Vec<Move>| {
         let mut pending = pending;
         pending.extend(moved.iter().map(Pending::from));
-        Mark {
+        let warning = Mark {
             rev: head.clone(),
             pending,
         }
-        .save(root);
+        .save(root)
+        .err()
+        .map(|e| format!("moves mark not saved ({e}); the next sync reads these commits again"));
+        Synced { moved, warning }
     };
     if mark.rev == head {
-        finish(pending, &moved);
-        return Ok(moved);
+        return Ok(finish(pending, moved));
     }
     // A first run, or a mark git no longer knows: start from HEAD.
     let base = (!mark.rev.is_empty())
@@ -661,8 +676,7 @@ pub fn sync(repo: &Repo) -> Result<Vec<Move>> {
         .and_then(|b| b.lines().next().map(|l| l.trim().to_string()))
         .filter(|b| is_sha(b));
     let Some(base) = base else {
-        finish(pending, &moved);
-        return Ok(moved);
+        return Ok(finish(pending, moved));
     };
     // When each record came in: one added in this window entered its
     // status at that commit, so only later events move it.
@@ -744,8 +758,7 @@ pub fn sync(repo: &Repo) -> Result<Vec<Move>> {
     }
     let due = due(&statuses, &records, &seen);
     write_locked(repo, &due, &head[..7], &mut moved)?;
-    finish(pending, &moved);
-    Ok(moved)
+    Ok(finish(pending, moved))
 }
 
 #[cfg(test)]
@@ -1136,6 +1149,91 @@ mod tests {
         // A malformed pending line is skipped.
         let t = format!("{sha}\nint-bbbbbb int-aaaaaa work review lunch -\nnonsense\n");
         assert!(Mark::parse(&t).pending.is_empty());
+    }
+
+    /// A scratch work tree holding a saved mark, removed on drop.
+    struct MarkDir(PathBuf);
+    impl MarkDir {
+        fn new(name: &str, rev: &str) -> MarkDir {
+            let d = MarkDir(tmp(name));
+            let m = Mark {
+                rev: rev.into(),
+                pending: Vec::new(),
+            };
+            m.save(&d.0).unwrap();
+            d
+        }
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<String> = fs::read_dir(self.0.join(".ktesio/cache"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        }
+    }
+    impl Drop for MarkDir {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let cache = self.0.join(".ktesio/cache");
+                let _ = fs::set_permissions(cache, fs::Permissions::from_mode(0o755));
+            }
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-c0kkth#ac3: a mark save that fails before its rename (a full
+    /// disk) keeps the old mark whole, leaves no temp file and names the
+    /// file; it is never a truncated mark read as a first run.
+    #[test]
+    fn a_failed_mark_save_keeps_the_old_mark() {
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        let d = MarkDir::new("mark-fail", &old);
+        crate::record::FAIL_RENAME.with(|f| f.set(true));
+        let e = Mark {
+            rev: new.clone(),
+            pending: Vec::new(),
+        }
+        .save(&d.0);
+        crate::record::FAIL_RENAME.with(|f| f.set(false));
+        let e = e.unwrap_err();
+        assert!(e.to_string().contains("moved"), "{e}");
+        assert_eq!(Mark::read(&d.0).rev, old);
+        assert_eq!(d.names(), ["moved"]);
+        Mark {
+            rev: new.clone(),
+            pending: Vec::new(),
+        }
+        .save(&d.0)
+        .unwrap();
+        assert_eq!(Mark::read(&d.0).rev, new);
+    }
+
+    /// int-c0kkth#ac3: with the mark's folder read-only the save fails and
+    /// the old sha is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_mark_folder_keeps_the_old_sha() {
+        use std::os::unix::fs::PermissionsExt;
+        let (old, new) = ("c".repeat(40), "d".repeat(40));
+        let d = MarkDir::new("mark-ro", &old);
+        let cache = d.0.join(".ktesio/cache");
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o555)).unwrap();
+        // A process that can write anyway (root) cannot show this.
+        if fs::File::create(cache.join("probe")).is_ok() {
+            return;
+        }
+        let e = Mark {
+            rev: new,
+            pending: Vec::new(),
+        }
+        .save(&d.0)
+        .unwrap_err();
+        assert!(e.to_string().contains(".ktesio/cache/moved"), "{e}");
+        assert_eq!(Mark::read(&d.0).rev, old);
+        assert_eq!(d.names(), ["moved"]);
     }
 
     #[test]

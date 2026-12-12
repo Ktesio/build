@@ -290,6 +290,49 @@ fn sync_moves_for_hand_commits() {
     assert_eq!(again, r.git(&["status", "--porcelain", ".ktesio/intents"]));
 }
 
+/// int-c0kkth#ac3: when the moves mark cannot be saved, `sync` still
+/// writes its moves, keeps the old sha and says so in `warning`; once the
+/// mark can be saved, the window read again moves nothing twice.
+#[cfg(unix)]
+#[test]
+fn sync_warns_when_its_mark_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("mark-ro", MOVES);
+    r.intent("int-f00001", "2026-12-01", "in-progress", "");
+    r.commit("records");
+    r.ok(&["sync", "--json"], "");
+    let mark = r.root().join(".ktesio/cache/moved");
+    let old = std::fs::read_to_string(&mark).unwrap();
+    std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // A process that can write anyway (root) cannot show this.
+    if std::fs::OpenOptions::new().write(true).open(&mark).is_ok() {
+        return;
+    }
+    r.put("tests/f.rs", "// int-f00001#ac1\n");
+    r.commit("cites the last check");
+    let s = r.ok(&["sync", "--json"], "");
+    assert_eq!(s["moved"][0]["to"], "review", "{s}");
+    let w = s["warning"].as_str().unwrap_or_default();
+    assert!(w.contains(".ktesio/cache/moved"), "{s}");
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), old);
+    // Read again while the mark is stuck: warned, and nothing moves twice.
+    let s = r.ok(&["sync", "--json"], "");
+    assert!(
+        s.get("moved").is_none() && s.get("warning").is_some(),
+        "{s}"
+    );
+    std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let s = r.ok(&["sync", "--json"], "");
+    assert!(
+        s.get("moved").is_none() && s.get("warning").is_none(),
+        "{s}"
+    );
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let now = std::fs::read_to_string(&mark).unwrap();
+    assert_eq!(now.lines().next(), Some(head.trim()));
+    assert_eq!(r.status_of("int-f00001"), "review");
+}
+
 /// `record --state` on the last dependency moves a backlog dependent
 /// (`deps-done`) and lists it in `deps_moved`.
 #[test]
