@@ -144,13 +144,123 @@ CREATE TABLE IF NOT EXISTS team(
   PRIMARY KEY(member, kind, tier)) WITHOUT ROWID;
 "#;
 
+/// Beside the cache: the identity its file had when this machine made or
+/// vetted it ([`file_id`]). A cache file with another (a clone's committed
+/// one, a copy) is vetted again before it is opened.
+const VETTED: &str = "index.db.vetted";
+/// Where a cache that git tracks is moved, to start a new one.
+const FROM_GIT: &str = "index.db.from-git";
+
+/// What tells this cache file from a copy of it: device and inode on unix,
+/// the creation time elsewhere. A file checked out of git, or copied, gets
+/// a new one that a committed [`VETTED`] cannot name.
+fn file_id(path: &Path) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{}:{}", m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let t = m
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(t.as_nanos().to_string())
+    }
+}
+
+/// Whether this machine made or vetted the cache file at `path`.
+fn vetted(dir: &Path, path: &Path) -> bool {
+    file_id(path).is_some_and(|id| std::fs::read_to_string(dir.join(VETTED)).ok() == Some(id))
+}
+
+/// Whether git tracks the cache: one that came with a clone.
+fn tracked(root: &Path) -> bool {
+    let names = [DB_FILE, "index.db-wal", "index.db-shm"].map(|n| format!(".ktesio/cache/{n}"));
+    let mut args = vec!["ls-files", "-z", "--"];
+    args.extend(names.iter().map(String::as_str));
+    ktesio_model::git(root, &args).is_some_and(|o| !o.is_empty())
+}
+
+/// A cache file this machine did not vet is checked once with git: one git
+/// tracks came with a clone, and its run state and index are anyone's, so
+/// it is moved aside and a new cache starts. Otherwise it is vetted as is.
+fn vet(root: &Path, dir: &Path, path: &Path) -> Result<()> {
+    // Checked again after git: another ktb may have vetted it meanwhile.
+    if vetted(dir, path) || !tracked(root) || vetted(dir, path) {
+        return Ok(());
+    }
+    for n in ["-wal", "-shm"] {
+        let _ = std::fs::rename(
+            dir.join(format!("{DB_FILE}{n}")),
+            dir.join(format!("{FROM_GIT}{n}")),
+        );
+    }
+    // Never left in place to be vetted by the open that follows.
+    std::fs::rename(path, dir.join(FROM_GIT)).map_err(|e| {
+        Error(format!(
+            "git tracks .ktesio/cache/{DB_FILE} and it could not be moved aside ({e}); \
+             untrack it: git rm -r --cached .ktesio/cache"
+        ))
+    })?;
+    eprintln!(
+        "ktb: git tracks .ktesio/cache/{DB_FILE}; a cache from a clone is not trusted, so it \
+         was moved to .ktesio/cache/{FROM_GIT} and a new one started. \
+         Untrack it: git rm -r --cached .ktesio/cache"
+    );
+    Ok(())
+}
+
+/// The cache opened read-only, for readers that must write nothing
+/// (`status`): `None` when there is none, or when it is one git tracks
+/// that no write has moved aside yet ([`Store::open`] does).
+pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
+    let dir = root.join(".ktesio/cache");
+    let path = dir.join(DB_FILE);
+    if !path.is_file() || (!vetted(&dir, &path) && tracked(root)) {
+        return None;
+    }
+    Some(
+        Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(|c| harden(&c).map(|_| c)),
+    )
+}
+
+/// What a cache file may make SQLite do: no SQL functions with side
+/// effects from its schema (views, triggers, defaults), and no writes to
+/// its schema or shadow tables. Set before the first read.
+fn harden(conn: &Connection) -> rusqlite::Result<()> {
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF;")
+}
+
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
     pub fn open(root: &Path) -> Result<Store> {
         let dir = root.join(".ktesio/cache");
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(DB_FILE);
+        if path.exists() {
+            vet(root, &dir, &path)?;
+        } else {
+            // A new cache replays no write-ahead log it did not write.
+            let _ = std::fs::remove_file(dir.join("index.db-wal"));
+            let _ = std::fs::remove_file(dir.join("index.db-shm"));
+        }
         let conn = Connection::open(&path)?;
+        harden(&conn)?;
+        if let Some(id) = file_id(&path) {
+            let mark = dir.join(VETTED);
+            if std::fs::read_to_string(&mark).ok().as_deref() != Some(id.as_str()) {
+                let _ = std::fs::write(mark, id);
+            }
+        }
         conn.busy_timeout(BUSY)?;
         wal(&conn)?;
         conn.execute_batch(
@@ -165,6 +275,7 @@ impl Store {
     /// An in-memory store, for tests.
     pub fn memory() -> Result<Store> {
         let conn = Connection::open_in_memory()?;
+        harden(&conn)?;
         let mut s = Store {
             conn,
             path: PathBuf::from(":memory:"),

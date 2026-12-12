@@ -1954,17 +1954,11 @@ fn cap_ask_conn(conn: &ktesio_store::rusqlite::Connection) -> Option<ktesio_mode
 fn unfinished_tasks(
     root: &std::path::Path,
 ) -> std::result::Result<Vec<(String, Vec<String>)>, String> {
-    use ktesio_store::rusqlite::{Connection, OpenFlags};
-    let db = root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
-    if !db.is_file() {
+    let Some(conn) = ktesio_store::open_read_only(root) else {
         return Ok(Vec::new());
-    }
+    };
     let bad = |e: ktesio_store::rusqlite::Error| format!("run state unreadable: {e}");
-    let conn = Connection::open_with_flags(
-        &db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(bad)?;
+    let conn = conn.map_err(bad)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
     let mut q = conn
         .prepare("SELECT id, files FROM tasks WHERE status!='done' ORDER BY slice, idx")
@@ -1985,16 +1979,8 @@ fn unfinished_tasks(
 pub fn local_at(
     root: &std::path::Path,
 ) -> (Vec<ktesio_model::OpenSlice>, Option<ktesio_model::CapAsk>) {
-    use ktesio_store::rusqlite::{Connection, OpenFlags};
-    let db = root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
-    if !db.is_file() {
-        return (Vec::new(), None);
-    }
     // Read only: no migration, no WAL files, nothing written by a status.
-    let Ok(conn) = Connection::open_with_flags(
-        &db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+    let Some(Ok(conn)) = ktesio_store::open_read_only(root) else {
         return (Vec::new(), None);
     };
     (

@@ -32,6 +32,8 @@ Run state is never dropped, only added to:
 - `outcomes`, which routing learns from
 - `triaged` (`triage` holds what earlier builds stored by kind), `team`, `asm_uses`, `verify_cache`, `meta`
 
+A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on and `trusted_schema` off. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. `status` reads such a file not at all until then (`dec-46j2em`).
+
 ## What gets a vector
 
 `ktb sync` embeds three things:
