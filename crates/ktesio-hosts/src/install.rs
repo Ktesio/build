@@ -1548,6 +1548,16 @@ fn leaves_repo(abs: &Path, rel: &str) -> bool {
     }
 }
 
+/// Whether the folder a link is made or a file removed in resolves outside
+/// the repo. The path itself may be a link: replacing or removing one
+/// touches only the link, wherever it points.
+fn folder_leaves_repo(abs: &Path, rel: &str) -> bool {
+    match (abs.parent(), rel.rsplit_once('/')) {
+        (Some(dir), Some((rel_dir, _))) => leaves_repo(dir, rel_dir),
+        _ => false,
+    }
+}
+
 fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
     let state = match fs::read(abs) {
         Ok(cur) if cur == content.as_bytes() => return Ok(StepState::Unchanged),
@@ -1698,6 +1708,11 @@ pub fn apply(ops: &[Op], dry: bool, allow_user: bool) -> Result<Vec<Step>> {
                 } else {
                     (rel, write_if_changed(abs, c, dry)?, "")
                 }
+            }
+            Op::Link { rel, abs, .. } | Op::Remove { rel, abs, .. }
+                if !matches!(op, Op::Remove { user: true, .. }) && folder_leaves_repo(abs, rel) =>
+            {
+                (rel, StepState::Skipped, "resolves outside the repo")
             }
             Op::Link {
                 rel,
