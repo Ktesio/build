@@ -1822,9 +1822,19 @@ pub fn codex_has_mcp(root: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn stamp_shapes() {
         let d = std::env::temp_dir().join(format!("ktesio-stamp-{}", std::process::id()));
+        let _rm = Rm(d.clone());
         fs::create_dir_all(d.join(KTESIO_DIR)).unwrap();
         let with = |s: &str| {
             fs::write(d.join(STAMP_FILE), s).unwrap();
@@ -1851,12 +1861,12 @@ mod tests {
         assert!(stale_note(&d).unwrap().contains("differ from"));
         fs::remove_file(d.join(STAMP_FILE)).unwrap();
         assert_eq!(stale(&d), older(""), "no file");
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn stamp_version_moves_forward_only() {
         let d = std::env::temp_dir().join(format!("ktesio-stamp-due-{}", std::process::id()));
+        let _rm = Rm(d.clone());
         fs::create_dir_all(d.join(KTESIO_DIR)).unwrap();
         let due = |v: &str| {
             fs::write(d.join(STAMP_FILE), format!("{v} {REV:08x}\n")).unwrap();
@@ -1869,7 +1879,6 @@ mod tests {
         // Pre-releases come before their release.
         assert!(due(&format!("{VERSION}-rc.1")));
         assert!(!due("99.0.0-rc.1"));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -220,6 +220,15 @@ mod tests {
     use crate::lenses;
     use ktesio_model::git;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn same(a: &str, b: &str, path: &str) -> bool {
         strip(a, path).is_some_and(|x| Some(x) == strip(b, path))
     }
@@ -321,6 +330,7 @@ mod tests {
     fn quiet_comment_only_edit_skips_ux_and_copy() {
         let d = std::env::temp_dir().join(format!("kt-quiet-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(d.join("src")).unwrap();
         let repo = Repo::new(d.clone());
         let g = |args: &[&str]| {
@@ -372,6 +382,5 @@ mod tests {
         assert!(q.len() == 1 && q.contains("src/My App.tsx") && flag);
         let (q, flag) = ux(&["src/b.rs".to_string()]);
         assert!(q.is_empty() && !flag);
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

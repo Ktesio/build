@@ -68,7 +68,7 @@ cargo llvm-cov --workspace --summary-only
 
 Add `--show-missing-lines` to list the lines no test reaches. A test helper that clears the environment for `ktb` must pass `LLVM_PROFILE_FILE` through, or that `ktb`'s lines go uncounted.
 
-A test that makes a folder under the temp dir removes it in a `Drop`, so it goes when an assertion fails too. A helper that runs `ktb` on a terminal through `script` sets `KTESIO_NO_UPDATE_CHECK=1`, or the detached update check writes into the folder after it is gone. `crates/ktesio-cli/tests/temp_cleanup.rs` checks both.
+A test that makes a folder under the temp dir, in `tests/` or in a unit test module, removes it in a `Drop`, so it goes when an assertion fails too; a `let _ = remove_dir_all(&dir)` at the end of a test is skipped when one fails. A helper that runs `ktb` on a terminal through `script` sets `KTESIO_NO_UPDATE_CHECK=1`, and a test that starts the update check on purpose waits for its write, or the detached check writes into the folder after it is gone. `crates/ktesio-cli/tests/temp_cleanup.rs` checks the first two rules.
 
 ## End-to-end fixtures
 

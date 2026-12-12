@@ -56,6 +56,15 @@ impl Drop for Sandbox {
     }
 }
 
+/// Removes a folder a test made by hand when the test ends, failing or not.
+struct Rm(PathBuf);
+
+impl Drop for Rm {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn req(s: &mut Server, id: i64, method: &str, params: Value) -> Value {
     s.handle(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
         .expect("a request gets a reply")
@@ -185,11 +194,11 @@ fn tool_errors_are_replies_not_failures() {
 
     // Outside a repo every tool says how to start one.
     let bare = std::env::temp_dir().join(format!("ktesio-mcp-srv-bare-{}", std::process::id()));
+    let _rm = Rm(bare.clone());
     fs::create_dir_all(bare.join(".git")).unwrap();
     let mut out = Server::new(bare.clone());
     let m = err(&mut out, "status", json!({}));
     assert!(m.contains("ktb init"), "{m}");
-    let _ = fs::remove_dir_all(&bare);
 }
 
 /// A sandbox and a server that has said hello as Claude Code.

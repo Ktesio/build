@@ -1157,6 +1157,15 @@ fn cmd_usage(stdout: &str) -> (String, Usage) {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// Two pids that are none of the protected ones.
     fn others() -> (u32, u32) {
         let own = protected();
@@ -1193,6 +1202,7 @@ mod tests {
             .spawn()
             .unwrap();
         let dir = std::env::temp_dir().join(format!("ktesio-kill-listed-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("run.pids");
         std::fs::write(&file, format!("1\n0\n{}\n", sleeper.id())).unwrap();
@@ -1200,7 +1210,6 @@ mod tests {
         let status = sleeper.wait().unwrap();
         assert_eq!(status.signal(), Some(9), "{status:?}");
         assert!(!file.exists(), "the list is removed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// int-0kt6cz#ac1: hosts that take deny rules get one per DENY entry.
@@ -1295,6 +1304,7 @@ mod tests {
     #[test]
     fn codex_rollout_after_kill() {
         let home = std::env::temp_dir().join(format!("kt-codex-{}", std::process::id()));
+        let _rm = Rm(home.clone());
         let day = home.join("sessions/2026/11/27");
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(
@@ -1319,12 +1329,12 @@ mod tests {
         let u = codex_rollout_usage(out, &home).unwrap();
         assert_eq!((u.input, u.cache_read, u.output), (500, 4500, 20));
         assert_eq!(u.model, "glm-5.3-flash");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn stall_stops_an_idle_agent() {
         let d = std::env::temp_dir().join(format!("kt-stall-{}", std::process::id()));
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(&d).unwrap();
         let g = |a: &[&str]| {
             Command::new("git")
@@ -1351,7 +1361,6 @@ mod tests {
         assert!(!out.ok && out.stuck);
         assert!(out.reply.starts_with("stuck"), "{}", out.reply);
         assert!(t0.elapsed() < Duration::from_secs(10));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
