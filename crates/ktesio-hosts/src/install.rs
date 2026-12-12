@@ -392,7 +392,8 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
     let mut doc: serde_json::Value = match fs::read_to_string(&abs) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?,
-        Err(_) => serde_json::json!({}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(unreadable(rel, &e)),
     };
     if doc.pointer("/mcpServers/ktesio") == Some(&want) {
         return Ok(Op::File {
@@ -1046,7 +1047,7 @@ fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
             }
             String::new()
         }
-        Err(_) => String::new(),
+        Err(e) => return Err(unreadable(rel, &e)),
     };
     let mut doc: DocumentMut = text
         .parse()
@@ -1116,50 +1117,71 @@ pub fn with_block(text: &str, body: &str) -> String {
     s
 }
 
-/// Whether `rel` holds the current block: `None` when it has none.
-pub fn block_current(root: &Path, rel: &str, body: &str) -> Option<bool> {
-    let text = fs::read_to_string(root.join(rel)).ok()?;
-    text.contains(MARK_BEGIN)
-        .then(|| with_block(&text, body) == text)
+/// The text of a file init edits in place, empty when it does not exist.
+/// Any other read error (not UTF-8, no permission, a folder) stops init:
+/// a file it cannot read is never rewritten from nothing.
+fn read_or_empty(abs: &Path, rel: &str) -> Result<String> {
+    match fs::read_to_string(abs) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(unreadable(rel, &e)),
+    }
 }
 
-fn block_op(root: &Path, rel: &str, body: &str) -> Op {
+fn unreadable(rel: &str, e: &std::io::Error) -> Error {
+    Error::env(format!("{rel}: {e}; ktb init leaves it alone"))
+}
+
+/// Whether `rel` holds the current block: `None` when it has none or does
+/// not exist, an error when it cannot be read.
+pub fn block_current(root: &Path, rel: &str, body: &str) -> Result<Option<bool>> {
+    let text = read_or_empty(&root.join(rel), rel)?;
+    Ok(text
+        .contains(MARK_BEGIN)
+        .then(|| with_block(&text, body) == text))
+}
+
+fn block_op(root: &Path, rel: &str, body: &str) -> Result<Op> {
     let abs = root.join(rel);
-    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let text = read_or_empty(&abs, rel)?;
     let want = with_block(&text, body);
-    Op::File {
+    Ok(Op::File {
         rel: rel.into(),
         abs,
         content: (want != text).then_some(want),
         user: false,
-    }
+    })
 }
 
 /// CLAUDE.md imports AGENTS.md, unless it already does or is AGENTS.md
 /// itself (a symlink), so the rules live in one place.
-fn claude_md_op(root: &Path) -> Op {
+fn claude_md_op(root: &Path) -> Result<Op> {
     let rel = "CLAUDE.md";
     let abs = root.join(rel);
     let same = fs::canonicalize(&abs)
         .ok()
         .zip(fs::canonicalize(root.join("AGENTS.md")).ok())
         .is_some_and(|(a, b)| a == b);
-    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let text = read_or_empty(&abs, rel)?;
     let imported = text.lines().any(|l| l.trim() == CLAUDE_IMPORT) && !text.contains(MARK_BEGIN);
     if same || imported {
-        return Op::File {
+        return Ok(Op::File {
             rel: rel.into(),
             abs,
             content: None,
             user: false,
-        };
+        });
     }
     block_op(root, rel, &format!("{CLAUDE_IMPORT}\n"))
 }
 
-/// Whether Claude Code reaches the rules: CLAUDE.md imports AGENTS.md, or is it.
-pub fn claude_md_ok(root: &Path) -> bool {
-    matches!(claude_md_op(root), Op::File { content: None, .. })
+/// Whether Claude Code reaches the rules: CLAUDE.md imports AGENTS.md, or
+/// is it. An error when CLAUDE.md cannot be read.
+pub fn claude_md_ok(root: &Path) -> Result<bool> {
+    Ok(matches!(
+        claude_md_op(root)?,
+        Op::File { content: None, .. }
+    ))
 }
 
 /// Whether `text` is a skill or agent init wrote as `old`: its front
@@ -1288,7 +1310,7 @@ fn plan_in(
         ));
     }
     // Every host reads AGENTS.md (Claude Code through the import below).
-    ops.push(block_op(root, "AGENTS.md", &rules_for(root)));
+    ops.push(block_op(root, "AGENTS.md", &rules_for(root))?);
     for h in hosts {
         let tiers = cfg
             .tiers
@@ -1297,7 +1319,7 @@ fn plan_in(
             .unwrap_or_else(|| tiers_for(*h, env));
         match h {
             Host::Claude => {
-                ops.push(claude_md_op(root));
+                ops.push(claude_md_op(root)?);
                 for (name, _) in SKILLS {
                     let rel = format!(".claude/skills/{name}");
                     ops.push(Op::Link {

@@ -75,6 +75,7 @@ Details that matter when you read the diff:
 - `ktb init --dry-run` lists what a run would create, update or remove, and writes nothing.
 - Inside a host, `init` never prompts. An agent passes `--yes` after asking you.
 - `init` never writes through a symlink that leads out of the repo.
+- `init` stops with exit 3 and names the file when `AGENTS.md`, `CLAUDE.md` or an MCP config exists but cannot be read (not UTF-8, no permission). It writes nothing, so the file keeps its bytes. Only a missing file counts as empty. `ktb doctor` shows such a file as `unreadable`.
 - When `.ktesio/installed` names a newer `ktb` than the one running, `init` stops before it writes older files over newer ones. Run `ktb update` first. See [Updating](@/docs/getting-started.md#updating).
 - The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import.
 

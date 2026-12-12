@@ -53,6 +53,8 @@ fn set(caps: &mut [Cap], name: &str, state: State, how: String, fallback: &str) 
 }
 
 const REINIT: &str = "run `ktb init`";
+/// A rules file ktb cannot read: init refuses to rewrite it.
+const UNREADABLE: &str = "save it as UTF-8 text (or move it aside), then run `ktb init`";
 const CLI_TWINS: &str = "use the CLI twins: ktb status | recall | record";
 
 pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
@@ -135,19 +137,20 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     if let Some(r) = &repo {
         k.push(
             match hosts::block_current(&r.root, "AGENTS.md", &hosts::rules_for(&r.root)) {
-                Some(true) => row("rules", State::Yes, "AGENTS.md block is current", ""),
-                Some(false) => row(
+                Ok(Some(true)) => row("rules", State::Yes, "AGENTS.md block is current", ""),
+                Ok(Some(false)) => row(
                     "rules",
                     State::Partial,
                     "AGENTS.md block is out of date",
                     REINIT,
                 ),
-                None => row(
+                Ok(None) => row(
                     "rules",
                     State::No,
                     "no Ktesio Build block in AGENTS.md, so hosts may skip the ktb skills",
                     REINIT,
                 ),
+                Err(e) => row("rules", State::No, format!("unreadable: {e}"), UNREADABLE),
             },
         );
         // What a rerun would touch, so the fix can be judged before it runs.
@@ -377,13 +380,20 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
     }
     match h {
         Host::Claude => {
-            if !hosts::claude_md_ok(root) {
-                extra.push(row(
+            match hosts::claude_md_ok(root) {
+                Ok(true) => {}
+                Ok(false) => extra.push(row(
                     "rules import",
                     State::No,
                     "CLAUDE.md does not import AGENTS.md",
                     REINIT,
-                ));
+                )),
+                Err(e) => extra.push(row(
+                    "rules import",
+                    State::No,
+                    format!("unreadable: {e}"),
+                    UNREADABLE,
+                )),
             }
             match mcp_entry(hosts::mcp_json_cmd(root, ".mcp.json"), ".mcp.json") {
                 Ok(()) => set(
