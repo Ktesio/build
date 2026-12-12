@@ -44,6 +44,22 @@ jobs:
           BENCH_FAIL_FIRST=1 python3 scripts/bench-e2e.py target/release/ktb --host solution
           BENCH_FAIL_TIER=fast python3 scripts/bench-e2e.py target/release/ktb --host solution
 
+  msrv:
+    # The minimum Rust that Cargo.toml declares (rust-version) still builds
+    # every target: `cargo install` users may run it. Keep the two in step.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: "1.90"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Builds on the declared minimum Rust (1.90)
+        run: cargo check --locked --workspace --all-targets
+
   coverage:
     # Line coverage of the workspace, counting the ktb binaries the CLI tests
     # spawn (their helpers pass LLVM_PROFILE_FILE through env_clear). A job of

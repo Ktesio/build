@@ -10,20 +10,20 @@
 //! A condition already true when the intent entered its status moves
 //! nothing, and the new status's own moves wait for a later event.
 //!
-//! One writer at a time: moves are written under a lock file in
-//! `.ktesio/cache`, and a move whose intent record is no longer live when
+//! One writer at a time: moves are written under an OS lock on a file in
+//! `.ktesio/cache` (see [`crate::lock`]), and a move whose intent record is no longer live when
 //! the lock is held (another writer moved or restated it) is dropped, so
 //! two writers in one work tree never fork an intent's chain.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::lock::{FileLock, lock_file, lock_holder};
 use crate::progress::{Facts, View, facts};
 use crate::record::{Kind, Record, Repo, valid_id};
 use crate::status::{EVENTS, Status, Statuses};
@@ -38,9 +38,6 @@ const MARK: &str = ".ktesio/cache/moved";
 /// Held while moves are written: one writer at a time in a work tree.
 const LOCK: &str = ".ktesio/cache/moves.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
-/// A lock this old was left by a ktb that died; writing moves takes
-/// milliseconds.
-const LOCK_STALE: Duration = Duration::from_secs(120);
 /// At most this many commits `sync` reads facts at, for intents that entered
 /// their status inside its window; past it, such an intent sees no event.
 const MAX_REVS: usize = 8;
@@ -232,54 +229,31 @@ pub fn due<'r>(statuses: &Statuses, records: &'r [Record], seen: &Seen) -> Vec<D
     out
 }
 
-/// The move-writing lock, held until dropped.
-struct Lock(PathBuf);
+/// The move-writing lock: an OS lock on [`LOCK`], held until dropped and
+/// let go by the OS when its ktb dies, so it is never stale.
+struct Lock {
+    _held: FileLock,
+}
 
 impl Lock {
     fn take(root: &Path) -> Result<Lock> {
         Lock::take_within(root, LOCK_WAIT)
     }
 
-    /// Wait up to `wait` for another writer to finish; a lock older than
-    /// [`LOCK_STALE`] is taken over.
+    /// Wait up to `wait` for another writer to finish.
     fn take_within(root: &Path, wait: Duration) -> Result<Lock> {
         let p = root.join(LOCK);
-        if let Some(d) = p.parent() {
-            fs::create_dir_all(d)?;
-        }
-        let start = std::time::Instant::now();
-        loop {
-            match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Ok(Lock(p));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = fs::metadata(&p)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > LOCK_STALE);
-                    if stale {
-                        let _ = fs::remove_file(&p);
-                        continue;
-                    }
-                    if start.elapsed() >= wait {
-                        return Err(Error::env(format!(
-                            "{LOCK}: another ktb is writing status moves; if none is running, remove the file"
-                        )));
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => return Err(Error::env(format!("{LOCK}: {e}"))),
+        match lock_file(&p, wait) {
+            Ok(Some(l)) => Ok(Lock { _held: l }),
+            Ok(None) => {
+                let who = lock_holder(&p).map_or(String::new(), |pid| format!(" (pid {pid})"));
+                Err(Error::env(format!(
+                    "{LOCK}: another ktb{who} is still writing status moves after {}s; try again when it is done",
+                    wait.as_secs()
+                )))
             }
+            Err(e) => Err(Error::env(format!("{LOCK}: {e}"))),
         }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -752,6 +726,7 @@ pub fn sync(repo: &Repo) -> Result<Vec<Move>> {
 mod tests {
     use super::*;
     use crate::record::parse;
+    use std::path::PathBuf;
 
     fn status(name: &str, on: &[(&str, &str)]) -> crate::status::Status {
         crate::status::Status {
@@ -1008,7 +983,10 @@ mod tests {
         assert_eq!(write(&repo, &d, "abc1234").unwrap().len(), 1);
         assert!(write(&repo, &d, "abc1234").unwrap().is_empty());
         assert_eq!(superseding(&repo, "int-aaaaaa"), 1);
-        assert!(!dir.join(LOCK).exists(), "the lock is released");
+        assert!(
+            Lock::take_within(&dir, Duration::from_secs(2)).is_ok(),
+            "the lock is released"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1077,6 +1055,8 @@ mod tests {
         assert_eq!(d[0].rec.meta.id, "int-cccccc");
     }
 
+    /// The lock waits for a live writer and names it; it is let go on
+    /// drop, and its file stays.
     #[test]
     fn the_lock_waits_and_is_released() {
         let dir = tmp("lock");
@@ -1085,22 +1065,70 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.msg().contains("moves.lock"), "{}", e.msg());
+        assert!(
+            e.msg().contains(&format!("pid {}", std::process::id())),
+            "{}",
+            e.msg()
+        );
         drop(held);
-        assert!(!dir.join(LOCK).exists());
-        let again = Lock::take_within(&dir, Duration::ZERO).unwrap();
-        // A lock left by a ktb that died is taken over.
-        std::mem::forget(again);
-        let old = std::time::SystemTime::now() - LOCK_STALE - Duration::from_secs(5);
-        fs::File::options()
-            .write(true)
-            .open(dir.join(LOCK))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        let taken = Lock::take_within(&dir, Duration::ZERO).unwrap();
-        drop(taken);
-        assert!(!dir.join(LOCK).exists());
+        assert!(dir.join(LOCK).exists());
+        // Not ZERO: a test forking a child at this moment holds a copy of
+        // the descriptor until its exec closes it.
+        let again = Lock::take_within(&dir, Duration::from_secs(2)).unwrap();
+        drop(again);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// int-ax39nt#ac1: a ktb killed with SIGKILL while it holds the move
+    /// lock leaves nothing to clean up: the next writer takes the lock at
+    /// once, where a lock file left behind made it wait 30 s and fail.
+    #[test]
+    fn a_killed_holder_leaves_no_lock() {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::{Child, Command, Stdio};
+        const HOLD: &str = "KTB_TEST_MOVES_LOCK_HOLD";
+        // The child: this test again, holding the lock until killed.
+        if let Some(d) = std::env::var_os(HOLD) {
+            let _held = Lock::take(Path::new(&d)).unwrap();
+            println!("LOCK-TAKEN");
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        struct Guard(Child, PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                let _ = fs::remove_dir_all(&self.1);
+            }
+        }
+        let dir = tmp("killed");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "moves::tests::a_killed_holder_leaves_no_lock",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HOLD, &dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut g = Guard(child, dir.clone());
+        let out = g.0.stdout.take().unwrap();
+        let taken = BufReader::new(out)
+            .lines()
+            .any(|l| l.is_ok_and(|l| l.contains("LOCK-TAKEN")));
+        assert!(taken, "the child never took the lock");
+        assert!(Lock::take_within(&dir, Duration::ZERO).is_err());
+        g.0.kill().unwrap();
+        g.0.wait().unwrap();
+        // Within 50 ms, or it is an error.
+        let l = Lock::take_within(&dir, Duration::from_millis(50));
+        assert!(l.is_ok(), "{}", l.err().unwrap().msg());
+        drop(l);
     }
 
     #[test]
