@@ -467,16 +467,41 @@ impl Mark {
         s
     }
 
+    /// A mark behind a link reads as none: see [`Mark::linked`].
     fn read(root: &Path) -> Mark {
+        if Mark::linked(root).is_some() {
+            return Mark::default();
+        }
         Mark::parse(&fs::read_to_string(root.join(MARK)).unwrap_or_default())
+    }
+
+    /// The first of `.ktesio`, `.ktesio/cache` and the mark that is a
+    /// symlink. The mark is ktb's own state, and a cloned repo could commit
+    /// it as a link to a file outside the repo, which a save would replace.
+    fn linked(root: &Path) -> Option<PathBuf> {
+        let mut p = root.to_path_buf();
+        for part in Path::new(MARK).components() {
+            p.push(part);
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Some(p);
+            }
+        }
+        None
     }
 
     /// Through a temp file and a rename, so a full disk or a read-only
     /// folder leaves the old mark whole: a truncated one would read as a
     /// first run and skip the window. A failed save costs a re-read: the
     /// next `sync` reads the window again, and the re-check under the lock
-    /// keeps it from moving twice.
+    /// keeps it from moving twice. A link on the way is refused, not
+    /// followed.
     fn save(&self, root: &Path) -> std::io::Result<()> {
+        if let Some(l) = Mark::linked(root) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{}: a symlink, not written", l.display()),
+            ));
+        }
         let p = root.join(MARK);
         if let Some(d) = p.parent() {
             fs::create_dir_all(d)
@@ -758,7 +783,53 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     }
     let due = due(&statuses, &records, &seen);
     write_locked(repo, &due, &head[..7], &mut moved)?;
+    pending.extend(unlisted(&tree, &gone, &range));
     Ok(finish(pending, moved))
+}
+
+/// Moves an earlier `sync` wrote for a commit of this window that its mark
+/// does not list, because that run could not save it: still uncommitted,
+/// they are listed now, so one discarded later is written again.
+fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
+    let found: Vec<(&Record, (String, String, String))> = tree
+        .records
+        .iter()
+        .filter(|r| {
+            r.meta.kind == Kind::Intent
+                && !gone.contains(r.meta.id.as_str())
+                && !tree.pending.contains(&r.meta.id)
+                && (!tree.tracked.contains(&r.path) || tree.changed.contains(&r.path))
+        })
+        .filter_map(|r| {
+            let m = moved_of(r)?;
+            (m.2.len() >= 7 && m.2.bytes().all(|b| b.is_ascii_hexdigit())).then_some((r, m))
+        })
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let revs = git(tree.root, &["rev-list", range]).unwrap_or_default();
+    found
+        .into_iter()
+        .filter(|(_, m)| revs.lines().any(|c| c.starts_with(&m.2)))
+        .filter_map(|(r, (from, event, commit))| {
+            Some(Pending {
+                id: r.meta.id.clone(),
+                from_id: r.meta.supersedes.first()?.clone(),
+                from,
+                to: r
+                    .body
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .and_then(moved_line)?
+                    .1
+                    .to_string(),
+                event,
+                commit,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1234,6 +1305,41 @@ mod tests {
         assert!(e.to_string().contains(".ktesio/cache/moved"), "{e}");
         assert_eq!(Mark::read(&d.0).rev, old);
         assert_eq!(d.names(), ["moved"]);
+    }
+
+    /// int-c0kkth#ac3: a mark committed as a link to a file outside the
+    /// repo is neither read nor written through: the save fails and names
+    /// the link, and the file it points at keeps its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_mark_is_not_written_through() {
+        let old = "e".repeat(40);
+        let d = MarkDir::new("mark-link", &old);
+        let outside = d.0.join("outside");
+        fs::write(&outside, "keep\n").unwrap();
+        let mark = d.0.join(MARK);
+        fs::remove_file(&mark).unwrap();
+        std::os::unix::fs::symlink(&outside, &mark).unwrap();
+        fs::write(&outside, format!("{old}\n")).unwrap();
+        assert_eq!(Mark::read(&d.0), Mark::default());
+        let e = Mark {
+            rev: "f".repeat(40),
+            pending: Vec::new(),
+        }
+        .save(&d.0)
+        .unwrap_err();
+        assert!(e.to_string().contains("moved"), "{e}");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), format!("{old}\n"));
+        assert_eq!(d.names(), ["moved"]);
+        // A linked cache folder is refused the same way.
+        fs::remove_file(&mark).unwrap();
+        let elsewhere = d.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::remove_dir(d.0.join(".ktesio/cache")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, d.0.join(".ktesio/cache")).unwrap();
+        let e = Mark::default().save(&d.0).unwrap_err();
+        assert!(e.to_string().contains("cache"), "{e}");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     #[test]

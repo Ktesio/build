@@ -331,6 +331,14 @@ fn sync_warns_when_its_mark_cannot_be_saved() {
     let now = std::fs::read_to_string(&mark).unwrap();
     assert_eq!(now.lines().next(), Some(head.trim()));
     assert_eq!(r.status_of("int-f00001"), "review");
+    // The move written while the mark was stuck is listed now: discarded,
+    // the next sync writes it again.
+    r.git(&["checkout", "--", ".ktesio/intents"]);
+    r.git(&["clean", "-fdq", "--", ".ktesio/intents"]);
+    assert_eq!(r.status_of("int-f00001"), "in-progress");
+    let s = r.ok(&["sync", "--json"], "");
+    assert_eq!(s["moved"][0]["to"], "review", "{s}");
+    assert_eq!(r.status_of("int-f00001"), "review");
 }
 
 /// `record --state` on the last dependency moves a backlog dependent
