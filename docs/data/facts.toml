@@ -8,7 +8,7 @@
 # Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
 # same figure as a number, for the bars and the sort.
 [measured]
-note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. Coverage: the CI job."
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. The 400-record CPU times: 12 December 2026, scripts/cold-start.py on a release build. Coverage: the CI job."
 
 [bench]
 date = "2026-11-27"
@@ -86,6 +86,12 @@ what = "Cold start: <code>ktb status</code>, median of 50 runs"
 limit = "under 20 ms"
 held = "scripts/cold-start.py"
 measured = "3.5 ms"
+# Measured only (no limit yet): a limit follows once record loading gets cheaper.
+[[ceilings]]
+what = "CPU time of <code>ktb status</code> and <code>recall</code> by id on 400 records, median of 50 runs each"
+limit = "measured only, no limit yet"
+held = "scripts/cold-start.py"
+measured = "33 ms and 23 ms CPU"
 [[ceilings]]
 what = "A context pack on a 100k-line repo, worst of new, cached and after an edit"
 limit = "under 1 s"
