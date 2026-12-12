@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +18,7 @@ pub const RELS: &[&str] = &["implements", "depends_on", "touches", "verified_by"
 pub(crate) const MAX_TITLE: usize = 120;
 pub(crate) const MAX_BODY: usize = 8 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     #[default]
@@ -439,15 +442,108 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
 }
 
 /// A repo with a `.ktesio/` folder. Reads are lazy: nothing is opened
-/// until an operation needs it.
+/// until an operation needs it. `load` keeps what it parsed, per kind, for
+/// as long as the folder's files stay as they were; clones share it.
 #[derive(Clone, Debug)]
 pub struct Repo {
     pub root: PathBuf,
+    loaded: Arc<Mutex<HashMap<Kind, Arc<Loaded>>>>,
 }
+
+/// One kind's records as `load` parsed them, and the listing they were
+/// parsed from.
+#[derive(Debug)]
+struct Loaded {
+    stamp: Stamp,
+    ok: Vec<Record>,
+    bad: Vec<Invalid>,
+}
+
+/// A kind folder's `.md` files by name, with their size and modified
+/// time; `None` when the folder does not exist.
+type Stamp = Option<Vec<(String, u64, Option<SystemTime>)>>;
 
 impl Repo {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Repo { root: root.into() }
+        Repo {
+            root: root.into(),
+            loaded: Arc::default(),
+        }
+    }
+
+    /// Drop what `load` kept, so the next one parses every file again.
+    pub fn forget(&self) {
+        if let Ok(mut l) = self.loaded.lock() {
+            l.clear();
+        }
+    }
+
+    /// The `.md` files of kind `k`'s folder, sorted by name.
+    fn stamp(&self, k: Kind) -> Result<Stamp> {
+        let rd = match fs::read_dir(self.kind_dir(k)) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for ent in rd {
+            let ent = ent?;
+            let name = ent.file_name();
+            let Some(name) = name.to_str().filter(|n| n.ends_with(".md")) else {
+                continue;
+            };
+            let (len, at) = match fs::metadata(ent.path()) {
+                Ok(m) => (m.len(), m.modified().ok()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            out.push((name.to_string(), len, at));
+        }
+        out.sort_unstable();
+        Ok(Some(out))
+    }
+
+    /// Kind `k`'s records, parsed again only when its folder changed
+    /// since the last `load`.
+    fn load_kind(&self, k: Kind) -> Result<Arc<Loaded>> {
+        let stamp = self.stamp(k)?;
+        if let Some(l) = self.loaded.lock().ok().and_then(|m| m.get(&k).cloned())
+            && l.stamp == stamp
+        {
+            return Ok(l);
+        }
+        let mut ok = Vec::new();
+        let mut bad = Vec::new();
+        for (file, _, _) in stamp.iter().flatten() {
+            let name = file.strip_suffix(".md").unwrap_or(file);
+            let rel = Self::rel(k, name);
+            let text = match fs::read_to_string(self.root.join(&rel)) {
+                Ok(t) => t,
+                // Gone since the listing: the next load lists again.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let parsed = parse(&text).and_then(|(m, b)| {
+                validate(&m, &b)?;
+                if m.id != name || m.kind != k {
+                    return Err(Error::usage("id or kind does not match its file path"));
+                }
+                Ok((m, b))
+            });
+            match parsed {
+                Ok((meta, body)) => ok.push(Record {
+                    meta,
+                    body,
+                    path: rel,
+                }),
+                Err(e) => bad.push((rel, e.msg().to_string())),
+            }
+        }
+        let l = Arc::new(Loaded { stamp, ok, bad });
+        if let Ok(mut m) = self.loaded.lock() {
+            m.insert(k, l.clone());
+        }
+        Ok(l)
     }
 
     /// Walk up from `start` to the nearest folder holding `ktesio.toml`,
@@ -499,39 +595,20 @@ impl Repo {
 
     /// All records of the given kinds, sorted by id. Files that fail to
     /// parse or validate are returned separately as `(path, reason)`.
+    /// A kind whose folder lists the same files, sizes and modified times
+    /// as at the last load is not parsed again.
     pub fn load(&self, kinds: &[Kind]) -> Result<(Vec<Record>, Vec<Invalid>)> {
         let mut ok = Vec::new();
         let mut bad = Vec::new();
+        let mut seen: Vec<Kind> = Vec::new();
         for &k in kinds {
-            let rd = match fs::read_dir(self.kind_dir(k)) {
-                Ok(rd) => rd,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for ent in rd {
-                let ent = ent?;
-                let name = ent.file_name();
-                let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
-                    continue;
-                };
-                let rel = Self::rel(k, name);
-                let text = fs::read_to_string(ent.path())?;
-                let parsed = parse(&text).and_then(|(m, b)| {
-                    validate(&m, &b)?;
-                    if m.id != name || m.kind != k {
-                        return Err(Error::usage("id or kind does not match its file path"));
-                    }
-                    Ok((m, b))
-                });
-                match parsed {
-                    Ok((meta, body)) => ok.push(Record {
-                        meta,
-                        body,
-                        path: rel,
-                    }),
-                    Err(e) => bad.push((rel, e.msg().to_string())),
-                }
+            if seen.contains(&k) {
+                continue;
             }
+            seen.push(k);
+            let l = self.load_kind(k)?;
+            ok.extend(l.ok.iter().cloned());
+            bad.extend(l.bad.iter().cloned());
         }
         ok.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
         Ok((ok, bad))
@@ -563,7 +640,10 @@ impl Repo {
             }
         }
         let rel = Self::rel(meta.kind, &meta.id);
-        write_atomic(&self.root.join(&rel), render(&meta, body).as_bytes())?;
+        let wrote = write_atomic(&self.root.join(&rel), render(&meta, body).as_bytes());
+        // A file system with coarse times can keep a folder's stamp.
+        self.forget();
+        wrote?;
         Ok(Record {
             meta,
             body: body.trim().to_string(),

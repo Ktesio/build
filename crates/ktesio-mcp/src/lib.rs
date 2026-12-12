@@ -274,6 +274,11 @@ impl Server {
             None | Some(Value::Null) => json!({}),
             Some(a) => a.clone(),
         };
+        // Each call reads the records afresh: a person may have edited one
+        // since the last call.
+        if let Some((repo, _)) = &self.repo {
+            repo.forget();
+        }
         let out = self.run(name, args);
         let mut reply = match out {
             Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
