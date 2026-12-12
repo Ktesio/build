@@ -2,6 +2,29 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.34] - 2026-12-12
+
+A security pass: a cloned repo can no longer reach outside itself through links, crash the MCP server with a bad model, write terminal control sequences to your screen, or hand ktb a cache it made. Each command parses the records once, and superseding a decision lists only the commits that cite it.
+
+### Changed
+
+- Superseding a decision (`ktb record decision --supersedes`) lists in `built_on[].commits` only the commits that touch its paths and cite it: they change a record that cites it, or their message names it or an intent tied to it. The other commits that touch its paths are counted in a new `path_only` field, with the newest three in `path_only_newest`. (#295)
+- `status --left`, and `next` in a repo with no intents, leave TODO markers, skipped tests and unchecked boxes under an `[index] skip` path out of tree signals. Citations of checks there still count. (#298)
+- A cache that git tracks (`.ktesio/cache/index.db`) is no longer opened as trusted. The first write command moves it to `index.db.from-git`, starts a new cache and says so on stderr: `git rm -r --cached .ktesio/cache` untracks it. A cache this machine didn't make is checked once with `git ls-files`. If git can't answer, the cache is set aside as `index.db.unvetted`. Every cache connection sets SQLite's defensive mode and `trusted_schema=OFF`. (#304)
+- A `.ktesio` or `.ktesio/<kind>` folder linked outside the repo loads no records: each such folder is listed in `status`'s `invalid` list instead. So are a record file that is a link out of the repo, a FIFO, over 256 KiB or not UTF-8. A non-UTF-8 record no longer fails every command. (#303)
+- The embedding model download is capped at 1 GiB a file, `tokenizer.json` at 64 MiB, and https only, with a 600 s limit per try. ktb writes `model.kte` next to a local model folder's files and never deletes them. (#294)
+- Each command parses the record files once, reusing the parse while a kind's folder lists the same files with the same sizes and times. CPU time on this repo: `recall --text` 105 → 84 ms, `check` 156 → 132 ms, `digest` 197 → 151 ms. (#296)
+- CI and release jobs no longer keep the GitHub token in the checkout where no step needs it. (#299)
+
+### Fixed
+
+- A bad or truncated embedding model no longer crashes `ktb mcp` or sync: every count, shape and offset is checked, and sync carries on without embeddings, as with `model = "off"`. A model file must be a regular file, so a link to `/dev/zero` or a FIFO is refused. A hub model that fails to load is removed from the cache and fetched again. (#294)
+- `ktb sync`, `status`, `pack` and the MCP server no longer read a repo file that is a link out of the repo, a device or a FIFO, and a file already indexed through such a link leaves the index. `plan`'s sizing reads at most 32 MiB of a named file. (#303)
+- `ktb init` no longer creates skill links in, or removes old `kb-*` files from, a host folder (such as `.claude`) that is a link out of the repo. (#302)
+- A goal run signals only real agent process groups from its pids file: a line of `0`, `1`, a word, or ktb's own pid or group is skipped. Before, a line `1` killed every process of the user at the end of a session. (#300)
+- Human screens (`digest`, `status`, `recall`, `plan` and the rest) and the digest's `text` drop control characters and bidi or zero-width characters, so a commit subject or record title can no longer set your clipboard, clear the screen or retitle the terminal. JSON fields keep their text as stored. (#301)
+- The docs say the MCP `verify` tool takes a `"timeout": N` its schema doesn't list, and that `KTESIO_VERIFY_TIMEOUT_S` sets it for every call. (#297)
+
 ## [0.0.33] - 2026-12-12
 
 `verify --commit` no longer commits past the files its checks ran with.
@@ -539,6 +562,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.34]: https://github.com/Ktesio/build/releases/tag/v0.0.34
 [0.0.33]: https://github.com/Ktesio/build/releases/tag/v0.0.33
 [0.0.32]: https://github.com/Ktesio/build/releases/tag/v0.0.32
 [0.0.31]: https://github.com/Ktesio/build/releases/tag/v0.0.31
