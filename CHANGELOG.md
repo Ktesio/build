@@ -2,6 +2,18 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.33] - 2026-12-12
+
+`verify --commit` no longer commits past the files its checks ran with.
+
+### Fixed
+
+- `ktb verify <task> --commit` now holds a planned task's commit (`next: pause`, no attempt counted, nothing staged) in two more cases, as it already did for a left-out tracked change. `git add` the task's own and verify again.
+  - It would leave out a file new since the slice was planned that the commit's own lines name as a path or module, the way an import does (`from "./settle"` for `settle.ts`, or a folder's `index`, `mod`, `lib`, `main` or `__init__` file).
+  - It would leave out a change citing one of the task's checks (`int-…#acN`). This applies to a commit of records alone and to a follow-up too, so a commit can no longer claim checks without the tests behind them.
+
+  Prose, images, logs and build output (`dist`, `build`, `out`, `target`, `coverage`) count for neither. Before, `ktb run` counted such a task done and moved on, so the commit didn't build on its own, or the tests stayed uncommitted when the slice passed. (#291)
+
 ## [0.0.32] - 2026-12-12
 
 You can change direction mid-build. A new `ktb-pivot` skill walks it end to end. `status` names a slice that a rewritten intent left behind. `plan --close` lists the slice's commits and backs out only the ones you name. Superseding a decision shows what was built on it.
@@ -527,6 +539,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.33]: https://github.com/Ktesio/build/releases/tag/v0.0.33
 [0.0.32]: https://github.com/Ktesio/build/releases/tag/v0.0.32
 [0.0.31]: https://github.com/Ktesio/build/releases/tag/v0.0.31
 [0.0.30]: https://github.com/Ktesio/build/releases/tag/v0.0.30
