@@ -1073,8 +1073,8 @@ pub fn exec_watched(
         // No result event and no usage: keep enough to diagnose it.
         eprintln!(
             "ktb: claude reported no usage; start of its output:\n{}\n-- stderr:\n{}",
-            head(&stdout, 2048),
-            head(&stderr, 1024)
+            ktesio_model::printable(head(&stdout, 2048)),
+            ktesio_model::printable(head(&stderr, 1024))
         );
     }
     // Ended by us, yet it reported success: it had finished and hung.
