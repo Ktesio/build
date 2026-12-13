@@ -152,7 +152,7 @@ How `ktb run` drives tasks and goals headless. See [Headless and goal runs](@/do
 
 - The prompt arrives on stdin.
 - `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` are set in its environment.
-- It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`, where `TOKENS` is the call's total. The last such line wins.
+- It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`, where `TOKENS` is the call's total. The last such line wins. While the call runs, a line counts toward a goal's cap once its newline is printed.
 
 A goal run stops after a call that reports no usage, because the cap can't be enforced after that.
 
