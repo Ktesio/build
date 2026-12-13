@@ -41,7 +41,8 @@ pub struct TaskRun {
     /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
     /// unavailable (the host failed: the task keeps its state, records no
     /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
-    /// stays in the tree and the run stops), or planned (dry run).
+    /// stays in the tree and the run stops), removed (a re-plan dropped it
+    /// mid-run; the run goes on), or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -259,6 +260,15 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             "ktb run takes a slice id (slc-...) or a task id (tsk-...)",
         ));
     };
+    // One run per checkout: a second one would race the first over the
+    // tree, the index and the same tasks. Held until the run returns; the
+    // OS lets go of it however ktb exits (dec-wxpr8d). A dry run starts
+    // nothing, so it needs none.
+    let _run_lock = if a.dry_run {
+        None
+    } else {
+        Some(run_lock(&repo.root)?)
+    };
     let all = rows(store, &slice)?;
     if all.is_empty() {
         // Run state is this checkout's; the slice's commits travel with
@@ -341,7 +351,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 tr.status = "interrupted".into();
                 break;
             }
-            let t = ktesio_guard::task(store, &row.id)?.expect("planned");
+            // A re-plan while this run was going removed the task: nothing
+            // is left to run for it, and the run goes on.
+            let Some(t) = ktesio_guard::task(store, &row.id)? else {
+                tr.status = "removed".into();
+                break;
+            };
             let tier = tier_cfg(cfg, &host, &t.tier);
             let pk = ktesio_context::pack(
                 repo,
@@ -520,6 +535,23 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     Ok(v) => Some(v),
                     // A check ended by the signal: no outcome was recorded.
                     Err(_) if signal::caught().is_some() => None,
+                    // A re-plan removed the task while its attempt ran:
+                    // nothing to verify it against, and the run goes on.
+                    // Its work stays in the tree.
+                    Err(_) if ktesio_guard::task(store, &t.id)?.is_none() => {
+                        tr.status = "removed".into();
+                        tr.attempts.push(Attempt {
+                            tier: t.tier.clone(),
+                            model,
+                            effort: tier.effort.clone(),
+                            ok: false,
+                            tokens,
+                            usd: usage.usd,
+                            ms: ex.ms,
+                            failure: REMOVED.into(),
+                        });
+                        break;
+                    }
                     // Verify itself failed (git, the state store): the run
                     // stops with its reply, the work left in the tree.
                     Err(e) => {
@@ -636,13 +668,23 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             break;
         }
     }
+    // A re-plan changed the slice under the run: what it holds now decides
+    // whether it is done, and its status stays as the re-plan and verify
+    // left it (open with work left, done with its last task, closed).
+    let replanned = out.tasks.iter().any(|t| t.status == "removed");
     out.pass = out.interrupted.is_empty()
         && out.stopped.is_empty()
-        && out.tasks.iter().all(|t| t.status == "done");
+        && out
+            .tasks
+            .iter()
+            .all(|t| t.status == "done" || t.status == "removed")
+        && (!replanned
+            || only.is_some()
+            || rows(store, &slice)?.iter().all(|r| r.status == "done"));
     // A host failure leaves the slice open, so a bare `ktb run` and
     // `ktb status` lead back to its planned task once the host is back.
     let host_down = out.tasks.iter().any(|t| t.status == "unavailable");
-    if !a.dry_run && only.is_none() {
+    if !a.dry_run && only.is_none() && !replanned {
         let status = if out.pass {
             "done"
         } else if host_down {
@@ -660,6 +702,28 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Why a task is `removed`: a re-plan dropped it while the run went on.
+const REMOVED: &str = "removed by a re-plan";
+
+/// Where the run lock lives: beside the state it guards.
+const RUN_LOCK: &str = ".ktesio/cache/run.lock";
+
+/// Take the checkout's run lock at once, or say who holds it.
+fn run_lock(root: &std::path::Path) -> Result<ktesio_model::FileLock> {
+    let p = root.join(RUN_LOCK);
+    match ktesio_model::lock_file(&p, std::time::Duration::ZERO) {
+        Ok(Some(l)) => Ok(l),
+        Ok(None) => {
+            let who =
+                ktesio_model::lock_holder(&p).map_or(String::new(), |pid| format!(" (pid {pid})"));
+            Err(Error::env(format!(
+                "another `ktb run`{who} is running in this checkout ({RUN_LOCK}); wait for it to finish or stop it, or run from another worktree"
+            )))
+        }
+        Err(e) => Err(Error::env(format!("{RUN_LOCK}: {e}"))),
+    }
 }
 
 pub fn human(o: &RunOut) -> String {
@@ -693,6 +757,8 @@ pub fn human(o: &RunOut) -> String {
             for l in a.failure.lines().take(6) {
                 s.push_str(&format!("    {l}\n"));
             }
+        } else if t.status == "removed" {
+            s.push_str(&format!("    {REMOVED}\n"));
         }
     }
     let usd = if o.usd_partial && o.usd == 0.0 {

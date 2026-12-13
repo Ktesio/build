@@ -28,6 +28,8 @@ Tasks that are already done are passed over, so running the same command again r
 
 Parallel groups don't apply here. A headless run starts one task at a time. Groups run together only when a host dispatches subagents in a live session.
 
+One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/cache/run.lock` while it runs, so a second one in the same checkout exits at once with code 3 and names the pid of the run that holds it. The system lets go of the lock when that `ktb` exits, even when it crashes or is killed, so there is never a lock to remove by hand. A goal run takes no run lock itself: the `ktb run` its session starts does. `--dry-run` starts nothing and takes none. To run two slices side by side, use two worktrees.
+
 ## How each host is driven
 
 | Host | Command |
@@ -56,6 +58,7 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | the host fails: it can't start, it exits without success having printed no output tokens and changed no file, or it reports an error from its model API with a status, also in a result it lingers after (an outage, a rate limit, a spent quota) | the attempt isn't verified and records no outcome, so the tier's record is untouched. There is no retry, escalation or backoff: the whole run stops, the task keeps its state (planned, or failed after an earlier failed attempt), and the reply is printed with `stopped` set to `host unavailable: <error>`. Its tokens still count, any work it did stays in the tree, the slice stays open, and `ktb` exits 1. Run `ktb run` again once the host is back |
 | the host exits but leaves processes behind (a shell it moved to the background) | on Unix each host runs in its own process group, and what is left in it is killed as the host exits. A process that left the group keeps running, but `ktb` waits at most 5 s more for the output it still holds |
 | you press Ctrl-C, or `ktb` gets SIGTERM or SIGHUP | the agent's process group gets SIGTERM, then SIGKILL if any of it is still there after 10 s, and nothing new starts. The attempt isn't verified and records no outcome; its work stays in the tree. A check that was running is killed with its group. Spend is settled, the slice is marked `stopped`, the reply is printed with `interrupted` naming the signal, and `ktb` exits 128 plus the signal (130 for Ctrl-C) |
+| a re-plan drops the task while the run goes on (`ktb plan` on the same slice, or `--close`) | the task is `removed`: an attempt not yet started never starts, and one that was running isn't verified, records no outcome and leaves its work in the tree. The run goes on with the tasks it read at the start. Once a re-plan was seen, the run passes when every task the slice now holds is done, and the slice keeps the status the re-plan and verify gave it |
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
 | the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 
@@ -72,6 +75,7 @@ Each task in the reply has a `status`:
 | `capped` | a goal run's cap was reached before it started |
 | `interrupted` | Ctrl-C, SIGTERM or SIGHUP stopped it. Its work is in the tree |
 | `unavailable` | the host failed. The attempt recorded no outcome, the slice stays open and the run stopped |
+| `removed` | a re-plan dropped it while the run went on. The run went on too |
 | `error` | verify itself failed, for example git or the state store. Its work is in the tree, the run stopped, and `stopped` says `verify failed: <error>` |
 | `planned` | a dry run |
 
