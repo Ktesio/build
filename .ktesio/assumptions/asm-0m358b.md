@@ -1,7 +1,7 @@
 +++
 id = "asm-0m358b"
 kind = "assumption"
-title = "Hash the content of every path the raw diff names, not only the given files, since a working-tree side read..."
+title = "Cache key hashes every path the raw diff names"
 created = "2026-12-13"
 links = ["depends_on:int-7j94kj"]
 paths = ["crates/ktesio-verify/src/lib.rs"]
