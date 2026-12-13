@@ -145,6 +145,38 @@ fn lines_on_disk(root: &Path, path: &Path) -> i64 {
     lines + i64::from(last != b'\n')
 }
 
+/// Calls of [`signals_in`] made inside a transaction, and scans of the
+/// `files` table, on this thread: what a test of plan checks.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::Cell;
+    thread_local! {
+        pub static IN_TX: Cell<usize> = const { Cell::new(0) };
+        pub static CALLS: Cell<usize> = const { Cell::new(0) };
+        pub static SCANS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub fn bump(c: &'static std::thread::LocalKey<Cell<usize>>) {
+        c.with(|n| n.set(n.get() + 1));
+    }
+}
+
+/// An indexed file: id, path and line count.
+pub(crate) type IndexedFile = (i64, String, i64);
+
+/// Every file the index holds, read once for all the tasks of a plan.
+pub(crate) fn indexed_files(store: &Store) -> Result<Vec<IndexedFile>> {
+    #[cfg(test)]
+    probe::bump(&probe::SCANS);
+    let mut q = store
+        .conn
+        .prepare_cached("SELECT id, path, lines FROM files")
+        .map_err(st)?;
+    let rows = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(st)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(st)
+}
+
 pub fn signals(
     root: &Path,
     store: &Store,
@@ -152,28 +184,37 @@ pub fn signals(
     kind: &str,
     tags: &BTreeSet<String>,
 ) -> Result<Signals> {
+    signals_in(root, store, &indexed_files(store)?, t, kind, tags)
+}
+
+/// [`signals`] over the indexed files `all`, as [`indexed_files`] gives them.
+pub(crate) fn signals_in(
+    root: &Path,
+    store: &Store,
+    all: &[IndexedFile],
+    t: &TaskIn,
+    kind: &str,
+    tags: &BTreeSet<String>,
+) -> Result<Signals> {
+    #[cfg(test)]
+    {
+        probe::bump(&probe::CALLS);
+        if !store.conn.is_autocommit() {
+            probe::bump(&probe::IN_TX);
+        }
+    }
     let mut s = Signals {
         tags: tags.iter().cloned().collect(),
         words: t.goal.split_whitespace().count(),
         coverage: 1.0,
         ..Default::default()
     };
-    let all: Vec<(i64, String, i64)> = {
-        let mut q = store
-            .conn
-            .prepare_cached("SELECT id, path, lines FROM files")
-            .map_err(st)?;
-        let rows = q
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map_err(st)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(st)?
-    };
     let pats: BTreeSet<&str> = t
         .files
         .iter()
         .map(|f| f.trim_start_matches("./").trim_end_matches('/'))
         .collect();
-    let scope: Vec<&(i64, String, i64)> = all
+    let scope: Vec<&IndexedFile> = all
         .iter()
         .filter(|(_, p, _)| pats.iter().any(|f| path_matches(f, p)))
         .collect();
@@ -182,7 +223,7 @@ pub fn signals(
     // folder holds far more than a sweep touches. Count the files that hold
     // the task's `match` text, or without one only the files named exactly.
     let narrowed = !t.matching.is_empty();
-    let touched: Vec<&(i64, String, i64)> = scope
+    let touched: Vec<&IndexedFile> = scope
         .iter()
         .copied()
         .filter(|(_, p, _)| {
@@ -267,7 +308,7 @@ pub fn signals(
             }
         }
     }
-    let code: Vec<&&(i64, String, i64)> = touched
+    let code: Vec<&&IndexedFile> = touched
         .iter()
         .filter(|(_, p, _)| !is_test_path(p))
         .collect();

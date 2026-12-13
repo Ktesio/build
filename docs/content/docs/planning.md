@@ -20,7 +20,7 @@ The model only describes: the tasks, and the calls it would otherwise make witho
 | `tasks`: each with a goal, its `files`, a `check` command, a `kind` and the acceptance ids (`acs`) it meets | for each task: `tier`, `model`, `effort`, how to `run` it, its parallel `group` and `why` |
 | `calls`: each choice the model would make without asking, with its `confidence` | for each call: a `policy` (`assume`, `probe`, `ask` or `settled`), its `cost` and its `leash` |
 | | `card`: the questions for you, already formatted |
-| | `warn`: checks that look broken |
+| | `warn`: checks that look broken, and teammate learned files it skipped |
 
 The tier comes from [routing](@/docs/routing.md). The policy comes from [the guard](#the-guard-the-cost-of-being-wrong).
 

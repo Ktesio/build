@@ -113,29 +113,112 @@ pub fn share(root: &Path, store: &Store) -> Result<ShareOut> {
     })
 }
 
-/// Load every other member's file into the `team` table. Returns how many
-/// members were read. Unreadable files are skipped, not fatal.
-pub fn load(root: &Path, store: &Store) -> Result<usize> {
+/// A learned file larger than this is skipped unread: one row per task kind
+/// and tier is a few kilobytes.
+pub const MAX_BYTES: u64 = 256 * 1024;
+/// A row counting more outcomes than this is not one clone's history, and
+/// summed with others it could overflow SQLite: its file is skipped.
+pub const MAX_N: i64 = 1_000_000;
+
+/// What [`load`] read from the teammates' files.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    /// Members whose files were read.
+    pub members: usize,
+    /// One line per file left out, naming it and why.
+    pub skipped: Vec<String>,
+}
+
+/// Read one learned file: a regular file (never a symlink, FIFO or device)
+/// of at most [`MAX_BYTES`], whose counts are in range.
+fn read_file(p: &Path) -> std::result::Result<File, String> {
+    let meta = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("not a regular file".into());
+    }
+    let too_big = || format!("larger than {} KiB", MAX_BYTES / 1024);
+    if meta.len() > MAX_BYTES {
+        return Err(too_big());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(
+            std::fs::File::open(p).map_err(|e| e.to_string())?,
+            MAX_BYTES + 1,
+        ),
+        &mut text,
+    )
+    .map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(too_big());
+    }
+    let f = toml::from_str::<File>(&text)
+        .map_err(|e| format!("does not parse: {}", shown(e.message())))?;
+    if f.row.iter().any(|r| r.n > MAX_N) {
+        return Err(format!("a count over {MAX_N}"));
+    }
+    Ok(f)
+}
+
+/// The longest piece of a learned file's text or name a skip line repeats.
+const SHOWN: usize = 120;
+
+/// Text from a teammate's file, fit for one reply line: control characters
+/// (newlines too) as `?`, at most [`SHOWN`] characters.
+fn shown(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .take(SHOWN)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    if text.chars().nth(SHOWN).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// Load every other member's file into the `team` table. A file that is not
+/// a regular file, is too large, does not parse or holds a count out of
+/// range is skipped and named in [`Loaded::skipped`], never fatal. So is
+/// the folder itself when it is a link or not a folder.
+pub fn load(root: &Path, store: &Store) -> Result<Loaded> {
     let me = member(store)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join(DIR))
-        .map(|d| d.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
+    let mut out = Loaded::default();
+    let dir = root.join(DIR);
+    let mut files: Vec<PathBuf> = match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.file_type().is_dir() => std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default(),
+        Ok(_) => {
+            out.skipped
+                .push(format!("team folder {DIR} skipped: not a folder"));
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    };
     files.retain(|p| p.extension().is_some_and(|e| e == "toml"));
+    // This clone's own file is never read back.
+    files.retain(|p| p.file_stem().is_none_or(|s| s != me.as_str()));
     files.sort();
     store.conn.execute("DELETE FROM team", []).map_err(st)?;
-    let mut n = 0;
     for p in files {
-        let Ok(f) = std::fs::read_to_string(&p)
-            .map_err(|_| ())
-            .and_then(|t| toml::from_str::<File>(&t).map_err(|_| ()))
-        else {
-            continue;
+        let f = match read_file(&p) {
+            Ok(f) => f,
+            Err(why) => {
+                let rel = p.strip_prefix(root).unwrap_or(&p);
+                out.skipped.push(format!(
+                    "team file {} skipped: {why}",
+                    shown(&rel.to_string_lossy())
+                ));
+                continue;
+            }
         };
         if f.member == me || f.member.is_empty() {
             continue;
         }
-        n += 1;
+        out.members += 1;
         for r in f.row {
+            let n = r.n.max(0);
             store
                 .conn
                 .execute(
@@ -145,16 +228,20 @@ pub fn load(root: &Path, store: &Store) -> Result<usize> {
                         f.member,
                         r.kind,
                         r.tier,
-                        r.n.max(0),
-                        r.first.clamp(0, r.n.max(0)),
-                        r.tokens,
-                        r.usd
+                        n,
+                        r.first.clamp(0, n),
+                        r.tokens.max(0),
+                        if r.usd.is_finite() {
+                            r.usd.max(0.0)
+                        } else {
+                            0.0
+                        }
                     ],
                 )
                 .map_err(st)?;
         }
     }
-    Ok(n)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -212,11 +299,11 @@ mod tests {
             !share(&root, &theirs).unwrap().changed,
             "same numbers, same file"
         );
-        assert_eq!(load(&root, &mine).unwrap(), 1);
+        assert_eq!(load(&root, &mine).unwrap().members, 1);
         let r = route(&cfg, &sig, &mine, "feature").unwrap();
         assert_eq!(r.tier, "fast", "{:?}", r.why);
         // Their own file never counts twice for them.
-        assert_eq!(load(&root, &theirs).unwrap(), 0);
+        assert_eq!(load(&root, &theirs).unwrap().members, 0);
     }
 
     #[test]
