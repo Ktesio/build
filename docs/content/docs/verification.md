@@ -231,7 +231,7 @@ ktb reject asm-… --note "fees are charged to the receiver" --revert
 With `--revert`, it also undoes the code:
 
 1. It refuses when the working tree has uncommitted changes to tracked files, or while a revert, cherry-pick, merge or rebase is in progress. Commit or stash the changes first, or finish or abort that operation.
-2. It reverts every commit that carries `Ktesio-Assumption: <id>`, newest first, without committing.
+2. It reverts every commit with a `Ktesio-Assumption: <id>` trailer line for exactly that id (however many spaces follow the colon), newest first, without committing. `digest` counts the same commits for each assumption it lists.
 3. It restores `.ktesio/` to exactly `HEAD`, so every record survives, and stages the rejected decision. No other untracked file under `.ktesio/` is committed.
 4. It makes one commit, `Revert work built on rejected assumption <id>`, with `Ktesio-Rejected`, `Ktesio-Decision` and `Ktesio-Reverted` (the short shas it undid) trailers, so `plan --close` stops listing commits the reject already reverted.
 
@@ -239,7 +239,7 @@ The records stay so the memory of what was tried, and why it was rejected, survi
 
 It refuses before writing anything when a commit is a merge (revert it by hand with `-m`) or touches an ignored local file the revert would overwrite. If the revert hits a conflict or a hook refuses the commit, `reject` aborts it, puts tracked files back as they were (edits made meanwhile are kept; if git refuses to reset, the error says the tree may hold part of the revert) and says so, with git's first line. The decision is already written, stays on disk as an untracked file, and the error gives the `git revert` command to run by hand.
 
-Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list the same commits yourself:
+Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list them yourself (this also finds a message that names the id outside a trailer):
 
 ```sh
 git log --grep "Ktesio-Assumption: asm-…"
