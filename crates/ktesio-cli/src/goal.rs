@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use ktesio_hosts::Usage;
-use ktesio_model::{Config, Error, Kind, Repo, Result};
+use ktesio_model::{Config, Error, Kind, Repo, Result, signal};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -218,7 +218,8 @@ pub struct GoalOut {
     pub order: Vec<String>,
     pub cap: Cap,
     pub spent: Spent,
-    /// Work of stopped tasks, kept in `git stash`: `stash@{n} ktb: stopped tsk-...`.
+    /// Work of stopped tasks, kept in `git stash`: `<sha> ktb: stopped tsk-...`,
+    /// restored with `git stash apply <sha>`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stashes: Vec<String>,
     pub ms: u64,
@@ -310,6 +311,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
+    // Ctrl-C, SIGTERM or SIGHUP end the session (and the agents of its
+    // nested run) and stop the goal run with its state settled
+    // (dec-ncqyzv).
+    let _trap = signal::Trap::set();
     let id = ktesio_model::new_id("run");
     if a.reset_spend {
         store
@@ -331,7 +336,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     );
     let _ = std::fs::remove_file(&pids);
     out.spent = spent(store, &id)?;
-    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%gd %s"])
+    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%H %s"])
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
@@ -345,10 +350,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         (_, true) => "done",
         _ => "stopped",
     };
+    // A run that ended waits for no answer.
     store
         .conn
         .execute(
-            "UPDATE goal_runs SET status=?2 WHERE id=?1",
+            "UPDATE goal_runs SET status=?2,
+               ask=CASE WHEN ask IN ('asking','paused') THEN '' ELSE ask END WHERE id=?1",
             params![id, status],
         )
         .map_err(st)?;
@@ -388,6 +395,10 @@ fn drive(
         typed: None,
     };
     loop {
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!("interrupted by {}", signal::name(sig));
+            break;
+        }
         let (records, _) = repo.load(&Kind::ALL)?;
         let skip: Vec<String> = blocked.iter().map(|(p, _)| p.clone()).collect();
         let Some(view) = ktesio_model::goal_view_skipping(&repo.root, &records, &a.intent, &skip)
@@ -440,9 +451,21 @@ fn drive(
         let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
             .map(|h| h.trim().to_string())
             .unwrap_or_default();
+        // Caught since the top of the loop: no session starts.
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!("interrupted by {}", signal::name(sig));
+            break;
+        }
         let row = meter_start(store, id, &format!("session {}", part.id))?;
+        // The session's own group, listed on the first watch so a later
+        // run can end it if this one dies.
+        let mut session = 0u32;
         // At the cap the session keeps running while the person is asked.
         let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
+            if session == 0 {
+                session = pgid;
+                list(pids, pgid);
+            }
             let tick = meter_partial(store, row, u)
                 .and_then(|_| spent(store, id))
                 .and_then(|s| asker.tick(over(cap, s), pgid));
@@ -462,6 +485,7 @@ fn drive(
                 // Planning changes no file for a while; nested runs watch
                 // their own attempts.
                 stall_s: 0,
+                nests: true,
             },
             &[
                 (ENV, id.to_string()),
@@ -473,8 +497,10 @@ fn drive(
             ],
             Some(&mut watch),
         );
-        // A session killed at its limit kills the nested `ktb run`, but not
-        // the agents it started in their own process groups.
+        // Reaped, its group killed: off the list, so a reused id is never
+        // hit. A session killed at its limit kills the nested `ktb run`, but
+        // not the agents it started in their own process groups.
+        unlist(pids, session);
         ktesio_hosts::kill_listed(pids);
         if ex.is_err() {
             settle(store, row, &Usage::default())?;
@@ -503,6 +529,14 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!(
+                "interrupted by {} while {} ran; its work stays in the tree",
+                signal::name(sig),
+                part.id
+            );
+            break;
+        }
         let ended = crate::cap::outcome(store, id)?;
         if ended == "killed" || ended == "redo" {
             let stash = stash_part(&repo.root, &part.id);
@@ -555,24 +589,37 @@ fn drive(
     Ok(())
 }
 
+/// Add the session's group to the pids file.
+fn list(pids: &std::path::Path, pgid: u32) {
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(pids)
+    {
+        let _ = writeln!(f, "{pgid}");
+    }
+}
+
+/// Take the session's group off the pids file.
+fn unlist(pids: &std::path::Path, pgid: u32) {
+    if pgid == 0 {
+        return;
+    }
+    let pgid = pgid.to_string();
+    if let Ok(t) = std::fs::read_to_string(pids) {
+        let keep: String = t
+            .lines()
+            .filter(|l| l.trim() != pgid)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = std::fs::write(pids, keep);
+    }
+}
+
 /// Stash a stopped session's uncommitted work; true when there was some.
 fn stash_part(root: &std::path::Path, part: &str) -> bool {
-    let msg = format!("ktb: stopped {part} at the cap");
-    ktesio_model::git(
-        root,
-        &[
-            "stash",
-            "push",
-            "-u",
-            "-m",
-            &msg,
-            "--",
-            ".",
-            ":(exclude).ktesio",
-        ],
-    )
-    .is_some()
-        && ktesio_model::git(root, &["stash", "list", "-1"]).is_some_and(|l| l.contains(&msg))
+    crate::runner::stash_work(root, &format!("ktb: stopped {part} at the cap")).is_some()
 }
 
 /// Unfinished intents under `goal`, in the order a run would build them,
@@ -635,7 +682,10 @@ pub fn human(o: &GoalOut) -> String {
         s.push_str(&format!("stopped: {}\n", o.stopped));
     }
     for st in &o.stashes {
-        s.push_str(&format!("stashed: {st} (`git stash pop` to restore)\n"));
+        let (sha, msg) = st.split_once(' ').unwrap_or((st, ""));
+        s.push_str(&format!(
+            "stashed: {msg} (`git stash apply {sha}` to restore)\n"
+        ));
     }
     let cap = match (o.cap.usd > 0.0, o.cap.tokens > 0) {
         (true, true) => format!("${:.2} / {} tokens", o.cap.usd, o.cap.tokens),
