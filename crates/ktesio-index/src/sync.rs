@@ -1,10 +1,11 @@
 //! `sync`: bring the cache in step with the working tree and `.ktesio/`.
 //!
 //! Driven by size and mtime, then content hash, so unchanged files cost a
-//! `stat`. Changed files are parsed in parallel; symbols, module edges,
-//! records, embeddings and the generation bump that clears the pack cache
-//! are updated in one transaction. No model work:
-//! summaries come from doc comments and signatures.
+//! `stat`; a racy mtime is stored smudged, so the file is hashed again.
+//! Changed files are parsed in parallel; symbols, module edges, records,
+//! embeddings and the generation bump that clears the pack cache are
+//! updated in one transaction. No model work: summaries come from doc
+//! comments and signatures.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -158,6 +159,26 @@ fn mtime(m: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// Stored for a racy mtime in place of it, so the next sync hashes the
+/// file again; `mtime` never gives it.
+const SMUDGED: i64 = -1;
+
+/// dec-0cr82d's racy rule, for an mtime in ns: in whole seconds and less
+/// than 2 s before `start` (or after it). On a file system with one- or
+/// two-second times, an edit that keeps the size within that second keeps
+/// the mtime too, so the stored mtime could not tell it apart.
+fn racy(mt: i64, start: i64) -> bool {
+    const NS: i64 = 1_000_000_000;
+    mt % NS == 0 && mt > start - 2 * NS
+}
+
+fn now_nanos() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0)
+}
+
 fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -259,6 +280,8 @@ thread_local! {
 /// before the write lock was taken.
 fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<Option<SyncOut>> {
     let t0 = Instant::now();
+    // Before any stat: a file racy as of its stat is racy as of this too.
+    let start = now_nanos();
     let root = &repo.root;
     let mut out = SyncOut::default();
     let max = cfg.index.max_file_kb as u64 * 1024;
@@ -297,12 +320,18 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             if !full && prev.is_some_and(|k| k.0 == size && k.1 == mt) {
                 return None;
             }
+            // A racy mtime is stored smudged, so the next sync hashes the
+            // file again rather than trust it.
+            let mt = if racy(mt, start) { SMUDGED } else { mt };
             if meta.len() > max {
                 return None;
             }
             let bytes = ktesio_model::read_repo_file(root, &root.join(p), max).ok()?;
             let hash = xxh3_64(&bytes) as i64;
             if !full && prev.is_some_and(|k| k.2 == hash) {
+                if prev.is_some_and(|k| (k.0, k.1) == (size, mt)) {
+                    return None;
+                }
                 return Some(Ok(Parsed {
                     path: p.clone(),
                     hash,
@@ -834,6 +863,85 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// int-gr9eha#ac3: a file rewritten with the same size and the same
+    /// whole-second mtime, as a one-second file system leaves it, is hashed
+    /// again because its mtime was racy when synced, so its new symbol is
+    /// found.
+    #[test]
+    fn a_same_size_edit_in_the_racy_second_is_seen() {
+        let t = Tmp::new("racy");
+        let f = t.0.join("src/a.rs");
+        // A whole second a minute ahead: after the sync's start, so racy
+        // however late the sync starts.
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 60);
+        let write = |src: &str| {
+            fs::write(&f, src).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut a = Store::open(&t.0).unwrap();
+        write("pub fn alpha_one() {}\n");
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        write("pub fn gamma_one() {}\n");
+        let out = sync(&repo, &cfg, &mut a, false).unwrap();
+        assert_eq!(out.files, 1);
+        let names: Vec<String> = a
+            .conn
+            .prepare("SELECT name FROM syms ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, ["gamma_one"]);
+    }
+
+    /// An mtime that is old, or not in whole seconds, is stored as is, and
+    /// a racy one is smudged, then stored once it is no longer racy.
+    #[test]
+    fn only_a_racy_mtime_is_smudged() {
+        let t = Tmp::new("smudge");
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut a = Store::open(&t.0).unwrap();
+        let set = |name: &str, at: SystemTime| {
+            let f = t.0.join("src").join(name);
+            fs::write(&f, "pub fn alpha_one() {}\n").unwrap();
+            let h = fs::File::options().write(true).open(&f).unwrap();
+            h.set_modified(at).unwrap();
+        };
+        // A minute ahead, so still racy however late the sync starts.
+        let near = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 60);
+        let old = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        set("near.rs", near);
+        set("old.rs", old);
+        set("fine.rs", near + std::time::Duration::from_nanos(123));
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        let stored = |a: &Store, p: &str| {
+            a.conn
+                .query_row(
+                    "SELECT mtime FROM files WHERE path=?1",
+                    [format!("src/{p}")],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(stored(&a, "near.rs"), SMUDGED);
+        assert_eq!(stored(&a, "old.rs"), 1_700_000_000 * 1_000_000_000);
+        assert_eq!(
+            stored(&a, "fine.rs"),
+            mtime(&fs::metadata(t.0.join("src/fine.rs")).unwrap())
+        );
+        set("near.rs", old);
+        let out = sync(&repo, &cfg, &mut a, false).unwrap();
+        assert_eq!(out.files, 0, "same content: hashed, not parsed");
+        assert_eq!(stored(&a, "near.rs"), 1_700_000_000 * 1_000_000_000);
     }
 
     #[test]
