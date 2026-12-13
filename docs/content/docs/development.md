@@ -40,7 +40,7 @@ cargo test --locked
 
 CI's `msrv` job also runs `cargo check --locked --workspace --all-targets` on the minimum Rust that `rust-version` in `Cargo.toml` declares, 1.90. Raise both together when a change or a dependency needs a newer Rust.
 
-CI's `windows` job builds `ktesio-model` and `ktesio-hosts`, the crates with no C dependencies, on Windows and runs their `windows_` tests: a timeout, a cancel or `kill_listed` ends a process's whole tree there. Name a new Windows-only test `windows_...` so the job runs it.
+CI's `windows` job builds `ktesio-model` and `ktesio-hosts`, the crates with no C dependencies, on Windows and runs their `windows_` tests: a timeout, a client gone or `kill_listed` ends a process's whole tree there. Name a new Windows-only test `windows_...` so the job runs it.
 
 ## Budgets checked in CI
 

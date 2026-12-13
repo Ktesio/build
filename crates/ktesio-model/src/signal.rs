@@ -34,7 +34,7 @@ static CAUGHT: AtomicI32 = AtomicI32::new(0);
 static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Names a file where a goal run lists the process groups to end when its
-/// session does: one pid per line.
+/// session does: one pid per line ([`list`]).
 pub const GOAL_PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
 
 /// The signal that should end ktb now, if any.
@@ -85,14 +85,7 @@ impl Running {
         let listed = group || cfg!(windows);
         if listed {
             if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
-                use std::io::Write as _;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(f)
-                {
-                    let _ = writeln!(f, "{pid}");
-                }
+                list(Path::new(&f), pid as u32);
             }
         }
         Running { target, listed }
@@ -110,17 +103,85 @@ impl Drop for Running {
     }
 }
 
+/// Add `pid` to a goal run's pids file. On Windows the line also holds
+/// when the process started ([`started`]), so a pid that names another
+/// process by the time the list is read is never killed (dec-yc1myj); a
+/// process whose start can't be read is not listed there.
+pub fn list(file: &Path, pid: u32) {
+    #[cfg(windows)]
+    let Some(line) = started(pid).map(|t| format!("{pid} {t}")) else {
+        return;
+    };
+    #[cfg(not(windows))]
+    let line = pid.to_string();
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// Take `pid` off a pids file, so a reused pid is never killed.
-fn unlist(file: &Path, pid: u32) {
+pub fn unlist(file: &Path, pid: u32) {
     let pid = pid.to_string();
     if let Ok(t) = std::fs::read_to_string(file) {
         let keep: String = t
             .lines()
-            .filter(|l| l.trim() != pid)
+            .filter(|l| l.split_whitespace().next() != Some(pid.as_str()))
             .map(|l| format!("{l}\n"))
             .collect();
         let _ = std::fs::write(file, keep);
     }
+}
+
+/// When process `pid` started, in 100 ns ticks since 1601, or None when
+/// it is gone or can't be opened. A pid used again later names a process
+/// that started later, so this tells the two apart.
+#[cfg(windows)]
+pub fn started(pid: u32) -> Option<u64> {
+    type Handle = *mut std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn GetProcessTimes(
+            process: Handle,
+            created: *mut FileTime,
+            exited: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn CloseHandle(h: Handle) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    let mut created = FileTime::default();
+    let (mut exited, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
+    // SAFETY: Win32 calls as documented: a null handle is checked before
+    // use, the four out-pointers are to live `FILETIME`-layout values, and
+    // the handle is closed once, after its last use.
+    let ok = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(h);
+        ok
+    };
+    let FileTime { low, high } = created;
+    ok.then_some(((high as u64) << 32) | low as u64)
 }
 
 /// SIGKILL what [`Running`] lists, its whole group when it has one. False
@@ -385,6 +446,7 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "ping never started");
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(started(c.id()).is_some_and(|t| t > 0), "its start is read");
         assert!(kill(c.id() as i32, SIGKILL));
         let _ = c.kill();
         let _ = c.wait();
