@@ -5,6 +5,7 @@
 //! screen a person reads. `accept` / `reject` settle assumptions, and a
 //! reject lists exactly the commits built on it.
 
+mod bounded;
 mod check;
 mod citations;
 mod confirm;
@@ -1843,7 +1844,12 @@ fn git_checked(
     input: &str,
     wait: std::time::Duration,
 ) -> Result<String> {
-    let out = git_waiting(repo, args, input, wait)?;
+    checked(args, git_waiting(repo, args, input, wait)?)
+}
+
+/// `out`'s stdout when git succeeded, else an error naming the command
+/// and git's words.
+fn checked(args: &[&str], out: std::process::Output) -> Result<String> {
     if !out.status.success() {
         return Err(Error::env(
             format!(
@@ -1870,26 +1876,44 @@ fn git_waiting(
     input: &str,
     wait: std::time::Duration,
 ) -> Result<std::process::Output> {
+    match git_waiting_for(repo, args, input, wait, None)? {
+        bounded::Ended::Done(out) => Ok(out),
+        bounded::Ended::Stopped { .. } => unreachable!("no time limit"),
+    }
+}
+
+/// A task's `git commit`, waiting out another git's `index.lock` as
+/// [`git_waiting`] does, each try stopped after `limit`
+/// (`[verify] commit_timeout_s`). `Ok(true)` when it was stopped after the
+/// commit landed: a `post-commit` hook hung.
+fn git_commit(repo: &Repo, args: &[&str], input: &str, limit: std::time::Duration) -> Result<bool> {
+    match git_waiting_for(repo, args, input, COMMIT_LOCK_WAIT, Some(limit))? {
+        bounded::Ended::Done(out) => checked(args, out).map(|_| false),
+        bounded::Ended::Stopped { landed: true } => Ok(true),
+        bounded::Ended::Stopped { landed: false } => Err(Error::env(bounded::stopped(limit))),
+    }
+}
+
+/// [`git_waiting`], each try run for up to `limit` when one is given.
+fn git_waiting_for(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+    limit: Option<std::time::Duration>,
+) -> Result<bounded::Ended> {
     let t0 = Instant::now();
     let mut pause = std::time::Duration::from_millis(20);
     loop {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo.root)
-            .args(args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut ch| {
-                use std::io::Write;
-                ch.stdin
-                    .take()
-                    .expect("piped")
-                    .write_all(input.as_bytes())?;
-                ch.wait_with_output()
-            })
-            .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
+        let out = match limit {
+            Some(l) => bounded::run(&repo.root, args, input, l),
+            None => piped(repo, args, input).map(bounded::Ended::Done),
+        }
+        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
+        let out = match out {
+            bounded::Ended::Done(out) => out,
+            stopped => return Ok(stopped),
+        };
         let err = String::from_utf8_lossy(&out.stderr);
         let lock = lock_named(&err);
         // git's words follow the user's locale: a named lock that is on
@@ -1898,7 +1922,7 @@ fn git_waiting(
             && err.contains("index.lock")
             && (err.contains("File exists") || lock.is_some_and(|l| repo.root.join(l).exists()));
         if !held {
-            return Ok(out);
+            return Ok(bounded::Ended::Done(out));
         }
         if t0.elapsed() + pause <= wait {
             std::thread::sleep(pause);
@@ -1913,6 +1937,26 @@ fn git_waiting(
             t0.elapsed().as_secs_f32().round()
         )));
     }
+}
+
+/// Run git in the repo with `input` on stdin and its output piped back.
+fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo.root)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut ch| {
+            use std::io::Write;
+            ch.stdin
+                .take()
+                .expect("piped")
+                .write_all(input.as_bytes())?;
+            ch.wait_with_output()
+        })
 }
 
 /// What a git error that outlasted another git's `index.lock` says.
@@ -2849,7 +2893,8 @@ pub fn verify(
                 .collect();
             let mut args = how;
             args.extend(warn.iter().map(String::as_str));
-            let ok = git_checked(repo, &args, &stdin, COMMIT_LOCK_WAIT);
+            let limit = std::time::Duration::from_secs(cfg.verify.commit_timeout_s.max(1));
+            let ok = git_commit(repo, &args, &stdin, limit);
             if let Some(f) = &msg_file {
                 let _ = std::fs::remove_file(f);
             }
@@ -2873,6 +2918,12 @@ pub fn verify(
                 }
                 let spec = staged_spec(&stray, &staged_moves);
                 return Err(restore_index(repo, index.as_deref(), &spec, e));
+            }
+            if let Ok(true) = ok {
+                out.flags.push(format!(
+                    "committed, but a post-commit hook was still running after {} s (`[verify] commit_timeout_s`) and was stopped",
+                    limit.as_secs()
+                ));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()
