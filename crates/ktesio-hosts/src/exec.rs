@@ -783,6 +783,18 @@ const LINGER: Duration = Duration::from_secs(30);
 /// How long a Claude run gets to report after SIGTERM.
 const TERM_GRACE: Duration = Duration::from_secs(10);
 
+/// How long the output readers get to finish once the host is gone. A
+/// process that left the host's group can hold its pipes open for ever.
+const JOIN_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether a line of Claude's stream is its result event.
+fn result_event(line: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(line);
+    line.contains("\"result\"")
+        && serde_json::from_str::<Value>(&line)
+            .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("result"))
+}
+
 /// Run one task: prompt on stdin, in `root`. Killed after `timeout_s`, or
 /// after `stall_s` without any file in the work tree changing.
 pub fn exec(
@@ -866,7 +878,9 @@ pub fn exec_watched(
     } else {
         prompt.to_string()
     };
-    let writer = std::thread::spawn(move || {
+    // Never joined: a leftover that holds stdin without reading it would
+    // hold the call.
+    std::thread::spawn(move || {
         let _ = stdin.write_all(p.as_bytes());
     });
     let mut so = child.stdout.take().expect("piped");
@@ -877,31 +891,55 @@ pub fn exec_watched(
     let result_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = result_seen.clone();
     let watch_result = matches!(runner, Runner::Claude);
-    // Output so far, shared with a watcher's usage reads.
-    let out = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    // Output so far, shared with a watcher's usage reads. Bytes go in as
+    // they arrive, so a last line without its newline is kept even when a
+    // leftover holds the pipe past the grace below.
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let out_w = out.clone();
     let ro = std::thread::spawn(move || {
-        use std::io::BufRead;
-        let mut r = std::io::BufReader::new(&mut so);
-        let mut line = String::new();
-        while r.read_line(&mut line).unwrap_or(0) > 0 {
-            if watch_result
-                && line.contains("\"result\"")
-                && serde_json::from_str::<Value>(&line)
-                    .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("result"))
-            {
-                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut buf = [0u8; 8192];
+        // The line being read, kept only while looking for the result.
+        let mut line = Vec::new();
+        loop {
+            let n = match so.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let mut rest = &buf[..n];
+            while watch_result && !seen.load(std::sync::atomic::Ordering::Relaxed) {
+                let Some(i) = rest.iter().position(|&b| b == b'\n') else {
+                    line.extend_from_slice(rest);
+                    break;
+                };
+                line.extend_from_slice(&rest[..=i]);
+                rest = &rest[i + 1..];
+                if result_event(&line) {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                line.clear();
             }
             if let Ok(mut b) = out_w.lock() {
-                b.push_str(&line);
+                b.extend_from_slice(&buf[..n]);
             }
-            line.clear();
         }
     });
+    let err = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let err_w = err.clone();
     let re = std::thread::spawn(move || {
-        let mut b = String::new();
-        let _ = se.read_to_string(&mut b);
-        b
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = match se.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            if let Ok(mut b) = err_w.lock() {
+                b.extend_from_slice(&buf[..n]);
+            }
+        }
     });
     let limit = Duration::from_secs(timeout_s.max(1));
     let stall = Duration::from_secs(lim.stall_s);
@@ -927,6 +965,12 @@ pub fn exec_watched(
     let mut ticked_at = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
+            // What the host left in its group ends with it (dec-87gedg).
+            #[cfg(unix)]
+            ktesio_model::signal::kill(
+                -(child.id().min(i32::MAX as u32) as i32),
+                ktesio_model::signal::SIGKILL,
+            );
             break Some(s);
         }
         // This process was stopped (a paused goal session, a sleeping
@@ -940,13 +984,10 @@ pub fn exec_watched(
         }
         if let Some(w) = watch.as_mut() {
             if watched_at.elapsed() >= WATCH_EVERY {
-                let so_far = match out.lock() {
-                    Ok(b) => match runner {
-                        Runner::Claude => claude_partial(&b),
-                        Runner::Cmd(_) => cmd_usage(&b).1,
-                        _ => Usage::default(),
-                    },
-                    Err(_) => Usage::default(),
+                let so_far = match (runner, out.lock()) {
+                    (Runner::Claude, Ok(b)) => claude_partial(&String::from_utf8_lossy(&b)),
+                    (Runner::Cmd(_), Ok(b)) => cmd_usage(&String::from_utf8_lossy(&b)).1,
+                    _ => Usage::default(),
                 };
                 let t = Instant::now();
                 let verdict = w(&so_far, child.id());
@@ -1003,7 +1044,6 @@ pub fn exec_watched(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let _ = writer.join();
     #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
         // Reaped: take it off the list, so a reused pid is never killed.
@@ -1017,9 +1057,16 @@ pub fn exec_watched(
             let _ = std::fs::write(&f, keep);
         }
     }
-    let _ = ro.join();
-    let stdout = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
-    let stderr = re.join().unwrap_or_default();
+    // A reader still running past the grace serves a process that left the
+    // host's group; it is left to finish on its own.
+    let joined = Instant::now();
+    while !(ro.is_finished() && re.is_finished()) && joined.elapsed() < JOIN_GRACE {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stdout =
+        String::from_utf8_lossy(&out.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    let stderr =
+        String::from_utf8_lossy(&err.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
     // Ended by us after its result: the run itself finished.
     let exited_ok = lingered || status.is_some_and(|s| s.success());
     let mut host_error = String::new();
@@ -1619,6 +1666,137 @@ mod tests {
         let (reply, u, _) = parse_opencode(&out[..out.find("\n").unwrap() + 1]);
         assert_eq!(reply, "");
         assert_eq!((u.total(), u.usd), (0, None), "no step_finish: unmetered");
+    }
+
+    /// SIGKILLs a leftover process when the test ends, failing or not.
+    #[cfg(unix)]
+    struct Reap(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            if let Some(pid) = read_pid(&self.0) {
+                ktesio_model::signal::kill(pid, ktesio_model::signal::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn read_pid(f: &Path) -> Option<i32> {
+        std::fs::read_to_string(f).ok()?.trim().parse().ok()
+    }
+
+    /// Whether `pid` runs: a zombie counts as gone, since its parent, not
+    /// the test, reaps it.
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        if Path::new("/proc/self").exists() {
+            return std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                let state = s.rsplit_once(") ").map(|(_, r)| r.chars().next());
+                !matches!(state, Some(Some('Z' | 'X')))
+            });
+        }
+        Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|o| {
+                let s = String::from_utf8_lossy(&o.stdout);
+                let s = s.trim();
+                !s.is_empty() && !s.starts_with('Z')
+            })
+    }
+
+    /// Runs `script` as a custom host in `d`; its reply and the time exec
+    /// took.
+    #[cfg(unix)]
+    fn run_host(d: &Path, script: &str) -> (ExecOut, Duration) {
+        let t0 = Instant::now();
+        let out = exec(
+            &Runner::Cmd(script.into()),
+            d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            Limits {
+                timeout_s: 120,
+                stall_s: 0,
+            },
+            &[],
+        )
+        .unwrap();
+        (out, t0.elapsed())
+    }
+
+    /// int-xnc5a1#ac3: a host that exits leaving a background process in
+    /// its group has that process killed, and exec returns at once instead
+    /// of waiting on the pipe the leftover still holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_that_exits_takes_its_leftovers_with_it() {
+        let d = std::env::temp_dir().join(format!("kt-leftover-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let pidf = d.join("bg.pid");
+        let _reap = Reap(pidf.clone());
+        let script = format!("echo done; sleep 30 & echo $! > '{}'", pidf.display());
+        let (out, took) = run_host(&d, &script);
+        assert!(out.ok, "{}", out.reply);
+        assert_eq!(out.reply, "done");
+        assert!(took < Duration::from_secs(6), "took {took:?}");
+        let pid = read_pid(&pidf).expect("the host wrote its leftover's pid");
+        let t = Instant::now();
+        while alive(pid) && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive(pid), "the leftover sleep {pid} still runs");
+    }
+
+    /// Runs a host that prints with `say` and leaves a leftover in its own
+    /// group holding stdout; checks the reply is `done`, exec stopped
+    /// waiting within the grace and the leftover was left alone.
+    #[cfg(unix)]
+    fn held_pipe(tag: &str, say: &str) {
+        if Command::new("perl").arg("-e1").status().is_err() {
+            eprintln!("skipped: no perl to start a process in its own group");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("kt-held-{tag}-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let pidf = d.join("bg.pid");
+        let _reap = Reap(pidf.clone());
+        let f = pidf.display();
+        // The leftover writes its pid once it leads its own group; the host
+        // waits for that, so the group kill cannot catch it first.
+        let script = format!(
+            "{say}; perl -e 'setpgrp(0, 0); open my $f, \">\", $ARGV[0]; print $f $$; close $f; sleep 30' '{f}' & \
+             while [ ! -s '{f}' ]; do sleep 0.1; done"
+        );
+        let (out, took) = run_host(&d, &script);
+        assert!(out.ok, "{}", out.reply);
+        assert_eq!(out.reply, "done");
+        assert!(took < Duration::from_secs(12), "took {took:?}");
+        let pid = read_pid(&pidf).expect("the leftover wrote its pid");
+        assert!(
+            alive(pid),
+            "a process outside the host's group is left alone"
+        );
+    }
+
+    /// int-xnc5a1#ac3: a leftover that left the host's group keeps its
+    /// output pipe open, yet exec stops waiting on it after a few seconds.
+    #[cfg(unix)]
+    #[test]
+    fn the_wait_on_a_held_pipe_is_bounded() {
+        held_pipe("pipe", "echo done");
+    }
+
+    /// int-xnc5a1#ac3: output that ends without a newline still reaches the
+    /// reply when a leftover holds the pipe past the wait.
+    #[cfg(unix)]
+    #[test]
+    fn a_last_line_without_newline_survives_a_held_pipe() {
+        held_pipe("tail", "printf done");
     }
 
     #[test]
