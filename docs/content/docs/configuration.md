@@ -6,7 +6,7 @@ extra:
   group: "reference"
 ---
 
-`ktesio.toml` sits in the repo root and holds every setting. `ktb init` writes it with `[budgets]` and one `[tiers.<host>]` table per host. Edit it freely: a rerun of `init` adds the table of a new host and keeps your edits. Read this page when you want to change a default.
+`ktesio.toml` sits in the repo root and holds every setting. `ktb init` writes it with `[budgets]` and one `[tiers.<host>]` table per host. Edit it freely: a rerun of `init` adds the table of a new host and keeps your edits. A running `ktb mcp` server reads the file again on its next tool call. Read this page when you want to change a default.
 
 Every table is optional. So is every key, with two exceptions: a `[tiers.<host>]` table needs all three tiers, each with a `model` and an `effort`, and a rule needs its `path`. An unknown table or key is an error: `ktb` exits 3 and names it.
 
@@ -104,9 +104,10 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 | `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0 |
 | `detect` | `true` | with no `commands`, run the test, type and lint commands detected from the repo. `false` runs none: only task checks, rules and controls |
 | `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
-| `detach` | `true` | run each command in its own process group with no stdin, so a timeout ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one |
+| `detach` | `true` | run each command in its own process group with no stdin, so a timeout or Ctrl-C ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one |
 | `require_ac_tests` | `true` | each acceptance check of the intent must be cited by a test, as `int-xxxxxx#ac1`. A `docs` or `chore` task cites its checks in the commit |
 | `timeout_s` | `900` | seconds one command may run. `ktb verify --timeout` or `KTESIO_VERIFY_TIMEOUT_S` overrides it for one run |
+| `commit_timeout_s` | `300` | seconds `git commit` may take, hooks and signing included, for a task's commit and a revert's. Past it git is stopped and verify errors with the index as it was. Raise it for a slow pre-commit hook |
 
 ## `[[verify.rules]]`
 
