@@ -119,7 +119,7 @@ fn load_recs(store: &Store) -> Result<Vec<(i64, Rec)>> {
 }
 
 fn st_err(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("index: {e}"))
+    Error::env(ktesio_store::sql_error("index", &e))
 }
 
 /// Reciprocal-rank fusion of ranked id lists.

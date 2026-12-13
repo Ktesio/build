@@ -55,7 +55,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 | Retrieval quality | recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
-| Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 5, digest 6, plan 5, verify 8, `verify --commit` 18 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
+| Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 16 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
 `cold-start.py` also times `ktb status` and `ktb recall <id>` in a git repo with 400 generated records (embeddings off) and prints the median CPU time of each. That figure is measured only: nothing fails on it yet, and `COLD_START_RUNS` sets the runs per command (default 50).
 

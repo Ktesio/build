@@ -48,6 +48,7 @@ pub struct TaskRun {
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sha: String,
+    /// The stash commit holding a stopped task's work (`git stash apply <sha>`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stash: String,
     /// Changes verify left out of the task's commit (see `VerifyOut`).
@@ -86,7 +87,7 @@ struct Row {
 }
 
 fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
-    let st = |e: ktesio_store::rusqlite::Error| Error::env(format!("state: {e}"));
+    let st = |e: ktesio_store::rusqlite::Error| Error::env(ktesio_store::sql_error("state", &e));
     let mut q = store
         .conn
         .prepare("SELECT id, idx, grp, goal, files, depends, status FROM tasks WHERE slice=?1 ORDER BY grp, idx")
@@ -542,7 +543,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     // neither holds on it nor commits it; the run goes on.
                     Err(_) if ktesio_guard::task(store, &t.id)?.is_none() => {
                         tr.status = "removed".into();
-                        tr.stash = stash(&repo.root, &format!("ktb: removed {}", t.id));
+                        if let Some(sha) = stash_work(&repo.root, &format!("ktb: removed {}", t.id))
+                        {
+                            tr.stash = sha;
+                        }
                         tr.attempts.push(Attempt {
                             tier: t.tier.clone(),
                             model,
@@ -638,7 +642,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     tr.status = "stopped".into();
                     blocked.insert(row.idx);
                     // Keep the stopped branch's work, out of the way of the next task.
-                    tr.stash = stash(&repo.root, &format!("ktb: stopped {}", t.id));
+                    if let Some(sha) = stash_work(&repo.root, &format!("ktb: stopped {}", t.id)) {
+                        tr.stash = sha;
+                    }
                     break;
                 }
             }
@@ -709,10 +715,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     Ok(out)
 }
 
-/// Stash the tree's work (not `.ktesio`) under `msg`, out of the way of
-/// the next task; `stash@{0}` when a stash was made, else empty.
-fn stash(root: &std::path::Path, msg: &str) -> String {
-    let made = git(
+/// Stash the tree's uncommitted work (`.ktesio` stays) as `msg` and return
+/// the stash commit's sha, or None when nothing was stashed. The sha keeps
+/// naming this stash after later stashes shift `stash@{0}`.
+pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
+    let push = git(
         root,
         &[
             "stash",
@@ -724,14 +731,15 @@ fn stash(root: &std::path::Path, msg: &str) -> String {
             ".",
             ":(exclude).ktesio",
         ],
-    )
-    .is_some()
-        && git(root, &["stash", "list", "-1"]).is_some_and(|l| l.contains(msg));
-    if made {
-        "stash@{0}".into()
-    } else {
-        String::new()
+    )?;
+    // "No local changes to save" makes no stash, so an older one with the
+    // same message must not be taken for it.
+    if !push.contains(msg) {
+        return None;
     }
+    let top = git(root, &["stash", "list", "-1", "--format=%H %s"])?;
+    let (sha, subject) = top.trim().split_once(' ')?;
+    subject.ends_with(msg).then(|| sha.to_string())
 }
 
 /// Why a task is `removed`: a re-plan dropped it while the run went on.

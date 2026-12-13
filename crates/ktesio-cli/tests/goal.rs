@@ -736,9 +736,10 @@ fn goal_run_lists_stashes() {
         &[("FAKE_CHECK", "false")],
     );
     assert_eq!(out["pass"], false, "{out}");
-    let st = out["stashes"].to_string();
+    let st = out["stashes"][0].as_str().unwrap_or_default();
+    let (sha, msg) = st.split_once(' ').unwrap_or_default();
     assert!(
-        st.contains("stash@{") && st.contains("ktb: stopped tsk-"),
+        sha.len() == 40 && msg.starts_with("ktb: stopped tsk-"),
         "{out}"
     );
 }
