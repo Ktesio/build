@@ -3,9 +3,12 @@
 Ktesio repo must stay under 20 ms. Usage: cold-start.py <path-to-ktesio>
 
 It also times `status` and `recall <id>` in a repo with 400 records and prints
-their median CPU time. That line is measured only: nothing fails on it yet.
-COLD_START_RUNS sets the runs per command (default 50). Where Python has no
-`resource` module (Windows), it skips that line and keeps the 20 ms check."""
+their median CPU time. The `status` figure must stay under 30 ms CPU, or
+80 ms on macOS, where the same work costs three to five times the CPU
+(COLD_START_CPU_LIMIT_MS overrides it, for tests); `recall <id>` is measured
+only (dec-ghxnrr). COLD_START_RUNS sets the runs per command (default 50).
+Where Python has no `resource` module (Windows), it skips that line and keeps
+the 20 ms check."""
 import os, statistics, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +20,8 @@ except ImportError:
     resource = None
 
 BUDGET_MS, RUNS = 20.0, int(os.environ.get("COLD_START_RUNS") or 50)
+CPU_LIMIT_MS = float(os.environ.get("COLD_START_CPU_LIMIT_MS")
+                     or (80 if sys.platform == "darwin" else 30))
 exe = os.path.abspath(sys.argv[1])
 # An instrumented ktb (cargo llvm-cov) writes its profile where this says, not into the test repo.
 PROFILE = {k: os.environ[k] for k in ("LLVM_PROFILE_FILE",) if k in os.environ}
@@ -48,6 +53,7 @@ med, p95 = statistics.median(status), status[max(int(len(status) * 0.95) - 1, 0)
 print(f"ktb status: median {med:.2f} ms, p95 {p95:.2f} ms (budget {BUDGET_MS} ms)")
 
 # A git repo with RECORDS records, committed and synced with embeddings off.
+cpu_ok = True
 if resource is None:
     print(f"{RECORDS} records: skipped (no resource module on this platform)")
 else:
@@ -74,8 +80,10 @@ else:
             if cmd[0] == "recall" and target.encode() not in runs[0][2]:
                 sys.exit(f"recall {target} did not return it")
             cpu[name] = statistics.median(c for _, c, _ in runs)
-    print(f"{RECORDS} records: status median {cpu['status']:.1f} ms CPU, "
-          f"recall <id> median {cpu['recall <id>']:.1f} ms CPU (measured only, no limit yet)")
+    cpu_ok = cpu["status"] < CPU_LIMIT_MS
+    print(f"{RECORDS} records: status median {cpu['status']:.1f} ms CPU "
+          f"(limit {CPU_LIMIT_MS:g} ms{'' if cpu_ok else ', OVER'}), "
+          f"recall <id> median {cpu['recall <id>']:.1f} ms CPU (measured only)")
 size = os.path.getsize(exe)
 print(f"binary: {size / 1e6:.2f} MB")
-sys.exit(0 if med < BUDGET_MS else 1)
+sys.exit(0 if med < BUDGET_MS and cpu_ok else 1)

@@ -347,13 +347,13 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         {% if facts.measured_only %}<table class="ledger stack">
           <thead><tr><th scope="col">Measured only, and the script that prints it</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Measured</th></tr></thead>
           <tbody>
-            {% for m in facts.measured_only %}<tr><td>{{ m.what | safe }}<span class="held">{{ m.held }}</span></td><td class="num" data-l="Limit">none yet</td><td class="num" data-l="Measured"><b>{{ m.measured }}</b></td></tr>
+            {% for m in facts.measured_only %}<tr><td>{{ m.what | safe }}<span class="held">{{ m.held }}</span></td><td class="num" data-l="Limit">{{ m.limit | default(value="none yet") }}</td><td class="num" data-l="Measured"><b>{{ m.measured }}</b></td></tr>
             {% endfor %}
           </tbody>
         </table>{% endif %}
       </div>
       <div class="over-side">
-        <p class="note">{{ facts.measured.note }} The limits are what CI enforces on every change. A figure measured only fails nothing yet.</p>
+        <p class="note">{{ facts.measured.note }} The limits are what CI enforces on every change. A figure measured only fails nothing.</p>
         <h3>One binary, nine tools</h3>
         <p><code>ktb</code> is an MCP server and a CLI in one file. Each of the nine MCP tools has a command of the same name that returns the same JSON. Ten more commands, such as <code>init</code>, <code>run</code> and <code>report</code>, are CLI only.</p>
         <p class="chips" aria-label="The nine tools">{% for t in facts.surface.tools %}<span class="chip">{{ t }}</span>{% endfor %}</p>
