@@ -136,7 +136,7 @@ usd = 3.1
 - **No task text and no names.** The member id is random. It is made once per clone and kept in the run state.
 - **One file per clone,** so two engineers never edit the same file.
 
-`ktb plan` reads every other member's file, so a teammate's runs teach your router. [Routing and learning](@/docs/routing.md#teams) says how the counts are used.
+`ktb plan` reads every other member's file, so a teammate's runs teach your router. It skips a file that is a link, a FIFO or not a regular file, is over 256 KiB, doesn't parse, or has a row counting more than 1,000,000 outcomes. Each skipped file is named in the plan's `warn` list, and the plan goes on without it: fix or delete the file. A `.ktesio/learned` folder that is a link is not followed; plan names it and reads no file in it. [Routing and learning](@/docs/routing.md#teams) says how the counts are used.
 
 ## Two sessions in one checkout
 
