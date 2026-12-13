@@ -23,6 +23,15 @@ impl Drop for Ctx {
     }
 }
 
+/// Removes a folder a test made by hand when the test ends, failing or not.
+struct Rm(PathBuf);
+
+impl Drop for Rm {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn put(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -581,6 +590,47 @@ fn record_search_ranks_a_title_match_over_body_mentions() {
     assert!(!ids.contains(&"dec-cccccc".to_string()), "{ids:?}");
 }
 
+/// int-qfs6ja#ac5: a superseded record keeps its place in the full-text
+/// list (ranking only live records was measured and not kept), but it is
+/// never an answer; the record that replaced it is.
+#[test]
+fn a_superseded_record_is_never_a_recall_answer() {
+    let mut c = Ctx::empty("superseded", "");
+    let r = c.dir.clone();
+    rec(
+        &r,
+        "dec-aaaaaa",
+        "decision",
+        "Flaky checks retry twice",
+        "",
+        "A flaky check is retried twice before it fails.",
+    );
+    rec(
+        &r,
+        "dec-bbbbbb",
+        "decision",
+        "Flaky checks retry once",
+        "supersedes = [\"dec-aaaaaa\"]\n",
+        "A flaky check gets one retry.",
+    );
+    for (i, t) in ["Logging", "Colours", "Tabs", "Exit codes", "Paging"]
+        .iter()
+        .enumerate()
+    {
+        rec(
+            &r,
+            &format!("dec-e{i}e{i}e{i}"),
+            "decision",
+            t,
+            "",
+            "Unrelated.",
+        );
+    }
+    c.pack("x", &[], &[], Some("fast"));
+    let ids = recall_text(&c.store, None, "how often is a flaky check retried", 5).unwrap();
+    assert_eq!(ids, ["dec-bbbbbb"], "{ids:?}");
+}
+
 /// A tiny WordPiece model folder (the format `ktesio_embed::convert_dir` reads).
 fn tiny_model(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
@@ -622,6 +672,7 @@ fn tiny_model(dir: &Path) {
 fn a_local_model_adds_vector_hits_when_no_file_is_named() {
     let model = std::env::temp_dir().join(format!("ktesio-ctx-model-{}", std::process::id()));
     let _ = fs::remove_dir_all(&model);
+    let _rm = Rm(model.clone());
     tiny_model(&model);
     let mut c = Ctx::empty(
         "vectors",
@@ -653,7 +704,6 @@ fn a_local_model_adds_vector_hits_when_no_file_is_named() {
         "Config parsing is done at start.",
     );
     let out = c.pack("parse config files", &[], &[], None);
-    let _ = fs::remove_dir_all(&model);
     assert!(index_summary(&c.store).unwrap()["vectors"] > 0);
     // With no file named, the best hits become the code in scope.
     let code = section(&out.pack, "Code in scope");

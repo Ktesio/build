@@ -40,6 +40,7 @@ impl Sandbox {
             .env("HOME", self.dir.join("home"))
             .env("PATH", self.path())
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

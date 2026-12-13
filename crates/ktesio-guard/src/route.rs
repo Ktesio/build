@@ -579,6 +579,15 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// int-1f33gv#ac1: plan's sizing reads a file in the repo, and a link
     /// to one there, but not a link to a file elsewhere or to a device.
     #[cfg(unix)]
@@ -586,6 +595,7 @@ mod tests {
     fn sizing_reads_only_regular_files_in_the_repo() {
         let dir = std::env::temp_dir().join(format!("ktesio-route-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let _rm = Rm(dir.clone());
         let (root, out) = (dir.join("repo"), dir.join("outside"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&out).unwrap();
@@ -607,7 +617,6 @@ mod tests {
         link("docs", &out);
         assert!(!folder_inside(&root, &root.join("docs/secret.rs")));
         assert!(folder_inside(&root, &root.join("a.rs")));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn file(s: &Store, id: i64, path: &str, lines: i64) {
@@ -644,6 +653,7 @@ mod tests {
     fn size_is_what_the_task_touches() {
         let root = std::env::temp_dir().join(format!("kt-route-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let _rm = Rm(root.clone());
         std::fs::create_dir_all(root.join("src/pay")).unwrap();
         let s = Store::memory().unwrap();
         for (id, path, text) in [
@@ -723,7 +733,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d.files, 2, "{d:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// int-4rf5s5#ac1, int-4rf5s5#ac2: users score for the kinds and tags
