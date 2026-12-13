@@ -40,7 +40,7 @@ Sync is incremental. An unchanged file costs a `stat`, and text that was embedde
 Search uses full text and embeddings together. The embeddings run locally, inside the `ktb` binary: there is no service to call and no network at query time.
 
 - **The model.** `minishlab/potion-base-8M` by default, a static [model2vec](https://github.com/MinishLab/model2vec) model.
-- **The one download.** The first sync fetches the model with `curl` into the user cache folder, once per machine, over https only, at most 1 GiB a file, each try cut off after 10 minutes. Every repo on the machine shares it. `KTESIO_HOME` moves the folder.
+- **The one download.** The first sync fetches the model with `curl` into the user cache folder, once per machine, over https only, at most 1 GiB a file, each try cut off after 10 minutes. Every repo on the machine shares it. When several sessions start at once, one fetches and the others wait for it under a lock (up to 31 minutes), then load its copy. `KTESIO_HOME` moves the folder.
 - **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept. The next sync after a change of model embeds everything again.
 - **Without a model.** Search falls back to full text plus graph walks, as it does when the model files are broken. The `embeddings` row of `ktb doctor` says when that is the case, and why.
 
