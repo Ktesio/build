@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use ktesio_store::rusqlite::Connection;
 use serde_json::{Value, json};
 
-/// Stand-in for `[run] cmd`. Every attempt appends its task to work.txt;
-/// the first task's attempt then says it started and waits for `go`.
+/// Stand-in for `[run] cmd`. Every attempt appends its task to its own
+/// file, f<idx>.txt; the first task's attempt then says it started and
+/// waits for `go`.
 const CMD: &str = r#"#!/bin/sh
 cat > /dev/null
-echo "$KTESIO_TASK" >> work.txt
+echo "$KTESIO_TASK" >> "f$KTESIO_TASK_IDX.txt"
 if [ "$KTESIO_TASK_IDX" = 0 ]; then
   : > "$FAKE_TMP/started"
   i=0; while [ ! -f "$FAKE_TMP/go" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
@@ -102,9 +103,9 @@ impl Repo {
             .unwrap();
         json(ch.wait_with_output().unwrap())
     }
-    /// `ktb run SLICE` in the background, once its first attempt started.
-    fn start(&self, slice: &str) -> Child {
-        let ch = self.cmd(&["run", slice]).spawn().unwrap();
+    /// `ktb run TARGET` in the background, once its first attempt started.
+    fn start(&self, target: &str) -> Child {
+        let ch = self.cmd(&["run", target]).spawn().unwrap();
         let t0 = Instant::now();
         while !self.dir.join("tmp/started").exists() {
             assert!(
@@ -144,12 +145,43 @@ fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-fn task(goal: &str) -> Value {
-    json!({"goal": goal, "files": ["work.txt"], "check": "test -f work.txt"})
+impl Repo {
+    fn out(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(self.root())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+    fn slice_status(&self, slice: &str) -> String {
+        let db = Connection::open(self.root().join(".ktesio/cache/index.db")).unwrap();
+        db.query_row("SELECT status FROM slices WHERE id=?1", [slice], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
 }
 
-fn kept(id: &str, goal: &str) -> Value {
-    json!({"id": id, "goal": goal, "files": ["work.txt"], "check": "test -f work.txt"})
+/// The task at plan index `i`: it writes and checks its own file.
+fn task(i: usize, goal: &str) -> Value {
+    let f = format!("f{i}.txt");
+    json!({"goal": goal, "files": [&f], "check": format!("test -f {f}")})
+}
+
+fn kept(id: &str, i: usize, goal: &str) -> Value {
+    let mut t = task(i, goal);
+    t["id"] = json!(id);
+    t
+}
+
+fn task_ids(p: &Value) -> Vec<String> {
+    p["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_string())
+        .collect()
 }
 
 fn statuses(v: &Value) -> Vec<(String, String)> {
@@ -172,7 +204,7 @@ fn statuses(v: &Value) -> Vec<(String, String)> {
 #[test]
 fn second_run_in_a_checkout_exits_on_the_lock() {
     let r = Repo::new("second");
-    let p = r.plan(json!({"tasks": [task("one"), task("two")]}));
+    let p = r.plan(json!({"tasks": [task(0, "one"), task(1, "two")]}));
     let slice = p["slice"].as_str().unwrap();
     let first = r.start(slice);
 
@@ -201,25 +233,28 @@ fn second_run_in_a_checkout_exits_on_the_lock() {
 
 /// int-xnc5a1#ac6: a re-plan while the run goes on drops a task it hasn't
 /// reached, then (in a second repo) the task whose attempt is running.
-/// Either one is `removed`; the run neither aborts nor stops on verify,
-/// runs the rest and passes, and the slice ends done.
+/// Each task writes its own file. Either one is `removed`; the run neither
+/// aborts nor stops on verify, runs the rest and passes, and the slice ends
+/// done. The running task's work is stashed, so the next task's commit
+/// neither holds on it nor takes it in.
 #[test]
 fn a_task_removed_by_a_re_plan_lets_the_run_finish() {
     for drop_running in [false, true] {
         let r = Repo::new(if drop_running { "running" } else { "ahead" });
-        let p = r.plan(json!({"tasks": [task("one"), task("two"), task("three")]}));
+        let p = r.plan(json!({"tasks": [task(0, "one"), task(1, "two"), task(2, "three")]}));
         let slice = p["slice"].as_str().unwrap();
-        let ids: Vec<String> = p["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["id"].as_str().unwrap().to_string())
-            .collect();
+        let ids = task_ids(&p);
         let ch = r.start(slice);
         let (keep, gone) = if drop_running {
-            (vec![kept(&ids[1], "two"), kept(&ids[2], "three")], &ids[0])
+            (
+                vec![kept(&ids[1], 1, "two"), kept(&ids[2], 2, "three")],
+                &ids[0],
+            )
         } else {
-            (vec![kept(&ids[0], "one"), kept(&ids[2], "three")], &ids[1])
+            (
+                vec![kept(&ids[0], 0, "one"), kept(&ids[2], 2, "three")],
+                &ids[1],
+            )
         };
         let re = r.plan(json!({"slice": slice, "tasks": keep}));
         assert!(
@@ -247,15 +282,87 @@ fn a_task_removed_by_a_re_plan_lets_the_run_finish() {
                 removed["attempts"][0]["failure"], "removed by a re-plan",
                 "{v}"
             );
+            assert_eq!(removed["stash"], "stash@{0}", "{v}");
+            assert!(
+                r.out(&["stash", "list"])
+                    .contains(&format!("ktb: removed {gone}")),
+                "{}",
+                r.out(&["stash", "list"])
+            );
+            assert!(!r.root().join("f0.txt").exists());
+            assert_eq!(r.out(&["ls-files", "f0.txt"]), "");
         } else {
             assert!(removed["attempts"].as_array().unwrap().is_empty(), "{v}");
+            assert!(removed.get("stash").is_none(), "{v}");
         }
-        let db = Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
-        let st: String = db
-            .query_row("SELECT status FROM slices WHERE id=?1", [slice], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(st, "done");
+        let committed = if drop_running {
+            ["f1.txt", "f2.txt"]
+        } else {
+            ["f0.txt", "f2.txt"]
+        };
+        for f in committed {
+            assert_eq!(r.out(&["ls-files", f]).trim(), f);
+        }
+        assert_eq!(
+            r.out(&["status", "--porcelain", "--", ".", ":(exclude).ktesio"]),
+            ""
+        );
+        assert_eq!(r.slice_status(slice), "done");
     }
+}
+
+/// int-xnc5a1#ac6: a re-plan mid-run that only adds a task leaves the run
+/// without a pass and the slice open for the next run; a single-task run
+/// whose task a re-plan drops doesn't pass either, and a re-plan that
+/// closes the slice keeps it closed.
+#[test]
+fn a_re_plan_that_adds_or_closes_does_not_pass_the_run() {
+    // Adds a task: the run finishes its own, the slice stays open.
+    let r = Repo::new("adds");
+    let p = r.plan(json!({"tasks": [task(0, "one"), task(1, "two")]}));
+    let slice = p["slice"].as_str().unwrap();
+    let ids = task_ids(&p);
+    let ch = r.start(slice);
+    let re = r.plan(json!({"slice": slice, "tasks": [
+        kept(&ids[0], 0, "one"), kept(&ids[1], 1, "two"), task(2, "three")
+    ]}));
+    assert_eq!(re["tasks"].as_array().map(Vec::len), Some(3), "{re}");
+    let (code, v) = r.finish(ch);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["pass"], false, "{v}");
+    let done: Vec<(String, String)> = ids.iter().map(|i| (i.clone(), "done".into())).collect();
+    assert_eq!(statuses(&v), done, "{v}");
+    assert_eq!(r.slice_status(slice), "open");
+    drop(r);
+
+    // Single-task run of a task a re-plan drops.
+    let r = Repo::new("single");
+    let p = r.plan(json!({"tasks": [task(0, "one"), task(1, "two")]}));
+    let slice = p["slice"].as_str().unwrap();
+    let ids = task_ids(&p);
+    let ch = r.start(&ids[0]);
+    r.plan(json!({"slice": slice, "tasks": [kept(&ids[1], 1, "two")]}));
+    let (code, v) = r.finish(ch);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["pass"], false, "{v}");
+    assert_eq!(
+        statuses(&v),
+        vec![(ids[0].clone(), "removed".into())],
+        "{v}"
+    );
+    drop(r);
+
+    // Closes the slice mid-run: the running task is removed and the slice
+    // stays closed.
+    let r = Repo::new("close");
+    let p = r.plan(json!({"tasks": [task(0, "one"), task(1, "two")]}));
+    let slice = p["slice"].as_str().unwrap();
+    let ch = r.start(slice);
+    let o = r.run(&["plan", "--close", slice]);
+    assert!(o.status.success(), "{}", err(&o));
+    let (code, v) = r.finish(ch);
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["pass"], false, "{v}");
+    assert_eq!(v["tasks"][0]["status"], "removed", "{v}");
+    assert_eq!(r.slice_status(slice), "closed");
 }

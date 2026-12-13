@@ -42,7 +42,8 @@ pub struct TaskRun {
     /// unavailable (the host failed: the task keeps its state, records no
     /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
     /// stays in the tree and the run stops), removed (a re-plan dropped it
-    /// mid-run; the run goes on), or planned (dry run).
+    /// mid-run; a running attempt's work is stashed and the run goes on),
+    /// or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -536,10 +537,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     // A check ended by the signal: no outcome was recorded.
                     Err(_) if signal::caught().is_some() => None,
                     // A re-plan removed the task while its attempt ran:
-                    // nothing to verify it against, and the run goes on.
-                    // Its work stays in the tree.
+                    // nothing to verify it against. Its work is stashed, as
+                    // a stopped task's is, so the next task's verify
+                    // neither holds on it nor commits it; the run goes on.
                     Err(_) if ktesio_guard::task(store, &t.id)?.is_none() => {
                         tr.status = "removed".into();
+                        tr.stash = stash(&repo.root, &format!("ktb: removed {}", t.id));
                         tr.attempts.push(Attempt {
                             tier: t.tier.clone(),
                             model,
@@ -635,26 +638,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     tr.status = "stopped".into();
                     blocked.insert(row.idx);
                     // Keep the stopped branch's work, out of the way of the next task.
-                    let msg = format!("ktb: stopped {}", t.id);
-                    if git(
-                        &repo.root,
-                        &[
-                            "stash",
-                            "push",
-                            "-u",
-                            "-m",
-                            &msg,
-                            "--",
-                            ".",
-                            ":(exclude).ktesio",
-                        ],
-                    )
-                    .is_some()
-                        && git(&repo.root, &["stash", "list", "-1"])
-                            .is_some_and(|l| l.contains(&msg))
-                    {
-                        tr.stash = "stash@{0}".into();
-                    }
+                    tr.stash = stash(&repo.root, &format!("ktb: stopped {}", t.id));
                     break;
                 }
             }
@@ -668,40 +652,86 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             break;
         }
     }
-    // A re-plan changed the slice under the run: what it holds now decides
-    // whether it is done, and its status stays as the re-plan and verify
-    // left it (open with work left, done with its last task, closed).
-    let replanned = out.tasks.iter().any(|t| t.status == "removed");
+    // A re-plan may change the slice under the run: dropping tasks (then
+    // `removed`, or gone while verify ran) or adding some. What the slice
+    // holds now decides whether it is done.
+    let now = rows(store, &slice)?;
+    let replanned = out.tasks.iter().any(|t| t.status == "removed")
+        || now.iter().map(|r| &r.id).collect::<BTreeSet<_>>()
+            != all.iter().map(|r| &r.id).collect::<BTreeSet<_>>();
     out.pass = out.interrupted.is_empty()
         && out.stopped.is_empty()
-        && out
-            .tasks
-            .iter()
-            .all(|t| t.status == "done" || t.status == "removed")
-        && (!replanned
-            || only.is_some()
-            || rows(store, &slice)?.iter().all(|r| r.status == "done"));
+        && if only.is_some() {
+            // A single task passes when it ran to done; a removed one didn't.
+            out.tasks.iter().all(|t| t.status == "done")
+        } else {
+            out.tasks
+                .iter()
+                .all(|t| t.status == "done" || t.status == "removed")
+                && !now.is_empty()
+                && now.iter().all(|r| r.status == "done")
+        };
     // A host failure leaves the slice open, so a bare `ktb run` and
     // `ktb status` lead back to its planned task once the host is back.
     let host_down = out.tasks.iter().any(|t| t.status == "unavailable");
-    if !a.dry_run && only.is_none() && !replanned {
-        let status = if out.pass {
-            "done"
-        } else if host_down {
-            "open"
+    let failed = !out.interrupted.is_empty()
+        || !out.stopped.is_empty()
+        || out
+            .tasks
+            .iter()
+            .any(|t| !matches!(t.status.as_str(), "done" | "removed" | "unavailable"));
+    let status = if out.pass {
+        Some("done")
+    } else if host_down {
+        Some("open")
+    } else if failed || !replanned {
+        Some("stopped")
+    } else {
+        // Only tasks a re-plan added are left: the slice stays open for
+        // the next run.
+        None
+    };
+    if let Some(status) = status.filter(|_| !a.dry_run && only.is_none()) {
+        // A run never reopens a closed slice. After a re-plan it changes
+        // only a slice still open, so it keeps the status the re-plan and
+        // verify set (dec-yq0md3).
+        let sql = if replanned {
+            "UPDATE slices SET status=?2 WHERE id=?1 AND status='open'"
         } else {
-            "stopped"
+            "UPDATE slices SET status=?2 WHERE id=?1 AND status!='closed'"
         };
         store
             .conn
-            .execute(
-                "UPDATE slices SET status=?2 WHERE id=?1",
-                params![slice, status],
-            )
+            .execute(sql, params![slice, status])
             .map_err(|e| Error::env(e.to_string()))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Stash the tree's work (not `.ktesio`) under `msg`, out of the way of
+/// the next task; `stash@{0}` when a stash was made, else empty.
+fn stash(root: &std::path::Path, msg: &str) -> String {
+    let made = git(
+        root,
+        &[
+            "stash",
+            "push",
+            "-u",
+            "-m",
+            msg,
+            "--",
+            ".",
+            ":(exclude).ktesio",
+        ],
+    )
+    .is_some()
+        && git(root, &["stash", "list", "-1"]).is_some_and(|l| l.contains(msg));
+    if made {
+        "stash@{0}".into()
+    } else {
+        String::new()
+    }
 }
 
 /// Why a task is `removed`: a re-plan dropped it while the run went on.
