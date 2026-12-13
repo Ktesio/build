@@ -252,8 +252,11 @@ pub(crate) fn revert_keep_records(
             first_line(&String::from_utf8_lossy(&out.stderr)),
         ))),
         // A post-commit hook hung: the revert is made.
-        Ok(crate::bounded::Ended::Stopped { landed: true }) => Ok(()),
-        Ok(crate::bounded::Ended::Stopped { landed: false }) => Err(undo(Fail::Stopped(limit))),
+        Ok(crate::bounded::Ended::Stopped {
+            landed: Some(true), ..
+        }) => Ok(()),
+        // Not made, or HEAD unreadable: resetting to `head` drops it either way.
+        Ok(crate::bounded::Ended::Stopped { .. }) => Err(undo(Fail::Stopped(limit))),
         Err(e) => Err(undo(Fail::Step("git commit", e.to_string()))),
     }
 }

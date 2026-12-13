@@ -1882,15 +1882,46 @@ fn git_waiting(
     }
 }
 
+/// How a task's `git commit` ended.
+enum Commit {
+    /// It was made; with a flag when a `post-commit` hook was stopped.
+    Made(Option<String>),
+    /// Nothing landed: the index is put back.
+    Failed(Error),
+    /// Stopped, and HEAD could not be read after: the index is left alone.
+    Unsure(Error),
+}
+
 /// A task's `git commit`, waiting out another git's `index.lock` as
 /// [`git_waiting`] does, each try stopped after `limit`
-/// (`[verify] commit_timeout_s`). `Ok(true)` when it was stopped after the
-/// commit landed: a `post-commit` hook hung.
-fn git_commit(repo: &Repo, args: &[&str], input: &str, limit: std::time::Duration) -> Result<bool> {
-    match git_waiting_for(repo, args, input, COMMIT_LOCK_WAIT, Some(limit))? {
-        bounded::Ended::Done(out) => checked(args, out).map(|_| false),
-        bounded::Ended::Stopped { landed: true } => Ok(true),
-        bounded::Ended::Stopped { landed: false } => Err(Error::env(bounded::stopped(limit))),
+/// (`[verify] commit_timeout_s`).
+fn git_commit(repo: &Repo, args: &[&str], input: &str, limit: std::time::Duration) -> Commit {
+    let s = limit.as_secs();
+    match git_waiting_for(repo, args, input, COMMIT_LOCK_WAIT, Some(limit)) {
+        Err(e) => Commit::Failed(e),
+        Ok(bounded::Ended::Done(out)) => match checked(args, out) {
+            Ok(_) => Commit::Made(None),
+            Err(e) => Commit::Failed(e),
+        },
+        Ok(bounded::Ended::Stopped {
+            landed: Some(true),
+            hooks,
+        }) => Commit::Made(Some(if hooks {
+            format!(
+                "committed, but a post-commit hook was still running after {s} s (`[verify] commit_timeout_s`) and was stopped"
+            )
+        } else {
+            format!(
+                "committed, but git was still running a post-commit hook after {s} s (`[verify] commit_timeout_s`): git was stopped, the hook may still be running"
+            )
+        })),
+        Ok(bounded::Ended::Stopped {
+            landed: Some(false),
+            ..
+        }) => Commit::Failed(Error::env(bounded::stopped(limit))),
+        Ok(bounded::Ended::Stopped { landed: None, .. }) => {
+            Commit::Unsure(Error::env(bounded::unsure(limit)))
+        }
     }
 }
 
@@ -2911,19 +2942,17 @@ pub fn verify(
                     out.left_out.sort();
                 }
             }
-            if let Err(e) = ok {
-                // The moves were for this commit.
-                for m in out.moved.drain(..) {
-                    let _ = std::fs::remove_file(repo.root.join(&m.path));
+            match ok {
+                Commit::Made(flag) => out.flags.extend(flag),
+                Commit::Unsure(e) => return Err(e),
+                Commit::Failed(e) => {
+                    // The moves were for this commit.
+                    for m in out.moved.drain(..) {
+                        let _ = std::fs::remove_file(repo.root.join(&m.path));
+                    }
+                    let spec = staged_spec(&stray, &staged_moves);
+                    return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
-                let spec = staged_spec(&stray, &staged_moves);
-                return Err(restore_index(repo, index.as_deref(), &spec, e));
-            }
-            if let Ok(true) = ok {
-                out.flags.push(format!(
-                    "committed, but a post-commit hook was still running after {} s (`[verify] commit_timeout_s`) and was stopped",
-                    limit.as_secs()
-                ));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()

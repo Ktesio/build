@@ -123,12 +123,19 @@ impl Repo {
     /// A `name` hook that writes its pid to `.git/<name>.pid` and sleeps
     /// for 10 minutes: the pid file's path.
     fn hang(&self, name: &str) -> PathBuf {
+        self.hang_after(name, "")
+    }
+    /// [`Repo::hang`], running the shell line `pre` first.
+    fn hang_after(&self, name: &str, pre: &str) -> PathBuf {
         let hook = self.root().join(".git/hooks").join(name);
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         let pid = self.root().join(format!(".git/{name}.pid"));
         std::fs::write(
             &hook,
-            format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 600\n", pid.display()),
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\n{pre}\nexec sleep 600\n",
+                pid.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -232,6 +239,22 @@ fn a_hung_commit_hook_is_stopped_and_the_server_answers() {
     assert!(!r.root().join(".git/index.lock").exists());
     assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "");
     assert_eq!(r.git(&["diff", "--name-only"]), "src/a.txt\n");
+    assert_eq!(r.git(&["log", "--format=%s"]), "start\n");
+}
+
+/// int-7j94kj#ac3: a pre-commit hook that ignores SIGTERM outlives git,
+/// which dies on it at once. It is killed with git's process group all the
+/// same, and the index is put back.
+#[test]
+fn a_hook_that_ignores_sigterm_is_killed_too() {
+    let r = Repo::new("trap");
+    let pid = r.hang_after("pre-commit", "trap '' TERM");
+    let o = r.run(&["verify", "Change a", "--commit", "--json"], "");
+    assert!(!o.ok, "{}", o.stdout);
+    assert!(o.stderr.contains("commit_timeout_s"), "{}", o.stderr);
+    assert!(ended(&pid), "the hook still runs");
+    assert!(!r.root().join(".git/index.lock").exists());
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "");
     assert_eq!(r.git(&["log", "--format=%s"]), "start\n");
 }
 
