@@ -53,20 +53,26 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | a check no attempt can fix: a missing tool, or one that needs a clean tree | it stops that branch at once and says why |
 | the attempt is stuck: it changes no file for `[run] stall_s` seconds, or passes `[run] timeout_s` | the attempt is stopped and the task escalates straight away. Its tokens still count |
 | the host finishes but never exits | the process is ended, and its result still counts |
+| the host fails: it can't start, it exits without success having printed no output tokens and changed no file, or it reports an error from its model API with a status, also in a result it lingers after (an outage, a rate limit, a spent quota) | the attempt isn't verified and records no outcome, so the tier's record is untouched. There is no retry, escalation or backoff: the whole run stops, the task keeps its state (planned, or failed after an earlier failed attempt), and the reply is printed with `stopped` set to `host unavailable: <error>`. Its tokens still count, any work it did stays in the tree, the slice stays open, and `ktb` exits 1. Run `ktb run` again once the host is back |
+| the host exits but leaves processes behind (a shell it moved to the background) | on Unix each host runs in its own process group, and what is left in it is killed as the host exits. A process that left the group keeps running, but `ktb` waits at most 5 s more for the output it still holds |
+| you press Ctrl-C, or `ktb` gets SIGTERM or SIGHUP | the agent's process group gets SIGTERM, then SIGKILL if any of it is still there after 10 s, and nothing new starts. The attempt isn't verified and records no outcome; its work stays in the tree. A check that was running is killed with its group. Spend is settled, the slice is marked `stopped`, the reply is printed with `interrupted` naming the signal, and `ktb` exits 128 plus the signal (130 for Ctrl-C) |
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
 | the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 
-A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going.
+A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going. The task's `stash` is the stash commit's sha, which still names that stash after later stashes move `stash@{0}`; `git stash apply <sha>` restores the work.
 
 Each task in the reply has a `status`:
 
 | Status | Meaning |
 | --- | --- |
 | `done` | verified and committed |
-| `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash` |
+| `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash`, at the sha in `stash` |
 | `paused` | an assumption must be settled first, or its commit is held over changes it would leave out |
 | `skipped` | a task it depends on stopped or paused |
 | `capped` | a goal run's cap was reached before it started |
+| `interrupted` | Ctrl-C, SIGTERM or SIGHUP stopped it. Its work is in the tree |
+| `unavailable` | the host failed. The attempt recorded no outcome, the slice stays open and the run stopped |
+| `error` | verify itself failed, for example git or the state store. Its work is in the tree, the run stopped, and `stopped` says `verify failed: <error>` |
 | `planned` | a dry run |
 
 [Escalation](@/docs/routing.md#escalation) explains the retry and tier steps.
@@ -110,13 +116,14 @@ The run stops on its own:
 - when every intent left is on hold;
 - when the cap is reached. Nothing new starts once the metered spend reaches it. A session that reaches it while running is asked about first, as described below;
 - when a call reports no usage at all, or no cost while the only cap is in USD, since the cap can't be enforced after that. Codex reports tokens only, so use `--max-tokens` there;
-- after twice as many sessions as there were unfinished intents at the start.
+- after twice as many sessions as there were unfinished intents at the start;
+- on Ctrl-C, SIGTERM or SIGHUP. The session's process group gets SIGTERM and up to 15 s to end, so its nested run stops its agent and settles as above, then SIGKILL; any agent still listed is killed, open spend rows are closed and the run is marked stopped, with no question left open. `stopped` starts with `interrupted by SIGINT` (or the signal that came), the session's work stays in the tree, and `ktb` exits 128 plus the signal.
 
 One session may take `[run] session_s` seconds, its nested runs included. A session killed at that limit also ends the agents its nested run started.
 
 ## At the cap
 
-The run checks each session every 2 seconds, counting the usage it has reported so far. When the cap is reached mid-session, the session keeps running and the run asks what to do, on stderr and in `ktb status` (its `next`). Its nested run starts no new attempt until there is an answer.
+The run checks each session every 2 seconds, counting the usage it has reported so far. When the cap is reached mid-session, the session keeps running and the run asks what to do, on stderr and in `ktb status` (its `next`). Its nested run starts no new attempt until there is an answer. If the goal run's `ktb` dies with the question open, the nested run stops waiting and leaves its task `capped`.
 
 Answer with `ktb run --answer WORD [RUN]` from any shell, or type the word in the terminal that runs the goal. Without `RUN`, the answer goes to the newest goal run that is waiting.
 
@@ -149,8 +156,8 @@ A goal run's reply has:
 | `pass` | true when the goal is done |
 | `stopped` | why it ended early |
 | `steps` | one per session: `intent`, `done`, `tokens`, `usd`, `ms` and `reply` |
-| `stashes` | the work of stopped tasks kept in `git stash`, when there is any |
+| `stashes` | the work of stopped tasks kept in `git stash`, when there is any, each as `<sha> ktb: stopped ...`. `git stash apply <sha>` restores one |
 | `cap` and `spent` | the cap, and the spend across the goal's counted runs. See [Spend caps](@/docs/budgets.md#spend-caps) |
 | `order` | on a dry run: the unfinished intents in build order |
 
-`ktb run` exits 1 when the slice or the goal is not done.
+`ktb run` exits 1 when the slice or the goal is not done, and 128 plus the signal when Ctrl-C, SIGTERM or SIGHUP stopped it.
