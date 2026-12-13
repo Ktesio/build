@@ -40,7 +40,7 @@ pub struct Spent {
 }
 
 fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
 }
 
 fn now() -> i64 {
@@ -287,7 +287,8 @@ pub struct GoalOut {
     pub order: Vec<String>,
     pub cap: Cap,
     pub spent: Spent,
-    /// Work of stopped tasks, kept in `git stash`: `stash@{n} ktb: stopped tsk-...`.
+    /// Work of stopped tasks, kept in `git stash`: `<sha> ktb: stopped tsk-...`,
+    /// restored with `git stash apply <sha>`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stashes: Vec<String>,
     pub ms: u64,
@@ -413,7 +414,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     );
     let _ = std::fs::remove_file(&pids);
     out.spent = spent(store, &id)?;
-    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%gd %s"])
+    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%H %s"])
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
@@ -698,22 +699,7 @@ fn unlist(pids: &std::path::Path, pgid: u32) {
 
 /// Stash a stopped session's uncommitted work; true when there was some.
 fn stash_part(root: &std::path::Path, part: &str) -> bool {
-    let msg = format!("ktb: stopped {part} at the cap");
-    ktesio_model::git(
-        root,
-        &[
-            "stash",
-            "push",
-            "-u",
-            "-m",
-            &msg,
-            "--",
-            ".",
-            ":(exclude).ktesio",
-        ],
-    )
-    .is_some()
-        && ktesio_model::git(root, &["stash", "list", "-1"]).is_some_and(|l| l.contains(&msg))
+    crate::runner::stash_work(root, &format!("ktb: stopped {part} at the cap")).is_some()
 }
 
 /// Unfinished intents under `goal`, in the order a run would build them,
@@ -776,7 +762,10 @@ pub fn human(o: &GoalOut) -> String {
         s.push_str(&format!("stopped: {}\n", o.stopped));
     }
     for st in &o.stashes {
-        s.push_str(&format!("stashed: {st} (`git stash pop` to restore)\n"));
+        let (sha, msg) = st.split_once(' ').unwrap_or((st, ""));
+        s.push_str(&format!(
+            "stashed: {msg} (`git stash apply {sha}` to restore)\n"
+        ));
     }
     let cap = match (o.cap.usd > 0.0, o.cap.tokens > 0) {
         (true, true) => format!("${:.2} / {} tokens", o.cap.usd, o.cap.tokens),

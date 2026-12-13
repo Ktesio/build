@@ -65,6 +65,8 @@ Details that matter when you read the diff:
 
 - **MCP entry.** Each file gets a server named `ktesio` that starts `ktb mcp`. Other servers in the file stay as they are. The Codex entry also sets `default_tools_approval_mode = "approve"`, because `codex exec` refuses MCP calls that would need an approval. If a commit deleted `.codex/config.toml`, `ktb init` with no `--host` and `ktb update --init` leave it deleted and show it as `skipped` with that commit, and `ktb doctor`'s Codex `mcp client` row names the commit. `ktb init --host codex` writes it back.
 - **Git worktrees.** A host can start `ktb mcp` in another checkout than the one the session works in: Claude Code starts a project's servers in its main checkout, also for a session in one of its worktrees. When the client answers MCP `roots/list` (Claude Code does), the server asks before each tool call and acts on the checkout of the first root, so records, run state and `verify`'s commit land in the worktree. A first root in a git checkout with no `ktesio.toml` fails the call rather than falling back to the server's checkout. A client that offers no roots gets the folder the server started in, and so does one that never answers, with a note in the reply that says so; there, and for subagents that work in their own worktrees (they share the session's server), run `ktb <tool> --json` from the worktree.
+- **Records between calls.** On unix, `ktb mcp` keeps the records it parsed from one tool call to the next. It parses a kind again only when that kind's folder lists something new: a file added, removed or renamed, or a changed size, modified time, inode or change time. So an edit made between calls is still seen. On other systems, and when `.ktesio` or a kind folder is a symlink, it parses every record again on each call.
+- **Config between calls.** `ktb mcp` reads `ktesio.toml` on every tool call, so an edit to `[verify]`, `[index]`, budgets or tiers applies to the next call with no restart. It parses the file again only when its text changed. A file that no longer parses fails each call with the same error `ktb` gives, until it is fixed.
 - **Tier agents.** The model and effort in each agent file come from `[tiers.<host>]`. `ktb-triage` runs on the fast tier's model at medium effort, and `ktb-review` on the balanced tier. A tier whose model is `default` gets no `model` line on Copilot CLI and ZCode, and no `model` in a Codex profile: the host picks.
 - **Claude Code.** `CLAUDE.md` gets an `@AGENTS.md` import, unless it already has one or is a symlink to `AGENTS.md`. Where symlinks fail, the skill folders are copied.
 - **Codex profiles are user-level.** Codex reads profiles only from its home folder, so they are the one thing `init` writes outside the repo. It writes them only after you confirm, or with `--yes`. Until then the step shows as `skipped`.
@@ -130,7 +132,7 @@ What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old
 
 ## What doctor shows
 
-`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH` or `mcp server` is `no`. Then it exits 3.
+`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH` or `mcp server` is `no`, or the index is damaged. Then it exits 3.
 
 An example, shortened:
 
@@ -163,7 +165,7 @@ Rows for Ktesio Build itself:
 | `old names` | shown when `kb-*` files from before the rename are left |
 | `on PATH` | where `ktb` is and its version. Hosts start the MCP server as `ktb mcp`, so it must be on PATH. `partial` when it is older than the latest release the daily update check last saw (run `ktb update`; doctor reads that check's cache and fetches nothing), or when a newer `ktb` later on PATH or in mise's installs loses to it: the row names both and how to use the newer one. A version mise is set to counts as chosen |
 | `mcp server` | an in-process test: initialize, list the tools, call `status` |
-| `index` | files, symbols, edges and vectors in the index, and the commit it was synced at |
+| `index` | files, symbols, edges and vectors in the index, and the commit it was synced at. `no` when `index.db` is damaged: SQLite's `quick_check` reads every page, and the fallback names the remedy (see [Search](@/docs/search.md)) |
 | `embeddings` | the model and its dimensions, or why search runs without one |
 
 Rows for each host that is in `ktesio.toml` or detected on the machine:

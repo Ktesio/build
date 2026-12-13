@@ -496,6 +496,38 @@ fn a_repeated_pack_is_served_from_the_cache_until_a_file_changes() {
     assert!(after.pack.contains("### src/view.rs (rust, 3 lines)"));
 }
 
+/// int-gr9eha#ac1: a sync that fails after its data writes leaves the
+/// next pack built fresh, never served stale from the cache. Triggers on
+/// `meta` stand in for a crash at the generation bump.
+#[test]
+fn a_sync_failing_after_its_writes_leaves_no_stale_cached_pack() {
+    let mut c = Ctx::full("gen-tx", "");
+    c.pack("int-aaaaaa", &[], &[], None);
+    assert!(c.pack("int-aaaaaa", &[], &[], None).cached);
+    c.store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fault_i BEFORE INSERT ON meta WHEN NEW.k='gen'
+                 BEGIN SELECT RAISE(ABORT, 'fault'); END;
+             CREATE TRIGGER fault_u BEFORE UPDATE ON meta WHEN NEW.k='gen'
+                 BEGIN SELECT RAISE(ABORT, 'fault'); END;",
+        )
+        .unwrap();
+    put(
+        &c.dir,
+        "src/view.rs",
+        "pub fn render_ledger_view() -> i64 {\n    0\n}\n",
+    );
+    assert!(c.try_pack("int-aaaaaa", &[], &[], None).is_err());
+    c.store
+        .conn
+        .execute_batch("DROP TRIGGER fault_i; DROP TRIGGER fault_u;")
+        .unwrap();
+    let after = c.pack("int-aaaaaa", &[], &[], None);
+    assert!(!after.cached, "served the pack cached before the edit");
+    assert!(after.pack.contains("### src/view.rs (rust, 3 lines)"));
+}
+
 #[test]
 fn record_search_finds_active_records_by_text() {
     let mut c = Ctx::full("recall", "");

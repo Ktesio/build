@@ -3,7 +3,9 @@
 //! Hand-rolled and synchronous on purpose. The protocol surface Ktesio Build needs
 //! (initialize, ping, tools/list, tools/call) is small, and skipping an async
 //! runtime keeps the binary small and the cold start in single-digit
-//! milliseconds. Stores are opened lazily on the first tool call.
+//! milliseconds. Stores are opened lazily on the first tool call, and again
+//! on a later call when the cache file was deleted or replaced meanwhile.
+//! `ktesio.toml` is read on every call, so an edit applies to the next one.
 //!
 //! A host may start the server in another checkout than the one the session
 //! works in (Claude Code starts project servers in the main checkout of a
@@ -66,7 +68,7 @@ pub const TOOLS: &str = r#"[
 /// How long a tool call waits for the client's `roots/list` answer.
 const ROOTS_WAIT: Duration = Duration::from_secs(3);
 
-/// Session state: the repo is found and its config read on first use.
+/// Session state: the repo is found on first use, its config read each call.
 pub struct Server {
     cwd: PathBuf,
     client: Option<String>,
@@ -82,6 +84,8 @@ pub struct Server {
     /// The folder `repo` was found from.
     at: PathBuf,
     repo: Option<(Repo, Config)>,
+    /// The `ktesio.toml` text `repo`'s config was parsed from.
+    toml: Option<String>,
     store: Option<Store>,
     /// The framework block (framework, file) the session started under.
     deferred: Option<(&'static str, &'static str)>,
@@ -100,6 +104,7 @@ impl Server {
             session: Vec::new(),
             unanswered: None,
             repo: None,
+            toml: None,
             store: None,
             deferred: None,
             switched: false,
@@ -127,7 +132,18 @@ impl Server {
         if start != self.at {
             (self.repo, self.store, self.at) = (None, None, start.clone());
         }
-        if self.repo.is_none() {
+        // A cache deleted or replaced since it was opened would take this
+        // call's run state into a file no other ktb sees: open it again.
+        if self.store.as_ref().is_some_and(Store::moved) {
+            self.store = None;
+        }
+        if let Some((repo, cfg)) = &mut self.repo {
+            // A person may have edited ktesio.toml since the last call; the
+            // file is read each call and parsed again only when it changed.
+            if let Some(new) = Config::reload(&repo.root, &mut self.toml)? {
+                *cfg = new;
+            }
+        } else {
             let repo = Repo::discover(&start).map_err(|e| {
                 if start == self.cwd {
                     e
@@ -139,10 +155,17 @@ impl Server {
                     ))
                 }
             })?;
-            let cfg = Config::load(&repo.root)?;
+            self.toml = None;
+            let cfg = Config::reload(&repo.root, &mut self.toml)?.expect("a first read parses");
             self.repo = Some((repo, cfg));
         }
         Ok(self.repo.as_ref().expect("set above"))
+    }
+
+    /// How many record files this session's `Repo` has parsed.
+    #[doc(hidden)]
+    pub fn parsed(&self) -> usize {
+        self.repo.as_ref().map_or(0, |(r, _)| r.parsed())
     }
 
     /// The serve loop asks the client for its roots before this message.
@@ -274,9 +297,14 @@ impl Server {
             None | Some(Value::Null) => json!({}),
             Some(a) => a.clone(),
         };
-        // Each call reads the records afresh: a person may have edited one
-        // since the last call.
-        if let Some((repo, _)) = &self.repo {
+        // A person may have edited a record since the last call. On unix a
+        // kind's listing (inodes, change times in ns) shows any edit, so
+        // parsed records are kept; elsewhere, or when `.ktesio` or a kind
+        // folder is a symlink that can be pointed elsewhere, they are read
+        // afresh.
+        if let Some((repo, _)) = &self.repo
+            && (cfg!(not(unix)) || linked_folders(repo))
+        {
             repo.forget();
         }
         let out = self.run(name, args);
@@ -381,6 +409,14 @@ impl Server {
         };
         v.map_err(|e| Error::env(e.to_string()))
     }
+}
+
+/// Whether `.ktesio` or a kind folder in it is a symlink: retargeted, it
+/// can list another folder whose entries a kept parse cannot vouch for.
+fn linked_folders(repo: &Repo) -> bool {
+    let link = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+    link(&repo.root.join(model::KTESIO_DIR))
+        || model::Kind::ALL.iter().any(|&k| link(&repo.kind_dir(k)))
 }
 
 /// The digest tool's arguments: a digest, or settling one assumption.

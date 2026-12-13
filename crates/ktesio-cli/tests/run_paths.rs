@@ -631,11 +631,11 @@ fn stopped_task_escalates_stashes_and_skips_dependents() {
         );
     }
     assert!(at.iter().all(|x| x["ok"] == false), "{v}");
-    assert_eq!(a["stash"], "stash@{0}", "{v}");
-    let stash = r.git(&["stash", "list"]);
+    let stash = r.git(&["stash", "list", "-1", "--format=%H %s"]);
     assert!(
-        stash.contains(&format!("ktb: stopped {}", ids[0])),
-        "{stash}"
+        stash.starts_with(a["stash"].as_str().unwrap())
+            && stash.contains(&format!("ktb: stopped {}", ids[0])),
+        "{stash} {v}"
     );
     let b = task(ids[1]);
     assert_eq!(b["status"], "skipped", "{v}");
@@ -644,6 +644,45 @@ fn stopped_task_escalates_stashes_and_skips_dependents() {
     // The slice is closed as stopped: `ktb run` with no target finds none.
     let o = r.run(&["run", "--dry-run"], &[]);
     assert!(err(&o).contains("no open slice"), "{}", err(&o));
+}
+
+/// int-ed2rw5#ac4: two tasks stopped in one run each report their own
+/// stash by its commit sha, not the position `stash@{0}` that the second
+/// stash shifts; `git stash apply <sha>` restores each one.
+#[test]
+fn two_stopped_tasks_report_their_own_stash_sha() {
+    let r = Repo::new("stashsha", true, "");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "first never passes", "files": ["work.txt"], "check": "false"},
+        {"goal": "second never passes", "files": ["work.txt"], "check": "false"}
+    ]}));
+    let slice = p["slice"].as_str().unwrap();
+    let v = json(r.run(&["run", slice], &[]));
+    let tasks = v["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2, "{v}");
+    let mut shas = Vec::new();
+    for t in tasks {
+        assert_eq!(t["status"], "stopped", "{v}");
+        let sha = t["stash"].as_str().unwrap_or_default().to_string();
+        assert!(
+            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+            "stash is a commit sha: {v}"
+        );
+        let subject = r.git(&["log", "-1", "--format=%s", &sha]);
+        assert!(
+            subject.contains(&format!("ktb: stopped {}", t["id"].as_str().unwrap())),
+            "{sha} is {subject}"
+        );
+        shas.push(sha);
+    }
+    assert_ne!(shas[0], shas[1], "{v}");
+    r.git(&["stash", "apply", &shas[0]]);
+    assert!(
+        std::fs::read_to_string(r.root().join("work.txt"))
+            .unwrap()
+            .contains(tasks[0]["id"].as_str().unwrap()),
+        "the first task's work is back"
+    );
 }
 
 /// The human screen of a run: one line per task with its tiers, the last
@@ -1316,9 +1355,11 @@ fn pause_then_kill_keeps_commits_and_stashes_work() {
             && screen.contains("; its uncommitted work is stashed below"),
         "{screen}"
     );
+    let sha = r.git(&["rev-parse", "refs/stash"]);
     assert!(
         screen.contains(&format!(
-            "stashed: stash@{{0}} ktb: stopped {a} at the cap (`git stash pop` to restore)"
+            "stashed: ktb: stopped {a} at the cap (`git stash apply {}` to restore)",
+            sha.trim()
         )),
         "{screen}"
     );

@@ -5,6 +5,7 @@
 //! screen a person reads. `accept` / `reject` settle assumptions, and a
 //! reject lists exactly the commits built on it.
 
+mod bounded;
 mod check;
 mod citations;
 mod confirm;
@@ -144,12 +145,14 @@ pub struct VerifyOut {
 /// left in the tree for this task's intent.
 ///
 /// Each move is pushed to `written` as it lands, so the caller can remove
-/// the files when a later step fails. Returns the paths it staged.
+/// the files when a later step fails. `changed` is the tree's changes the
+/// verify started from. Returns the paths it staged.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
     t: &Task,
     msg: &str,
+    changed: &[String],
     written: &mut Vec<ktesio_model::Move>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
@@ -191,8 +194,8 @@ fn commit_moves(
     let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
     if !t.intent.is_empty() && ktesio_model::stranded(&records, &t.intent).is_none() {
         let (records, _) = repo.load(&Kind::ALL)?;
-        let loose: BTreeSet<String> = changed_files(repo)
-            .into_iter()
+        let loose: BTreeSet<&String> = changed
+            .iter()
             .filter(|p| p.starts_with(".ktesio/intents/"))
             .collect();
         let mut at = ktesio_model::live_intent(&records, &t.intent).to_string();
@@ -249,46 +252,58 @@ pub(crate) fn now() -> i64 {
 }
 
 pub(crate) fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
+}
+
+/// The working tree's changes, from one `git status`.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Paths changed against HEAD, staged or not, plus untracked ones;
+    /// never the cache or junk. Sorted.
+    pub files: Vec<String>,
+    /// Untracked, unignored paths, each file on its own, unfiltered.
+    pub untracked: Vec<String>,
+}
+
+/// The working tree's changes against HEAD, staged or not, and its
+/// untracked files, from one `git status --porcelain -z`. Unlike `git
+/// diff`, status writes back the index entries it refreshes, so a fresh
+/// clone's racily clean entries are hashed once, not on every call
+/// (dec-rnygjk). Before the first commit everything staged counts.
+pub fn changes(repo: &Repo) -> Changes {
+    let out = git(
+        &repo.root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .unwrap_or_default();
+    let mut c = Changes::default();
+    // `XY path\0`; a rename or copy adds `orig\0` after the new path.
+    let mut it = out.split('\0');
+    while let Some(e) = it.next() {
+        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
+            continue;
+        };
+        if xy.contains(['R', 'C']) {
+            it.next();
+        }
+        if path.is_empty() {
+            continue;
+        }
+        if xy == "??" {
+            c.untracked.push(path.to_string());
+        }
+        c.files.push(path.to_string());
+    }
+    c.files
+        .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
+    c.files.sort();
+    c.files.dedup();
+    c
 }
 
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
 pub fn changed_files(repo: &Repo) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    // NUL-separated: git quotes names with spaces or non-ASCII otherwise.
-    let names = |out: String| -> Vec<String> {
-        out.split('\0')
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    for args in [
-        &["diff", "--name-only", "-z", "HEAD"][..],
-        &["ls-files", "--others", "--exclude-standard", "-z"][..],
-    ] {
-        if let Some(out) = git(&repo.root, args) {
-            v.extend(names(out));
-        }
-    }
-    if v.is_empty() && git(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
-        // No commit yet: everything staged or not counts.
-        if let Some(out) = git(
-            &repo.root,
-            &[
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ],
-        ) {
-            v.extend(names(out));
-        }
-    }
-    v.retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
-    v.sort();
-    v.dedup();
-    v
+    changes(repo).files
 }
 
 /// Untracked files that are not this task's work, so they stay out of its
@@ -473,10 +488,11 @@ fn held_back(
         return Ok((ran_with, citing));
     }
     if h.checked {
-        let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+        // The unnamed files are changes against HEAD: those not untracked
+        // are tracked changes.
         ran_with.extend(
             code.iter()
-                .filter(|f| tracked.contains(f))
+                .filter(|f| !untracked.contains(f.as_str()))
                 .map(|f| f.to_string()),
         );
         // A file new since the slice that the commit's own code names as
@@ -868,17 +884,96 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Hash of the working tree's content state, for the verification cache.
-fn tree_key(repo: &Repo, files: &[String]) -> u64 {
+/// The check cache key: HEAD, the raw diff against it and the bytes of
+/// each changed file (a link's target). A raw diff with external diff tools
+/// and textconv off never runs a repo's `diff.external` and costs no patch
+/// text on a large change (dec-ypn0gk). Each entry keeps its modes, status
+/// and path; its blob ids go, since staging a file turns its zeros into an
+/// id: the key follows the content, staged or not, as the patch did. A
+/// submodule adds the commit checked out in it. None when a changed file
+/// can't be read (no access, or a name that isn't UTF-8): its bytes can't
+/// count, so its checks run uncached.
+fn tree_key(repo: &Repo, files: &[String]) -> Option<u64> {
     let head = git(&repo.root, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let diff = git(&repo.root, &["diff", "HEAD", "--binary"]).unwrap_or_default();
-    let mut s = format!("{head}\0{diff}");
-    for f in files {
-        if let Ok(b) = std::fs::read(repo.root.join(f)) {
-            s.push_str(&format!("\0{f}\0{:016x}", xxh3_64(&b)));
+    let raw = git(
+        &repo.root,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+        ],
+    )
+    .unwrap_or_default();
+    let mut s = head;
+    let mut paths: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    // Changed files on disk: their bytes are all the key has of them.
+    let mut must: BTreeSet<&str> = BTreeSet::new();
+    // `:<mode> <mode> <id> <id> <status>\0<path>\0` per entry.
+    let mut it = raw.split('\0');
+    while let (Some(meta), Some(path)) = (it.next(), it.next()) {
+        let f: Vec<&str> = meta.split(' ').collect();
+        if let [m1, m2, _, _, st] = f[..] {
+            s.push_str(&format!("\0{m1} {m2} {st}\0{path}"));
+            paths.insert(path);
+            if m2 == "160000" {
+                // A submodule's side reads as zeros too: its commit counts.
+                let at = bounded::head_commit(&repo.root.join(path));
+                s.push_str(&format!("\0{}", at.unwrap_or_default()));
+            } else if m2 != "000000" {
+                must.insert(path);
+            }
         }
     }
-    xxh3_64(s.as_bytes())
+    for f in paths {
+        let p = repo.root.join(f);
+        let b = match std::fs::read_link(&p) {
+            Ok(t) => Ok(t.to_string_lossy().into_owned().into_bytes()),
+            Err(_) => std::fs::read(&p),
+        };
+        match b {
+            Ok(b) => s.push_str(&format!("\0{f}\0{:016x}", xxh3_64(&b))),
+            Err(_) if must.contains(f) => return None,
+            Err(_) => {}
+        }
+    }
+    Some(xxh3_64(s.as_bytes()))
+}
+
+/// The cache key of check `cmd` on the tree `base` keys; None when the
+/// tree can't be keyed.
+fn check_key(base: Option<u64>, cmd: &str) -> Option<i64> {
+    base.map(|b| xxh3_64(format!("{b}\0{cmd}").as_bytes()) as i64)
+}
+
+/// Whether a check passed before on this tree.
+fn cache_has(store: &Store, key: Option<i64>) -> Result<bool> {
+    let Some(key) = key else { return Ok(false) };
+    store
+        .conn
+        .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
+        .map_err(st)?
+        .exists([key])
+        .map_err(st)
+}
+
+/// Remember a check that passed on this tree.
+fn cache_put(store: &Store, key: Option<i64>) -> Result<()> {
+    let Some(key) = key else { return Ok(()) };
+    store
+        .conn
+        .execute(
+            "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
+            params![key, now()],
+        )
+        .map(|_| ())
+        .map_err(st)
 }
 
 /// Why this task must wait: an assumption it builds on has used its leash
@@ -1746,7 +1841,10 @@ fn read_failure(ran: &mut [Ran], text: &str) {
 
 /// Stage the task's change: everything but tool droppings and `stray`.
 /// For a planned task, only its own paths instead ([`Staging::Only`]).
-fn stage(repo: &Repo, how: &Staging) -> Result<()> {
+/// `wrote` turns true once a git call of it has written the index: a git
+/// that fails writes nothing, so a first call failing leaves nothing to
+/// restore.
+fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
     let stray = match how {
         Staging::Except(s) => s,
         Staging::Only(own) => {
@@ -1760,6 +1858,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
             };
             if !here.is_empty() {
                 git_paths(repo, &["add", "-A"], &spec(here))?;
+                *wrote = true;
             }
             if !gone.is_empty() {
                 git_paths(
@@ -1767,6 +1866,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
                     &["rm", "-q", "--cached", "--ignore-unmatch"],
                     &spec(gone),
                 )?;
+                *wrote = true;
             }
             return Ok(());
         }
@@ -1774,22 +1874,40 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
     if stray.is_empty() {
         let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
         add.extend(JUNK);
-        return git(&repo.root, &add)
-            .map(|_| ())
-            .ok_or_else(|| Error::env("git add failed"));
+        git_checked(repo, &add, "", LOCK_WAIT)?;
+    } else {
+        // One exclude per stray file, on stdin: no argument-length limit.
+        git_paths(repo, &["add", "-A"], &staged_spec(how, &[]))?;
     }
-    // One exclude per stray file, on stdin: no argument-length limit.
-    let mut spec = String::from(".\0");
-    for j in JUNK {
-        spec.push_str(j);
-        spec.push('\0');
+    *wrote = true;
+    Ok(())
+}
+
+/// The NUL-separated pathspecs an attempt stages: what [`stage`] takes
+/// for `how`, and the `moved` paths. A failed commit restores just these.
+fn staged_spec(how: &Staging, moved: &[String]) -> String {
+    let mut spec = String::new();
+    match how {
+        Staging::Only(own) => {
+            for p in own {
+                spec.push_str(&format!(":(literal){p}\0"));
+            }
+        }
+        Staging::Except(stray) => {
+            spec.push_str(".\0");
+            for j in JUNK {
+                spec.push_str(j);
+                spec.push('\0');
+            }
+            for p in stray {
+                spec.push_str(&format!(":(exclude,literal){p}\0"));
+            }
+        }
     }
-    for p in stray {
-        spec.push_str(":(exclude,literal)");
-        spec.push_str(p);
-        spec.push('\0');
+    for p in moved {
+        spec.push_str(&format!(":(literal){p}\0"));
     }
-    git_paths(repo, &["add", "-A"], &spec)
+    spec
 }
 
 /// What a commit takes: every change but some paths, or only some.
@@ -1802,29 +1920,214 @@ enum Staging {
 
 /// Run git with NUL-separated pathspecs on stdin: no argument-length limit.
 fn git_paths(repo: &Repo, args: &[&str], spec: &str) -> Result<()> {
-    let out = std::process::Command::new("git")
+    let mut all = args.to_vec();
+    all.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    git_checked(repo, &all, spec, LOCK_WAIT).map(|_| ())
+}
+
+/// How long an index write waits out another git's `index.lock`.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// A commit waits longer: a sibling's commit hooks hold the lock a while.
+const COMMIT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run a git that writes the index, `input` on stdin; stdout on success,
+/// an error naming the command and git's words otherwise.
+fn git_checked(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+) -> Result<String> {
+    checked(args, git_waiting(repo, args, input, wait)?)
+}
+
+/// `out`'s stdout when git succeeded, else an error naming the command
+/// and git's words.
+fn checked(args: &[&str], out: std::process::Output) -> Result<String> {
+    if !out.status.success() {
+        return Err(Error::env(
+            format!(
+                "git {} failed: {} {}",
+                args[0],
+                String::from_utf8_lossy(&out.stderr).trim(),
+                String::from_utf8_lossy(&out.stdout).trim()
+            )
+            .trim_end()
+            .to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run a git that writes the index, `input` on stdin, and return how it
+/// ended. While another git holds `index.lock` (a sibling verify's commit
+/// and its hooks), it tries again, backing off from 20 ms, for up to
+/// `wait`: verifies take no lock of their own (dec-pa55dg). Err only when
+/// git can't start or the lock outlasts `wait`, naming the lock.
+fn git_waiting(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+) -> Result<std::process::Output> {
+    match git_waiting_for(repo, args, input, wait, None)? {
+        bounded::Ended::Done(out) => Ok(out),
+        bounded::Ended::Stopped { .. } => unreachable!("no time limit"),
+    }
+}
+
+/// How a task's `git commit` ended.
+enum Commit {
+    /// It was made; with a flag when a `post-commit` hook was stopped.
+    Made(Option<String>),
+    /// Nothing landed: the index is put back.
+    Failed(Error),
+    /// Stopped, and HEAD could not be read after: the index is left alone.
+    Unsure(Error),
+}
+
+/// A task's `git commit`, waiting out another git's `index.lock` as
+/// [`git_waiting`] does, each try stopped after `limit`
+/// (`[verify] commit_timeout_s`).
+fn git_commit(repo: &Repo, args: &[&str], input: &str, limit: std::time::Duration) -> Commit {
+    let s = limit.as_secs();
+    match git_waiting_for(repo, args, input, COMMIT_LOCK_WAIT, Some(limit)) {
+        Err(e) => Commit::Failed(e),
+        Ok(bounded::Ended::Done(out)) => match checked(args, out) {
+            Ok(_) => Commit::Made(None),
+            Err(e) => Commit::Failed(e),
+        },
+        Ok(bounded::Ended::Stopped {
+            landed: Some(true),
+            hooks,
+        }) => Commit::Made(Some(if hooks {
+            format!(
+                "committed, but a post-commit hook was still running after {s} s (`[verify] commit_timeout_s`) and was stopped"
+            )
+        } else {
+            format!(
+                "committed, but git was still running a post-commit hook after {s} s (`[verify] commit_timeout_s`): git was stopped, the hook may still be running"
+            )
+        })),
+        Ok(bounded::Ended::Stopped {
+            landed: Some(false),
+            ..
+        }) => Commit::Failed(Error::env(bounded::stopped(limit))),
+        Ok(bounded::Ended::Stopped { landed: None, .. }) => {
+            Commit::Unsure(Error::env(bounded::unsure(limit)))
+        }
+    }
+}
+
+/// [`git_waiting`], each try run for up to `limit` when one is given.
+fn git_waiting_for(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+    limit: Option<std::time::Duration>,
+) -> Result<bounded::Ended> {
+    let t0 = Instant::now();
+    let mut pause = std::time::Duration::from_millis(20);
+    loop {
+        let out = match limit {
+            Some(l) => bounded::run(&repo.root, args, input, l),
+            None => piped(repo, args, input).map(bounded::Ended::Done),
+        }
+        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
+        let out = match out {
+            bounded::Ended::Done(out) => out,
+            stopped => return Ok(stopped),
+        };
+        let err = String::from_utf8_lossy(&out.stderr);
+        let lock = lock_named(&err);
+        // git's words follow the user's locale: a named lock that is on
+        // disk counts as held too.
+        let held = !out.status.success()
+            && err.contains("index.lock")
+            && (err.contains("File exists") || lock.is_some_and(|l| repo.root.join(l).exists()));
+        if !held {
+            return Ok(bounded::Ended::Done(out));
+        }
+        if t0.elapsed() + pause <= wait {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(320));
+            continue;
+        }
+        return Err(Error::env(format!(
+            "git {} failed: {} {HELD} {}s. Another git holds it, \
+             perhaps a sibling's commit hook; if none is running, remove the file",
+            args[0],
+            lock.unwrap_or(".git/index.lock"),
+            t0.elapsed().as_secs_f32().round()
+        )));
+    }
+}
+
+/// Run git in the repo with `input` on stdin and its output piped back.
+fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("git")
         .arg("-C")
         .arg(&repo.root)
         .args(args)
-        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .and_then(|mut ch| {
             use std::io::Write;
-            ch.stdin.take().expect("piped").write_all(spec.as_bytes())?;
+            ch.stdin
+                .take()
+                .expect("piped")
+                .write_all(input.as_bytes())?;
             ch.wait_with_output()
         })
-        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
-    if !out.status.success() {
-        return Err(Error::env(format!(
-            "git {} failed: {}",
-            args[0],
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+}
+
+/// What a git error that outlasted another git's `index.lock` says.
+const HELD: &str = "stayed held for";
+
+/// The `index.lock` path a git error names, between whatever quotes the
+/// locale uses.
+fn lock_named(err: &str) -> Option<&str> {
+    let end = err.find("index.lock")? + "index.lock".len();
+    let head = &err[..end];
+    let start = head
+        .rfind([
+            '\'', '"', '`', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}',
+            '\u{bb}',
+        ])
+        .map(|i| i + head[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    Some(head[start..].trim()).filter(|l| !l.is_empty())
+}
+
+/// Put the paths `spec` names (what the attempt staged, [`staged_spec`])
+/// back to `tree` after a failed commit. The rest of the index is left as
+/// it is: what a sibling staged meanwhile stays staged, and git keeps its
+/// cached file stats, so nothing is hashed again (a whole `read-tree`
+/// dropped both). A restore that fails too is added to `e`, never
+/// dropped. After a lock that outlasted its wait the restore tries once:
+/// a sibling's commit may land meanwhile, and resetting the index to the
+/// old tree then would stage its reversal.
+fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error {
+    let Some(tree) = tree else { return e };
+    let wait = if e.msg().contains(HELD) {
+        std::time::Duration::ZERO
+    } else {
+        LOCK_WAIT
+    };
+    let args = [
+        "reset",
+        "-q",
+        tree.trim(),
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    match git_checked(repo, &args, spec, wait) {
+        Ok(_) => e,
+        Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
     }
-    Ok(())
 }
 
 /// Estimated tokens for a task when the host reports none.
@@ -2017,8 +2320,10 @@ pub fn verify(
     }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
-    let all = changed_files(repo);
-    let untracked = ktesio_model::untracked(&repo.root);
+    let Changes {
+        files: all,
+        untracked,
+    } = changes(repo);
     let junk = junk_of(&untracked);
     let stray = strays(store, &t, &a, &untracked)?;
     // A planned task's commit holds only its own work: in a checkout that
@@ -2098,6 +2403,36 @@ pub fn verify(
         .iter()
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
+    // A planned task with nothing to commit whose own commit is on HEAD:
+    // the commit landed and its run state was lost (a crash between the
+    // two). Its state is written now from that commit, with nothing run
+    // and no attempt counted, instead of failing it as missing work. A
+    // check task with nothing of its own changed has its checks as work.
+    let check_only_now = t.kind == "check" && unnamed.is_empty();
+    if planned.is_some() && t.status != "done" && !merging && files.is_empty() && !check_only_now {
+        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id) {
+            out.pass = true;
+            out.sha = sha;
+            // The reply that would have asked for a task review was lost
+            // with the state: a risky task still gets its review.
+            let tags = ktesio_guard::tags_for(cfg, &rec_tags, &t.files);
+            out.review = lenses(&t.files, &tags, &BTreeSet::new());
+            let healed = in_one(store, |s| heal(s, &t, &out.sha));
+            if let Ok(Some(row)) = healed {
+                out.outcome = row;
+            }
+            after_commit(&mut out, healed.map(drop))?;
+            out.flags.push(format!(
+                "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
+                &out.sha[..out.sha.len().min(12)]
+            ));
+            if !unnamed.is_empty() {
+                out.flags.push(unnamed_flag(&unnamed, false));
+            }
+            out.ms = t0.elapsed().as_millis() as u64;
+            return Ok(out);
+        }
+    }
     // What there is to review. In a merge that is what differs from both
     // sides (resolved conflicts, fixes), not all the other branch brought.
     let own: Vec<String> = if merging {
@@ -2233,14 +2568,8 @@ pub fn verify(
             );
         }
         for c in &cmds {
-            let key = xxh3_64(format!("{key_base}\0{c}").as_bytes()) as i64;
-            let hit: bool = store
-                .conn
-                .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
-                .map_err(st)?
-                .exists([key])
-                .map_err(st)?;
-            if hit {
+            let key = check_key(key_base, c);
+            if cache_has(store, key)? {
                 out.ran.push(Ran {
                     cmd: c.clone(),
                     ok: true,
@@ -2257,13 +2586,7 @@ pub fn verify(
             }
             out.ran.push(ran);
             if ok {
-                store
-                    .conn
-                    .execute(
-                        "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
-                        params![key, now()],
-                    )
-                    .map_err(st)?;
+                cache_put(store, key)?;
             } else {
                 failure = log::report(&repo.root, log_name, c, &text);
                 hopeless = run::cannot_pass(c, &text);
@@ -2360,14 +2683,8 @@ pub fn verify(
             if !applies {
                 continue;
             }
-            let key = xxh3_64(format!("{key_base}\0{}", c.meta.check).as_bytes()) as i64;
-            let hit: bool = store
-                .conn
-                .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
-                .map_err(st)?
-                .exists([key])
-                .map_err(st)?;
-            if hit {
+            let key = check_key(key_base, &c.meta.check);
+            if cache_has(store, key)? {
                 out.ran.push(Ran {
                     cmd: c.meta.check.clone(),
                     ok: true,
@@ -2381,13 +2698,7 @@ pub fn verify(
             let (ok, timeout) = (ran.ok, ran.timeout);
             out.ran.push(ran);
             if ok {
-                store
-                    .conn
-                    .execute(
-                        "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
-                        params![key, now()],
-                    )
-                    .map_err(st)?;
+                cache_put(store, key)?;
             } else if c.meta.severity == "warn" {
                 warned.push(c.meta.id.clone());
                 out.flags.push(format!(
@@ -2602,7 +2913,12 @@ pub fn verify(
             let index = if merging {
                 None
             } else {
-                git(&repo.root, &["write-tree"])
+                // An index git can't write as a tree (a stopped
+                // cherry-pick's conflicts) has nothing to restore.
+                let o = git_waiting(repo, &["write-tree"], "", LOCK_WAIT)?;
+                o.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
             };
             let intent_ref = if t.intent.is_empty() {
                 String::new()
@@ -2622,15 +2938,27 @@ pub fn verify(
                 }
                 m
             };
-            stage(repo, &stray)?;
+            // A staging step that fails after another wrote the index
+            // restores too.
+            let mut wrote = false;
+            if let Err(e) = stage(repo, &stray, &mut wrote) {
+                return Err(if wrote {
+                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), e)
+                } else {
+                    e
+                });
+            }
             let msg = with_message(&a.message, msg);
+            // The moves' paths, once staged, for a restore.
+            let mut staged_moves: Vec<String> = Vec::new();
             // A planned task's commit takes its own paths and the moves for
             // it. What another task or session staged since the checks
             // started is theirs: it stays staged and out of it (#266).
             let only = if merging {
                 Ok(None)
             } else {
-                commit_moves(repo, store, &t, &msg, &mut out.moved)
+                commit_moves(repo, store, &t, &msg, &all, &mut out.moved)
+                    .inspect(|moved| staged_moves.clone_from(moved))
                     .and_then(|moved| match &stray {
                         // git refuses a partial commit while a cherry-pick
                         // or revert stops: that one takes the index whole.
@@ -2650,13 +2978,13 @@ pub fn verify(
                 Ok(only) => only,
                 Err(e) => {
                     // Nothing of this attempt stays staged or in the tree.
-                    if let Some(tree) = &index {
-                        git(&repo.root, &["read-tree", tree.trim()]);
-                    }
+                    // Moves written before a failure inside it are staged too.
+                    staged_moves.extend(out.moved.iter().map(|m| m.path.clone()));
                     for m in out.moved.drain(..) {
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
-                    return Err(e);
+                    let spec = staged_spec(&stray, &staged_moves);
+                    return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
             };
             let (only, msg_file) = match only {
@@ -2696,27 +3024,13 @@ pub fn verify(
                 .filter(|_| merging)
                 .map(|id| format!("--trailer=Ktesio-Warn: {id}"))
                 .collect();
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo.root)
-                .args(&how)
-                .args(&warn)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|mut ch| {
-                    use std::io::Write;
-                    ch.stdin
-                        .take()
-                        .expect("piped")
-                        .write_all(stdin.as_bytes())?;
-                    ch.wait_with_output()
-                });
+            let mut args = how;
+            args.extend(warn.iter().map(String::as_str));
+            let limit = std::time::Duration::from_secs(cfg.verify.commit_timeout_s.max(1));
+            let ok = git_commit(repo, &args, &stdin, limit);
             if let Some(f) = &msg_file {
                 let _ = std::fs::remove_file(f);
             }
-            let ok = ok.map_err(|e| Error::env(format!("git commit: {e}")))?;
             if let Some((_, theirs)) = &only {
                 // Staged since the checks started; the rest is named above.
                 let since: Vec<String> = theirs
@@ -2730,19 +3044,17 @@ pub fn verify(
                     out.left_out.sort();
                 }
             }
-            if !ok.status.success() {
-                if let Some(tree) = &index {
-                    git(&repo.root, &["read-tree", tree.trim()]);
+            match ok {
+                Commit::Made(flag) => out.flags.extend(flag),
+                Commit::Unsure(e) => return Err(e),
+                Commit::Failed(e) => {
+                    // The moves were for this commit.
+                    for m in out.moved.drain(..) {
+                        let _ = std::fs::remove_file(repo.root.join(&m.path));
+                    }
+                    let spec = staged_spec(&stray, &staged_moves);
+                    return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
-                // The moves were for this commit.
-                for m in out.moved.drain(..) {
-                    let _ = std::fs::remove_file(repo.root.join(&m.path));
-                }
-                return Err(Error::env(format!(
-                    "git commit failed: {} {}",
-                    String::from_utf8_lossy(&ok.stderr).trim(),
-                    String::from_utf8_lossy(&ok.stdout).trim()
-                )));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()
@@ -2802,17 +3114,6 @@ pub fn verify(
                 }
             ));
         }
-        let used = t.asms.iter().try_for_each(|asm| {
-            store
-                .conn
-                .execute(
-                    "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
-                    params![asm, t.id],
-                )
-                .map(drop)
-                .map_err(st)
-        });
-        after_commit(&mut out, used)?;
         if check_only {
             out.flags
                 .push("check task: its checks passed, nothing to commit".into());
@@ -2834,6 +3135,7 @@ pub fn verify(
     }
     if follow_up {
         if out.pass {
+            after_commit(&mut out, uses(store, &t))?;
             out.flags.push(
                 match (merging, out.sha.is_empty()) {
                     (false, _) => "follow-up fix on a done task: committed, not counted",
@@ -2869,79 +3171,151 @@ pub fn verify(
                 .map(|x| x.model.clone())
                 .unwrap_or_default()
         });
-    let stored = store
-        .conn
-        .execute(
-            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
-            params![
-                now(),
-                if t.id.is_empty() { a.task.clone() } else { t.id.clone() },
-                t.kind,
-                t.tier,
-                out.pass,
-                out.pass && attempts == 1,
-                tokens as i64,
-                estimated,
-                a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64,
-                (attempts - 1) as i64,
-                t.slice,
-                out.sha,
-                host.unwrap_or(""),
-                model,
-                a.usd.unwrap_or(0.0),
-                note,
-            ],
-        )
-        .map_err(st)
-        .map(|_| out.outcome = store.conn.last_insert_rowid());
-    after_commit(&mut out, stored)?;
-    if !t.id.is_empty() {
-        let status = if out.pass {
-            "done"
-        } else if out.next == "stop" {
-            "stopped"
-        } else {
-            "failed"
-        };
-        if status == "stopped" && !t.intent.is_empty() {
-            match stopped_moves(repo, &t.intent) {
-                Ok(m) => out.moved = m,
-                Err(e) => out.flags.push(format!("status move not written: {e}")),
-            }
-            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
-                Ok(c) => {
-                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
-                }
-                Err(e) => out
-                    .flags
-                    .push(format!("slice not carried to the moved intent: {e}")),
+    let status = if out.pass {
+        "done"
+    } else if out.next == "stop" {
+        "stopped"
+    } else {
+        "failed"
+    };
+    // A stopped task's status move: files and the slice it carries, never
+    // after a commit.
+    if !t.id.is_empty() && status == "stopped" && !t.intent.is_empty() {
+        match stopped_moves(repo, &t.intent) {
+            Ok(m) => out.moved = m,
+            Err(e) => out.flags.push(format!("status move not written: {e}")),
+        }
+        match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+            Ok(c) => out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c),
+            Err(e) => out
+                .flags
+                .push(format!("slice not carried to the moved intent: {e}")),
+        }
+    }
+    // What the run state says of this attempt lands in one transaction: a
+    // crash after the commit keeps all of it or none, and none is healed
+    // from the commit's trailer by the next verify.
+    let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
+    let ms = a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64;
+    let pass = out.pass;
+    let stored = in_one(store, |s| {
+        if pass {
+            uses(s, &t)?;
+        }
+        s.conn
+            .execute(
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
+                params![
+                    now(),
+                    if t.id.is_empty() { &a.task } else { &t.id },
+                    t.kind,
+                    t.tier,
+                    pass,
+                    pass && attempts == 1,
+                    tokens as i64,
+                    estimated,
+                    ms,
+                    (attempts - 1) as i64,
+                    t.slice,
+                    out.sha,
+                    host.unwrap_or(""),
+                    model,
+                    a.usd.unwrap_or(0.0),
+                    note,
+                ],
+            )
+            .map_err(st)?;
+        let row = s.conn.last_insert_rowid();
+        if !t.id.is_empty() {
+            s.conn
+                .execute(
+                    "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
+                    params![t.id, attempts as i64, status, new_tier, tokens as i64],
+                )
+                .map_err(st)?;
+            if pass {
+                // The slice's last task: it stops being open.
+                ktesio_guard::task_done(s, &t.slice)?;
             }
         }
-        let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
-        let done = store
-            .conn
-            .execute(
-                "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
-                params![t.id, attempts as i64, status, new_tier, tokens as i64],
-            )
-            .map_err(st)
-            .and_then(|_| {
-                if out.pass {
-                    // The slice's last task: it stops being open.
-                    ktesio_guard::task_done(store, &t.slice)
-                } else {
-                    Ok(())
-                }
-            });
-        after_commit(&mut out, done)?;
-    }
+        Ok(row)
+    });
+    let stored = stored.map(|row| out.outcome = row);
+    after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
         let synced = ktesio_index::sync(repo, cfg, store, false);
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Run `f` in one `BEGIN IMMEDIATE` transaction: all of its writes land,
+/// or none do (dropped uncommitted, it rolls back). The state helpers take
+/// `&Store`, so it is opened on the shared connection.
+fn in_one<T>(store: &Store, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+    use ktesio_store::rusqlite::{Transaction, TransactionBehavior};
+    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).map_err(st)?;
+    let v = f(store)?;
+    tx.commit().map_err(st)?;
+    Ok(v)
+}
+
+/// The assumptions task `t` used, as written once its work passed.
+fn uses(store: &Store, t: &Task) -> Result<()> {
+    for asm in &t.asms {
+        store
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
+                params![asm, t.id],
+            )
+            .map_err(st)?;
+    }
+    Ok(())
+}
+
+/// The state of task `t`, whose commit `sha` landed without it: the
+/// assumptions it used, done, and its slice settled. Its attempts stay as
+/// they are; an outcome is added only when none for `sha` was kept, and
+/// its row id returned.
+fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
+    uses(store, t)?;
+    let kept: bool = store
+        .conn
+        .prepare_cached("SELECT 1 FROM outcomes WHERE task=?1 AND sha=?2")
+        .map_err(st)?
+        .exists(params![t.id, sha])
+        .map_err(st)?;
+    let row = if kept {
+        None
+    } else {
+        store
+            .conn
+            .execute(
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+                 VALUES(?1, ?2, ?3, ?4, 1, ?5, 0, 0, 0, ?6, ?7, ?8, 0, '', '', 0, '')",
+                params![
+                    now(),
+                    t.id,
+                    t.kind,
+                    t.tier,
+                    t.attempts == 0,
+                    t.attempts as i64,
+                    t.slice,
+                    sha,
+                ],
+            )
+            .map_err(st)?;
+        Some(store.conn.last_insert_rowid())
+    };
+    store
+        .conn
+        .execute("UPDATE tasks SET status='done' WHERE id=?1", params![t.id])
+        .map_err(st)?;
+    ktesio_guard::task_done(store, &t.slice)?;
+    Ok(row)
 }
 
 /// A step after the commit. Once the commit landed, its failure must not
@@ -2964,6 +3338,203 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-7j94kj#ac5: one `git status` names what `git diff HEAD` and
+    /// `ls-files --others` did: the new path of a rename, names with
+    /// spaces, untracked files on their own, and before the first commit
+    /// everything staged.
+    #[test]
+    fn changes_come_from_one_status() {
+        let d = std::env::temp_dir().join(format!("kt-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
+        g(&["init", "-q"]);
+        // Local settings beat a contributor's global ignore file and
+        // rename settings, so the asserts below hold on any machine.
+        g(&["config", "status.renames", "true"]);
+        std::fs::create_dir_all(d.join(".git/info")).unwrap();
+        put(".git/info/exclude", "!.DS_Store\n");
+        put("src/old.txt", "one\ntwo\nthree\n");
+        put("src/keep.txt", "k\n");
+        put("src/gone.txt", "g\n");
+        g(&["add", "-A"]);
+        let c = changes(&repo);
+        assert_eq!(
+            c.files,
+            ["src/gone.txt", "src/keep.txt", "src/old.txt"],
+            "staged before the first commit"
+        );
+        assert!(c.untracked.is_empty());
+        g(&["commit", "-qm", "start"]);
+        assert!(changes(&repo).files.is_empty());
+
+        g(&["mv", "src/old.txt", "src/new name.txt"]);
+        put("src/keep.txt", "k2\n");
+        std::fs::remove_file(d.join("src/gone.txt")).unwrap();
+        std::fs::create_dir_all(d.join("src/fresh")).unwrap();
+        put("src/fresh/a b.txt", "x\n");
+        put(".DS_Store", "junk");
+        let c = changes(&repo);
+        assert_eq!(
+            c.files,
+            [
+                "src/fresh/a b.txt",
+                "src/gone.txt",
+                "src/keep.txt",
+                "src/new name.txt"
+            ]
+        );
+        assert_eq!(c.untracked, [".DS_Store", "src/fresh/a b.txt"]);
+    }
+
+    /// int-7j94kj#ac6: the cache key comes from a raw diff: a repo's
+    /// `diff.external` and textconv never run, the key still moves with
+    /// each change, named in `files` or not, and staging does not move it.
+    #[test]
+    fn tree_key_runs_no_external_diff() {
+        let d = std::env::temp_dir().join(format!("kt-tree-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
+        g(&["init", "-q"]);
+        for p in ["a.txt", "b.txt", "c.txt"] {
+            put(p, "one\n");
+        }
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "start"]);
+        // Each tool, if run, leaves a mark in `ran` (git's sh adds the
+        // tool's arguments after `"$@"`; `:` swallows them).
+        let ran = d.join("ran");
+        let tool = format!("printf x >> '{}'; :", ran.display());
+        g(&["config", "diff.external", &tool]);
+        g(&["config", "diff.t.textconv", &tool]);
+        put(".gitattributes", "*.txt diff=t\n");
+        g(&["add", ".gitattributes"]);
+        g(&["commit", "-qm", "attrs"]);
+        let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let key = |f: &[String]| tree_key(&repo, f).expect("a readable tree has a key");
+        let k0 = key(&[]);
+        for p in ["a.txt", "b.txt", "c.txt"] {
+            put(p, "two\n");
+        }
+        let k1 = key(&files(&["a.txt", "b.txt", "c.txt"]));
+        assert!(!ran.exists(), "an external diff or textconv ran");
+        assert_ne!(k0, k1);
+        // Not in `files`: the raw diff names it, so its content counts.
+        let k2 = key(&[]);
+        put("a.txt", "three\n");
+        let k3 = key(&[]);
+        assert_ne!(k2, k3);
+        // Staging changes no content, so it keeps the key, and the checks
+        // that passed before `git add` stay cached.
+        g(&["add", "a.txt"]);
+        assert_eq!(k3, key(&[]), "staging moves the key");
+        std::fs::remove_file(d.join("b.txt")).unwrap();
+        assert_ne!(k3, key(&[]), "a deletion moves the key");
+        assert_eq!(key(&[]), key(&[]));
+        assert!(!ran.exists(), "an external diff or textconv ran");
+
+        // A submodule moved to another commit reads as zeros in the raw
+        // diff whichever commit it is; the commit checked out still counts.
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let gs = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&sub, &a).is_some(), "{args:?}");
+        };
+        gs(&["init", "-q"]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s1"]);
+        g(&["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
+        g(&["commit", "-qm", "sub"]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s2"]);
+        let k4 = key(&[]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s3"]);
+        assert_ne!(k4, key(&[]), "a submodule's commit counts");
+    }
+
+    /// int-7j94kj#ac6: a changed file the key can't read (no access, or a
+    /// name that isn't UTF-8 and reads back lossy) leaves the tree without a
+    /// key, so its checks run rather than pass from the cache.
+    #[cfg(unix)]
+    #[test]
+    fn tree_key_skips_a_file_it_cannot_read() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("kt-tree-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let a = d.join("a.txt");
+        // Linux takes any bytes in a name; macOS refuses this one.
+        let odd = d.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+        let odd_ok = std::fs::write(&odd, "one\n").is_ok();
+        std::fs::write(&a, "one\n").unwrap();
+        g(&["init", "-q"]);
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "start"]);
+        std::fs::write(&a, "two\n").unwrap();
+        assert!(tree_key(&repo, &[]).is_some());
+        if odd_ok {
+            std::fs::write(&odd, "two\n").unwrap();
+            assert_eq!(tree_key(&repo, &[]), None, "a lossy name was keyed");
+            std::fs::remove_file(&odd).unwrap();
+            assert!(tree_key(&repo, &[]).is_some(), "a deletion needs no read");
+        }
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads any file: nothing to show there.
+        if std::fs::read(&a).is_err() {
+            assert_eq!(tree_key(&repo, &[]), None, "an unreadable file was keyed");
+        }
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(tree_key(&repo, &[]).is_some());
+    }
+
+    /// int-7j94kj#ac1: the lock a git error names, in English and in
+    /// locales that quote it otherwise, so a held lock is waited out in
+    /// any language.
+    #[test]
+    fn the_held_lock_is_named_in_any_locale() {
+        let en = "fatal: Unable to create '/r/.git/index.lock': File exists.";
+        assert_eq!(lock_named(en), Some("/r/.git/index.lock"));
+        let de = "fatal: Konnte '/r/.git/index.lock' nicht erstellen: Die Datei existiert bereits.";
+        assert_eq!(lock_named(de), Some("/r/.git/index.lock"));
+        let fr = "fatal : Impossible de créer « /r/.git/index.lock » : Le fichier existe.";
+        assert_eq!(lock_named(fr), Some("/r/.git/index.lock"));
+        let ja = "fatal: \u{201c}/r/my repo/.git/index.lock\u{201d} を作成できません";
+        assert_eq!(lock_named(ja), Some("/r/my repo/.git/index.lock"));
+        assert_eq!(lock_named("fatal: not a git repository"), None);
+    }
 
     /// int-j8j0f3#ac1, int-j8j0f3#ac3: what names a new file as a path or
     /// module, and the near misses.
