@@ -2307,6 +2307,36 @@ pub fn verify(
         .iter()
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
+    // A planned task with nothing to commit whose own commit is on HEAD:
+    // the commit landed and its run state was lost (a crash between the
+    // two). Its state is written now from that commit, with nothing run
+    // and no attempt counted, instead of failing it as missing work. A
+    // check task with nothing of its own changed has its checks as work.
+    let check_only_now = t.kind == "check" && unnamed.is_empty();
+    if planned.is_some() && t.status != "done" && !merging && files.is_empty() && !check_only_now {
+        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id) {
+            out.pass = true;
+            out.sha = sha;
+            // The reply that would have asked for a task review was lost
+            // with the state: a risky task still gets its review.
+            let tags = ktesio_guard::tags_for(cfg, &rec_tags, &t.files);
+            out.review = lenses(&t.files, &tags, &BTreeSet::new());
+            let healed = in_one(store, |s| heal(s, &t, &out.sha));
+            if let Ok(Some(row)) = healed {
+                out.outcome = row;
+            }
+            after_commit(&mut out, healed.map(drop))?;
+            out.flags.push(format!(
+                "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
+                &out.sha[..out.sha.len().min(12)]
+            ));
+            if !unnamed.is_empty() {
+                out.flags.push(unnamed_flag(&unnamed, false));
+            }
+            out.ms = t0.elapsed().as_millis() as u64;
+            return Ok(out);
+        }
+    }
     // What there is to review. In a merge that is what differs from both
     // sides (resolved conflicts, fixes), not all the other branch brought.
     let own: Vec<String> = if merging {
@@ -3012,17 +3042,6 @@ pub fn verify(
                 }
             ));
         }
-        let used = t.asms.iter().try_for_each(|asm| {
-            store
-                .conn
-                .execute(
-                    "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
-                    params![asm, t.id],
-                )
-                .map(drop)
-                .map_err(st)
-        });
-        after_commit(&mut out, used)?;
         if check_only {
             out.flags
                 .push("check task: its checks passed, nothing to commit".into());
@@ -3044,6 +3063,7 @@ pub fn verify(
     }
     if follow_up {
         if out.pass {
+            after_commit(&mut out, uses(store, &t))?;
             out.flags.push(
                 match (merging, out.sha.is_empty()) {
                     (false, _) => "follow-up fix on a done task: committed, not counted",
@@ -3079,79 +3099,151 @@ pub fn verify(
                 .map(|x| x.model.clone())
                 .unwrap_or_default()
         });
-    let stored = store
-        .conn
-        .execute(
-            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
-            params![
-                now(),
-                if t.id.is_empty() { a.task.clone() } else { t.id.clone() },
-                t.kind,
-                t.tier,
-                out.pass,
-                out.pass && attempts == 1,
-                tokens as i64,
-                estimated,
-                a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64,
-                (attempts - 1) as i64,
-                t.slice,
-                out.sha,
-                host.unwrap_or(""),
-                model,
-                a.usd.unwrap_or(0.0),
-                note,
-            ],
-        )
-        .map_err(st)
-        .map(|_| out.outcome = store.conn.last_insert_rowid());
-    after_commit(&mut out, stored)?;
-    if !t.id.is_empty() {
-        let status = if out.pass {
-            "done"
-        } else if out.next == "stop" {
-            "stopped"
-        } else {
-            "failed"
-        };
-        if status == "stopped" && !t.intent.is_empty() {
-            match stopped_moves(repo, &t.intent) {
-                Ok(m) => out.moved = m,
-                Err(e) => out.flags.push(format!("status move not written: {e}")),
-            }
-            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
-                Ok(c) => {
-                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
-                }
-                Err(e) => out
-                    .flags
-                    .push(format!("slice not carried to the moved intent: {e}")),
+    let status = if out.pass {
+        "done"
+    } else if out.next == "stop" {
+        "stopped"
+    } else {
+        "failed"
+    };
+    // A stopped task's status move: files and the slice it carries, never
+    // after a commit.
+    if !t.id.is_empty() && status == "stopped" && !t.intent.is_empty() {
+        match stopped_moves(repo, &t.intent) {
+            Ok(m) => out.moved = m,
+            Err(e) => out.flags.push(format!("status move not written: {e}")),
+        }
+        match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+            Ok(c) => out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c),
+            Err(e) => out
+                .flags
+                .push(format!("slice not carried to the moved intent: {e}")),
+        }
+    }
+    // What the run state says of this attempt lands in one transaction: a
+    // crash after the commit keeps all of it or none, and none is healed
+    // from the commit's trailer by the next verify.
+    let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
+    let ms = a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64;
+    let pass = out.pass;
+    let stored = in_one(store, |s| {
+        if pass {
+            uses(s, &t)?;
+        }
+        s.conn
+            .execute(
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
+                params![
+                    now(),
+                    if t.id.is_empty() { &a.task } else { &t.id },
+                    t.kind,
+                    t.tier,
+                    pass,
+                    pass && attempts == 1,
+                    tokens as i64,
+                    estimated,
+                    ms,
+                    (attempts - 1) as i64,
+                    t.slice,
+                    out.sha,
+                    host.unwrap_or(""),
+                    model,
+                    a.usd.unwrap_or(0.0),
+                    note,
+                ],
+            )
+            .map_err(st)?;
+        let row = s.conn.last_insert_rowid();
+        if !t.id.is_empty() {
+            s.conn
+                .execute(
+                    "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
+                    params![t.id, attempts as i64, status, new_tier, tokens as i64],
+                )
+                .map_err(st)?;
+            if pass {
+                // The slice's last task: it stops being open.
+                ktesio_guard::task_done(s, &t.slice)?;
             }
         }
-        let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
-        let done = store
-            .conn
-            .execute(
-                "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
-                params![t.id, attempts as i64, status, new_tier, tokens as i64],
-            )
-            .map_err(st)
-            .and_then(|_| {
-                if out.pass {
-                    // The slice's last task: it stops being open.
-                    ktesio_guard::task_done(store, &t.slice)
-                } else {
-                    Ok(())
-                }
-            });
-        after_commit(&mut out, done)?;
-    }
+        Ok(row)
+    });
+    let stored = stored.map(|row| out.outcome = row);
+    after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
         let synced = ktesio_index::sync(repo, cfg, store, false);
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Run `f` in one `BEGIN IMMEDIATE` transaction: all of its writes land,
+/// or none do (dropped uncommitted, it rolls back). The state helpers take
+/// `&Store`, so it is opened on the shared connection.
+fn in_one<T>(store: &Store, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+    use ktesio_store::rusqlite::{Transaction, TransactionBehavior};
+    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).map_err(st)?;
+    let v = f(store)?;
+    tx.commit().map_err(st)?;
+    Ok(v)
+}
+
+/// The assumptions task `t` used, as written once its work passed.
+fn uses(store: &Store, t: &Task) -> Result<()> {
+    for asm in &t.asms {
+        store
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
+                params![asm, t.id],
+            )
+            .map_err(st)?;
+    }
+    Ok(())
+}
+
+/// The state of task `t`, whose commit `sha` landed without it: the
+/// assumptions it used, done, and its slice settled. Its attempts stay as
+/// they are; an outcome is added only when none for `sha` was kept, and
+/// its row id returned.
+fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
+    uses(store, t)?;
+    let kept: bool = store
+        .conn
+        .prepare_cached("SELECT 1 FROM outcomes WHERE task=?1 AND sha=?2")
+        .map_err(st)?
+        .exists(params![t.id, sha])
+        .map_err(st)?;
+    let row = if kept {
+        None
+    } else {
+        store
+            .conn
+            .execute(
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+                 VALUES(?1, ?2, ?3, ?4, 1, ?5, 0, 0, 0, ?6, ?7, ?8, 0, '', '', 0, '')",
+                params![
+                    now(),
+                    t.id,
+                    t.kind,
+                    t.tier,
+                    t.attempts == 0,
+                    t.attempts as i64,
+                    t.slice,
+                    sha,
+                ],
+            )
+            .map_err(st)?;
+        Some(store.conn.last_insert_rowid())
+    };
+    store
+        .conn
+        .execute("UPDATE tasks SET status='done' WHERE id=?1", params![t.id])
+        .map_err(st)?;
+    ktesio_guard::task_done(store, &t.slice)?;
+    Ok(row)
 }
 
 /// A step after the commit. Once the commit landed, its failure must not
