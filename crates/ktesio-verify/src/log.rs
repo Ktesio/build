@@ -1,5 +1,6 @@
 //! Reading a failed command's output: the lines that say what failed go in
-//! the reply, and the whole output goes to disk when they are not all of it.
+//! the reply, and the output `run_cmd` kept goes to disk when they are not
+//! all of it.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -116,7 +117,7 @@ pub(crate) fn cut(out: &str) -> (String, usize) {
     (picked.join("\n"), n)
 }
 
-/// Write a failed command's whole output to `.ktesio/cache/logs/<name>.log`
+/// Write a failed command's output to `.ktesio/cache/logs/<name>.log`
 /// (one per task, replaced by its next failure) and drop logs older than a
 /// week. Returns the repo-relative path; `None` if it could not be written.
 pub(crate) fn save(root: &Path, name: &str, cmd: &str, text: &str) -> Option<String> {
@@ -151,7 +152,7 @@ pub(crate) fn save(root: &Path, name: &str, cmd: &str, text: &str) -> Option<Str
 }
 
 /// The failure text for a command: its failure lines and, when lines were
-/// left out, where the whole output is.
+/// left out, where the saved output is.
 pub(crate) fn report(root: &Path, name: &str, cmd: &str, text: &str) -> String {
     let (shown, total) = cut(text);
     let kept = shown.lines().count();

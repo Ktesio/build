@@ -143,7 +143,9 @@ Give verify free text or a done task. A task that isn't done is refused until th
 2. other lines that mention an error;
 3. the last three lines.
 
-Lines that report a pass are never kept. The whole output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
+Lines that report a pass are never kept. The output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
+
+verify keeps at most the first 1 MiB and the last 4 MiB of a check's output, cut at line ends. A line `[ktb: N bytes of output left out]` marks the gap. So ktb's memory stays near 6 MiB however much a check prints.
 
 `next` then says what to do: `retry` on the same tier, then `escalate` one tier, then `stop` for that branch only. [Escalation](@/docs/routing.md#escalation) covers the steps.
 
