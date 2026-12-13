@@ -68,7 +68,7 @@ Search lives in `crates/ktesio-context`. Every query takes the same steps:
 
 1. **Full text.** FTS5 ranks symbol or record words by BM25. Stop words are dropped and the remaining terms are OR-ed. For records, question words (how, what, why, who, which, where, does) are dropped too, and a word in a record's title, id or subject counts eight times one in its body.
 2. **Vector scan**, if a model is loaded. A brute-force integer dot product runs over the stored `i8` vectors and keeps the top k. A hit is dropped when its cosine is 0.25 or less, or when it is more than a band below the best hit.
-3. **Merge.** The ranked lists are merged by reciprocal-rank fusion.
+3. **Merge.** The ranked lists are merged by reciprocal-rank fusion. A record search fuses the top 22 hits of each list, whatever page was asked for, so `--limit 3` returns the top of the default page of 10 and the pages of one search never overlap. A page that reaches past what those lists hold continues, after them, in the order of a deeper fusion.
 
 | Searched | Band below the best hit |
 | --- | --- |
