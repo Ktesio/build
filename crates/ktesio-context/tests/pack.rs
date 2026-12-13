@@ -631,6 +631,123 @@ fn a_superseded_record_is_never_a_recall_answer() {
     assert_eq!(ids, ["dec-bbbbbb"], "{ids:?}");
 }
 
+/// The page `ktb recall --text` shows for `limit` and `skip`.
+fn recall_page(
+    c: &Ctx,
+    model: Option<&ktesio_embed::Model>,
+    q: &str,
+    limit: usize,
+    skip: usize,
+) -> Vec<String> {
+    let (page, fetch) = ktesio_model::search_window(Some(limit), Some(skip));
+    recall_text(&c.store, model, q, fetch)
+        .unwrap()
+        .into_iter()
+        .skip(skip)
+        .take(page)
+        .collect()
+}
+
+/// int-qfs6ja#ac5 (recall ranking): a small page is the top of the default
+/// one. Four superseded records lead the full-text list; a page of one used
+/// to rank only 2 x (1 + 0 + 1) = 4 hits, all of them superseded, and came
+/// back empty while the default page found the live record.
+#[test]
+fn a_small_recall_page_is_the_top_of_the_default_one() {
+    let mut c = Ctx::empty("small-page", "");
+    let r = c.dir.clone();
+    let old = ["dec-aaaaaa", "dec-bbbbbb", "dec-cccccc", "dec-dddddd"];
+    for id in old {
+        rec(
+            &r,
+            id,
+            "decision",
+            "Cache eviction order",
+            "",
+            "Cache eviction drops the oldest entry; eviction runs on write.",
+        );
+    }
+    rec(
+        &r,
+        "dec-ffffff",
+        "decision",
+        "Least recently used first",
+        "supersedes = [\"dec-aaaaaa\", \"dec-bbbbbb\", \"dec-cccccc\", \"dec-dddddd\"]\n",
+        "Replaces the older eviction rules with one: the entry read longest ago goes.",
+    );
+    for (i, t) in ["Logging", "Colours", "Tabs", "Exit codes", "Paging", "Help"]
+        .iter()
+        .enumerate()
+    {
+        rec(
+            &r,
+            &format!("dec-e{i}e{i}e{i}"),
+            "decision",
+            t,
+            "",
+            "Unrelated.",
+        );
+    }
+    c.pack("x", &[], &[], Some("fast"));
+    let q = "cache eviction";
+    assert_eq!(recall_page(&c, None, q, 10, 0), ["dec-ffffff"]);
+    assert_eq!(recall_page(&c, None, q, 1, 0), ["dec-ffffff"]);
+    assert_eq!(recall_page(&c, None, q, 3, 0), ["dec-ffffff"]);
+}
+
+/// int-qfs6ja#ac5 (recall ranking): every page of a search cuts the same
+/// order, past the fixed ranking depth too, so pages never overlap or skip
+/// a match. Two lists that rank the matches in opposite orders: the full
+/// text one puts short records first, the vector one (`configs` is one
+/// more `config` to the model, no match to full text) long ones. Fusing
+/// the two at a depth that grows with the page gave each page its own
+/// order.
+#[test]
+fn recall_pages_cut_one_order() {
+    let model = std::env::temp_dir().join(format!("ktesio-ctx-pmodel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&model);
+    let _rm = Rm(model.clone());
+    tiny_model(&model);
+    let mut c = Ctx::empty(
+        "pages",
+        &format!("[index]\nmodel = {:?}\n", model.display().to_string()),
+    );
+    let r = c.dir.clone();
+    for i in 0..30 {
+        rec(
+            &r,
+            &format!("dec-m{i:05}"),
+            "decision",
+            &format!("Note {i}"),
+            "",
+            &format!("config {}money money money", "configs ".repeat(i)),
+        );
+    }
+    for i in 0..40 {
+        rec(
+            &r,
+            &format!("dec-u{i:05}"),
+            "decision",
+            &format!("Other {i}"),
+            "",
+            "Unrelated.",
+        );
+    }
+    c.pack("x", &[], &[], Some("fast"));
+    let m = ktesio_index::model(&c.store, &c.cfg, false).unwrap();
+    let q = "config";
+    let all = recall_text(&c.store, Some(&m), q, 1_000).unwrap();
+    assert_eq!(all.len(), 30, "{all:?}");
+    // The vector list is in the ranking.
+    assert_ne!(all, recall_text(&c.store, None, q, 1_000).unwrap());
+    let page = |limit, skip| recall_page(&c, Some(&m), q, limit, skip);
+    assert_eq!(page(3, 0), all[..3]);
+    assert_eq!(page(10, 0), all[..10]);
+    assert_eq!(page(10, 10), all[10..20]);
+    assert_eq!(page(10, 20), all[20..]);
+    assert_eq!(page(4, 25), all[25..29]);
+}
+
 /// A tiny WordPiece model folder (the format `ktesio_embed::convert_dir` reads).
 fn tiny_model(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
