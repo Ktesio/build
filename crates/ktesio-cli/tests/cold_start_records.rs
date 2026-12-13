@@ -86,17 +86,20 @@ fn cold_start_prints_the_400_record_cpu_and_fails_over_its_limit() {
         ceiling.contains("held = \"scripts/cold-start.py\""),
         "{ceiling}"
     );
-    assert!(ceiling.contains("limit = \"under 80 ms CPU\""), "{ceiling}");
+    assert!(
+        ceiling.contains("limit = \"under 30 ms CPU, 80 ms on macOS\""),
+        "{ceiling}"
+    );
     assert!(
         ceiling
             .lines()
-            .any(|l| l.starts_with("measured = \"") && l.ends_with(" ms CPU\"")),
+            .any(|l| l.starts_with("measured = \"") && l.contains(" ms CPU")),
         "{ceiling}"
     );
     let script = std::fs::read_to_string(root().join("scripts/cold-start.py")).unwrap();
     assert!(
-        script.contains("COLD_START_CPU_LIMIT_MS\") or 80)"),
-        "the script's default limit and the ceiling row differ"
+        script.contains("or (80 if sys.platform == \"darwin\" else 30))"),
+        "the script's default limits and the ceiling row differ"
     );
     let measured = rows
         .iter()
@@ -104,4 +107,5 @@ fn cold_start_prints_the_400_record_cpu_and_fails_over_its_limit() {
         .expect("facts.toml has a measured_only row for recall on 400 records");
     assert!(measured.contains("<code>recall</code> by id"), "{measured}");
     assert!(!measured.contains("<code>ktb status</code>"), "{measured}");
+    assert!(measured.contains("limit = \"none\""), "{measured}");
 }

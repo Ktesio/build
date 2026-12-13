@@ -8,7 +8,7 @@
 # Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
 # same figure as a number, for the bars and the sort.
 [measured]
-note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. Coverage: the CI job."
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. Coverage: the CI job."
 
 [bench]
 date = "2026-11-27"
@@ -89,9 +89,9 @@ held = "scripts/cold-start.py"
 measured = "3.5 ms"
 [[ceilings]]
 what = "CPU time of <code>ktb status</code> on 400 records, median of 50 runs"
-limit = "under 80 ms CPU"
+limit = "under 30 ms CPU, 80 ms on macOS"
 held = "scripts/cold-start.py"
-measured = "28 ms CPU"
+measured = "5 to 12 ms CPU on CI, 28 ms on macOS"
 [[ceilings]]
 what = "A context pack on a 100k-line repo, worst of new, cached and after an edit"
 limit = "under 1 s"
@@ -134,9 +134,11 @@ held = "crates/ktesio-cli/tests/spawns.rs"
 measured = ""
 
 # Figures a script prints but nothing fails on, so they stay out of `ceilings`. `held` names
-# the script that prints the figure.
+# the script that prints the figure. `limit` is optional: "none" where a decision keeps the
+# figure measured only; left out, the site shows "none yet".
 [[measured_only]]
 what = "CPU time of <code>recall</code> by id on 400 records, median of 50 runs"
+limit = "none"
 held = "scripts/cold-start.py"
 measured = "15 ms CPU"
 [[measured_only]]

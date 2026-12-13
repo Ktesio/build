@@ -30,7 +30,7 @@ jobs:
       # Includes the budget tests: skill and agent files, tool schemas.
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 80 ms), plus recall CPU (measured only)
+      - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 30 ms), plus recall CPU (measured only)
         run: python3 scripts/cold-start.py target/release/ktb
       - name: Context pack budget on a 100k-line repo (< 1 s), plus a no-change sync and 8 parallel recalls (measured only)
         run: python3 scripts/bench-pack.py target/release/ktb

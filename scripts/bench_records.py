@@ -2,7 +2,7 @@
 
 The records are generated, not copied from this repo: a fixed count and fixed
 text keep the figures comparable across changes, while this repo's own records
-grow with every PR (dec-chpy3n)."""
+grow with every PR (dec-ghxnrr)."""
 import os
 
 RECORDS = 400

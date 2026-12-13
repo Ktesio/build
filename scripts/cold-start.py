@@ -3,7 +3,8 @@
 Ktesio repo must stay under 20 ms. Usage: cold-start.py <path-to-ktesio>
 
 It also times `status` and `recall <id>` in a repo with 400 records and prints
-their median CPU time. The `status` figure must stay under 80 ms CPU
+their median CPU time. The `status` figure must stay under 30 ms CPU, or
+80 ms on macOS, where the same work costs three to five times the CPU
 (COLD_START_CPU_LIMIT_MS overrides it, for tests); `recall <id>` is measured
 only (dec-ghxnrr). COLD_START_RUNS sets the runs per command (default 50).
 Where Python has no `resource` module (Windows), it skips that line and keeps
@@ -19,7 +20,8 @@ except ImportError:
     resource = None
 
 BUDGET_MS, RUNS = 20.0, int(os.environ.get("COLD_START_RUNS") or 50)
-CPU_LIMIT_MS = float(os.environ.get("COLD_START_CPU_LIMIT_MS") or 80)
+CPU_LIMIT_MS = float(os.environ.get("COLD_START_CPU_LIMIT_MS")
+                     or (80 if sys.platform == "darwin" else 30))
 exe = os.path.abspath(sys.argv[1])
 # An instrumented ktb (cargo llvm-cov) writes its profile where this says, not into the test repo.
 PROFILE = {k: os.environ[k] for k in ("LLVM_PROFILE_FILE",) if k in os.environ}
