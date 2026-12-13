@@ -165,7 +165,11 @@ const LOCK: &str = "vet.lock";
 /// A bind mount, an overlay copy-up or a restored CI cache can change it
 /// too: such a file is vetted once more, and kept when git does not track it.
 fn file_id(path: &Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
+    id_of(&std::fs::metadata(path).ok()?, path)
+}
+
+/// [`file_id`] from metadata already read.
+fn id_of(m: &std::fs::Metadata, path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -397,9 +401,13 @@ impl Store {
     /// another file, or turned into a symlink. In WAL mode SQLite keeps
     /// taking writes into a deleted file, so a long-lived holder (the MCP
     /// server) asks this before each call and opens the cache again. One
-    /// stat; never true for an in-memory store.
+    /// lstat; never true for an in-memory store.
     pub fn moved(&self) -> bool {
-        self.opened.is_some() && (is_link(&self.path) || file_id(&self.path) != self.opened)
+        self.opened.is_some()
+            && match std::fs::symlink_metadata(&self.path) {
+                Ok(m) if !m.file_type().is_symlink() => id_of(&m, &self.path) != self.opened,
+                _ => true,
+            }
     }
 
     /// An in-memory store, for tests.
