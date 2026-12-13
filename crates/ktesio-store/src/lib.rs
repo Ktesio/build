@@ -173,6 +173,7 @@ fn id_of(m: &std::fs::Metadata, path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let _ = path; // only the fallback below names the file by its path
         Some(format!("{}:{}", m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
