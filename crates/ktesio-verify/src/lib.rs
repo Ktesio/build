@@ -2666,7 +2666,8 @@ pub fn verify(
             .collect();
         // One grep for every check. `-F` also matches `#ac1` inside
         // `#ac10`, so the lines it prints are read again with `cites`.
-        let mut args = vec!["grep", "-h", "-I", "-F", "--untracked"];
+        // `--no-color`: a colour code after the match hides the digit.
+        let mut args = vec!["grep", "-h", "-I", "-F", "--no-color", "--untracked"];
         for n in needles.iter().flatten() {
             args.extend(["-e", n.as_str()]);
         }
