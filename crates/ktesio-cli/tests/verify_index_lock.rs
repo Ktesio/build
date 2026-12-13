@@ -84,6 +84,7 @@ impl Repo {
             .unwrap()
     }
     /// Plan `tasks` (JSON) and return the task ids.
+    #[cfg(unix)]
     fn plan(&self, tasks: &str) -> Vec<String> {
         let f = self.dir.join("plan.json");
         std::fs::write(&f, format!("{{\"tasks\": {tasks}}}")).unwrap();
