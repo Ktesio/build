@@ -8,7 +8,7 @@
 # Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
 # same figure as a number, for the bars and the sort.
 [measured]
-note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. The 400-record CPU times: 12 December 2026, scripts/cold-start.py on a release build on an Apple silicon Mac. Coverage: the CI job."
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. The 400-record CPU times: 12 December 2026, scripts/cold-start.py on a release build on an Apple silicon Mac. The sync with nothing to do and the 8 parallel recalls: one run of scripts/bench-pack.py on 12 December 2026, a release build on the same Mac. Coverage: the CI job."
 
 [bench]
 date = "2026-11-27"
@@ -128,11 +128,20 @@ held = "crates/ktesio-cli/tests/spawns.rs"
 measured = ""
 
 # Figures a script prints but nothing fails on yet, so they stay out of `ceilings`. A limit
-# follows once record loading gets cheaper. `held` names the script that prints the figure.
+# follows once record loading and no-change syncs get cheaper. `held` names the script that
+# prints the figure.
 [[measured_only]]
 what = "CPU time of <code>ktb status</code> and <code>recall</code> by id on 400 records, median of 50 runs each"
 held = "scripts/cold-start.py"
 measured = "33 ms and 23 ms CPU"
+[[measured_only]]
+what = "CPU time of <code>ktb sync</code> with nothing to do, in a 100k-line repo with the same 400 records, median of 5 runs"
+held = "scripts/bench-pack.py"
+measured = "55 ms CPU"
+[[measured_only]]
+what = "Eight <code>ktb recall --text</code> calls started at once on those 400 records, until the last answers, against one call alone in the same run"
+held = "scripts/bench-pack.py"
+measured = "468 ms and 83 ms"
 
 # Default context pack budget per tier, in tokens. Source: crates/ktesio-model/src/config.rs
 # and this repo's ktesio.toml.
