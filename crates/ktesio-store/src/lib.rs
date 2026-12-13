@@ -69,6 +69,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Store {
     pub conn: Connection,
     pub path: PathBuf,
+    /// The cache file's [`file_id`] when this store opened it.
+    opened: Option<String>,
 }
 
 /// The index: derived from git and the working tree, dropped and rebuilt
@@ -384,9 +386,20 @@ impl Store {
             "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
              PRAGMA mmap_size=268435456; PRAGMA cache_size=-32000;",
         )?;
-        let mut s = Store { conn, path };
+        let opened = file_id(&path);
+        let mut s = Store { conn, path, opened };
         s.migrate()?;
         Ok(s)
+    }
+
+    /// Whether the file this store opened is no longer at its path:
+    /// deleted (`rm -rf .ktesio/cache`, `git clean -fdx`), replaced by
+    /// another file, or turned into a symlink. In WAL mode SQLite keeps
+    /// taking writes into a deleted file, so a long-lived holder (the MCP
+    /// server) asks this before each call and opens the cache again. One
+    /// stat; never true for an in-memory store.
+    pub fn moved(&self) -> bool {
+        self.opened.is_some() && (is_link(&self.path) || file_id(&self.path) != self.opened)
     }
 
     /// An in-memory store, for tests.
@@ -396,6 +409,7 @@ impl Store {
         let mut s = Store {
             conn,
             path: PathBuf::from(":memory:"),
+            opened: None,
         };
         s.migrate()?;
         Ok(s)

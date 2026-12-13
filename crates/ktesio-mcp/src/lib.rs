@@ -3,7 +3,8 @@
 //! Hand-rolled and synchronous on purpose. The protocol surface Ktesio Build needs
 //! (initialize, ping, tools/list, tools/call) is small, and skipping an async
 //! runtime keeps the binary small and the cold start in single-digit
-//! milliseconds. Stores are opened lazily on the first tool call.
+//! milliseconds. Stores are opened lazily on the first tool call, and again
+//! on a later call when the cache file was deleted or replaced meanwhile.
 //!
 //! A host may start the server in another checkout than the one the session
 //! works in (Claude Code starts project servers in the main checkout of a
@@ -126,6 +127,11 @@ impl Server {
         let start = self.start();
         if start != self.at {
             (self.repo, self.store, self.at) = (None, None, start.clone());
+        }
+        // A cache deleted or replaced since it was opened would take this
+        // call's run state into a file no other ktb sees: open it again.
+        if self.store.as_ref().is_some_and(Store::moved) {
+            self.store = None;
         }
         if self.repo.is_none() {
             let repo = Repo::discover(&start).map_err(|e| {

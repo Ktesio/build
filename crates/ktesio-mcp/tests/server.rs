@@ -300,6 +300,48 @@ fn plan_verify_and_check() {
     assert!(chk.is_object(), "{chk}");
 }
 
+/// The slices a fresh open of the cache on disk sees.
+fn slices_on_disk(root: &Path) -> i64 {
+    Store::open(root)
+        .unwrap()
+        .conn
+        .query_row("SELECT count(*) FROM slices", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// int-ed2rw5#ac1: a cache deleted or replaced under a running server is
+/// opened again, so the next call's run state lands in the file every other
+/// ktb reads, not in the one that went away.
+#[test]
+fn a_deleted_or_replaced_cache_is_opened_again() {
+    let (sb, mut s) = claude("reopen");
+    let plan = json!({"tasks": [{"goal": "Add a fee to post_transfer", "files": ["src/ledger.rs"], "check": "true"}]});
+    ok(&mut s, "plan", plan.clone());
+    assert_eq!(slices_on_disk(sb.root()), 1);
+
+    // Deleted, as `rm -rf .ktesio/cache` or `git clean -fdx` leaves it.
+    let cache = sb.root().join(".ktesio/cache");
+    fs::remove_dir_all(&cache).unwrap();
+    ok(&mut s, "plan", plan.clone());
+    assert_eq!(
+        slices_on_disk(sb.root()),
+        1,
+        "the slice planned after the delete is on disk"
+    );
+
+    // Replaced: the file moved aside with its log, and a new cache made in its place.
+    for n in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = fs::rename(cache.join(n), cache.join(format!("old-{n}")));
+    }
+    assert_eq!(slices_on_disk(sb.root()), 0, "a new cache");
+    ok(&mut s, "plan", plan);
+    assert_eq!(
+        slices_on_disk(sb.root()),
+        1,
+        "the slice planned after the swap is in the new file"
+    );
+}
+
 #[test]
 fn digest_and_settling_assumptions() {
     let (_sb, mut s) = claude("digest-tool");
