@@ -12,7 +12,7 @@ Rust decides tiers, models, asks and groups; you describe the work. Without MCP,
 3. **Plan.** Call `plan` with `{intent, tasks, calls}`.
    - `card` not empty: ask it with the host's question tool (AskUserQuestion in Claude Code; add "something else" to a one-option question), else show it as given and end the turn. Record each answer as a decision with its call's `subject`, then re-plan, same `slice`.
      Unattended (print mode, or told nobody will answer): do not stop; take each recommended option, record it as a decision tagged `unattended`; re-plan.
-   - `warn` not empty: those checks look broken; fix them with `amend` before running.
+   - `warn`: `amend` the checks it names before running; fix or delete a `team file` it names.
    - A task with `needs_triage`: dispatch the `ktb-triage` agent with the task and its `why`; pass its verdicts as `plan` `triage`, same `slice`.
    - Calls marked `settled` cite a decision: follow it. `assume` calls carry a leash.
    - To change a task later: `plan` with `{slice, amend: true, tasks: [{id: "tsk-…", check: "…"}]}`. Ids and done tasks stay.
