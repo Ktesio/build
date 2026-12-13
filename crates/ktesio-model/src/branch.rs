@@ -223,6 +223,65 @@ fn parse_slice_commits(out: &str, slice: &str) -> SliceHistory {
     h
 }
 
+/// The commit reachable from HEAD that landed task `id`'s own work: the
+/// newest whose trailer paragraph has `Ktesio-Task: <id>` exactly, that is
+/// not a revert commit, not a follow-up to the task, and that no
+/// `Ktesio-Reverted:` trailer on HEAD names. Verify heals a task whose
+/// commit landed without its run state from it. One `git log`.
+pub fn task_commit(root: &Path, id: &str) -> Option<String> {
+    if !is_id(id, "tsk-") {
+        return None;
+    }
+    // The two fixed-string `--grep`s (git ORs them) leave out every commit
+    // that names neither the task nor a revert; the parse below decides.
+    let by_task = format!("--grep=Ktesio-Task: {id}");
+    let args = [
+        "log",
+        "--no-show-signature",
+        "-z",
+        "--format=%H%x00%B",
+        "-F",
+        &by_task,
+        "--grep=Ktesio-Reverted:",
+        "HEAD",
+    ];
+    parse_task_commit(&git(root, &args)?, id)
+}
+
+/// [`task_commit`] over `git log -z`'s output: sha and message of each
+/// commit, newest first, every field ended by a NUL.
+fn parse_task_commit(out: &str, id: &str) -> Option<String> {
+    let follow_up = format!("Follow-up to {id},");
+    let mut named: Vec<&str> = Vec::new();
+    let mut mine: Vec<&str> = Vec::new();
+    let fields: Vec<&str> = out.split('\0').collect();
+    for f in fields.chunks_exact(2) {
+        let (sha, msg) = (f[0].trim(), f[1]);
+        let lines: Vec<&str> = last_paragraph(msg).lines().map(str::trim).collect();
+        let key = |k: &'static str| {
+            lines
+                .iter()
+                .filter_map(move |l| l.strip_prefix(k))
+                .map(str::trim)
+        };
+        let reverts = key("Ktesio-Reverted:").next().is_some();
+        for list in key("Ktesio-Reverted:") {
+            // Under 7 characters it could name any commit.
+            named.extend(list.split(',').map(str::trim).filter(|p| p.len() >= 7));
+        }
+        let own = !msg
+            .trim()
+            .split_once("\n\n")
+            .is_some_and(|(_, b)| b.starts_with(&follow_up));
+        if !reverts && own && key("Ktesio-Task:").any(|t| t == id) {
+            mine.push(sha);
+        }
+    }
+    mine.into_iter()
+        .find(|sha| !named.iter().any(|p| sha.starts_with(p)))
+        .map(str::to_string)
+}
+
 /// A task this branch's commits carry, for a checkout whose run state
 /// lacks it (the slice was planned in another worktree or clone).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -505,6 +564,45 @@ mod tests {
         let empty = "\u{1}fix: b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\n";
         assert!(parse_task(empty, "tsk-bbbbbb").is_none());
         assert!(task(Path::new("."), "tsk-../x").is_none());
+    }
+
+    /// int-7j94kj#ac4: the commit a task's run state heals from is its
+    /// own: the exact id in the trailer paragraph, not a follow-up to it,
+    /// not a revert commit, and not one a revert commit names.
+    #[test]
+    fn the_task_commit_to_heal_from() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let c = "c".repeat(40);
+        let own = |sha: &str| {
+            format!("{sha}\0feat: x\n\nKtesio-Task: tsk-aaaaaa\nKtesio-Slice: slc-aaaaaa\n\0")
+        };
+        let follow = format!(
+            "{c}\0fix: follow-up\n\nFollow-up to tsk-aaaaaa, which was done before this commit.\n\nKtesio-Task: tsk-aaaaaa\n\0"
+        );
+        let log = format!("{follow}{}", own(&a));
+        assert_eq!(parse_task_commit(&log, "tsk-aaaaaa"), Some(a.clone()));
+        assert_eq!(parse_task_commit(&follow, "tsk-aaaaaa"), None);
+        // Named in prose or by a longer id: no trailer of the task's.
+        let prose = format!("{b}\0x tsk-aaaaaa\n\nKtesio-Task: tsk-aaaaaab\n\0");
+        assert_eq!(parse_task_commit(&prose, "tsk-aaaaaa"), None);
+        // A revert commit carrying the task's trailer is no work of it, and
+        // the commit it names is not on HEAD any more.
+        let revert = format!(
+            "{b}\0revert: x\n\nKtesio-Reverted: {}\nKtesio-Task: tsk-aaaaaa\n\0",
+            &a[..12]
+        );
+        assert_eq!(
+            parse_task_commit(&format!("{revert}{}", own(&a)), "tsk-aaaaaa"),
+            None
+        );
+        // A prefix under 7 characters names nothing.
+        let short = format!("{b}\0revert: x\n\nKtesio-Reverted: aaaa\n\0");
+        assert_eq!(
+            parse_task_commit(&format!("{short}{}", own(&a)), "tsk-aaaaaa"),
+            Some(a)
+        );
+        assert!(task_commit(Path::new("."), "tsk-../x").is_none());
     }
 
     #[test]
