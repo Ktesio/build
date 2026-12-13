@@ -4,8 +4,8 @@
 //! `stat`; a racy mtime is stored smudged, so the file is hashed again.
 //! Changed files are parsed in parallel; symbols, module edges, records,
 //! embeddings and the generation bump that clears the pack cache are
-//! updated in one transaction. No model work: summaries come from doc
-//! comments and signatures.
+//! updated in one transaction; a model change embeds everything again.
+//! No model work: summaries come from doc comments and signatures.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -612,24 +612,50 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     }
 
     // 5. Embeddings for exported symbols, module summaries and records.
+    // Another model's vectors share no space with this one's, and unchanged
+    // rows would keep them: a model change resets every vector. With the
+    // model off nothing is reset, so the same model, back on, reuses them.
+    // The id hashes only the file's first MiB, so a replaced file is also
+    // compared by a hash of all of it (`embed_print`); a model that shares
+    // the id gets no vector from the cache either, as its keys collide.
+    let mut reset = false;
     out.embeddings = match &model {
         Err(e) => format!("off ({e})"),
         Ok(m) => {
+            let same_id = meta(&tx, "embed_model")?.as_deref() == Some(m.id.as_str());
+            let same_file = meta(&tx, "embed_file")?.as_deref() == Some(m.file.as_str());
+            let mut clear = !same_id;
+            if !same_id || !same_file {
+                let print = format!("{:016x}", xxh3_64(m.bytes()));
+                if same_id && meta(&tx, "embed_print")?.is_some_and(|p| p != print) {
+                    clear = true;
+                    tx.execute("DELETE FROM emb", [])?;
+                }
+                set_meta(&tx, "embed_print", &print)?;
+            }
+            if clear {
+                for t in ["syms", "files", "recs"] {
+                    reset |= tx
+                        .execute(&format!("UPDATE {t} SET eh=NULL WHERE eh IS NOT NULL"), [])?
+                        > 0;
+                }
+                set_meta(&tx, "embed_model", &m.id)?;
+            }
             out.embedded = embed_pending(&tx, m)?;
+            if !same_file {
+                set_meta(&tx, "embed_file", &m.file)?;
+            }
             format!("on ({})", cfg.index.model)
         }
     };
 
     let head = git(root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string());
     if let Some(h) = &head {
-        tx.execute(
-            "INSERT INTO meta(k, v) VALUES('synced', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-            [h],
-        )?;
+        set_meta(&tx, "synced", h)?;
     }
     // The pack cache goes with the data it was built from: a crash before
     // the commit leaves both as they were.
-    if out.files + out.removed + out.records + out.embedded > 0 {
+    if reset || out.files + out.removed + out.records + out.embedded > 0 {
         ktesio_store::bump_generation(&tx)?;
     }
     tx.commit()?;
@@ -642,6 +668,20 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     out.edges = edges;
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(Some(out))
+}
+
+fn meta(conn: &ktesio_store::rusqlite::Connection, k: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+        .optional()?)
+}
+
+fn set_meta(conn: &ktesio_store::rusqlite::Connection, k: &str, v: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES(?1, ?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        [k, v],
+    )?;
+    Ok(())
 }
 
 /// The text a record's vector is computed from: the title twice, then the
@@ -942,6 +982,205 @@ mod tests {
         let out = sync(&repo, &cfg, &mut a, false).unwrap();
         assert_eq!(out.files, 0, "same content: hashed, not parsed");
         assert_eq!(stored(&a, "near.rs"), 1_700_000_000 * 1_000_000_000);
+    }
+
+    /// A tiny WordPiece model of `dim` dimensions in `dir`, converted on
+    /// first load.
+    fn tiny_model(dir: &Path, dim: usize) {
+        tiny_model_with(dir, dim, 0, 0.0);
+    }
+
+    /// [`tiny_model`] with `extra` filler words and `shift` added to every
+    /// row value off the diagonal.
+    fn tiny_model_with(dir: &Path, dim: usize, extra: usize, shift: f32) {
+        fs::create_dir_all(dir).unwrap();
+        let words: Vec<String> = [
+            "[PAD]", "[UNK]", "parse", "config", "file", "##s", "money", "pay", "fn", "pub",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain((0..extra).map(|i| format!("w{i:06}")))
+        .collect();
+        let mut data = Vec::new();
+        for i in 0..words.len() {
+            for d in 0..dim {
+                let v: f32 = if d == i % dim {
+                    1.0
+                } else {
+                    0.05 * d as f32 + shift
+                };
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let header = serde_json::json!({
+            "embeddings": {"dtype": "F32", "shape": [words.len(), dim], "data_offsets": [0, data.len()]}
+        })
+        .to_string();
+        let mut st = (header.len() as u64).to_le_bytes().to_vec();
+        st.extend_from_slice(header.as_bytes());
+        st.extend_from_slice(&data);
+        fs::write(dir.join("model.safetensors"), st).unwrap();
+        let vocab: serde_json::Map<String, serde_json::Value> = words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.to_string(), serde_json::json!(i)))
+            .collect();
+        let tok = serde_json::json!({
+            "normalizer": {"type": "BertNormalizer", "lowercase": true},
+            "model": {"type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##", "vocab": vocab}
+        });
+        fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
+        fs::write(dir.join("config.json"), r#"{"normalize": true}"#).unwrap();
+    }
+
+    /// int-gr9eha#ac4: after a switch to a model of another size, every
+    /// symbol, module and record is embedded again, the vector table holds
+    /// only the new model's vectors, and a record search by vector finds
+    /// the record. Unchanged rows used to keep the old model's vectors, which
+    /// score 0 against the new model's query.
+    #[test]
+    fn a_model_switch_re_embeds_everything() {
+        let t = Tmp::new("model");
+        let (a, b) = (t.0.join(".models/a"), t.0.join(".models/b"));
+        tiny_model(&a, 8);
+        tiny_model(&b, 16);
+        fs::write(
+            t.0.join("src/a.rs"),
+            "//! Parse config files.\n\npub fn parse_config_file() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(t.0.join(".ktesio/decisions")).unwrap();
+        fs::write(
+            t.0.join(".ktesio/decisions/dec-aaaaaa.md"),
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Parse config files\"\n+++\n\nConfig files are parsed once.\n",
+        )
+        .unwrap();
+        let use_model = |dir: &Path| {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {:?}\n", dir.display().to_string()),
+            )
+            .unwrap();
+            Config::load(&t.0).unwrap()
+        };
+        let repo = Repo::new(&t.0);
+        let mut s = Store::open(&t.0).unwrap();
+        let cfg = use_model(&a);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert!(out.embedded > 0, "{}", out.embeddings);
+        assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 12"), 0);
+
+        let cfg = use_model(&b);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
+        let m = model(&s, &cfg, false).unwrap();
+        assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 20"), 0);
+        for table in ["syms WHERE exported=1", "files", "recs"] {
+            assert_eq!(
+                n(
+                    &s,
+                    &format!(
+                        "SELECT count(*) FROM {table} \
+                         {} eh IS NULL OR eh NOT IN (SELECT h FROM emb)",
+                        if table.contains("WHERE") {
+                            "AND"
+                        } else {
+                            "WHERE"
+                        }
+                    )
+                ),
+                0,
+                "{table}"
+            );
+        }
+        // The record's vector scores against the new model's query.
+        let q = Vector::quantize(&m.embed("config").unwrap());
+        let v: Vec<u8> = s
+            .conn
+            .query_row(
+                "SELECT e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.id='dec-aaaaaa'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(Vector::dot(&q, &v) > 0.12, "{}", Vector::dot(&q, &v));
+        // The model and its file's identity are kept for the next sync.
+        let meta = |k: &str| -> String {
+            s.conn
+                .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(meta("embed_model"), m.id);
+        assert_eq!(meta("embed_file"), m.file);
+        assert_eq!(
+            Some(m.file.clone()),
+            ktesio_embed::file_id(&b.display().to_string())
+        );
+        // Back to the first model: its vectors are made again.
+        let cfg = use_model(&a);
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 12"), 0);
+        assert!(n(&s, "SELECT count(*) FROM emb") > 0);
+    }
+
+    /// int-gr9eha#ac4: a model whose id matches the old one (its first MiB,
+    /// all vocabulary, and its length are the same) but whose rows differ
+    /// still gets every vector made again, none taken from the cache.
+    #[test]
+    fn a_model_sharing_the_id_re_embeds_everything() {
+        let t = Tmp::new("model-id");
+        let (a, b) = (t.0.join(".models/a"), t.0.join(".models/b"));
+        // 120,000 filler words fill well over the first MiB.
+        tiny_model_with(&a, 8, 120_000, 0.0);
+        tiny_model_with(&b, 8, 120_000, 0.3);
+        fs::write(
+            t.0.join("src/a.rs"),
+            "//! Parse config files.\n\npub fn parse_config_file() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(t.0.join(".ktesio/decisions")).unwrap();
+        fs::write(
+            t.0.join(".ktesio/decisions/dec-aaaaaa.md"),
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Parse config files\"\n+++\n\nConfig files are parsed once.\n",
+        )
+        .unwrap();
+        let use_model = |dir: &Path| {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {:?}\n", dir.display().to_string()),
+            )
+            .unwrap();
+            Config::load(&t.0).unwrap()
+        };
+        let rec = |s: &Store| -> (String, String, Vec<u8>) {
+            s.conn
+                .query_row(
+                    "SELECT r.title, r.body, e.v FROM recs r JOIN emb e ON e.h=r.eh \
+                     WHERE r.id='dec-aaaaaa'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap()
+        };
+        let repo = Repo::new(&t.0);
+        let mut s = Store::open(&t.0).unwrap();
+        let cfg = use_model(&a);
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        let ma = model(&s, &cfg, false).unwrap();
+        let (_, _, va) = rec(&s);
+
+        let cfg = use_model(&b);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let mb = model(&s, &cfg, false).unwrap();
+        assert_eq!(ma.id, mb.id, "the two models must share an id");
+        assert!(out.embedded > 0, "{}", out.embeddings);
+        let (title, body, vb) = rec(&s);
+        let want = Vector::quantize(&mb.embed(&rec_text(&title, &body)).unwrap());
+        assert_ne!(va, want);
+        assert_eq!(vb, want);
+        // The same file again changes nothing.
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(out.embedded, 0);
     }
 
     #[test]

@@ -41,7 +41,7 @@ Search uses full text and embeddings together. The embeddings run locally, insid
 
 - **The model.** `minishlab/potion-base-8M` by default, a static [model2vec](https://github.com/MinishLab/model2vec) model.
 - **The one download.** The first sync fetches the model with `curl` into the user cache folder, once per machine, over https only, at most 1 GiB a file, each try cut off after 10 minutes. Every repo on the machine shares it. `KTESIO_HOME` moves the folder.
-- **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept.
+- **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept. The next sync after a change of model embeds everything again.
 - **Without a model.** Search falls back to full text plus graph walks, as it does when the model files are broken. The `embeddings` row of `ktb doctor` says when that is the case, and why.
 
 [Storage and search](@/docs/search.md) covers the tables, the search pipeline, the measurements, and how the model was chosen.
