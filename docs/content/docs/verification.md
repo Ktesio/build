@@ -27,7 +27,7 @@ Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the 
 
 With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
 
-Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
+Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice. The hash comes from HEAD, `git diff --raw` against it and each changed file's bytes, with external diff tools and textconv off, so a repo's `diff.external` never runs and a large change costs no patch text. A changed submodule adds the commit checked out in it; a changed file verify can't read runs its checks uncached.
 
 Before anything runs, verify stops in two cases:
 
