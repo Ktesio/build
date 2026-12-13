@@ -889,7 +889,8 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
 /// and textconv off never runs a repo's `diff.external` and costs no patch
 /// text on a large change (dec-ypn0gk). Each entry keeps its modes, status
 /// and path; its blob ids go, since staging a file turns its zeros into an
-/// id: the key follows the content, staged or not, as the patch did.
+/// id: the key follows the content, staged or not, as the patch did. A
+/// submodule adds the commit checked out in it.
 fn tree_key(repo: &Repo, files: &[String]) -> u64 {
     let head = git(&repo.root, &["rev-parse", "HEAD"]).unwrap_or_default();
     let raw = git(
@@ -917,6 +918,11 @@ fn tree_key(repo: &Repo, files: &[String]) -> u64 {
         if let [m1, m2, _, _, st] = f[..] {
             s.push_str(&format!("\0{m1} {m2} {st}\0{path}"));
             paths.insert(path);
+            if m2 == "160000" {
+                // A submodule's side reads as zeros too: its commit counts.
+                let at = bounded::head_commit(&repo.root.join(path));
+                s.push_str(&format!("\0{}", at.unwrap_or_default()));
+            }
         }
     }
     for f in paths {
@@ -3436,6 +3442,24 @@ mod tests {
         assert_ne!(k3, tree_key(&repo, &[]), "a deletion moves the key");
         assert_eq!(tree_key(&repo, &[]), tree_key(&repo, &[]));
         assert!(!ran.exists(), "an external diff or textconv ran");
+
+        // A submodule moved to another commit reads as zeros in the raw
+        // diff whichever commit it is; the commit checked out still counts.
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let gs = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&sub, &a).is_some(), "{args:?}");
+        };
+        gs(&["init", "-q"]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s1"]);
+        g(&["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
+        g(&["commit", "-qm", "sub"]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s2"]);
+        let k4 = tree_key(&repo, &[]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s3"]);
+        assert_ne!(k4, tree_key(&repo, &[]), "a submodule's commit counts");
     }
 
     /// int-7j94kj#ac1: the lock a git error names, in English and in

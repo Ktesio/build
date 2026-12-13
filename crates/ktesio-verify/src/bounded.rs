@@ -218,6 +218,15 @@ fn head_or_ask(root: &Path) -> Head {
     }
 }
 
+/// The commit checked out at `root`, read from its git dir's files when
+/// they tell, else from one `rev-parse`.
+pub(crate) fn head_commit(root: &Path) -> Option<String> {
+    match head_or_ask(root) {
+        Head::At(sha) => Some(sha),
+        _ => None,
+    }
+}
+
 /// The git dir of the worktree at `root`, from its `.git` dir or file.
 fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
