@@ -966,6 +966,45 @@ pub fn plan(
     // --- Tasks: route, then how each tier runs on this host.
     let grp = groups(&a.tasks, &deps);
     let triage: HashMap<usize, &TriageIn> = triage_at.iter().copied().zip(&a.triage).collect();
+    // Signals read the index, the working tree and past outcomes, none of
+    // which this plan writes: they are worked out before the transaction,
+    // from one read of the indexed files, so it holds only routing
+    // arithmetic and inserts. `route` reads the verdicts the plan stores
+    // as it goes, so it stays inside.
+    let files = if a.tasks.is_empty() {
+        Vec::new()
+    } else {
+        route::indexed_files(store)?
+    };
+    let mut sized = Vec::with_capacity(a.tasks.len());
+    for (i, t) in a.tasks.iter().enumerate() {
+        let tags = tags_for(cfg, &rec_tags, &t.files);
+        // A done task is not routed again.
+        if let Some(k) = keep[i].filter(|k| old[*k].status == "done") {
+            sized.push((tags, Err(k)));
+            continue;
+        }
+        let kind = if !t.kind.is_empty() {
+            t.kind.clone()
+        } else if let Some(tr) = triage.get(&i).filter(|tr| !tr.kind.is_empty()) {
+            tr.kind.clone()
+        } else {
+            kind_of(&t.goal)
+        };
+        // A docs or chore task gets its floor from `[guard.risk]` alone: tags
+        // of records that only share a path with it describe other work.
+        // Only a kind the plan or triage gave; one guessed from a word in
+        // the goal keeps the floor.
+        let given = !t.kind.is_empty() || triage.get(&i).is_some_and(|tr| !tr.kind.is_empty());
+        let floor_tags = if given && matches!(kind.as_str(), "docs" | "chore") {
+            risk_tags(cfg, &t.files)
+        } else {
+            tags.clone()
+        };
+        let sig = route::signals_in(&repo.root, store, &files, t, &kind, &floor_tags)?;
+        sized.push((tags, Ok((kind, floor_tags, sig))));
+    }
+    drop(files);
     let mut tasks = Vec::new();
     let tx = store.conn.unchecked_transaction().map_err(st)?;
     // Untracked files already here are not this slice's work: verify leaves
@@ -1039,7 +1078,7 @@ pub fn plan(
             dropped.push(o.id.clone());
         }
     }
-    for (i, t) in a.tasks.iter().enumerate() {
+    for ((i, t), (tags, routing)) in a.tasks.iter().enumerate().zip(sized) {
         let was = keep[i].map(|k| &old[k]);
         let decisions: Vec<String> = settled_by
             .iter()
@@ -1053,7 +1092,6 @@ pub fn plan(
             })
             .map(|d| d.meta.id.clone())
             .collect();
-        let tags = tags_for(cfg, &rec_tags, &t.files);
         let tier_of =
             |tier: &str, effort: Option<String>| match tiers.as_ref().and_then(|ts| ts.get(tier)) {
                 Some(tt) => (
@@ -1063,58 +1101,44 @@ pub fn plan(
                 None => ("default".into(), effort.unwrap_or_else(|| "medium".into())),
             };
         // A done task is settled: only its place in the plan can move.
-        if let Some(o) = was.filter(|o| o.status == "done") {
-            tx.execute(
-                "UPDATE tasks SET idx=?2, grp=?3, depends=?4 WHERE id=?1",
-                params![o.id, i as i64, grp[i] as i64, json(&deps[i])],
-            )
-            .map_err(st)?;
-            let (model, effort) = tier_of(&o.tier, None);
-            let (run, with) = run_for(host, &o.tier, codex_profiles);
-            tasks.push(TaskOut {
-                decisions,
-                id: o.id.clone(),
-                goal: o.goal.clone(),
-                kind: o.kind.clone(),
-                tier: o.tier.clone(),
-                model,
-                effort,
-                run,
-                with,
-                group: grp[i],
-                status: o.status.clone(),
-                needs_triage: false,
-                assumptions: o.asms.clone(),
-                tags: tags.into_iter().collect(),
-                why: vec![
-                    if o.goal != t.goal || o.files != t.files || o.check != t.check {
-                        "done: kept as verified, the changes given were not applied; add a task for them"
-                    } else {
-                        "done: kept as verified"
-                    }
-                    .into(),
-                ],
-            });
-            continue;
-        }
-        let kind = if !t.kind.is_empty() {
-            t.kind.clone()
-        } else if let Some(tr) = triage.get(&i).filter(|tr| !tr.kind.is_empty()) {
-            tr.kind.clone()
-        } else {
-            kind_of(&t.goal)
+        let (kind, floor_tags, sig) = match routing {
+            Ok(sized) => sized,
+            Err(k) => {
+                let o = &old[k];
+                tx.execute(
+                    "UPDATE tasks SET idx=?2, grp=?3, depends=?4 WHERE id=?1",
+                    params![o.id, i as i64, grp[i] as i64, json(&deps[i])],
+                )
+                .map_err(st)?;
+                let (model, effort) = tier_of(&o.tier, None);
+                let (run, with) = run_for(host, &o.tier, codex_profiles);
+                tasks.push(TaskOut {
+                    decisions,
+                    id: o.id.clone(),
+                    goal: o.goal.clone(),
+                    kind: o.kind.clone(),
+                    tier: o.tier.clone(),
+                    model,
+                    effort,
+                    run,
+                    with,
+                    group: grp[i],
+                    status: o.status.clone(),
+                    needs_triage: false,
+                    assumptions: o.asms.clone(),
+                    tags: tags.into_iter().collect(),
+                    why: vec![
+                        if o.goal != t.goal || o.files != t.files || o.check != t.check {
+                            "done: kept as verified, the changes given were not applied; add a task for them"
+                        } else {
+                            "done: kept as verified"
+                        }
+                        .into(),
+                    ],
+                });
+                continue;
+            }
         };
-        // A docs or chore task gets its floor from `[guard.risk]` alone: tags
-        // of records that only share a path with it describe other work.
-        // Only a kind the plan or triage gave; one guessed from a word in
-        // the goal keeps the floor.
-        let given = !t.kind.is_empty() || triage.get(&i).is_some_and(|tr| !tr.kind.is_empty());
-        let floor_tags = if given && matches!(kind.as_str(), "docs" | "chore") {
-            risk_tags(cfg, &t.files)
-        } else {
-            tags.clone()
-        };
-        let sig = signals(&repo.root, store, t, &kind, &floor_tags)?;
         let mut r = route(cfg, &sig, store, &kind)?;
         let left: Vec<&str> = tags
             .iter()
@@ -2015,6 +2039,84 @@ mod tests {
         ];
         let deps = resolve(&ts, &[None; 4], &[]).unwrap();
         assert_eq!(groups(&ts, &deps), vec![0, 1, 2, 2]);
+    }
+
+    /// A temp repo (`.ktesio/` only), removed on drop.
+    struct TmpRepo(std::path::PathBuf);
+
+    impl Drop for TmpRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-ax39nt#ac6: plan works out every task's signals, from one read
+    /// of the indexed files, before its write transaction opens; a re-plan
+    /// does not size a done task again.
+    #[test]
+    fn signals_are_read_before_the_write_transaction() {
+        use route::probe;
+        let dir = TmpRepo(
+            std::env::temp_dir().join(format!("ktesio-guard-plan-tx-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(dir.0.join(".ktesio")).unwrap();
+        let repo = Repo::new(dir.0.clone());
+        let store = Store::memory().unwrap();
+        for (id, p) in [(1, "src/a.rs"), (2, "src/b.rs"), (3, "src/c.rs")] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO files(id, path, hash, size, mtime, lang, lines, doc, tokens) VALUES(?1, ?2, 0, 0, 0, 'rust', 40, '', x'')",
+                    params![id, p],
+                )
+                .unwrap();
+        }
+        let tasks = vec![
+            t("Fix the parser on empty input", &["src/a.rs"], &[]),
+            t("Fix the lexer on tabs", &["src/b.rs"], &[]),
+            t("Fix the printer on long lines", &["src/c.rs"], &[]),
+        ];
+        let reset = || {
+            for c in [&probe::IN_TX, &probe::CALLS, &probe::SCANS] {
+                c.with(|n| n.set(0));
+            }
+        };
+        let read = |c: &'static std::thread::LocalKey<std::cell::Cell<usize>>| c.with(|n| n.get());
+        let args = |slice: &str| PlanArgs {
+            tasks: tasks.clone(),
+            slice: slice.into(),
+            ..Default::default()
+        };
+        reset();
+        let out = plan(&repo, &Config::default(), &store, None, args("")).unwrap();
+        assert_eq!(out.tasks.len(), 3);
+        assert_eq!(
+            (
+                read(&probe::CALLS),
+                read(&probe::IN_TX),
+                read(&probe::SCANS)
+            ),
+            (3, 0, 1)
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE tasks SET status='done' WHERE id=?1",
+                [&out.tasks[0].id],
+            )
+            .unwrap();
+        reset();
+        let again = plan(&repo, &Config::default(), &store, None, args(&out.slice)).unwrap();
+        assert_eq!(again.tasks[0].status, "done");
+        assert_eq!(
+            (
+                read(&probe::CALLS),
+                read(&probe::IN_TX),
+                read(&probe::SCANS)
+            ),
+            (2, 0, 1)
+        );
     }
 
     #[test]
