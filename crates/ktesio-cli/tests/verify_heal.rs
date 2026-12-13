@@ -147,6 +147,13 @@ fn lost_state_heals_from_the_trailer() {
     assert_eq!(v["pass"], true, "{v}");
     assert_eq!(v["sha"].as_str(), Some(sha.as_str()), "{v}");
     assert_eq!(v["ran"].as_array().map_or(0, Vec::len), 0, "{v}");
+    // The review the lost reply would have asked for is asked for again.
+    assert!(
+        v["review"]["lenses"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x == "correctness")),
+        "{v}"
+    );
     assert_eq!(r.state(&t), ("done".into(), attempts, outcomes));
     assert_eq!(r.git(&["rev-parse", "HEAD"]).trim(), sha);
 }
@@ -212,6 +219,23 @@ fn a_reverted_commit_does_not_heal() {
             .contains("work is missing"),
         "{v}"
     );
+    assert_ne!(r.state(&t).0, "done");
+}
+
+/// int-7j94kj#ac4: a plain `git revert` (no Ktesio trailer, as ktb
+/// suggests after a part is killed) undoes the work too: no heal.
+#[test]
+fn a_plain_revert_does_not_heal() {
+    let (r, t) = Repo::new("plain");
+    r.verify(&t);
+    r.git(&["revert", "--no-edit", "HEAD"]);
+    r.db()
+        .execute("UPDATE tasks SET status='running' WHERE id=?1", [&t])
+        .unwrap();
+
+    let o = r.run(&["verify", &t, "--commit", "--json"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+    assert_eq!(v["pass"], false, "{v}");
     assert_ne!(r.state(&t).0, "done");
 }
 

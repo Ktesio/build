@@ -2278,32 +2278,6 @@ pub fn verify(
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
-    // A planned task with nothing to commit whose own commit is on HEAD:
-    // the commit landed and its run state was lost (a crash between the
-    // two). Its state is written now from that commit, with nothing run
-    // and no attempt counted, instead of failing it as missing work. A
-    // check task with nothing of its own changed has its checks as work.
-    let check_only_now = t.kind == "check" && unnamed.is_empty();
-    if planned.is_some() && t.status != "done" && !merging && files.is_empty() && !check_only_now {
-        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id) {
-            out.pass = true;
-            out.sha = sha;
-            let healed = in_one(store, |s| heal(s, &t, &out.sha));
-            if let Ok(Some(row)) = healed {
-                out.outcome = row;
-            }
-            after_commit(&mut out, healed.map(drop))?;
-            out.flags.push(format!(
-                "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
-                &out.sha[..out.sha.len().min(12)]
-            ));
-            if !unnamed.is_empty() {
-                out.flags.push(unnamed_flag(&unnamed, false));
-            }
-            out.ms = t0.elapsed().as_millis() as u64;
-            return Ok(out);
-        }
-    }
     // New changes on a done task are follow-up fixes (a slice review, say):
     // checked and committed like any attempt, but not counted as one, so
     // they never skew the task's first-try record.
@@ -2333,6 +2307,36 @@ pub fn verify(
         .iter()
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
+    // A planned task with nothing to commit whose own commit is on HEAD:
+    // the commit landed and its run state was lost (a crash between the
+    // two). Its state is written now from that commit, with nothing run
+    // and no attempt counted, instead of failing it as missing work. A
+    // check task with nothing of its own changed has its checks as work.
+    let check_only_now = t.kind == "check" && unnamed.is_empty();
+    if planned.is_some() && t.status != "done" && !merging && files.is_empty() && !check_only_now {
+        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id) {
+            out.pass = true;
+            out.sha = sha;
+            // The reply that would have asked for a task review was lost
+            // with the state: a risky task still gets its review.
+            let tags = ktesio_guard::tags_for(cfg, &rec_tags, &t.files);
+            out.review = lenses(&t.files, &tags, &BTreeSet::new());
+            let healed = in_one(store, |s| heal(s, &t, &out.sha));
+            if let Ok(Some(row)) = healed {
+                out.outcome = row;
+            }
+            after_commit(&mut out, healed.map(drop))?;
+            out.flags.push(format!(
+                "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
+                &out.sha[..out.sha.len().min(12)]
+            ));
+            if !unnamed.is_empty() {
+                out.flags.push(unnamed_flag(&unnamed, false));
+            }
+            out.ms = t0.elapsed().as_millis() as u64;
+            return Ok(out);
+        }
+    }
     // What there is to review. In a merge that is what differs from both
     // sides (resolved conflicts, fixes), not all the other branch brought.
     let own: Vec<String> = if merging {

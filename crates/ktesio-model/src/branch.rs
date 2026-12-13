@@ -226,13 +226,14 @@ fn parse_slice_commits(out: &str, slice: &str) -> SliceHistory {
 /// The commit reachable from HEAD that landed task `id`'s own work: the
 /// newest whose trailer paragraph has `Ktesio-Task: <id>` exactly, that is
 /// not a revert commit, not a follow-up to the task, and that no
-/// `Ktesio-Reverted:` trailer on HEAD names. Verify heals a task whose
-/// commit landed without its run state from it. One `git log`.
+/// `Ktesio-Reverted:` trailer or plain `git revert` (`This reverts commit
+/// <sha>.`) on HEAD names. Verify heals a task whose commit landed
+/// without its run state from it. One `git log`.
 pub fn task_commit(root: &Path, id: &str) -> Option<String> {
     if !is_id(id, "tsk-") {
         return None;
     }
-    // The two fixed-string `--grep`s (git ORs them) leave out every commit
+    // The fixed-string `--grep`s (git ORs them) leave out every commit
     // that names neither the task nor a revert; the parse below decides.
     let by_task = format!("--grep=Ktesio-Task: {id}");
     let args = [
@@ -243,6 +244,7 @@ pub fn task_commit(root: &Path, id: &str) -> Option<String> {
         "-F",
         &by_task,
         "--grep=Ktesio-Reverted:",
+        "--grep=This reverts commit ",
         "HEAD",
     ];
     parse_task_commit(&git(root, &args)?, id)
@@ -269,6 +271,12 @@ fn parse_task_commit(out: &str, id: &str) -> Option<String> {
             // Under 7 characters it could name any commit.
             named.extend(list.split(',').map(str::trim).filter(|p| p.len() >= 7));
         }
+        // A plain `git revert` names the full sha in its body.
+        named.extend(msg.lines().filter_map(|l| {
+            let sha = l.trim().strip_prefix("This reverts commit ")?;
+            let sha = sha.trim_end_matches('.');
+            (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha)
+        }));
         let own = !msg
             .trim()
             .split_once("\n\n")
@@ -600,6 +608,17 @@ mod tests {
         let short = format!("{b}\0revert: x\n\nKtesio-Reverted: aaaa\n\0");
         assert_eq!(
             parse_task_commit(&format!("{short}{}", own(&a)), "tsk-aaaaaa"),
+            Some(a.clone())
+        );
+        // A plain `git revert` names the whole sha in its body.
+        let plain = format!("{b}\0Revert \"feat: x\"\n\nThis reverts commit {a}.\n\0");
+        assert_eq!(
+            parse_task_commit(&format!("{plain}{}", own(&a)), "tsk-aaaaaa"),
+            None
+        );
+        let part = format!("{b}\0Revert\n\nThis reverts commit {}.\n\0", &a[..12]);
+        assert_eq!(
+            parse_task_commit(&format!("{part}{}", own(&a)), "tsk-aaaaaa"),
             Some(a)
         );
         assert!(task_commit(Path::new("."), "tsk-../x").is_none());
