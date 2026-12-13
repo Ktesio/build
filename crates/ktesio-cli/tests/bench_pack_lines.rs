@@ -54,6 +54,8 @@ fn bench_pack_prints_a_no_change_sync_and_a_parallel_recall_batch() {
         .arg("1")
         .env("CARGO_HOME", &cargo)
         .env("HOME", &scratch.0)
+        // Init's model fetch fails at once, so the test stays offline.
+        .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
         .env("TMPDIR", scratch.0.join("tmp"))
         .env("KTESIO_APPS_DIR", &scratch.0)
         .env("KTESIO_NO_UPDATE_CHECK", "1")

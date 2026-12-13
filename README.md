@@ -75,7 +75,7 @@ ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entr
 ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
-`init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again is safe: it rewrites only files whose content changed. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
+`init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again is safe: it rewrites only files whose content changed. `init` also fetches the embedding model once per machine; if it can't, `ktb sync` does later. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
 
 You then drive Ktesio Build from your agent, through nine skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
@@ -138,7 +138,7 @@ A tool that sits in every session has to be cheap to keep there. CI fails a chan
 
 CI also prints, with no limit yet, the CPU time of `ktb status` and `ktb recall <id>` on 400 records: 33 ms and 23 ms on 12 December 2026, a release build on an Apple silicon Mac under load.
 
-It also prints, with no limit yet, the CPU time of a `ktb sync` with nothing to do in the 100k-line repo with the same 400 records (55 ms), and how long eight `ktb recall --text` calls started at once take until the last answers (468 ms, against 83 ms for one call alone in the same run), on the same day and Mac.
+It also prints, with no limit yet, the CPU time of a `ktb sync` with nothing to do in the 100k-line repo with the same 400 records (34 ms, median of 9 runs), and how long eight `ktb recall --text` calls started at once take until the last answers (124 ms, against 56 ms for one call alone in the same run), in one run of `BENCH_PACK_RUNS=9 scripts/bench-pack.py` on 13 December 2026 on the same Mac.
 
 Measured figures are one run each: cold start and pack on 29 November 2026, on the v0.0.6 release build on an Apple silicon Mac; coverage from the CI job. There is no async runtime and no vector database, and search makes no network call. [Development](https://build.ktesio.dev/docs/development/) has every limit and the script that holds it.
 

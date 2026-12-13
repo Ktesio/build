@@ -135,9 +135,17 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 let (page, fetch) = model::search_window(limit, skip);
                 limit = Some(page);
                 let mut store = ktesio_store::Store::open(&repo.root)?;
-                ktesio_index::sync(&repo, &cfg, &mut store, false)?;
-                let m = ktesio_index::model(&store, &cfg, false).ok();
-                ids.extend(ktesio_context::recall_text(&store, m.as_ref(), t, fetch)?);
+                let mut models = ktesio_index::Models::default();
+                ktesio_index::sync_with(
+                    &repo,
+                    &cfg,
+                    &mut store,
+                    false,
+                    &mut models,
+                    ktesio_index::Fetch::Quick,
+                )?;
+                let m = models.get(&store, &cfg);
+                ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
             let out = if text.is_some() && ids.is_empty() {
                 model::RecallOut {
@@ -322,7 +330,14 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let mut store = ktesio_store::Store::open(&repo.root)?;
             // Moves first, so the index sees the records they write.
             let moves = ktesio_model::sync_moves(&repo)?;
-            let mut out = ktesio_index::sync(&repo, &cfg, &mut store, full)?;
+            let mut out = ktesio_index::sync_with(
+                &repo,
+                &cfg,
+                &mut store,
+                full,
+                &mut ktesio_index::Models::default(),
+                ktesio_index::Fetch::Full,
+            )?;
             (out.moved, out.warning) = (moves.moved, moves.warning);
             emit(json, &out, || {
                 let mut s = format!(

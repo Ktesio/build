@@ -597,6 +597,54 @@ impl Repo {
         Ok(Some(out))
     }
 
+    /// The listings of the record folders of `kinds` as text: each `.md`
+    /// entry's name, size, modified time and, on unix, inode and change
+    /// time, so another process can tell no record changed without parsing
+    /// one (the index sync keeps a hash of it). `None` when the listing
+    /// cannot tell a later edit apart: `.ktesio` or a kind folder is a
+    /// symlink, or an entry is a symlink or has a racy time.
+    pub fn listing(&self, kinds: &[Kind]) -> Result<Option<String>> {
+        let now = SystemTime::now();
+        let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+        if link(&self.root.join(KTESIO_DIR)) {
+            return Ok(None);
+        }
+        let mut out = String::new();
+        let mut seen: Vec<Kind> = Vec::new();
+        for &k in kinds {
+            if seen.contains(&k) {
+                continue;
+            }
+            seen.push(k);
+            if link(&self.kind_dir(k)) {
+                return Ok(None);
+            }
+            let Some(stamp) = self.stamp(k)? else {
+                out.push_str(&format!("{} -\n", k.dir()));
+                continue;
+            };
+            for e in &stamp {
+                if e.link || e.racy(now) {
+                    return Ok(None);
+                }
+                let mt = e
+                    .modified
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                out.push_str(&format!(
+                    "{}/{}\t{}\t{mt}\t{}\t{}.{}\n",
+                    k.dir(),
+                    e.name,
+                    e.len,
+                    e.ino,
+                    e.changed.0,
+                    e.changed.1
+                ));
+            }
+        }
+        Ok(Some(out))
+    }
+
     /// Kind `k`'s records, parsed again only when its folder changed
     /// since the last `load`, or when that listing was not trusted.
     fn load_kind(&self, k: Kind) -> Result<Arc<Loaded>> {

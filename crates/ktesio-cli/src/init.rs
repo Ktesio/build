@@ -23,6 +23,11 @@ struct Out<'a> {
     /// HEAD is behind its upstream: pull before importing.
     #[serde(skip_serializing_if = "Option::is_none")]
     behind: Option<crate::upstream::Behind>,
+    /// The embedding model, when init fetched it: `on (<model>)`, or
+    /// `off (model not fetched: <why>; run ktb sync)`. A failed fetch is a
+    /// note, never an init failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    embeddings: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -170,6 +175,13 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     if let Some(st) = hosts::stamp_after(&root, &cfg, &picked, &steps, dry, &env)? {
         steps.push(st);
     }
+    // After the files, with the full limits, so the first pack or recall
+    // has the model; a failure leaves it to `ktb sync`.
+    let embeddings = if dry {
+        None
+    } else {
+        ktesio_index::fetch_model(&cfg).map(|r| r.unwrap_or_else(|e| e))
+    };
 
     let out = Out {
         root: root.display().to_string(),
@@ -199,6 +211,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         steps,
         hints: hints(&root),
         behind: crate::upstream::behind(&root),
+        embeddings,
     };
     emit(json, &out, || human(&out))?;
     Ok(0)
@@ -267,6 +280,11 @@ fn human(o: &Out) -> String {
         };
         s.push_str(&format!("warning: {}{import}\n", b.say()));
     }
+    match o.embeddings.as_deref() {
+        Some(e) if e.starts_with("off") => s.push_str(&format!("note: embeddings {e}\n")),
+        Some(e) => s.push_str(&format!("embeddings {e}\n")),
+        None => {}
+    }
     s.push_str("next: ktb doctor\n");
     s
 }
@@ -320,6 +338,7 @@ mod tests {
             steps: Vec::new(),
             hints: Vec::new(),
             behind: None,
+            embeddings: None,
         };
         assert!(human(&o).contains(
             "hint: found opencode (cli on PATH, config folder), not set up here: add with `ktb init --host claude,opencode`\n"
@@ -329,5 +348,17 @@ mod tests {
             ..o
         };
         assert!(!human(&o).contains("not set up here"));
+        let o = Out {
+            embeddings: Some("off (model not fetched: no network; run ktb sync)".into()),
+            ..o
+        };
+        assert!(human(&o).contains(
+            "note: embeddings off (model not fetched: no network; run ktb sync)\nnext: ktb doctor\n"
+        ));
+        let o = Out {
+            embeddings: Some("on (org/model)".into()),
+            ..o
+        };
+        assert!(human(&o).contains("\nembeddings on (org/model)\nnext: ktb doctor\n"));
     }
 }

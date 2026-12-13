@@ -3,4 +3,5 @@ pub mod extract;
 pub mod lang;
 pub mod sync;
 
-pub use sync::{SyncOut, list_files, model, sym_text, sync};
+pub use ktesio_embed::Fetch;
+pub use sync::{Models, SyncOut, fetch_model, list_files, model, sym_text, sync, sync_with};

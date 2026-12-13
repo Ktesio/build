@@ -766,7 +766,7 @@ fn recall_pages_cut_one_order() {
         );
     }
     c.pack("x", &[], &[], Some("fast"));
-    let m = ktesio_index::model(&c.store, &c.cfg, false).unwrap();
+    let m = ktesio_index::model(&c.store, &c.cfg, ktesio_index::Fetch::No).unwrap();
     let q = "config";
     let all = recall_text(&c.store, Some(&m), q, 1_000).unwrap();
     assert_eq!(all.len(), 30, "{all:?}");

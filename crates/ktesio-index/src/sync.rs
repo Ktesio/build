@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use ktesio_embed::{Model, Vector, split_ident};
+use ktesio_embed::{Fetch, Model, Vector, split_ident};
 use ktesio_model::{Config, Kind, Repo, git, path_matches};
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
@@ -186,32 +186,159 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Load the embedding model named in config. Fetching is attempted at most
-/// once an hour, so an offline machine pays nothing on later syncs.
-pub fn model(store: &Store, cfg: &Config, may_fetch: bool) -> std::result::Result<Model, String> {
+/// Why the model is off when `[index] model` turns it off.
+const OFF: &str = "off in ktesio.toml";
+
+/// What a sync that fetched no model says about it.
+const NOT_FETCHED: &str = "model not fetched: run ktb sync";
+
+/// [`NOT_FETCHED`] with the reason a fetch failed.
+fn not_fetched(why: &str) -> String {
+    format!("model not fetched: {why}; run ktb sync")
+}
+
+/// Fetch the model `cfg` names with the full limits when it is not on this
+/// machine yet, as `ktb init` does after writing its files. `None` when
+/// there is nothing to fetch: the model is off, its file is there, or it is
+/// a local folder, which no command fetches. Otherwise the reply for
+/// `embeddings`: `on (<model>)`, or `off (...)` saying why it was not
+/// fetched.
+pub fn fetch_model(cfg: &Config) -> Option<std::result::Result<String, String>> {
+    let spec = cfg.index.model.trim();
+    if spec.is_empty() || spec == "off" || is_local(spec) || ktesio_embed::file_id(spec).is_some() {
+        return None;
+    }
+    Some(match ktesio_embed::open_with(spec, Fetch::Full) {
+        Ok(_) => Ok(format!("on ({spec})")),
+        Err(e) => Err(format!("off ({})", not_fetched(&e.0))),
+    })
+}
+
+/// A model spec that names a folder on this machine, not a hub model.
+fn is_local(spec: &str) -> bool {
+    Path::new(spec).is_absolute() || spec.starts_with('.')
+}
+
+/// Load the embedding model named in config, fetching a missing hub model
+/// as `how` allows. A sync another command runs ([`Fetch::Quick`]) tries at
+/// most once an hour, so an offline machine pays about 3 s an hour; `ktb
+/// sync` and MCP sync ([`Fetch::Full`]) always try. A hub model that is not
+/// there and was not fetched reports [`NOT_FETCHED`].
+pub fn model(store: &Store, cfg: &Config, how: Fetch) -> std::result::Result<Model, String> {
     let store = &store.conn;
     let spec = cfg.index.model.trim();
     if spec.is_empty() || spec == "off" {
-        return Err("off in ktesio.toml".into());
+        return Err(OFF.into());
     }
-    let last: i64 = store
-        .query_row("SELECT v FROM meta WHERE k='embed_try'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let fetch = may_fetch && now_secs() - last > 3600;
-    match ktesio_embed::open(spec, fetch) {
+    let how = match how {
+        Fetch::Quick => {
+            let last: i64 = store
+                .query_row("SELECT v FROM meta WHERE k='embed_try'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if now_secs() - last > 3600 {
+                Fetch::Quick
+            } else {
+                Fetch::No
+            }
+        }
+        how => how,
+    };
+    match ktesio_embed::open_with(spec, how) {
         Ok(m) => Ok(m),
         Err(e) => {
-            if fetch {
+            if how != Fetch::No {
                 let _ = store.execute(
                     "INSERT INTO meta(k, v) VALUES('embed_try', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
                     [now_secs().to_string()],
                 );
             }
-            Err(e.0)
+            if is_local(spec) || how == Fetch::Full || ktesio_embed::file_id(spec).is_some() {
+                Err(e.0)
+            } else if how == Fetch::No {
+                Err(NOT_FETCHED.into())
+            } else {
+                Err(not_fetched(&e.0))
+            }
+        }
+    }
+}
+
+/// The embedding model, kept once loaded: a sync loads it only when it has
+/// something to embed, and the search after it, or the next call of an MCP
+/// server, reuses it while `[index] model` and the identity of its file
+/// ([`ktesio_embed::file_id`]) stay the same.
+#[derive(Default)]
+pub struct Models {
+    held: Option<(String, Model)>,
+}
+
+impl Models {
+    /// The model `cfg` names, as [`model`] loads it without fetching, or the
+    /// one kept when it is still that file.
+    pub fn get(&mut self, store: &Store, cfg: &Config) -> Option<&Model> {
+        self.load(cfg, || model(store, cfg, Fetch::No)).ok()
+    }
+
+    /// The kept model when it is still the one `cfg` names, else `open`'s.
+    fn load(
+        &mut self,
+        cfg: &Config,
+        open: impl FnOnce() -> std::result::Result<Model, String>,
+    ) -> std::result::Result<&Model, String> {
+        let spec = cfg.index.model.trim();
+        if spec.is_empty() || spec == "off" {
+            return Err(OFF.into());
+        }
+        let kept = self.held.as_ref().is_some_and(|(s, m)| {
+            s == spec && ktesio_embed::file_id(spec).as_deref() == Some(m.file.as_str())
+        });
+        if !kept {
+            self.held = None;
+            self.held = Some((spec.to_string(), open()?));
+        }
+        Ok(&self.held.as_ref().expect("kept").1)
+    }
+
+    fn held(&self) -> Option<&Model> {
+        self.held.as_ref().map(|(_, m)| m)
+    }
+}
+
+/// `git rev-parse HEAD`, started before the files are listed and read after,
+/// so the two run at once. Waited on when dropped unread.
+struct Head(Option<std::process::Child>);
+
+impl Head {
+    fn start(root: &Path) -> Head {
+        Head(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["rev-parse", "HEAD"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok(),
+        )
+    }
+
+    fn read(mut self) -> Option<String> {
+        let out = self.0.take()?.wait_with_output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
+
+impl Drop for Head {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.wait();
         }
     }
 }
@@ -243,16 +370,37 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// Sync the cache. `full` re-parses every file.
+/// Sync the cache before another command reads it. `full` re-parses every
+/// file. A missing model is fetched with the short limits
+/// ([`Fetch::Quick`]): `ktb sync` itself passes [`Fetch::Full`] to
+/// [`sync_with`].
 ///
 /// A `ktb` of another version may have rebuilt the index for its own
 /// schema since this one opened the cache: the index is rebuilt for this
 /// build's first, and the write checks again under its lock, starting over
 /// when it changed meanwhile.
+///
+/// A sync with nothing to do (no file, record or HEAD changed, the model
+/// file the same and nothing waiting for a vector) takes no write lock,
+/// loads no record and no model, and writes nothing.
 pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<SyncOut> {
+    sync_with(repo, cfg, store, full, &mut Models::default(), Fetch::Quick)
+}
+
+/// [`sync`], loading the model into `models` only when something is to be
+/// embedded, and reusing the one kept there. A missing model is fetched as
+/// `fetch` allows.
+pub fn sync_with(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    full: bool,
+    models: &mut Models,
+    fetch: Fetch,
+) -> Result<SyncOut> {
     for _ in 0..3 {
         store.rebuild_stale()?;
-        match sync_once(repo, cfg, store, full) {
+        match sync_once(repo, cfg, store, full, models, fetch) {
             Ok(Some(out)) => return Ok(out),
             Ok(None) => {}
             // Rebuilt by the other version during a read before the
@@ -278,7 +426,14 @@ thread_local! {
 
 /// One sync; `None` when the index stopped being this build's schema
 /// before the write lock was taken.
-fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<Option<SyncOut>> {
+fn sync_once(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    full: bool,
+    models: &mut Models,
+    fetch: Fetch,
+) -> Result<Option<SyncOut>> {
     let t0 = Instant::now();
     // Before any stat: a file racy as of its stat is racy as of this too.
     let start = now_nanos();
@@ -286,7 +441,8 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     let mut out = SyncOut::default();
     let max = cfg.index.max_file_kb as u64 * 1024;
 
-    // 1. What is on disk.
+    // 1. What is on disk, and HEAD alongside.
+    let head = Head::start(root);
     let paths = list_files(root, &cfg.index.skip);
     // Read before the write lock: only to choose what to parse, never for
     // the ids the writes use.
@@ -381,19 +537,88 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     let mut changed_paths: Vec<&str> = changed.iter().map(|p| p.path.as_str()).collect();
     changed_paths.extend(removed.iter().copied());
 
+    // 2b. Records, before the write lock. `rec_print` holds a hash of the
+    // listing the record copy was made from and the generation it is good
+    // for: any other write to the index bumps or drops the generation, an
+    // older ktb's included. A match needs no record read (unless `full`);
+    // else they are read and compared row by row. The listing is taken
+    // before the read, so a record written in between only makes the next
+    // sync read again.
+    let listing = repo
+        .listing(&Kind::ALL)
+        .map_err(|e| ktesio_store::Error(e.to_string()))?
+        .map(|l| format!("{:016x}", xxh3_64(l.as_bytes())));
+    let gen_read = meta(&store.conn, "gen")?.unwrap_or_default();
+    let print = listing.as_ref().map(|h| format!("{h}@{gen_read}"));
+    let copied = meta(&store.conn, "rec_print")?;
+    let recs = if !full && print.is_some() && print == copied {
+        None
+    } else {
+        Some(rec_rows(repo)?)
+    };
+    let recs_same = match &recs {
+        None => true,
+        Some(rows) => rec_hashes(&store.conn)? == rows.hashes(),
+    };
+    // Kept with the copy it describes; dropped when no listing can.
+    let print_stale = recs.is_some() && print != copied;
+
+    // 2c. The model, loaded (or fetched, as `fetch` allows) before the write lock, and
+    // only when something will be embedded or its file is new to the cache.
+    let spec = cfg.index.model.trim();
+    let off = spec.is_empty() || spec == "off";
+    let file = (!off).then(|| ktesio_embed::file_id(spec)).flatten();
+    let same_file = file.is_some() && file == meta(&store.conn, "embed_file")?;
+    let pending = same_file && waiting(&store.conn)?;
+    let loaded: Option<std::result::Result<(), String>> = if off {
+        Some(Err(OFF.into()))
+    } else if !same_file || pending || !changed.is_empty() || !recs_same {
+        Some(models.load(cfg, || model(store, cfg, fetch)).map(|_| ()))
+    } else {
+        None
+    };
+
+    // 2d. Nothing to do: no write lock, no write. HEAD counts only when
+    // git names one, as nothing is written without it.
+    let head = head.read();
+    let marker = root.join(".ktesio/cache/synced");
+    let head_same = match &head {
+        None => true,
+        Some(h) => {
+            meta(&store.conn, "synced")?.as_ref() == Some(h)
+                && fs::read_to_string(&marker).is_ok_and(|m| m == *h)
+        }
+    };
+    let model_settled = off || (same_file && !pending) || matches!(loaded, Some(Err(_)));
+    if parsed.is_empty()
+        && removed.is_empty()
+        && recs_same
+        && !print_stale
+        && head_same
+        && model_settled
+    {
+        out.embeddings = match &loaded {
+            Some(Err(e)) => format!("off ({e})"),
+            _ => format!("on ({})", cfg.index.model),
+        };
+        out.synced = head;
+        (out.symbols, out.edges) = counts(store)?;
+        out.ms = t0.elapsed().as_millis() as u64;
+        return Ok(Some(out));
+    }
+
     #[cfg(test)]
     if let Some(f) = BEFORE_LOCK.with(|h| h.borrow_mut().take()) {
         f();
     }
 
-    // Load (or fetch, once) the model before taking the write lock.
-    let model = model(store, cfg, true);
     let tx = store
         .conn
         .transaction_with_behavior(ktesio_store::rusqlite::TransactionBehavior::Immediate)?;
     if !ktesio_store::current(&tx)? {
         return Ok(None);
     }
+    let gen_locked = meta(&tx, "gen")?.unwrap_or_default();
     {
         // mtime-only changes.
         let mut touch = tx.prepare_cached("UPDATE files SET mtime=?2, size=?3 WHERE path=?1")?;
@@ -513,18 +738,9 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         }
     }
 
-    // 4. Records: copy .ktesio/ into the cache for search and walks.
-    let (records, _bad) = repo
-        .load(&Kind::ALL)
-        .map_err(|e| ktesio_store::Error(e.to_string()))?;
-    let gone: HashSet<&str> = records
-        .iter()
-        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
-        .collect();
-    // The copy's links name live heads, so a pack follows a link to a
-    // superseded record to the record that stands for it now.
-    let heads = ktesio_model::heads(&records);
-    {
+    // 4. Records: copy .ktesio/ into the cache for search and walks, by
+    // the rows read before the lock, against the copy as it is now.
+    if let Some(rows) = &recs {
         let have: HashMap<String, (i64, i64)> = {
             let mut st = tx.prepare("SELECT id, rid, hash FROM recs")?;
             st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
@@ -539,30 +755,10 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         )?;
         let mut ins_fts =
             tx.prepare_cached("INSERT INTO rec_fts(rowid, head, words) VALUES(?1, ?2, ?3)")?;
-        for r in &records {
-            let m = &r.meta;
-            let active = !gone.contains(m.id.as_str());
-            let paths = serde_json::to_string(&m.paths).unwrap_or_default();
-            let tags = serde_json::to_string(&m.tags).unwrap_or_default();
-            let links: Vec<String> = m
-                .links
-                .iter()
-                .map(|l| ktesio_model::follow(l, &heads))
-                .collect();
-            let links = serde_json::to_string(&links).unwrap_or_default();
-            let h = xxh3_64(
-                format!(
-                    "{}\0{}\0{}\0{paths}\0{tags}\0{links}\0{active}\0{}",
-                    m.title,
-                    r.body,
-                    m.subject,
-                    m.kind.as_str()
-                )
-                .as_bytes(),
-            ) as i64;
-            seen.insert(m.id.clone());
-            if let Some((rid, oh)) = have.get(&m.id) {
-                if *oh == h {
+        for r in &rows.0 {
+            seen.insert(r.id.as_str());
+            if let Some((rid, oh)) = have.get(&r.id) {
+                if *oh == r.hash {
                     continue;
                 }
                 del.execute([rid])?;
@@ -570,43 +766,33 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             }
             let rid: i64 = ins.query_row(
                 params![
-                    m.id,
-                    m.kind.as_str(),
-                    m.title,
-                    r.body,
-                    paths,
-                    tags,
-                    links,
-                    active,
-                    h
+                    r.id, r.kind, r.title, r.body, r.paths, r.tags, r.links, r.active, r.hash
                 ],
                 |row| row.get(0),
             )?;
             // Title words weigh more than body words at search time.
-            ins_fts.execute(params![
-                rid,
-                format!("{} {} {}", m.id, m.title, m.subject),
-                format!("{} {}", r.body, m.paths.join(" "))
-            ])?;
+            ins_fts.execute(params![rid, r.head, r.words])?;
             out.records += 1;
         }
         for (id, (rid, _)) in &have {
-            if !seen.contains(id) {
+            if !seen.contains(id.as_str()) {
                 del.execute([rid])?;
                 del_fts.execute([rid])?;
                 out.records += 1;
             }
         }
-        for r in &records {
-            if gone.contains(r.meta.id.as_str()) {
-                continue;
-            }
-            if r.meta
-                .paths
+    }
+    if !changed_paths.is_empty() {
+        let mut st = tx.prepare("SELECT id, paths FROM recs WHERE active=1 ORDER BY id")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, paths) = row?;
+            let paths: Vec<String> = serde_json::from_str(&paths).unwrap_or_default();
+            if paths
                 .iter()
                 .any(|pat| changed_paths.iter().any(|p| path_matches(pat, p)))
             {
-                out.affected.push(r.meta.id.clone());
+                out.affected.push(id);
             }
         }
     }
@@ -618,10 +804,22 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     // The id hashes only the file's first MiB, so a replaced file is also
     // compared by a hash of all of it (`embed_print`); a model that shares
     // the id gets no vector from the cache either, as its keys collide.
+    // The model goes unloaded when its file is the one the cache knows and
+    // nothing waits for a vector, which another sync may have changed since
+    // the read before the lock.
+    let model: std::result::Result<Option<&Model>, String> = match loaded {
+        Some(Err(e)) => Err(e),
+        Some(Ok(())) => Ok(models.held()),
+        None if meta(&tx, "embed_file")? == file && !waiting(&tx)? => Ok(None),
+        None => models
+            .load(cfg, || ktesio_embed::open(spec, false).map_err(|e| e.0))
+            .map(Some),
+    };
     let mut reset = false;
-    out.embeddings = match &model {
+    out.embeddings = match model {
         Err(e) => format!("off ({e})"),
-        Ok(m) => {
+        Ok(None) => format!("on ({})", cfg.index.model),
+        Ok(Some(m)) => {
             let same_id = meta(&tx, "embed_model")?.as_deref() == Some(m.id.as_str());
             let same_file = meta(&tx, "embed_file")?.as_deref() == Some(m.file.as_str());
             let mut clear = !same_id;
@@ -649,25 +847,147 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         }
     };
 
-    let head = git(root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string());
-    if let Some(h) = &head {
+    // HEAD is written only when it moved since the last sync.
+    let moved = head.as_ref().filter(|_| !head_same);
+    if let Some(h) = moved {
         set_meta(&tx, "synced", h)?;
     }
     // The pack cache goes with the data it was built from: a crash before
     // the commit leaves both as they were.
-    if reset || out.files + out.removed + out.records + out.embedded > 0 {
-        ktesio_store::bump_generation(&tx)?;
+    let gen_now = if reset || out.files + out.removed + out.records + out.embedded > 0 {
+        ktesio_store::bump_generation(&tx)?.to_string()
+    } else {
+        gen_locked.clone()
+    };
+    // The record copy's print moves with the generation: set when the
+    // records were read, carried over a bump when nothing else wrote since
+    // the read, else left to fail the next match.
+    match (&recs, &listing) {
+        (Some(_), None) => {
+            tx.execute("DELETE FROM meta WHERE k='rec_print'", [])?;
+        }
+        (Some(_), Some(h)) => set_meta(&tx, "rec_print", &format!("{h}@{gen_now}"))?,
+        (None, Some(h)) if gen_locked == gen_read && gen_now != gen_locked => {
+            set_meta(&tx, "rec_print", &format!("{h}@{gen_now}"))?
+        }
+        _ => {}
     }
     tx.commit()?;
-    if let Some(h) = &head {
-        let _ = fs::write(root.join(".ktesio/cache/synced"), h);
+    if let Some(h) = moved {
+        let _ = fs::write(&marker, h);
     }
     out.synced = head;
-    let (_, syms, edges, _) = store.counts()?;
-    out.symbols = syms;
-    out.edges = edges;
+    (out.symbols, out.edges) = counts(store)?;
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(Some(out))
+}
+
+/// Symbols and module edges in the index.
+fn counts(store: &Store) -> Result<(u64, u64)> {
+    let c = |t: &str| -> Result<u64> {
+        let n: i64 = store
+            .conn
+            .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))?;
+        Ok(n as u64)
+    };
+    Ok((c("syms")?, c("edges")?))
+}
+
+/// Whether any row waits for a vector, as [`embed_pending`] picks them.
+fn waiting(conn: &ktesio_store::rusqlite::Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM syms WHERE exported=1 AND eh IS NULL)
+             OR EXISTS(SELECT 1 FROM files WHERE eh IS NULL)
+             OR EXISTS(SELECT 1 FROM recs WHERE eh IS NULL AND active=1)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// One record as the cache copies it, with the hash it is compared by.
+struct RecRow {
+    id: String,
+    kind: &'static str,
+    title: String,
+    body: String,
+    paths: String,
+    tags: String,
+    links: String,
+    active: bool,
+    hash: i64,
+    head: String,
+    words: String,
+}
+
+/// Every record as the cache would copy it.
+struct RecRows(Vec<RecRow>);
+
+impl RecRows {
+    fn hashes(&self) -> HashMap<String, i64> {
+        self.0.iter().map(|r| (r.id.clone(), r.hash)).collect()
+    }
+}
+
+/// Read `.ktesio/` and shape each record as the cache keeps it.
+fn rec_rows(repo: &Repo) -> Result<RecRows> {
+    let (records, _bad) = repo
+        .load(&Kind::ALL)
+        .map_err(|e| ktesio_store::Error(e.to_string()))?;
+    let gone: HashSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    // The copy's links name live heads, so a pack follows a link to a
+    // superseded record to the record that stands for it now.
+    let heads = ktesio_model::heads(&records);
+    let rows = records
+        .iter()
+        .map(|r| {
+            let m = &r.meta;
+            let active = !gone.contains(m.id.as_str());
+            let paths = serde_json::to_string(&m.paths).unwrap_or_default();
+            let tags = serde_json::to_string(&m.tags).unwrap_or_default();
+            let links: Vec<String> = m
+                .links
+                .iter()
+                .map(|l| ktesio_model::follow(l, &heads))
+                .collect();
+            let links = serde_json::to_string(&links).unwrap_or_default();
+            let hash = xxh3_64(
+                format!(
+                    "{}\0{}\0{}\0{paths}\0{tags}\0{links}\0{active}\0{}",
+                    m.title,
+                    r.body,
+                    m.subject,
+                    m.kind.as_str()
+                )
+                .as_bytes(),
+            ) as i64;
+            RecRow {
+                id: m.id.clone(),
+                kind: m.kind.as_str(),
+                title: m.title.clone(),
+                body: r.body.clone(),
+                paths,
+                tags,
+                links,
+                active,
+                hash,
+                head: format!("{} {} {}", m.id, m.title, m.subject),
+                words: format!("{} {}", r.body, m.paths.join(" ")),
+            }
+        })
+        .collect();
+    Ok(RecRows(rows))
+}
+
+/// The cache's records by id, with the hash each was copied with.
+fn rec_hashes(conn: &ktesio_store::rusqlite::Connection) -> Result<HashMap<String, i64>> {
+    let mut st = conn.prepare("SELECT id, hash FROM recs")?;
+    let out = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(out)
 }
 
 fn meta(conn: &ktesio_store::rusqlite::Connection, k: &str) -> Result<Option<String>> {
@@ -819,7 +1139,7 @@ mod tests {
     }
 
     /// Sync `dir` from a store of its own.
-    fn sync_with(dir: &Path) {
+    fn sync_dir(dir: &Path) {
         let mut store = Store::open(dir).unwrap();
         sync(
             &Repo::new(dir),
@@ -852,7 +1172,7 @@ mod tests {
         assert!(want >= 2);
         let mut a = Store::open(&t.0).unwrap();
         let dir = t.0.clone();
-        before_lock(move || sync_with(&dir));
+        before_lock(move || sync_dir(&dir));
         sync(
             &Repo::new(&t.0),
             &Config::load(&t.0).unwrap(),
@@ -883,7 +1203,7 @@ mod tests {
         let dir = t.0.clone();
         before_lock(move || {
             fs::write(dir.join("src/c.rs"), "pub fn gamma_one() {}\n").unwrap();
-            sync_with(&dir);
+            sync_dir(&dir);
         });
         sync(&repo, &cfg, &mut a, false).unwrap();
         let paths: Vec<String> = a
@@ -1033,6 +1353,24 @@ mod tests {
         fs::write(dir.join("config.json"), r#"{"normalize": true}"#).unwrap();
     }
 
+    /// int-gr9eha#ac8: init has nothing to fetch for a local model folder
+    /// that is missing, so it names no `ktb sync` remedy for it.
+    #[test]
+    fn init_fetches_no_local_model() {
+        let t = Tmp::new("local");
+        for spec in [
+            "./models/m".to_string(),
+            t.0.join("none").display().to_string(),
+        ] {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {spec:?}\n"),
+            )
+            .unwrap();
+            assert_eq!(fetch_model(&Config::load(&t.0).unwrap()), None, "{spec}");
+        }
+    }
+
     /// int-gr9eha#ac4: after a switch to a model of another size, every
     /// symbol, module and record is embedded again, the vector table holds
     /// only the new model's vectors, and a record search by vector finds
@@ -1073,7 +1411,7 @@ mod tests {
         let cfg = use_model(&b);
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
         assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
-        let m = model(&s, &cfg, false).unwrap();
+        let m = model(&s, &cfg, Fetch::No).unwrap();
         assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 20"), 0);
         for table in ["syms WHERE exported=1", "files", "recs"] {
             assert_eq!(
@@ -1166,12 +1504,12 @@ mod tests {
         let mut s = Store::open(&t.0).unwrap();
         let cfg = use_model(&a);
         sync(&repo, &cfg, &mut s, false).unwrap();
-        let ma = model(&s, &cfg, false).unwrap();
+        let ma = model(&s, &cfg, Fetch::No).unwrap();
         let (_, _, va) = rec(&s);
 
         let cfg = use_model(&b);
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
-        let mb = model(&s, &cfg, false).unwrap();
+        let mb = model(&s, &cfg, Fetch::No).unwrap();
         assert_eq!(ma.id, mb.id, "the two models must share an id");
         assert!(out.embedded > 0, "{}", out.embeddings);
         let (title, body, vb) = rec(&s);
@@ -1181,6 +1519,162 @@ mod tests {
         // The same file again changes nothing.
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
         assert_eq!(out.embedded, 0);
+    }
+
+    /// Run git in `dir`, requiring success.
+    fn git_in(dir: &Path, args: &[&str]) {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+    }
+
+    /// A committed git repo with the tiny model on, one source file and one
+    /// decision, synced once.
+    fn quiet_repo(name: &str) -> (Tmp, Config) {
+        let t = Tmp::new(name);
+        let m = t.0.join(".models/a");
+        tiny_model(&m, 8);
+        fs::write(
+            t.0.join("ktesio.toml"),
+            format!("[index]\nmodel = {:?}\n", m.display().to_string()),
+        )
+        .unwrap();
+        fs::write(
+            t.0.join("src/a.rs"),
+            "//! Parse config files.\n\npub fn parse_config_file() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(t.0.join(".ktesio/decisions")).unwrap();
+        fs::write(
+            t.0.join(".ktesio/decisions/dec-aaaaaa.md"),
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Parse config files\"\n+++\n\nConfig files are parsed once.\n",
+        )
+        .unwrap();
+        git_in(&t.0, &["init", "-q"]);
+        git_in(&t.0, &["config", "user.email", "t@example.com"]);
+        git_in(&t.0, &["config", "user.name", "T"]);
+        git_in(&t.0, &["add", "src", "ktesio.toml", ".ktesio/decisions"]);
+        git_in(&t.0, &["commit", "-qm", "start"]);
+        let cfg = Config::load(&t.0).unwrap();
+        let mut s = Store::open(&t.0).unwrap();
+        let out = sync(&Repo::new(&t.0), &cfg, &mut s, false).unwrap();
+        assert!(out.embedded > 0, "{}", out.embeddings);
+        (t, cfg)
+    }
+
+    /// int-gr9eha#ac7: a sync with nothing to do takes no write lock (it
+    /// succeeds while another connection holds it), loads no record and no
+    /// model, and writes nothing: the cache file, its log and the HEAD
+    /// marker are left as they were. It still reports the index as it is.
+    #[test]
+    fn a_sync_with_nothing_to_do_takes_no_lock_and_loads_nothing() {
+        let (t, cfg) = quiet_repo("noop");
+        let cache = t.0.join(".ktesio/cache");
+        let stamp = || -> Vec<(u64, Option<SystemTime>)> {
+            ["index.db", "index.db-wal", "synced"]
+                .iter()
+                .map(|f| {
+                    fs::metadata(cache.join(f))
+                        .map(|m| (m.len(), m.modified().ok()))
+                        .unwrap_or((0, None))
+                })
+                .collect()
+        };
+        let mut s = Store::open(&t.0).unwrap();
+        s.conn
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        let holder = Store::open(&t.0).unwrap();
+        let before = stamp();
+        holder.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let repo = Repo::new(&t.0);
+        let out = sync(&repo, &cfg, &mut s, false).expect("no write lock taken");
+        assert_eq!(repo.parsed(), 0, "no record read");
+        assert_eq!(
+            (out.files, out.removed, out.records, out.embedded),
+            (0, 0, 0, 0)
+        );
+        assert!(out.symbols > 0, "{out:?}");
+        assert!(out.synced.is_some(), "{out:?}");
+        assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
+        let mut models = Models::default();
+        sync_with(&repo, &cfg, &mut s, false, &mut models, Fetch::No).unwrap();
+        assert!(models.held().is_none(), "no model loaded");
+        holder.conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(stamp(), before, "nothing written");
+    }
+
+    /// After a quiet sync, an edited record, a new commit and a row that
+    /// lost its vector are each still seen: the record is copied again,
+    /// HEAD is stored, and the vector is made again with the model kept for
+    /// the search after it.
+    #[test]
+    fn a_quiet_sync_still_sees_records_head_and_missing_vectors() {
+        let (t, cfg) = quiet_repo("noop-see");
+        let mut s = Store::open(&t.0).unwrap();
+        let repo = Repo::new(&t.0);
+        let title = |s: &Store| -> String {
+            s.conn
+                .query_row("SELECT title FROM recs WHERE id='dec-aaaaaa'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        fs::write(
+            t.0.join(".ktesio/decisions/dec-aaaaaa.md"),
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Parse every config file\"\n+++\n\nConfig files are parsed once.\n",
+        )
+        .unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(out.records, 1);
+        assert_eq!(title(&s), "Parse every config file");
+
+        git_in(&t.0, &["add", ".ktesio/decisions"]);
+        git_in(&t.0, &["commit", "-qm", "edit"]);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let head = out.synced.expect("HEAD");
+        assert_eq!(meta(&s.conn, "synced").unwrap().as_deref(), Some(&*head));
+        assert_eq!(
+            fs::read_to_string(t.0.join(".ktesio/cache/synced")).unwrap(),
+            head
+        );
+
+        s.conn
+            .execute("UPDATE recs SET eh=NULL WHERE id='dec-aaaaaa'", [])
+            .unwrap();
+        let mut models = Models::default();
+        let out = sync_with(&repo, &cfg, &mut s, false, &mut models, Fetch::No).unwrap();
+        assert_eq!(n(&s, "SELECT count(*) FROM recs WHERE eh IS NULL"), 0);
+        assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
+        let kept = models.held().map(|m| m.file.clone()).expect("model kept");
+        assert_eq!(models.get(&s, &cfg).map(|m| m.file.clone()), Some(kept));
+    }
+
+    /// The record print is good for one generation: a sync that only
+    /// changed a file carries it over its own bump, so the next quiet sync
+    /// still reads no record; a copy another writer emptied (an older ktb
+    /// drops or bumps the generation) is read and copied again.
+    #[test]
+    fn the_record_print_follows_the_generation() {
+        let (t, cfg) = quiet_repo("noop-gen");
+        let mut s = Store::open(&t.0).unwrap();
+        fs::write(t.0.join("src/b.rs"), "pub fn beta_one() {}\n").unwrap();
+        let out = sync(&Repo::new(&t.0), &cfg, &mut s, false).unwrap();
+        assert_eq!((out.files, out.records), (1, 0));
+        let repo = Repo::new(&t.0);
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(repo.parsed(), 0, "print carried over the bump");
+
+        s.conn
+            .execute_batch("DELETE FROM recs; DELETE FROM meta WHERE k='gen';")
+            .unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(out.records, 1);
+        assert_eq!(n(&s, "SELECT count(*) FROM recs"), 1);
     }
 
     #[test]

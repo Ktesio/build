@@ -56,7 +56,7 @@ else:
         os.mkdir(big)
         os.mkdir(home)
         env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "KTESIO_NO_UPDATE_CHECK": "1",
-               "KTESIO_APPS_DIR": home, "GIT_CONFIG_GLOBAL": os.devnull,
+               "KTESIO_APPS_DIR": home, "KTESIO_HF_ENDPOINT": "file:///nonexistent", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_AUTHOR_NAME": "b", "GIT_AUTHOR_EMAIL": "b@example.com",
                "GIT_COMMITTER_NAME": "b", "GIT_COMMITTER_EMAIL": "b@example.com", **PROFILE}
         git = lambda *a: subprocess.run(["git", *a], cwd=big, env=env, check=True, stdout=subprocess.DEVNULL)

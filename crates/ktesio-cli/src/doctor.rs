@@ -978,7 +978,7 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
                 ),
                 "",
             ));
-            k.push(match ktesio_index::model(&st, cfg, false) {
+            k.push(match ktesio_index::model(&st, cfg, ktesio_index::Fetch::No) {
                 Ok(m) => row(
                     "embeddings",
                     State::Yes,
