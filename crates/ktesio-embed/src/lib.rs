@@ -318,6 +318,8 @@ pub fn model_dir(spec: &str) -> Option<PathBuf> {
 /// one: only a hub model's downloads in the cache are removed once converted.
 /// A hub model that fails to convert or load is removed from the cache, so
 /// the next fetch starts over instead of failing on the same files forever.
+/// A hub model's folder is written and removed only under its fetch lock,
+/// and never removed while its `model.kte` loads.
 pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
     let local = Path::new(spec).is_absolute() || spec.starts_with('.');
     if !local {
@@ -336,7 +338,17 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
         }
         return Err(not_found());
     }
-    // A hub model: `dir` is one checked folder inside ktb's cache.
+    // A hub model: `dir` is one checked folder inside ktb's cache. A model
+    // that loads needs no lock: `model.kte` is only ever replaced by rename.
+    if has(MODEL_FILE) {
+        if let Ok(m) = Model::load(&dir) {
+            return Ok(m);
+        }
+    } else if !has("model.safetensors") && !fetch_ok {
+        return Err(not_found());
+    }
+    let _lock = convert::FetchLock::take(&dir)?;
+    // Look again: another ktb may have finished the model while this one waited.
     let got = if has(MODEL_FILE) {
         Model::load(&dir)
     } else if has("model.safetensors") {
@@ -345,11 +357,11 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
             Model::load(&dir)
         })
     } else if fetch_ok {
-        fetch(spec, &dir).and_then(|()| Model::load(&dir))
+        convert::download(spec, &dir).and_then(|()| Model::load(&dir))
     } else {
         return Err(not_found());
     };
-    // Another ktb may have finished the same model meanwhile: use it if so.
+    // A ktb that takes no lock (an older build) may have finished it meanwhile.
     let got = got.or_else(|e| Model::load(&dir).map_err(|_| e));
     if got.is_err() {
         let _ = fs::remove_dir_all(&dir);

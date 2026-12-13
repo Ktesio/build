@@ -2,10 +2,11 @@
 //! `curl`, so no HTTP stack ships in the binary) and convert it into the
 //! compact `model.kte` file.
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -24,17 +25,81 @@ pub const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
 const MAX_VALUES: usize = (MAX_FILE_BYTES / 4) as usize;
 /// Seconds one try at one file of a model may take (curl retries twice).
 const FETCH_TIMEOUT_S: &str = "600";
+/// How long a ktb waits for another one fetching the same model: one
+/// file's three tries of 600 s, and a minute.
+const FETCH_WAIT: Duration = Duration::from_secs(31 * 60);
+
+/// The OS lock on one hub model's cache folder, held while that folder is
+/// written or removed, so two ktb starting at once never clobber or delete
+/// each other's files. Its file, `.locks/<folder>` beside the folder, is
+/// never removed: the OS lets go when the holder exits, however it exits.
+/// A hub folder's name never starts with `.`, so no model is named `.locks`.
+pub(crate) struct FetchLock {
+    _file: File,
+}
+
+impl FetchLock {
+    /// Wait for the lock on `dir`, polling every 50 ms for up to 31 minutes.
+    pub(crate) fn take(dir: &Path) -> Result<FetchLock> {
+        let bad = || Error(format!("{}: not a model cache folder", dir.display()));
+        let name = dir.file_name().ok_or_else(bad)?;
+        let locks = dir.parent().ok_or_else(bad)?.join(".locks");
+        fs::create_dir_all(&locks)?;
+        let path = locks.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Error(format!(
+                "{}: is a symlink; remove it",
+                path.display()
+            )));
+        }
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| Error(format!("{}: {e}", path.display())))?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(FetchLock { _file: file }),
+                Err(TryLockError::WouldBlock) if start.elapsed() < FETCH_WAIT => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(Error(format!(
+                        "{}: another ktb is still fetching this model",
+                        dir.display()
+                    )));
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(Error(format!("{}: {e}", path.display())));
+                }
+            }
+        }
+    }
+}
 
 /// Download `repo` (e.g. `minishlab/potion-base-8M`) into `dir`, convert it
-/// and remove the downloaded files.
+/// and remove the downloaded files, under the folder's fetch lock.
 pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
     check_name(repo)?;
+    let _lock = FetchLock::take(dir)?;
+    download(repo, dir)
+}
+
+/// [`fetch`] for a caller that holds the folder's [`FetchLock`]. Each file
+/// is fetched to `<file>.part.<pid>`; a failed one removes only its own.
+/// Temp files another process left are removed first: no live ktb writes
+/// one without the lock, so they are a killed fetch's.
+pub(crate) fn download(repo: &str, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
+    remove_parts(dir);
     let base =
         std::env::var("KTESIO_HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".into());
     for f in FILES {
         let url = format!("{base}/{repo}/resolve/main/{f}");
-        let tmp = dir.join(format!("{f}.part"));
+        let tmp = dir.join(format!("{f}.part.{}", std::process::id()));
         // https only (file:// for local mirrors and tests), on redirects too,
         // bounded in size and time, as `ktb update` fetches.
         let st = Command::new("curl")
@@ -95,6 +160,25 @@ pub(crate) fn remove_originals(dir: &Path) {
     for f in FILES {
         let _ = fs::remove_file(dir.join(f));
     }
+}
+
+/// Remove the `<file>.part.<pid>` temp files in a cache folder. Called
+/// only under the folder's [`FetchLock`].
+fn remove_parts(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if FILES.iter().any(|f| part_of(&name, f)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Is `name` a temp file of `f`: `<f>.part.<digits>`.
+fn part_of(name: &str, f: &str) -> bool {
+    name.strip_prefix(f)
+        .and_then(|r| r.strip_prefix(".part."))
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Refuse anything but a regular file (after symlinks), before it is opened:
@@ -390,7 +474,19 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::f16_to_f32;
+    use super::{f16_to_f32, part_of};
+
+    #[test]
+    fn temp_names_carry_a_pid() {
+        assert!(part_of("config.json.part.123", "config.json"));
+        assert!(
+            !part_of("config.json.part", "config.json"),
+            "an older build's"
+        );
+        assert!(!part_of("config.json.part.", "config.json"));
+        assert!(!part_of("config.json.part.12x", "config.json"));
+        assert!(!part_of("config.json", "config.json"));
+    }
 
     #[test]
     fn halves() {
