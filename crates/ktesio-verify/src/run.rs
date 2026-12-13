@@ -1,5 +1,6 @@
 //! Finding and running the repo's own test, type and lint commands.
 
+use std::collections::VecDeque;
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -428,8 +429,105 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
     CargoScope::Packages(names)
 }
 
+/// Bytes of a check's output kept from its start.
+const HEAD: usize = 1 << 20;
+/// Bytes kept from its end, where runners print their summary.
+const TAIL: usize = 4 << 20;
+
+/// A check's output as it arrives: at most [`HEAD`] bytes from its start
+/// and [`TAIL`] from its end, and how many bytes fell between them. So
+/// memory stays near 6 MiB however much a check prints.
+#[derive(Default)]
+struct Capped {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    dropped: u64,
+}
+
+impl Capped {
+    fn push(&mut self, mut b: &[u8]) {
+        if self.head.len() < HEAD {
+            let n = (HEAD - self.head.len()).min(b.len());
+            self.head.extend_from_slice(&b[..n]);
+            b = &b[n..];
+        }
+        if b.is_empty() {
+            return;
+        }
+        if self.tail.capacity() == 0 {
+            // Room for the head and the marker too, so `text` never
+            // reallocates.
+            self.tail.reserve_exact(HEAD + TAIL + 64);
+        }
+        if b.len() >= TAIL {
+            self.dropped += (self.tail.len() + b.len() - TAIL) as u64;
+            self.tail.clear();
+            b = &b[b.len() - TAIL..];
+        } else {
+            let over = (self.tail.len() + b.len()).saturating_sub(TAIL);
+            self.tail.drain(..over);
+            self.dropped += over as u64;
+        }
+        self.tail.extend(b);
+    }
+
+    /// The output kept, with one line saying how much was left out, cut
+    /// at line ends so no line shows in part.
+    fn text(self) -> String {
+        let Capped {
+            mut head,
+            tail,
+            mut dropped,
+        } = self;
+        if tail.is_empty() {
+            return lossy(head);
+        }
+        let mut tail = Vec::from(tail);
+        if dropped > 0 {
+            if let Some(i) = head.iter().rposition(|&c| c == b'\n') {
+                dropped += (head.len() - i - 1) as u64;
+                head.truncate(i + 1);
+            }
+            // The tail's own last newline ends its last line: a tail that
+            // is one long line is kept whole, its start in part.
+            if let Some(i) = tail[..tail.len() - 1].iter().position(|&c| c == b'\n') {
+                dropped += (i + 1) as u64;
+                tail.drain(..=i);
+            }
+            if head.last().is_some_and(|&c| c != b'\n') {
+                head.push(b'\n');
+            }
+            head.extend_from_slice(
+                format!("[ktb: {dropped} bytes of output left out]\n").as_bytes(),
+            );
+        }
+        tail.splice(0..0, head);
+        lossy(tail)
+    }
+}
+
+/// Add what the reader read to the output, unless `run_cmd` has taken it:
+/// then a leftover still printing is drained and dropped, since closing
+/// the pipe would end it with SIGPIPE and a passed check keeps what it
+/// started. Whether the bytes were kept.
+fn feed(sink: &Mutex<Option<Capped>>, b: &[u8]) -> bool {
+    match sink.lock().expect("reader").as_mut() {
+        Some(c) => {
+            c.push(b);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Bytes as text, copied only when they are not valid UTF-8.
+fn lossy(v: Vec<u8>) -> String {
+    String::from_utf8(v).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 /// Run `cmd` through `sh` in `root` with `[verify]`'s environment: what
-/// ran, and its stdout and stderr together. A command past its timeout is
+/// ran, and its stdout and stderr together, capped as [`Capped`] keeps
+/// it. A command past its timeout is
 /// killed, with its process group when it has its own, and fails with
 /// `timeout` set. SIGINT, SIGTERM or SIGHUP while it runs, or a client
 /// gone ([`signal::hang_up`]), kill it the same way and end ktb with 128
@@ -465,15 +563,19 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let group = cfg!(unix) && v.detach;
     let running = signal::Running::new(child.id(), group);
     let mut pipe = child.stdout.take().expect("piped");
-    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf = Arc::new(Mutex::new(Some(Capped::default())));
     let sink = buf.clone();
     let reader = std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        while let Ok(n) = pipe.read(&mut chunk) {
-            if n == 0 {
-                break;
+        let mut chunk = vec![0u8; 64 << 10];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    feed(&sink, &chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
-            sink.lock().expect("reader").extend_from_slice(&chunk[..n]);
         }
     });
     let limit = Duration::from_secs(v.timeout_s.max(1));
@@ -518,12 +620,14 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     }
     // Something the command started may live on and hold the pipe open (a
     // server left in the background): give the reader a moment to drain,
-    // then take what was printed instead of waiting for it to exit.
+    // then take what was printed instead of waiting for it to exit. The
+    // reader then holds 64 KiB, not the output, until the pipe closes.
     let drained = Instant::now();
     while !reader.is_finished() && drained.elapsed() < Duration::from_millis(500) {
         std::thread::sleep(Duration::from_millis(2));
     }
-    let mut text = String::from_utf8_lossy(&buf.lock().expect("reader")).into_owned();
+    let out = buf.lock().expect("reader").take().unwrap_or_default();
+    let mut text = out.text();
     let ms = t0.elapsed().as_millis() as u64;
     let ok = match status {
         Some(s) => s.success(),
@@ -686,6 +790,93 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         assert!(!r.ok && !r.timeout);
         let (r, out) = run_cmd(&d, "sleep 5", &secs(1)).unwrap();
         assert!(!r.ok && r.timeout && r.ms < 3000 && out.contains("timed out"));
+    }
+
+    /// int-xnc5a1#ac7: a check that prints hundreds of megabytes keeps
+    /// about 5 MiB of it, the head and the tail, and says what it left out.
+    #[test]
+    fn huge_output_keeps_its_head_and_tail() {
+        let d = std::env::temp_dir();
+        let cmd = "echo first; yes | head -c 200000000; echo last";
+        let (r, out) = run_cmd(&d, cmd, &secs(120)).unwrap();
+        assert!(r.ok, "{}", r.ms);
+        assert!(out.len() <= (5 << 20) + 64, "{} bytes kept", out.len());
+        assert!(out.starts_with("first\ny\ny\n"), "{}", &out[..20]);
+        assert!(out.ends_with("y\ny\nlast\n"), "{}", &out[out.len() - 20..]);
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("[ktb: ") && l.ends_with(" bytes of output left out]")),
+            "no marker"
+        );
+    }
+
+    /// int-xnc5a1#ac7: the cap keeps whole lines from both ends, counts
+    /// every byte it leaves out, and keeps output under it whole.
+    #[test]
+    fn capped_output_counts_what_it_leaves_out() {
+        let lines = 1_200_000usize;
+        let all: Vec<u8> = (0..lines)
+            .flat_map(|i| format!("{i:08}\n").into_bytes())
+            .collect();
+        let mut c = Capped::default();
+        for part in all.chunks(7777) {
+            c.push(part);
+        }
+        let text = c.text();
+        assert!(text.len() <= HEAD + TAIL + 64, "{}", text.len());
+        let got: Vec<&str> = text.lines().collect();
+        assert_eq!(got[0], "00000000");
+        assert_eq!(*got.last().unwrap(), format!("{:08}", lines - 1));
+        let at = got.iter().position(|l| l.starts_with("[ktb: ")).unwrap();
+        let dropped: usize = got[at]
+            .strip_prefix("[ktb: ")
+            .and_then(|r| r.strip_suffix(" bytes of output left out]"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        // Whole lines on both sides, and the gap between them is exactly
+        // what the marker says.
+        assert!(got.iter().all(|l| l.len() == 8 || l.starts_with("[ktb: ")));
+        let (first, next): (usize, usize) =
+            (got[at - 1].parse().unwrap(), got[at + 1].parse().unwrap());
+        assert_eq!(dropped, (next - first - 1) * 9);
+        assert_eq!(text.len() - got[at].len() - 1 + dropped, all.len());
+
+        let mut small = Capped::default();
+        small.push(b"one\n");
+        small.push(&[b'x'; HEAD]);
+        small.push("\u{e9}".as_bytes());
+        let text = small.text();
+        assert_eq!(text.len(), HEAD + 6);
+        assert!(text.starts_with("one\nx") && text.ends_with("x\u{e9}"));
+
+        // A tail that is one long line ending in a newline (a JSON report)
+        // keeps its end instead of ending at the marker.
+        let mut long = Capped::default();
+        long.push(&all[..HEAD]);
+        long.push(&vec![b'a'; TAIL + (2 << 20)]);
+        long.push(b"\n");
+        let text = long.text();
+        assert!(text.ends_with("aaaa\n"), "{}", &text[text.len() - 60..]);
+        // Whole head lines, the marker, and the tail whole.
+        let marker = text.lines().nth(HEAD / 9).unwrap();
+        assert!(marker.starts_with("[ktb: "), "{marker}");
+        assert_eq!(text.len(), HEAD / 9 * 9 + marker.len() + 1 + TAIL);
+    }
+
+    /// int-xnc5a1#ac7: once `run_cmd` takes the output, what a leftover
+    /// background process still prints is dropped, so the reader holds
+    /// nothing but its chunk however long that process prints.
+    #[test]
+    fn output_taken_keeps_nothing_after() {
+        let sink = Mutex::new(Some(Capped::default()));
+        assert!(feed(&sink, b"done\n"));
+        let out = sink.lock().unwrap().take().unwrap();
+        for _ in 0..1000 {
+            assert!(!feed(&sink, &[b'x'; 64 << 10]));
+        }
+        assert!(sink.lock().unwrap().is_none());
+        assert_eq!(out.text(), "done\n");
     }
 
     /// int-e4tm0h#ac3: `[verify] env` reaches the command, and `detach`
