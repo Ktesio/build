@@ -125,6 +125,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Store {
     pub conn: Connection,
     pub path: PathBuf,
+    /// The cache file's [`file_id`] when this store opened it.
+    opened: Option<String>,
 }
 
 /// The index: derived from git and the working tree, dropped and rebuilt
@@ -219,10 +221,15 @@ const LOCK: &str = "vet.lock";
 /// A bind mount, an overlay copy-up or a restored CI cache can change it
 /// too: such a file is vetted once more, and kept when git does not track it.
 fn file_id(path: &Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
+    id_of(&std::fs::metadata(path).ok()?, path)
+}
+
+/// [`file_id`] from metadata already read.
+fn id_of(m: &std::fs::Metadata, path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let _ = path; // only the fallback below names the file by its path
         Some(format!("{}:{}", m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
@@ -440,9 +447,24 @@ impl Store {
             "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
              PRAGMA mmap_size=268435456; PRAGMA cache_size=-32000;",
         )?;
-        let mut s = Store { conn, path };
+        let opened = file_id(&path);
+        let mut s = Store { conn, path, opened };
         s.migrate()?;
         Ok(s)
+    }
+
+    /// Whether the file this store opened is no longer at its path:
+    /// deleted (`rm -rf .ktesio/cache`, `git clean -fdx`), replaced by
+    /// another file, or turned into a symlink. In WAL mode SQLite keeps
+    /// taking writes into a deleted file, so a long-lived holder (the MCP
+    /// server) asks this before each call and opens the cache again. One
+    /// lstat; never true for an in-memory store.
+    pub fn moved(&self) -> bool {
+        self.opened.is_some()
+            && match std::fs::symlink_metadata(&self.path) {
+                Ok(m) if !m.file_type().is_symlink() => id_of(&m, &self.path) != self.opened,
+                _ => true,
+            }
     }
 
     /// An in-memory store, for tests.
@@ -452,6 +474,7 @@ impl Store {
         let mut s = Store {
             conn,
             path: PathBuf::from(":memory:"),
+            opened: None,
         };
         s.migrate()?;
         Ok(s)
