@@ -884,13 +884,48 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Hash of the working tree's content state, for the verification cache.
+/// The check cache key: HEAD, the raw diff against it and the bytes of
+/// each changed file (a link's target). A raw diff with external diff tools
+/// and textconv off never runs a repo's `diff.external` and costs no patch
+/// text on a large change (dec-ypn0gk). Each entry keeps its modes, status
+/// and path; its blob ids go, since staging a file turns its zeros into an
+/// id: the key follows the content, staged or not, as the patch did.
 fn tree_key(repo: &Repo, files: &[String]) -> u64 {
     let head = git(&repo.root, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let diff = git(&repo.root, &["diff", "HEAD", "--binary"]).unwrap_or_default();
-    let mut s = format!("{head}\0{diff}");
-    for f in files {
-        if let Ok(b) = std::fs::read(repo.root.join(f)) {
+    let raw = git(
+        &repo.root,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+        ],
+    )
+    .unwrap_or_default();
+    let mut s = head;
+    let mut paths: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    // `:<mode> <mode> <id> <id> <status>\0<path>\0` per entry.
+    let mut it = raw.split('\0');
+    while let (Some(meta), Some(path)) = (it.next(), it.next()) {
+        let f: Vec<&str> = meta.split(' ').collect();
+        if let [m1, m2, _, _, st] = f[..] {
+            s.push_str(&format!("\0{m1} {m2} {st}\0{path}"));
+            paths.insert(path);
+        }
+    }
+    for f in paths {
+        let p = repo.root.join(f);
+        let b = match std::fs::read_link(&p) {
+            Ok(t) => Ok(t.to_string_lossy().into_owned().into_bytes()),
+            Err(_) => std::fs::read(&p),
+        };
+        if let Ok(b) = b {
             s.push_str(&format!("\0{f}\0{:016x}", xxh3_64(&b)));
         }
     }
@@ -3347,6 +3382,60 @@ mod tests {
             ]
         );
         assert_eq!(c.untracked, [".DS_Store", "src/fresh/a b.txt"]);
+    }
+
+    /// int-7j94kj#ac6: the cache key comes from a raw diff: a repo's
+    /// `diff.external` and textconv never run, the key still moves with
+    /// each change, named in `files` or not, and staging does not move it.
+    #[test]
+    fn tree_key_runs_no_external_diff() {
+        let d = std::env::temp_dir().join(format!("kt-tree-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
+        g(&["init", "-q"]);
+        for p in ["a.txt", "b.txt", "c.txt"] {
+            put(p, "one\n");
+        }
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "start"]);
+        // Each tool, if run, leaves a mark in `ran` (git's sh adds the
+        // tool's arguments after `"$@"`; `:` swallows them).
+        let ran = d.join("ran");
+        let tool = format!("printf x >> '{}'; :", ran.display());
+        g(&["config", "diff.external", &tool]);
+        g(&["config", "diff.t.textconv", &tool]);
+        put(".gitattributes", "*.txt diff=t\n");
+        g(&["add", ".gitattributes"]);
+        g(&["commit", "-qm", "attrs"]);
+        let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let k0 = tree_key(&repo, &[]);
+        for p in ["a.txt", "b.txt", "c.txt"] {
+            put(p, "two\n");
+        }
+        let k1 = tree_key(&repo, &files(&["a.txt", "b.txt", "c.txt"]));
+        assert!(!ran.exists(), "an external diff or textconv ran");
+        assert_ne!(k0, k1);
+        // Not in `files`: the raw diff names it, so its content counts.
+        let k2 = tree_key(&repo, &[]);
+        put("a.txt", "three\n");
+        let k3 = tree_key(&repo, &[]);
+        assert_ne!(k2, k3);
+        // Staging changes no content, so it keeps the key, and the checks
+        // that passed before `git add` stay cached.
+        g(&["add", "a.txt"]);
+        assert_eq!(k3, tree_key(&repo, &[]), "staging moves the key");
+        std::fs::remove_file(d.join("b.txt")).unwrap();
+        assert_ne!(k3, tree_key(&repo, &[]), "a deletion moves the key");
+        assert_eq!(tree_key(&repo, &[]), tree_key(&repo, &[]));
+        assert!(!ran.exists(), "an external diff or textconv ran");
     }
 
     /// int-7j94kj#ac1: the lock a git error names, in English and in
