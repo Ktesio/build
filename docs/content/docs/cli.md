@@ -59,7 +59,7 @@ Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and 
 ktb doctor
 ```
 
-Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH` or `mcp server` is `no`. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
+Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH` or `mcp server` is `no`, or when `.ktesio/cache/index.db` is damaged. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
 
 ### status
 
@@ -308,4 +308,4 @@ Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry
 | 0 | ok | |
 | 1 | a check failed | `verify` didn't pass, `check` found an error, a task in `run` didn't pass |
 | 2 | usage error. The message says what to change | an unknown option, `record` without `--title`, `import` with two frameworks and no `--from` |
-| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found |
+| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found, a damaged `.ktesio/cache/index.db` |

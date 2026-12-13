@@ -130,7 +130,7 @@ What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old
 
 ## What doctor shows
 
-`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH` or `mcp server` is `no`. Then it exits 3.
+`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH` or `mcp server` is `no`, or the index is damaged. Then it exits 3.
 
 An example, shortened:
 
@@ -163,7 +163,7 @@ Rows for Ktesio Build itself:
 | `old names` | shown when `kb-*` files from before the rename are left |
 | `on PATH` | where `ktb` is and its version. Hosts start the MCP server as `ktb mcp`, so it must be on PATH. `partial` when it is older than the latest release the daily update check last saw (run `ktb update`; doctor reads that check's cache and fetches nothing), or when a newer `ktb` later on PATH or in mise's installs loses to it: the row names both and how to use the newer one. A version mise is set to counts as chosen |
 | `mcp server` | an in-process test: initialize, list the tools, call `status` |
-| `index` | files, symbols, edges and vectors in the index, and the commit it was synced at |
+| `index` | files, symbols, edges and vectors in the index, and the commit it was synced at. `no` when `index.db` is damaged: SQLite's `quick_check` reads every page, and the fallback names the remedy (see [Search](@/docs/search.md)) |
 | `embeddings` | the model and its dimensions, or why search runs without one |
 
 Rows for each host that is in `ktesio.toml` or detected on the machine:

@@ -1,6 +1,8 @@
 //! The rebuildable cache at `.ktesio/cache/index.db`: files, symbols,
 //! module edges, record copies, full-text search (FTS5) and quantized
-//! vectors. Git holds the truth; deleting this file loses nothing but time.
+//! vectors, plus run state that is not derivable (see `STATE_DDL`). Git
+//! holds the truth for the index; a damaged file is reported, never
+//! repaired or moved by ktb (see [`DAMAGED_REMEDY`]).
 //!
 //! Vectors are keyed by the hash of the text they embed, so a re-parsed file
 //! whose symbols did not change re-embeds nothing.
@@ -46,8 +48,38 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// What to do about a damaged cache. The file is moved aside, never
+/// deleted with its folder: run state (slices, tasks, outcomes, spend)
+/// lives in it too and cannot be rebuilt. ktb never moves or repairs it
+/// itself; a person decides (dec-q1k2qb).
+pub const DAMAGED_REMEDY: &str = "move it aside and rebuild the index: \
+     mv .ktesio/cache/index.db .ktesio/cache/index.db.corrupt && ktb sync \
+     (its run state stays in the moved file; ktb does not repair it)";
+
+/// SQLite found the cache file is not a database, or its pages are
+/// malformed. Only these two codes: busy, locked and I/O errors are not
+/// damage.
+pub fn damaged(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
+}
+
+impl Error {
+    /// This error says the cache file is damaged (see [`damaged`]).
+    pub fn is_damaged(&self) -> bool {
+        self.0.ends_with(DAMAGED_REMEDY)
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
+        if damaged(&e) {
+            return Error(format!(
+                "index: .ktesio/cache/{DB_FILE} is damaged ({e}); {DAMAGED_REMEDY}"
+            ));
+        }
         Error(format!("index: {e}"))
     }
 }
@@ -524,6 +556,21 @@ impl Store {
         Ok(g)
     }
 
+    /// SQLite's `quick_check`, stopped at the first problem: `None` when the
+    /// file is sound, else what is wrong. A busy or I/O error is not
+    /// damage. Reads every page, so only doctor calls it.
+    pub fn damage(&self) -> Option<String> {
+        match self
+            .conn
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+        {
+            Ok(s) if s == "ok" => None,
+            Ok(s) => Some(s),
+            Err(e) if damaged(&e) => Some(e.to_string()),
+            Err(_) => None,
+        }
+    }
+
     pub fn counts(&self) -> Result<(u64, u64, u64, u64)> {
         let c = |t: &str| -> Result<u64> {
             let n: i64 = self
@@ -636,5 +683,31 @@ mod tests {
             .unwrap();
         assert_eq!(s.counts().unwrap(), (0, 0, 0, 0));
         assert!(fts_query("a to the", 8).is_none());
+    }
+
+    /// int-gr9eha#ac5: only "not a database" and "malformed" name the file
+    /// as damaged; busy, locked and I/O errors keep the plain message.
+    #[test]
+    fn only_damage_names_the_remedy() {
+        let sq = |c: i32| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(c), None);
+        for c in [rusqlite::ffi::SQLITE_CORRUPT, rusqlite::ffi::SQLITE_NOTADB] {
+            let e = Error::from(sq(c));
+            assert!(e.is_damaged(), "{e}");
+            assert!(
+                e.0.starts_with("index: .ktesio/cache/index.db is damaged ("),
+                "{e}"
+            );
+        }
+        for c in [
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_IOERR,
+            rusqlite::ffi::SQLITE_FULL,
+        ] {
+            let e = Error::from(sq(c));
+            assert!(!e.is_damaged(), "{e}");
+            assert!(!e.0.contains("damaged"), "{e}");
+        }
+        assert_eq!(Store::memory().unwrap().damage(), None);
     }
 }

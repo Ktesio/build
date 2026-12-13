@@ -621,10 +621,91 @@ fn index_rows_read_the_cache() {
         )
         .unwrap();
     }
-    let (v, _) = s.doctor(&[]);
+    let (v, code) = s.doctor(&[]);
     let idx = own(&v, "index");
     assert_eq!(idx["state"], "no", "{idx}");
-    assert_eq!(fallback(idx), "delete .ktesio/cache/ and run `ktb sync`");
+    assert_eq!(
+        how(idx),
+        ".ktesio/cache/index.db is damaged (file is not a database)"
+    );
+    assert_eq!(fallback(idx), ktesio_store::DAMAGED_REMEDY);
+    assert_eq!((v["ok"].as_bool(), code), (Some(false), 3));
+}
+
+/// int-gr9eha#ac5: a cache with a page of garbage still opens, and doctor's
+/// counts can still answer, so doctor said ok while every command that
+/// syncs failed with SQLite's bare "malformed". Now doctor reads every
+/// page and says no, and the commands' error names the file and the
+/// remedy. Nothing moves the file: it is still there, byte for byte.
+#[test]
+fn a_damaged_cache_is_named_with_its_remedy() {
+    let s = Sandbox::new("damaged");
+    s.init("claude");
+    let cfg = s.read("ktesio.toml");
+    s.put("ktesio.toml", &format!("{cfg}\n[index]\nmodel = \"off\"\n"));
+    for i in 0..40 {
+        s.put(
+            &format!("src/m{i}.rs"),
+            &format!("/// Part {i}.\npub fn part_{i}(a: i32) -> i32 {{ a + {i} }}\n"),
+        );
+    }
+    let o = s.run(&["sync", "--json"], &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let db = s.repo().join(".ktesio/cache/index.db");
+    // Garbage over the root page of `files`, which every sync reads.
+    let (page, size) = {
+        let c = ktesio_store::rusqlite::Connection::open(&db).unwrap();
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        let page: i64 = c
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name='files'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+        (page as u64, size as usize)
+    };
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        f.seek(SeekFrom::Start((page - 1) * size as u64)).unwrap();
+        f.write_all(&b"\xde\xad\xbe\xef".repeat(size / 4)).unwrap();
+    }
+    let bytes = std::fs::read(&db).unwrap();
+
+    let (v, code) = s.doctor(&[]);
+    let idx = own(&v, "index");
+    assert_eq!(idx["state"], "no", "{idx}");
+    assert!(
+        how(idx).starts_with(".ktesio/cache/index.db is damaged ("),
+        "{idx}"
+    );
+    assert!(!how(idx).contains('\n'), "{idx}");
+    assert_eq!(fallback(idx), ktesio_store::DAMAGED_REMEDY);
+    assert_eq!((v["ok"].as_bool(), code), (Some(false), 3));
+
+    s.put("src/m0.rs", "pub fn changed() {}\n");
+    for args in [&["sync"][..], &["pack", "part"]] {
+        let o = s.run(args, &[]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(3), "{args:?}: {err}");
+        assert!(
+            err.contains(".ktesio/cache/index.db is damaged (") && err.contains("malformed"),
+            "{args:?}: {err}"
+        );
+        assert!(
+            err.trim_end().ends_with(ktesio_store::DAMAGED_REMEDY),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(
+        ktesio_store::DAMAGED_REMEDY
+            .contains("mv .ktesio/cache/index.db .ktesio/cache/index.db.corrupt && ktb sync")
+    );
+    assert_eq!(std::fs::read(&db).unwrap(), bytes, "left as it was");
+    assert!(!s.repo().join(".ktesio/cache/index.db.corrupt").exists());
 }
 
 #[test]
