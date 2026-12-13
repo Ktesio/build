@@ -1788,13 +1788,6 @@ mod tests {
     #[test]
     fn cached_revision_citations_equal_a_plain_grep() {
         let (root, _) = facts_repo("cited");
-        struct Gone(std::path::PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _gone = Gone(root.clone());
         std::fs::create_dir_all(root.join(".ktesio")).unwrap();
         std::fs::write(
             root.join("src/b.rs"),
