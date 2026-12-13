@@ -1774,9 +1774,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
     if stray.is_empty() {
         let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
         add.extend(JUNK);
-        return git(&repo.root, &add)
-            .map(|_| ())
-            .ok_or_else(|| Error::env("git add failed"));
+        return git_checked(repo, &add, "", LOCK_WAIT).map(|_| ());
     }
     // One exclude per stray file, on stdin: no argument-length limit.
     let mut spec = String::from(".\0");
@@ -1802,29 +1800,103 @@ enum Staging {
 
 /// Run git with NUL-separated pathspecs on stdin: no argument-length limit.
 fn git_paths(repo: &Repo, args: &[&str], spec: &str) -> Result<()> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&repo.root)
-        .args(args)
-        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut ch| {
-            use std::io::Write;
-            ch.stdin.take().expect("piped").write_all(spec.as_bytes())?;
-            ch.wait_with_output()
-        })
-        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
+    let mut all = args.to_vec();
+    all.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    git_checked(repo, &all, spec, LOCK_WAIT).map(|_| ())
+}
+
+/// How long an index write waits out another git's `index.lock`.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// A commit waits longer: a sibling's commit hooks hold the lock a while.
+const COMMIT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run a git that writes the index, `input` on stdin; stdout on success,
+/// an error naming the command and git's words otherwise.
+fn git_checked(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+) -> Result<String> {
+    let out = git_waiting(repo, args, input, wait)?;
     if !out.status.success() {
+        return Err(Error::env(
+            format!(
+                "git {} failed: {} {}",
+                args[0],
+                String::from_utf8_lossy(&out.stderr).trim(),
+                String::from_utf8_lossy(&out.stdout).trim()
+            )
+            .trim_end()
+            .to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run a git that writes the index, `input` on stdin, and return how it
+/// ended. While another git holds `index.lock` (a sibling verify's commit
+/// and its hooks), it tries again, backing off from 20 ms, for up to
+/// `wait`: verifies take no lock of their own (dec-pa55dg). Err only when
+/// git can't start or the lock outlasts `wait`, naming the lock.
+fn git_waiting(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+) -> Result<std::process::Output> {
+    let t0 = Instant::now();
+    let mut pause = std::time::Duration::from_millis(20);
+    loop {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo.root)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut ch| {
+                use std::io::Write;
+                ch.stdin
+                    .take()
+                    .expect("piped")
+                    .write_all(input.as_bytes())?;
+                ch.wait_with_output()
+            })
+            .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        let held =
+            !out.status.success() && err.contains("index.lock") && err.contains("File exists");
+        if !held {
+            return Ok(out);
+        }
+        if t0.elapsed() + pause <= wait {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(320));
+            continue;
+        }
+        let lock = err
+            .split('\'')
+            .find(|s| s.ends_with("index.lock"))
+            .unwrap_or(".git/index.lock");
         return Err(Error::env(format!(
-            "git {} failed: {}",
+            "git {} failed: {lock} stayed held for {}s. Another git holds it, \
+             perhaps a sibling's commit hook; if none is running, remove the file",
             args[0],
-            String::from_utf8_lossy(&out.stderr).trim()
+            t0.elapsed().as_secs_f32().round()
         )));
     }
-    Ok(())
+}
+
+/// Put the index back to `tree` after a failed commit. A restore that
+/// fails too is added to `e`, never dropped.
+fn restore_index(repo: &Repo, tree: Option<&str>, e: Error) -> Error {
+    let Some(tree) = tree else { return e };
+    match git_checked(repo, &["read-tree", tree.trim()], "", LOCK_WAIT) {
+        Ok(_) => e,
+        Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
+    }
 }
 
 /// Estimated tokens for a task when the host reports none.
@@ -2602,7 +2674,12 @@ pub fn verify(
             let index = if merging {
                 None
             } else {
-                git(&repo.root, &["write-tree"])
+                // An index git can't write as a tree (a stopped
+                // cherry-pick's conflicts) has nothing to restore.
+                let o = git_waiting(repo, &["write-tree"], "", LOCK_WAIT)?;
+                o.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
             };
             let intent_ref = if t.intent.is_empty() {
                 String::new()
@@ -2650,13 +2727,10 @@ pub fn verify(
                 Ok(only) => only,
                 Err(e) => {
                     // Nothing of this attempt stays staged or in the tree.
-                    if let Some(tree) = &index {
-                        git(&repo.root, &["read-tree", tree.trim()]);
-                    }
                     for m in out.moved.drain(..) {
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
-                    return Err(e);
+                    return Err(restore_index(repo, index.as_deref(), e));
                 }
             };
             let (only, msg_file) = match only {
@@ -2696,27 +2770,12 @@ pub fn verify(
                 .filter(|_| merging)
                 .map(|id| format!("--trailer=Ktesio-Warn: {id}"))
                 .collect();
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo.root)
-                .args(&how)
-                .args(&warn)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|mut ch| {
-                    use std::io::Write;
-                    ch.stdin
-                        .take()
-                        .expect("piped")
-                        .write_all(stdin.as_bytes())?;
-                    ch.wait_with_output()
-                });
+            let mut args = how;
+            args.extend(warn.iter().map(String::as_str));
+            let ok = git_checked(repo, &args, &stdin, COMMIT_LOCK_WAIT);
             if let Some(f) = &msg_file {
                 let _ = std::fs::remove_file(f);
             }
-            let ok = ok.map_err(|e| Error::env(format!("git commit: {e}")))?;
             if let Some((_, theirs)) = &only {
                 // Staged since the checks started; the rest is named above.
                 let since: Vec<String> = theirs
@@ -2730,19 +2789,12 @@ pub fn verify(
                     out.left_out.sort();
                 }
             }
-            if !ok.status.success() {
-                if let Some(tree) = &index {
-                    git(&repo.root, &["read-tree", tree.trim()]);
-                }
+            if let Err(e) = ok {
                 // The moves were for this commit.
                 for m in out.moved.drain(..) {
                     let _ = std::fs::remove_file(repo.root.join(&m.path));
                 }
-                return Err(Error::env(format!(
-                    "git commit failed: {} {}",
-                    String::from_utf8_lossy(&ok.stderr).trim(),
-                    String::from_utf8_lossy(&ok.stdout).trim()
-                )));
+                return Err(restore_index(repo, index.as_deref(), e));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()
