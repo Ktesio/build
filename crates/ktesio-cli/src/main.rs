@@ -235,6 +235,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     tracker: a_ref,
                     source,
                     fresh,
+                    copied: false,
                 },
             )?;
             emit(json, &out, || {
