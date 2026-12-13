@@ -528,8 +528,8 @@ fn lossy(v: Vec<u8>) -> String {
 /// Run `cmd` through `sh` in `root` with `[verify]`'s environment: what
 /// ran, and its stdout and stderr together, capped as [`Capped`] keeps
 /// it. A command past its timeout is
-/// killed, with its process group when it has its own, and fails with
-/// `timeout` set. SIGINT, SIGTERM or SIGHUP while it runs, or a client
+/// killed, with its process group when it has its own (on Windows, its
+/// whole process tree), and fails with `timeout` set. SIGINT, SIGTERM or SIGHUP while it runs, or a client
 /// gone ([`signal::hang_up`]), kill it the same way and end ktb with 128
 /// plus the signal: the check's own group never sees the terminal's
 /// Ctrl-C, and nothing else would end it once ktb is gone. Inside `ktb
@@ -580,9 +580,13 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     });
     let limit = Duration::from_secs(v.timeout_s.max(1));
     let mut wait = Duration::from_millis(2);
+    // On Windows there are no groups: `kill` ends the check's whole tree
+    // (`taskkill /T`), which `child.kill` alone leaves running.
     let end = |child: &mut std::process::Child| {
         if group {
             signal::kill(-(child.id() as i32), signal::SIGKILL);
+        } else if cfg!(windows) {
+            signal::kill(child.id() as i32, signal::SIGKILL);
         }
         let _ = child.kill();
         let _ = child.wait();
@@ -633,7 +637,8 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
         Some(s) => s.success(),
         None => {
             text.push_str(&format!("\nerror: timed out after {} s", v.timeout_s));
-            if !v.detach {
+            // Windows ends the whole tree whatever `detach` says.
+            if !v.detach && !cfg!(windows) {
                 text.push_str(" (detach is off: what it started may still be running)");
             }
             false

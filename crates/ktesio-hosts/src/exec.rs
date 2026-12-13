@@ -127,20 +127,21 @@ fn protected() -> [u32; 4] {
 /// End the process groups listed in a [`PIDS_ENV`] file, then remove the
 /// file. [`exec`] takes each child off the list once it is reaped, so what
 /// is left, once the session that wrote it is gone, are orphaned agents.
+/// On Windows each listed process is ended with its tree (`taskkill /T`).
 pub fn kill_listed(file: &Path) {
     let Ok(t) = std::fs::read_to_string(file) else {
         return;
     };
     let _ = std::fs::remove_file(file);
-    #[cfg(unix)]
     for pid in listed_groups(&t) {
+        #[cfg(unix)]
         let _ = Command::new("kill")
             .args(["-s", "KILL", "--", &format!("-{pid}")])
             .stderr(Stdio::null())
             .status();
+        #[cfg(not(unix))]
+        ktesio_model::signal::kill(pid as i32, ktesio_model::signal::SIGKILL);
     }
-    #[cfg(not(unix))]
-    let _ = t;
 }
 
 /// What a [`Watcher`] tells a running call to do.
@@ -959,10 +960,10 @@ pub fn exec_watched(
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
-    #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
-        // Under a goal run: list this process group so the session's
-        // limit can end it even if this process is killed first.
+        // Under a goal run: list this process group (on Windows, this
+        // process and its tree) so the session's limit can end it even if
+        // this process is killed first.
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
@@ -1181,13 +1182,19 @@ pub fn exec_watched(
                         .status();
                 }
             }
+            // No groups on Windows: end the host's whole tree, which
+            // `child.kill` alone leaves running (dec-yc1myj).
+            #[cfg(windows)]
+            ktesio_model::signal::kill(
+                child.id().min(i32::MAX as u32) as i32,
+                ktesio_model::signal::SIGKILL,
+            );
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
         // Reaped: take it off the list, so a reused pid is never killed.
         let pid = child.id().to_string();
@@ -1421,6 +1428,7 @@ mod tests {
     }
 
     /// Two pids that are none of the protected ones.
+    #[cfg(unix)]
     fn others() -> (u32, u32) {
         let own = protected();
         let mut free = (40_000u32..).filter(|n| !own.contains(n));
@@ -2221,5 +2229,98 @@ mod tests {
         let route = r#"{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}"#;
         assert_eq!(api_error(&Runner::Opencode, route), None);
         assert_eq!(api_error(&Runner::Codex { profile: false }, claude), None);
+    }
+
+    /// How many `ping.exe` run now.
+    #[cfg(windows)]
+    fn pings() -> usize {
+        let o = Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq ping.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("\"ping.exe\""))
+            .count()
+    }
+
+    /// Windows tests that count `ping.exe` take this, one at a time.
+    #[cfg(windows)]
+    static PINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Fails unless the `ping.exe` count falls back to `n` within 10 s.
+    #[cfg(windows)]
+    fn pings_back_to(n: usize) {
+        let t = Instant::now();
+        while pings() > n {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "ping outlived its tree"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// int-xnc5a1#ac9: on Windows a host stopped at its timeout is ended
+    /// with its whole tree: the `ping` its shell started dies with it.
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_timed_out_host_takes_its_tree() {
+        let _s = PINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("kt-wintree-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let before = pings();
+        let mut seen = false;
+        let mut watch = |_: &Usage, _: u32| {
+            seen = seen || pings() > before;
+            Watch::Go
+        };
+        let out = exec_watched(
+            &Runner::Cmd("ping -n 60 127.0.0.1 >/dev/null; echo done".into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            Limits {
+                timeout_s: 4,
+                stall_s: 0,
+                nests: false,
+            },
+            &[],
+            Some(&mut watch),
+        )
+        .unwrap();
+        assert!(!out.ok, "{}", out.reply);
+        assert!(seen, "ping never started");
+        pings_back_to(before);
+    }
+
+    /// int-xnc5a1#ac9: on Windows `kill_listed` ends each listed process
+    /// with its tree.
+    #[cfg(windows)]
+    #[test]
+    fn windows_kill_listed_ends_the_listed_tree() {
+        let _s = PINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let before = pings();
+        let mut c = Command::new("cmd")
+            .args(["/C", "ping -n 60 127.0.0.1 >NUL & echo done"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while pings() <= before {
+            assert!(t.elapsed() < Duration::from_secs(20), "ping never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let dir = std::env::temp_dir().join(format!("kt-winlisted-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        std::fs::write(&file, format!("1\n0\n{}\n", c.id())).unwrap();
+        kill_listed(&file);
+        let _ = c.wait();
+        pings_back_to(before);
+        assert!(!file.exists(), "the list is removed");
     }
 }

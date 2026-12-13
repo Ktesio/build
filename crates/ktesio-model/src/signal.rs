@@ -8,7 +8,9 @@
 //! closed stdin, a cancelled call) without knowing what runs. `ktb run`
 //! holds a trap for the whole run, so it can stop its agents and settle
 //! its state; a check's trap inside it is then [`nested`]. Nothing is
-//! installed at startup.
+//! installed at startup. Windows has no process groups: [`kill`] with
+//! [`SIGKILL`] runs `taskkill /T /F`, which ends the process and every
+//! process it started, so a timeout or a cancel still ends the whole tree.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -66,10 +68,12 @@ pub fn nested() -> bool {
 }
 
 /// The process ktb waits on, listed in [`RUNNING`] until dropped. A
-/// process group is also listed in the [`GOAL_PIDS_ENV`] file when one is
-/// set, so a goal session that ends this ktb with SIGKILL still ends it.
+/// process group, or on Windows any process (its tree is what [`kill`]
+/// ends), is also listed in the [`GOAL_PIDS_ENV`] file when one is set, so
+/// a goal session that ends this ktb with SIGKILL still ends it.
 pub struct Running {
     target: i32,
+    listed: bool,
 }
 
 impl Running {
@@ -78,7 +82,8 @@ impl Running {
         let pid = pid.min(i32::MAX as u32) as i32;
         let target = if group { -pid } else { pid };
         RUNNING.store(target, Ordering::SeqCst);
-        if group {
+        let listed = group || cfg!(windows);
+        if listed {
             if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
                 use std::io::Write as _;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -90,16 +95,16 @@ impl Running {
                 }
             }
         }
-        Running { target }
+        Running { target, listed }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = RUNNING.compare_exchange(self.target, 0, Ordering::SeqCst, Ordering::SeqCst);
-        if self.target < 0 {
+        if self.listed {
             if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
-                unlist(Path::new(&f), (-self.target) as u32);
+                unlist(Path::new(&f), self.target.unsigned_abs());
             }
         }
     }
@@ -137,7 +142,8 @@ pub fn hang_up() {
 
 /// Send `sig` as `kill(2)` takes its target: a pid, or minus a process
 /// group. Refused, false, for a target that is 0, 1 or -1, or names ktb,
-/// its parent or either one's group (dec-dsnrsj).
+/// its parent or either one's group (dec-dsnrsj). On Windows only
+/// [`SIGKILL`] does anything: it ends the process and its whole tree.
 pub fn kill(target: i32, sig: i32) -> bool {
     let n = target.unsigned_abs();
     if n <= 1 || protected().contains(&n) {
@@ -178,7 +184,24 @@ fn raw_kill(target: i32, sig: i32) -> bool {
     kill(target, sig) == 0
 }
 
-#[cfg(not(unix))]
+/// `taskkill /T /F`: ends the process and every process it started, which
+/// `Child::kill` alone leaves running (dec-yc1myj). One spawn, only when
+/// something is ended. False for any other signal, so [`PROBE`] finds
+/// nothing and nothing is asked to finish first.
+#[cfg(windows)]
+fn raw_kill(target: i32, sig: i32) -> bool {
+    use std::process::{Command, Stdio};
+    sig == SIGKILL
+        && Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &target.unsigned_abs().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn raw_kill(_target: i32, _sig: i32) -> bool {
     false
 }
@@ -328,6 +351,53 @@ mod tests {
             assert!(!kill(p, 0), "{p}");
             assert!(!kill(-p, 0), "-{p}");
         }
+    }
+
+    /// How many `ping.exe` run now.
+    #[cfg(windows)]
+    fn pings() -> usize {
+        let o = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq ping.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("\"ping.exe\""))
+            .count()
+    }
+
+    /// int-xnc5a1#ac9: on Windows SIGKILL ends the whole tree: the `ping`
+    /// a `cmd` started dies with it, which `Child::kill` alone leaves
+    /// running.
+    #[cfg(windows)]
+    #[test]
+    fn windows_sigkill_ends_the_whole_tree() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let before = pings();
+        let mut c = Command::new("cmd")
+            .args(["/C", "ping -n 60 127.0.0.1 >NUL & echo done"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while pings() <= before {
+            assert!(t.elapsed() < Duration::from_secs(20), "ping never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(kill(c.id() as i32, SIGKILL));
+        let _ = c.kill();
+        let _ = c.wait();
+        let t = Instant::now();
+        while pings() > before {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "ping outlived its tree"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Nothing to end: no spawn reaches anyone, and PROBE finds nothing.
+        assert!(!kill(c.id() as i32, PROBE));
     }
 
     /// Tests that set handlers or read [`CAUGHT`] take this, one at a time.
