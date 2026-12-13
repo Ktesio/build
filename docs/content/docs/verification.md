@@ -55,6 +55,8 @@ On a pass with `--commit`, verify makes one commit per task. Nothing is committe
 
 Verify also stores the outcome that [routing learns from](@/docs/routing.md#how-routing-learns).
 
+- **Commit time limit:** `git commit`, its hooks and signing included, may take `[verify] commit_timeout_s` seconds (300 by default; the checks' `timeout_s` does not apply). Past it, on Linux and macOS, git gets SIGTERM, so it removes `.git/index.lock`, then SIGKILL 2 s later. When `ktb` has no terminal on stdin or stderr, as under MCP, the signals go to git's whole process group, so its hooks are stopped too, even one that ignores SIGTERM. With a terminal only git is signalled, so a passphrase prompt can still read it, and a hook git started may keep running. On Windows git is killed outright. There, or when git needed SIGKILL, verify removes an `index.lock` made after git started. Verify then errors naming the setting, with the index as it was, and the session takes the next call. If HEAD can't be read afterwards, the error says the commit may have landed and the index is left alone. A hook that hangs after the commit is made (`post-commit`) leaves the commit in place, and `flags` says whether the hook was stopped. Commit input and output go to private temp files, so a hook's leftover background process can't hold verify. Revert commits from `reject --revert` and `plan --close --revert` have the same limit.
+
 ## What a commit holds
 
 A planned task's commit holds that task's own changes: its files, its slice's records and whatever is staged. A file that another task or session writes but doesn't stage stays out.
@@ -239,7 +241,7 @@ With `--revert`, it also undoes the code:
 
 The records stay so the memory of what was tried, and why it was rejected, survives the rollback.
 
-It refuses before writing anything when a commit is a merge (revert it by hand with `-m`) or touches an ignored local file the revert would overwrite. If the revert hits a conflict or a hook refuses the commit, `reject` aborts it, puts tracked files back as they were (edits made meanwhile are kept; if git refuses to reset, the error says the tree may hold part of the revert) and says so, with git's first line. The decision is already written, stays on disk as an untracked file, and the error gives the `git revert` command to run by hand.
+It refuses before writing anything when a commit is a merge (revert it by hand with `-m`) or touches an ignored local file the revert would overwrite. If the revert hits a conflict, a hook refuses the commit or the commit outlasts `[verify] commit_timeout_s`, `reject` aborts it, puts tracked files back as they were (edits made meanwhile are kept; if git refuses to reset, the error says the tree may hold part of the revert) and says so, with git's first line. The decision is already written, stays on disk as an untracked file, and the error gives the `git revert` command to run by hand.
 
 Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list them yourself (this also finds a message that names the id outside a trailer):
 
