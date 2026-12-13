@@ -351,9 +351,32 @@ fn older_ktb(root: &Path, msg: &str) -> Option<String> {
 
 impl Config {
     pub fn load(root: &Path) -> Result<Config> {
-        let p = root.join(CONFIG_FILE);
-        let text = fs::read_to_string(&p).map_err(|e| Error::env(format!("{CONFIG_FILE}: {e}")))?;
-        Config::parse(&text).map_err(|e| match older_ktb(root, e.msg()) {
+        Config::from_text(root, &Config::read(root)?)
+    }
+
+    /// [`Config::load`] for a caller that keeps the config between reads
+    /// (the MCP server): `None` when the file still holds the text `seen`
+    /// last took, else the new config, and `seen` takes its text. A first
+    /// read (`seen` is `None`) always parses. A file that fails to parse
+    /// leaves `seen` as it was, so it fails again on the next read rather
+    /// than the old config being used.
+    pub fn reload(root: &Path, seen: &mut Option<String>) -> Result<Option<Config>> {
+        let text = Config::read(root)?;
+        if seen.as_deref() == Some(text.as_str()) {
+            return Ok(None);
+        }
+        let cfg = Config::from_text(root, &text)?;
+        *seen = Some(text);
+        Ok(Some(cfg))
+    }
+
+    fn read(root: &Path) -> Result<String> {
+        fs::read_to_string(root.join(CONFIG_FILE))
+            .map_err(|e| Error::env(format!("{CONFIG_FILE}: {e}")))
+    }
+
+    fn from_text(root: &Path, text: &str) -> Result<Config> {
+        Config::parse(text).map_err(|e| match older_ktb(root, e.msg()) {
             Some(note) => Error::env(note),
             None => e,
         })
@@ -390,6 +413,46 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder removed when the test ends, failing or not.
+    struct Dir(std::path::PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reload_parses_only_a_changed_file() {
+        let d = Dir(std::env::temp_dir().join(format!("ktesio-cfg-reload-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&d.0);
+        fs::create_dir_all(&d.0).unwrap();
+        let file = d.0.join(CONFIG_FILE);
+        fs::write(&file, "").unwrap();
+        let mut seen = None;
+        let first = Config::reload(&d.0, &mut seen).unwrap();
+        assert!(first.is_some(), "a first read parses, even an empty file");
+        assert!(
+            Config::reload(&d.0, &mut seen).unwrap().is_none(),
+            "unchanged"
+        );
+
+        fs::write(&file, "[verify]\ntimeout_s = 5\n").unwrap();
+        let cfg = Config::reload(&d.0, &mut seen).unwrap().expect("changed");
+        assert_eq!(cfg.verify.timeout_s, 5);
+
+        // A broken file fails on every read until it is fixed.
+        fs::write(&file, "[verify\n").unwrap();
+        for _ in 0..2 {
+            assert!(Config::reload(&d.0, &mut seen).is_err());
+        }
+        fs::write(&file, "[verify]\ntimeout_s = 5\n").unwrap();
+        assert!(
+            Config::reload(&d.0, &mut seen).unwrap().is_none(),
+            "back to the text last parsed"
+        );
+    }
 
     #[test]
     fn render_then_parse() {

@@ -6,7 +6,7 @@ extra:
   group: "reference"
 ---
 
-`ktesio.toml` sits in the repo root and holds every setting. `ktb init` writes it with `[budgets]` and one `[tiers.<host>]` table per host. Edit it freely: a rerun of `init` adds the table of a new host and keeps your edits. Read this page when you want to change a default.
+`ktesio.toml` sits in the repo root and holds every setting. `ktb init` writes it with `[budgets]` and one `[tiers.<host>]` table per host. Edit it freely: a rerun of `init` adds the table of a new host and keeps your edits. A running `ktb mcp` server reads the file again on its next tool call. Read this page when you want to change a default.
 
 Every table is optional. So is every key, with two exceptions: a `[tiers.<host>]` table needs all three tiers, each with a `model` and an `effort`, and a rule needs its `path`. An unknown table or key is an error: `ktb` exits 3 and names it.
 

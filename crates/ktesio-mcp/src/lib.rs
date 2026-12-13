@@ -5,6 +5,7 @@
 //! runtime keeps the binary small and the cold start in single-digit
 //! milliseconds. Stores are opened lazily on the first tool call, and again
 //! on a later call when the cache file was deleted or replaced meanwhile.
+//! `ktesio.toml` is read on every call, so an edit applies to the next one.
 //!
 //! A host may start the server in another checkout than the one the session
 //! works in (Claude Code starts project servers in the main checkout of a
@@ -67,7 +68,7 @@ pub const TOOLS: &str = r#"[
 /// How long a tool call waits for the client's `roots/list` answer.
 const ROOTS_WAIT: Duration = Duration::from_secs(3);
 
-/// Session state: the repo is found and its config read on first use.
+/// Session state: the repo is found on first use, its config read each call.
 pub struct Server {
     cwd: PathBuf,
     client: Option<String>,
@@ -83,6 +84,8 @@ pub struct Server {
     /// The folder `repo` was found from.
     at: PathBuf,
     repo: Option<(Repo, Config)>,
+    /// The `ktesio.toml` text `repo`'s config was parsed from.
+    toml: Option<String>,
     store: Option<Store>,
     /// The framework block (framework, file) the session started under.
     deferred: Option<(&'static str, &'static str)>,
@@ -101,6 +104,7 @@ impl Server {
             session: Vec::new(),
             unanswered: None,
             repo: None,
+            toml: None,
             store: None,
             deferred: None,
             switched: false,
@@ -133,7 +137,13 @@ impl Server {
         if self.store.as_ref().is_some_and(Store::moved) {
             self.store = None;
         }
-        if self.repo.is_none() {
+        if let Some((repo, cfg)) = &mut self.repo {
+            // A person may have edited ktesio.toml since the last call; the
+            // file is read each call and parsed again only when it changed.
+            if let Some(new) = Config::reload(&repo.root, &mut self.toml)? {
+                *cfg = new;
+            }
+        } else {
             let repo = Repo::discover(&start).map_err(|e| {
                 if start == self.cwd {
                     e
@@ -145,7 +155,8 @@ impl Server {
                     ))
                 }
             })?;
-            let cfg = Config::load(&repo.root)?;
+            self.toml = None;
+            let cfg = Config::reload(&repo.root, &mut self.toml)?.expect("a first read parses");
             self.repo = Some((repo, cfg));
         }
         Ok(self.repo.as_ref().expect("set above"))
