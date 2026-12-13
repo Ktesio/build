@@ -436,9 +436,16 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
 /// plus the signal: the check's own group never sees the terminal's
 /// Ctrl-C, and nothing else would end it once ktb is gone. Inside `ktb
 /// run` ([`signal::nested`]) it fails with an error instead, so the run
-/// can settle its state first, and no outcome is recorded.
+/// can settle its state first, and no outcome is recorded. A verify the
+/// MCP client cancelled ([`signal::cancel`]) fails the same way, with no
+/// outcome recorded: the running check is killed with its group, and a
+/// later one never starts.
 pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let t0 = Instant::now();
+    let cancelled = || Error::env(format!("{cmd}: cancelled"));
+    if signal::cancelled() {
+        return Err(cancelled());
+    }
     let mut c = Command::new("sh");
     c.arg("-c")
         .arg(format!("exec 2>&1; {cmd}"))
@@ -497,6 +504,11 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
             drop(running);
             return Err(interrupted(sig));
         }
+        if signal::cancelled() {
+            end(&mut child);
+            drop(running);
+            return Err(cancelled());
+        }
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
@@ -515,6 +527,10 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     if let Some(sig) = signal::caught() {
         end(&mut child);
         return Err(interrupted(sig));
+    }
+    if signal::cancelled() {
+        end(&mut child);
+        return Err(cancelled());
     }
     // Something the command started may live on and hold the pipe open (a
     // server left in the background): give the reader a moment to drain,

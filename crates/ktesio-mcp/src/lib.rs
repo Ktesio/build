@@ -7,6 +7,12 @@
 //! on a later call when the cache file was deleted or replaced meanwhile.
 //! `ktesio.toml` is read on every call, so an edit applies to the next one.
 //!
+//! `verify` runs on one worker thread with its own `Server`, so the reader
+//! thread answers other requests while its checks run; plan, record and
+//! digest queue behind it, and `notifications/cancelled` for its id kills
+//! its check (dec-10ynjm). No async runtime: std threads, one channel and
+//! one mutex.
+//!
 //! A host may start the server in another checkout than the one the session
 //! works in (Claude Code starts project servers in the main checkout of a
 //! git worktree). When the client answers `roots/list`, every tool call asks
@@ -15,7 +21,9 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ktesio_model::{self as model, Config, Error, Repo};
@@ -292,40 +300,42 @@ impl Server {
     }
 
     fn call(&mut self, p: &Value) -> Value {
-        let name = p.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = match p.get("arguments") {
-            None | Some(Value::Null) => json!({}),
-            Some(a) => a.clone(),
-        };
+        let (name, args) = tool_of(p);
+        let reply = self.answer(name, args);
+        let notes = self.notes(name);
+        with_notes(reply, notes)
+    }
+
+    /// A tool's reply content, its error as an `isError` reply.
+    fn answer(&mut self, name: &str, args: Value) -> Value {
         // A person may have edited a record since the last call. On unix a
         // kind's listing (inodes, change times in ns) shows any edit, so
         // parsed records are kept; elsewhere, or when `.ktesio` or a kind
         // folder is a symlink that can be pointed elsewhere, they are read
-        // afresh.
+        // afresh. A record the worker thread wrote shows the same way.
         if let Some((repo, _)) = &self.repo
             && (cfg!(not(unix)) || linked_folders(repo))
         {
             repo.forget();
         }
-        let out = self.run(name, args);
-        let mut reply = match out {
-            Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
-            Err(e) => json!({ "content": [{ "type": "text", "text": e.msg() }], "isError": true }),
-        };
-        if let (Some(note), Some(content)) =
-            (self.rules_note(name), reply["content"].as_array_mut())
-        {
-            content.push(json!({ "type": "text", "text": note }));
+        match self.run(name, args) {
+            Ok(v) => text_reply(&v.to_string(), false),
+            Err(e) => text_reply(e.msg(), true),
         }
-        if let (Some(said), Some(content)) = (self.unanswered, reply["content"].as_array_mut()) {
+    }
+
+    /// The session notes due on this reply: [`SWITCHED`], [`NO_ROOTS`].
+    fn notes(&mut self, name: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        out.extend(self.rules_note(name));
+        if let Some(said) = self.unanswered {
             if !said || name == "status" {
                 let root = self.root();
-                let note = NO_ROOTS.replace("{root}", &root.display().to_string());
-                content.push(json!({ "type": "text", "text": note }));
+                out.push(NO_ROOTS.replace("{root}", &root.display().to_string()));
                 self.unanswered = Some(true);
             }
         }
-        reply
+        out
     }
 
     /// Dispatch a tool by name. Shared with tests and doctor's self-test.
@@ -409,6 +419,35 @@ impl Server {
         };
         v.map_err(|e| Error::env(e.to_string()))
     }
+}
+
+/// A `tools/call`'s tool name and arguments, `{}` when it sent none.
+fn tool_of(p: &Value) -> (&str, Value) {
+    let name = p.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = match p.get("arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(a) => a.clone(),
+    };
+    (name, args)
+}
+
+fn text_reply(text: &str, error: bool) -> Value {
+    let mut r = json!({ "content": [{ "type": "text", "text": text }] });
+    if error {
+        r["isError"] = json!(true);
+    }
+    r
+}
+
+fn with_notes(mut reply: Value, notes: Vec<String>) -> Value {
+    if let Some(content) = reply["content"].as_array_mut() {
+        content.extend(
+            notes
+                .into_iter()
+                .map(|n| json!({ "type": "text", "text": n })),
+        );
+    }
+    reply
 }
 
 /// Whether `.ktesio` or a kind folder in it is a symlink: retargeted, it
@@ -546,13 +585,10 @@ impl Lines {
     }
 
     /// Ask the client for its roots; its reply, or `None` after [`ROOTS_WAIT`].
-    fn roots(&mut self, out: &mut impl Write) -> std::io::Result<Option<Value>> {
+    fn roots(&mut self) -> std::io::Result<Option<Value>> {
         self.asked += 1;
         let id = json!(format!("ktesio-roots-{}", self.asked));
-        send(
-            out,
-            &json!({ "jsonrpc": "2.0", "id": id, "method": "roots/list" }),
-        )?;
+        send(&json!({ "jsonrpc": "2.0", "id": id, "method": "roots/list" }))?;
         let deadline = Instant::now() + ROOTS_WAIT;
         loop {
             let wait = deadline.saturating_duration_since(Instant::now());
@@ -571,14 +607,210 @@ impl Lines {
     }
 }
 
-fn send(out: &mut impl Write, v: &Value) -> std::io::Result<()> {
-    serde_json::to_writer(&mut *out, v)?;
-    out.write_all(b"\n")?;
+/// Write one message as one line. It goes out as one buffer under the
+/// stdout lock, so lines from the reader and worker threads never mix.
+fn send(v: &Value) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(v)?;
+    line.push(b'\n');
+    let mut out = std::io::stdout().lock();
+    out.write_all(&line)?;
     out.flush()
 }
 
-/// Serve until stdin closes. A client that closes stdin while a verify's
-/// check runs is gone: the check's process group is killed and ktb exits.
+fn respond(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+/// What the reader thread knows of the worker's requests, behind one mutex.
+#[derive(Default)]
+struct Pending {
+    /// Requests handed to the worker and not yet answered.
+    queued: usize,
+    /// The request id of the verify queued or in progress.
+    verify: Option<Value>,
+    /// The client cancelled that verify.
+    cancel: bool,
+}
+
+/// A request for the worker thread, or a mark the reader waits on.
+enum Job {
+    Call(Box<Call>),
+    Drained(Sender<()>),
+}
+
+struct Call {
+    id: Value,
+    name: String,
+    args: Value,
+    /// The client's roots and name, as the reader thread had them.
+    session: Vec<PathBuf>,
+    client: Option<String>,
+    /// Session notes for its reply, settled when it arrived.
+    notes: Vec<String>,
+}
+
+/// The one thread `verify` runs on, with its own [`Server`] and so its own
+/// `Store` connection: a SQLite connection is not shared across threads.
+/// Write tools sent while it holds a request queue behind it, in order.
+struct Worker {
+    jobs: Sender<Job>,
+    pending: Arc<Mutex<Pending>>,
+    thread: JoinHandle<()>,
+}
+
+/// Lock `m`, poisoned or not: a panic on the worker ends ktb anyway.
+fn hold<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The write tools: they queue behind a verify in progress.
+const QUEUED: &[&str] = &["plan", "record", "digest"];
+
+impl Worker {
+    fn start(cwd: PathBuf) -> Worker {
+        let (jobs, rx) = std::sync::mpsc::channel();
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let shared = pending.clone();
+        let thread = std::thread::spawn(move || {
+            // A panic here would leave queued requests unanswered for good:
+            // end ktb as a panic on the reader thread does.
+            let work = std::panic::AssertUnwindSafe(|| work(cwd, rx, &shared));
+            if std::panic::catch_unwind(work).is_err() {
+                std::process::exit(101);
+            }
+        });
+        Worker {
+            jobs,
+            pending,
+            thread,
+        }
+    }
+
+    /// The pending verify's request id, if one is queued or in progress.
+    fn verify(&self) -> Option<Value> {
+        hold(&self.pending).verify.clone()
+    }
+
+    fn busy(&self) -> bool {
+        hold(&self.pending).queued > 0
+    }
+
+    fn push(&self, job: Job) {
+        if let Job::Call(c) = &job {
+            let mut p = hold(&self.pending);
+            p.queued += 1;
+            if c.name == "verify" {
+                (p.verify, p.cancel) = (Some(c.id.clone()), false);
+            }
+        }
+        // The worker only stops once this sender is dropped.
+        let _ = self.jobs.send(job);
+    }
+
+    /// `notifications/cancelled` for the pending verify's id: kill its
+    /// check through the stored process group, or skip it if not started.
+    fn cancel(&self, msg: &Value) {
+        let Some(req) = msg.pointer("/params/requestId") else {
+            return;
+        };
+        let mut p = hold(&self.pending);
+        if p.verify.as_ref() == Some(req) && !p.cancel {
+            p.cancel = true;
+            ktesio_model::signal::cancel();
+        }
+    }
+
+    /// Wait until every request handed over so far is answered.
+    fn drain(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.push(Job::Drained(tx));
+        let _ = rx.recv();
+    }
+
+    /// No more requests: wait for the queued ones to finish.
+    fn finish(self) {
+        drop(self.jobs);
+        let _ = self.thread.join();
+    }
+}
+
+fn work(cwd: PathBuf, jobs: Receiver<Job>, pending: &Mutex<Pending>) {
+    let mut server = Server::new(cwd);
+    for job in jobs {
+        let Call {
+            id,
+            name,
+            args,
+            session,
+            client,
+            notes,
+        } = match job {
+            Job::Drained(tx) => {
+                let _ = tx.send(());
+                continue;
+            }
+            Job::Call(c) => *c,
+        };
+        (server.session, server.client) = (session, client);
+        let verify = name == "verify";
+        // Cleared under the lock the reader cancels under, so a cancel
+        // lands on this verify only.
+        let skip = verify && {
+            let p = hold(pending);
+            if !p.cancel {
+                ktesio_model::signal::uncancel();
+            }
+            p.cancel
+        };
+        let mut reply = if skip {
+            text_reply("verify cancelled: it had not started", true)
+        } else {
+            server.answer(&name, args)
+        };
+        let mut p = hold(pending);
+        if verify {
+            if p.cancel && !skip && reply["isError"] == true {
+                let text = reply.pointer("/content/0/text").and_then(Value::as_str);
+                let text = format!("verify cancelled: {}", text.unwrap_or(""));
+                reply = text_reply(&text, true);
+            }
+            (p.verify, p.cancel) = (None, false);
+            ktesio_model::signal::uncancel();
+        }
+        p.queued -= 1;
+        drop(p);
+        // A client gone mid-request still gets the rest of the queue run,
+        // as the reader thread would have.
+        let _ = send(&respond(id, with_notes(reply, notes)));
+    }
+}
+
+/// Where the reader thread sends a request.
+enum Route {
+    Here,
+    Worker,
+    /// A verify while another, this id, is pending.
+    Busy(Value),
+}
+
+fn route(msg: &Value, worker: Option<&Worker>) -> Route {
+    if msg.get("id").is_none() || msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return Route::Here;
+    }
+    match msg.pointer("/params/name").and_then(Value::as_str) {
+        Some("verify") => match worker.and_then(Worker::verify) {
+            Some(running) => Route::Busy(running),
+            None => Route::Worker,
+        },
+        Some(t) if QUEUED.contains(&t) && worker.is_some_and(Worker::busy) => Route::Worker,
+        _ => Route::Here,
+    }
+}
+
+/// Serve until stdin closes. `verify` runs on one worker thread, so other
+/// requests are answered while it runs (dec-10ynjm). A client that closes
+/// stdin while a verify's check runs is gone: the check's process group is
+/// killed and ktb exits; otherwise queued requests finish first.
 pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
     let mut server = Server::new(cwd);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -596,33 +828,89 @@ pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
         held: VecDeque::new(),
         asked: 0,
     };
-    let mut stdout = std::io::stdout().lock();
+    let mut worker: Option<Worker> = None;
+    let out = read_loop(&mut server, &mut lines, &mut worker);
+    if let Some(w) = worker {
+        w.finish();
+    }
+    out
+}
+
+fn read_loop(
+    server: &mut Server,
+    lines: &mut Lines,
+    worker: &mut Option<Worker>,
+) -> std::io::Result<()> {
     while let Some(line) = lines.next() {
         if line.trim().is_empty() {
             continue;
         }
-        let mut handle = |m: &Value, out: &mut std::io::StdoutLock| {
-            if server.wants_roots(m) {
-                let reply = lines.roots(out)?;
-                server.take_roots(reply.as_ref());
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(m) => m,
+            Err(e) => {
+                send(
+                    &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }),
+                )?;
+                continue;
             }
-            Ok::<_, std::io::Error>(server.handle(m))
         };
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(Value::Array(batch)) => {
-                let mut r = Vec::new();
-                for m in &batch {
-                    r.extend(handle(m, &mut stdout)?);
+        if let Value::Array(batch) = &msg {
+            // A batch is answered as one array: it waits for the worker,
+            // then runs in order here, as every request did before.
+            if let Some(w) = worker.as_ref() {
+                w.drain();
+            }
+            let mut r = Vec::new();
+            for m in batch {
+                if server.wants_roots(m) {
+                    let reply = lines.roots()?;
+                    server.take_roots(reply.as_ref());
                 }
-                (!r.is_empty()).then(|| Value::Array(r))
+                r.extend(server.handle(m));
             }
-            Ok(msg) => handle(&msg, &mut stdout)?,
-            Err(e) => Some(
-                json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }),
-            ),
-        };
-        if let Some(r) = reply {
-            send(&mut stdout, &r)?;
+            if !r.is_empty() {
+                send(&Value::Array(r))?;
+            }
+            continue;
+        }
+        if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            if let Some(w) = worker.as_ref() {
+                w.cancel(&msg);
+            }
+            continue;
+        }
+        let to = route(&msg, worker.as_ref());
+        if let Route::Busy(running) = to {
+            let text = format!(
+                "verify already running (request {running}): wait for its reply, or send notifications/cancelled with its id"
+            );
+            send(&respond(msg["id"].clone(), text_reply(&text, true)))?;
+            continue;
+        }
+        if server.wants_roots(&msg) {
+            let reply = lines.roots()?;
+            server.take_roots(reply.as_ref());
+        }
+        match to {
+            Route::Worker => {
+                let (name, args) = tool_of(&msg["params"]);
+                let name = name.to_string();
+                let notes = server.notes(&name);
+                let w = worker.get_or_insert_with(|| Worker::start(server.cwd.clone()));
+                w.push(Job::Call(Box::new(Call {
+                    id: msg["id"].clone(),
+                    name,
+                    args,
+                    session: server.session.clone(),
+                    client: server.client.clone(),
+                    notes,
+                })));
+            }
+            _ => {
+                if let Some(r) = server.handle(&msg) {
+                    send(&r)?;
+                }
+            }
         }
     }
     Ok(())

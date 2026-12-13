@@ -5,13 +5,14 @@
 //! [`Trap`] catches SIGINT, SIGTERM and SIGHUP into a flag that the wait
 //! loop reads ([`caught`]), and [`Running`] holds what to kill. Another
 //! thread can end that process with [`kill_running`] (an MCP client that
-//! closed stdin, a cancelled call) without knowing what runs. `ktb run`
+//! closed stdin) without knowing what runs, and [`cancel`] stops the
+//! verify on the MCP worker thread at its running or next check. `ktb run`
 //! holds a trap for the whole run, so it can stop its agents and settle
 //! its state; a check's trap inside it is then [`nested`]. Nothing is
 //! installed at startup.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 pub const SIGHUP: i32 = 1;
 pub const SIGINT: i32 = 2;
@@ -27,6 +28,10 @@ static RUNNING: AtomicI32 = AtomicI32::new(0);
 /// The signal caught while a [`Trap`] was set, or one [`hang_up`] set; 0
 /// when none.
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
+
+/// The MCP client cancelled the verify in progress: set by [`cancel`],
+/// cleared by [`uncancel`].
+static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// How many [`Trap`]s are held; only the outermost sets handlers.
 static DEPTH: AtomicUsize = AtomicUsize::new(0);
@@ -123,6 +128,27 @@ fn unlist(file: &Path, pid: u32) {
 pub fn kill_running() -> bool {
     let target = RUNNING.load(Ordering::SeqCst);
     target != 0 && kill(target, SIGKILL)
+}
+
+/// The MCP client cancelled the verify in progress: SIGKILL its running
+/// check, if any, and fail every check from now on at once, until
+/// [`uncancel`]. The wait loop reads [`cancelled`] too, so a check that
+/// starts just as this runs is ended all the same, and off unix, where
+/// nothing is killed here, its shell is.
+pub fn cancel() {
+    CANCELLED.store(true, Ordering::SeqCst);
+    kill_running();
+}
+
+/// [`cancel`] was called since the last [`uncancel`].
+pub fn cancelled() -> bool {
+    CANCELLED.load(Ordering::SeqCst)
+}
+
+/// Let checks run again: the MCP worker calls this as each verify starts
+/// and ends, so a cancel never reaches another verify.
+pub fn uncancel() {
+    CANCELLED.store(false, Ordering::SeqCst);
 }
 
 /// The client that started ktb is gone (an MCP client closed stdin): end
