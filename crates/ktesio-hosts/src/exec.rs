@@ -1567,9 +1567,8 @@ mod tests {
         assert_eq!(u.model, "claude-sonnet-5-5");
     }
 
-    /// int-xnc5a1#ac8: a custom runner's usage, taken in line by line, is
-    /// what the whole output reads as: the last `ktesio-usage:` line wins,
-    /// CRLF endings included. Hosts that report at the end have no tally.
+    /// A tally line longer than `LINE_CAP` is left out for good until its
+    /// newline, unless it may be Claude's result event, which is kept whole.
     #[test]
     fn a_line_past_the_cap_is_left_out_unless_it_may_be_the_result() {
         let (mut line, mut cut) = (Vec::new(), false);
@@ -1587,6 +1586,9 @@ mod tests {
         assert_eq!(line.len(), LINE_CAP + 1);
     }
 
+    /// int-xnc5a1#ac8: a custom runner's usage, taken in line by line, is
+    /// what the whole output reads as: the last `ktesio-usage:` line wins,
+    /// CRLF endings included. Hosts that report at the end have no tally.
     #[test]
     fn a_tally_reads_usage_lines_as_the_whole_output_does() {
         let out = "work\r\nktesio-usage: 10 0.5\r\nmore\nktesio-usage: 1200 0.25\nend\n";
