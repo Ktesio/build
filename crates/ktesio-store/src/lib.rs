@@ -518,9 +518,9 @@ impl Store {
     }
 
     pub fn bump_generation(&self) -> Result<u64> {
-        let g = self.generation()? + 1;
-        self.set_meta("gen", &g.to_string())?;
-        self.conn.execute("DELETE FROM packs", [])?;
+        let tx = self.conn.unchecked_transaction()?;
+        let g = bump_generation(&tx)?;
+        tx.commit()?;
         Ok(g)
     }
 
@@ -548,6 +548,22 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Bump the generation counter and clear the pack cache on `conn`, in one
+/// statement each so no other writer's bump is lost. Run it inside the
+/// transaction that changed the index, so the data and the cache it
+/// invalidates commit together or not at all.
+pub fn bump_generation(conn: &Connection) -> Result<u64> {
+    let g: i64 = conn.query_row(
+        "INSERT INTO meta(k, v) VALUES('gen', '1') \
+         ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) \
+         RETURNING CAST(v AS INTEGER)",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute("DELETE FROM packs", [])?;
+    Ok(g as u64)
 }
 
 /// Whether the index tables on `conn` are this build's schema. Run it
