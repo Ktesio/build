@@ -257,6 +257,33 @@ impl Lock {
     }
 }
 
+/// The move lock, held by a caller that reads records and supersedes one
+/// of them itself (`record --state`): no move is written meanwhile, so the
+/// intent it read as live stays live until it writes. Write moves while
+/// holding it with [`write_held`]; [`write`] would wait for it.
+pub struct MovesLock {
+    _held: Lock,
+}
+
+impl MovesLock {
+    /// Wait up to 30 s for another writer to finish.
+    pub fn take(root: &Path) -> Result<MovesLock> {
+        Lock::take(root).map(|l| MovesLock { _held: l })
+    }
+
+    /// Wait up to `wait` for another writer to finish.
+    pub fn take_within(root: &Path, wait: Duration) -> Result<MovesLock> {
+        Lock::take_within(root, wait).map(|l| MovesLock { _held: l })
+    }
+}
+
+/// [`write`] for a caller that holds the lock.
+pub fn write_held(repo: &Repo, _held: &MovesLock, due: &[Due], commit: &str) -> Result<Vec<Move>> {
+    let mut out = Vec::new();
+    write_locked(repo, due, commit, &mut out)?;
+    Ok(out)
+}
+
 /// Write each move as a restatement of its intent: the status tag, the
 /// body's status lines, the mark and the `Moved:` line. `commit` names the
 /// commit or slice the event came from, when known.
@@ -335,6 +362,7 @@ fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> 
                 subject: r.meta.subject.clone(),
                 source: r.meta.source.clone(),
                 tracker: Some(r.meta.tracker.clone()),
+                copied: true,
                 ..Default::default()
             },
         )?;

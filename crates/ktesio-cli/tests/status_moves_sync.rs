@@ -439,6 +439,66 @@ fn concurrent_syncs_write_one_move() {
     );
 }
 
+/// int-ax39nt#ac2: `record --state` reads and restates under the moves
+/// lock. A writer that holds the lock and writes a move of the intent
+/// meanwhile is waited for, then followed: the intent keeps one live
+/// successor, where reading before the lock wrote a second one.
+#[test]
+fn a_restate_waits_for_a_move_under_the_lock() {
+    let r = Repo::new("restate-lock", MOVES);
+    r.intent("int-h00001", "2026-12-01", "in-progress", "");
+    r.commit("records");
+    let lock = ktesio_model::lock_file(
+        &r.root().join(".ktesio/cache/moves.lock"),
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap()
+    .expect("the moves lock");
+    let bin = env!("CARGO_BIN_EXE_ktb");
+    let kid = Command::new(bin)
+        .args([
+            "record",
+            "intent",
+            "--supersedes",
+            "int-h00001",
+            "--state",
+            "done",
+            "--json",
+        ])
+        .current_dir(r.root())
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+        .env("HOME", r.dir.join("home"))
+        .env("KTESIO_APPS_DIR", &r.dir)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        superseding(&r, "int-h00001"),
+        0,
+        "restated while the lock was held"
+    );
+    // The lock holder writes its move, then lets go.
+    r.intent(
+        "int-h00002",
+        "2026-12-02",
+        "review",
+        "supersedes = [\"int-h00001\"]\n",
+    );
+    drop(lock);
+    let o = kid.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(out["resolved_from"], "int-h00001");
+    assert_eq!(superseding(&r, "int-h00001"), 1);
+    assert_eq!(superseding(&r, "int-h00002"), 1);
+    assert_eq!(r.status_of("int-h00001"), "done");
+}
+
 /// int-qn0s8w#ac7: an intent whose record has an uncommitted edit that
 /// keeps its status still moves for the window's event; one whose status
 /// a person changed after HEAD does not (the event came first).
