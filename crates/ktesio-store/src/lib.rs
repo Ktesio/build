@@ -48,13 +48,31 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// What to do about a damaged cache. The file is moved aside, never
-/// deleted with its folder: run state (slices, tasks, outcomes, spend)
-/// lives in it too and cannot be rebuilt. ktb never moves or repairs it
-/// itself; a person decides (dec-q1k2qb).
-pub const DAMAGED_REMEDY: &str = "move it aside and rebuild the index: \
-     mv .ktesio/cache/index.db .ktesio/cache/index.db.corrupt && ktb sync \
-     (its run state stays in the moved file; ktb does not repair it)";
+macro_rules! damaged_move {
+    () => {
+        "(cd .ktesio/cache && d=damaged-$(date +%Y%m%d%H%M%S) && mkdir $d && \
+         for f in index.db index.db-wal index.db-shm; do [ ! -e $f ] || mv $f $d/ || exit 1; done)"
+    };
+}
+
+/// The shell step of [`DAMAGED_REMEDY`], run from the repo root: the file
+/// and its `-wal` and `-shm` go into a new folder under the same names, so
+/// SQLite pairs them again and commits still in the log are kept. `mkdir`
+/// refuses a folder that exists, so an earlier one is never overwritten.
+pub const DAMAGED_MOVE: &str = damaged_move!();
+
+/// What to do about a damaged cache. The file is moved aside with its
+/// sidecars, never deleted with its folder: run state (slices, tasks,
+/// outcomes, spend) lives in it too and cannot be rebuilt. A `ktb mcp`
+/// still running would keep writing to the moved file, so it stops first.
+/// ktb never moves or repairs the file itself; a person decides
+/// (dec-q1k2qb).
+pub const DAMAGED_REMEDY: &str = concat!(
+    "stop ktb (end the host session running `ktb mcp`), then move the file, \
+     its -wal and -shm into a new folder and rebuild the index: ",
+    damaged_move!(),
+    " && ktb sync (the moved files keep the run state; ktb does not repair them)"
+);
 
 /// SQLite found the cache file is not a database, or its pages are
 /// malformed. Only these two codes: busy, locked and I/O errors are not
@@ -66,6 +84,17 @@ pub fn damaged(e: &rusqlite::Error) -> bool {
     )
 }
 
+/// A SQLite error as a message after `prefix`: a damaged cache names the
+/// file and [`DAMAGED_REMEDY`], so every caller that reads the cache says
+/// the same, whichever table the bad page belongs to.
+pub fn sql_error(prefix: &str, e: &rusqlite::Error) -> String {
+    if damaged(e) {
+        format!("{prefix}: .ktesio/cache/{DB_FILE} is damaged ({e}); {DAMAGED_REMEDY}")
+    } else {
+        format!("{prefix}: {e}")
+    }
+}
+
 impl Error {
     /// This error says the cache file is damaged (see [`damaged`]).
     pub fn is_damaged(&self) -> bool {
@@ -75,12 +104,7 @@ impl Error {
 
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        if damaged(&e) {
-            return Error(format!(
-                "index: .ktesio/cache/{DB_FILE} is damaged ({e}); {DAMAGED_REMEDY}"
-            ));
-        }
-        Error(format!("index: {e}"))
+        Error(sql_error("index", &e))
     }
 }
 
@@ -697,6 +721,12 @@ mod tests {
                 e.0.starts_with("index: .ktesio/cache/index.db is damaged ("),
                 "{e}"
             );
+            let m = sql_error("state", &sq(c));
+            assert!(
+                m.starts_with("state: .ktesio/cache/index.db is damaged (")
+                    && m.ends_with(DAMAGED_REMEDY),
+                "{m}"
+            );
         }
         for c in [
             rusqlite::ffi::SQLITE_BUSY,
@@ -707,7 +737,9 @@ mod tests {
             let e = Error::from(sq(c));
             assert!(!e.is_damaged(), "{e}");
             assert!(!e.0.contains("damaged"), "{e}");
+            assert_eq!(sql_error("state", &sq(c)), format!("state: {}", sq(c)));
         }
+        assert!(DAMAGED_REMEDY.contains(DAMAGED_MOVE), "{DAMAGED_REMEDY}");
         assert_eq!(Store::memory().unwrap().damage(), None);
     }
 }

@@ -72,7 +72,7 @@ struct Row {
 }
 
 fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
-    let st = |e: ktesio_store::rusqlite::Error| Error::env(format!("state: {e}"));
+    let st = |e: ktesio_store::rusqlite::Error| Error::env(ktesio_store::sql_error("state", &e));
     let mut q = store
         .conn
         .prepare("SELECT id, idx, grp, goal, files, depends, status FROM tasks WHERE slice=?1 ORDER BY grp, idx")

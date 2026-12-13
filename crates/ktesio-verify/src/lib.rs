@@ -249,7 +249,7 @@ pub(crate) fn now() -> i64 {
 }
 
 pub(crate) fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
 }
 
 /// Files changed in the working tree relative to HEAD, plus untracked ones.

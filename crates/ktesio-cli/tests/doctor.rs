@@ -632,14 +632,10 @@ fn index_rows_read_the_cache() {
     assert_eq!((v["ok"].as_bool(), code), (Some(false), 3));
 }
 
-/// int-gr9eha#ac5: a cache with a page of garbage still opens, and doctor's
-/// counts can still answer, so doctor said ok while every command that
-/// syncs failed with SQLite's bare "malformed". Now doctor reads every
-/// page and says no, and the commands' error names the file and the
-/// remedy. Nothing moves the file: it is still there, byte for byte.
-#[test]
-fn a_damaged_cache_is_named_with_its_remedy() {
-    let s = Sandbox::new("damaged");
+/// A sandbox with 40 synced files and no model, its cache checkpointed so
+/// every page is in `index.db` itself.
+fn synced(name: &str) -> (Sandbox, PathBuf) {
+    let s = Sandbox::new(name);
     s.init("claude");
     let cfg = s.read("ktesio.toml");
     s.put("ktesio.toml", &format!("{cfg}\n[index]\nmodel = \"off\"\n"));
@@ -652,27 +648,72 @@ fn a_damaged_cache_is_named_with_its_remedy() {
     let o = s.run(&["sync", "--json"], &[]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let db = s.repo().join(".ktesio/cache/index.db");
-    // Garbage over the root page of `files`, which every sync reads.
+    checkpoint(&db);
+    (s, db)
+}
+
+fn checkpoint(db: &Path) {
+    let c = ktesio_store::rusqlite::Connection::open(db).unwrap();
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+}
+
+/// Garbage over the root page of table `name`.
+fn smash(db: &Path, name: &str) {
     let (page, size) = {
-        let c = ktesio_store::rusqlite::Connection::open(&db).unwrap();
-        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .unwrap();
+        let c = ktesio_store::rusqlite::Connection::open(db).unwrap();
         let page: i64 = c
             .query_row(
-                "SELECT rootpage FROM sqlite_master WHERE name='files'",
-                [],
+                "SELECT rootpage FROM sqlite_master WHERE name=?1",
+                [name],
                 |r| r.get(0),
             )
             .unwrap();
         let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
         (page as u64, size as usize)
     };
-    {
-        use std::io::{Seek, SeekFrom, Write};
-        let mut f = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
-        f.seek(SeekFrom::Start((page - 1) * size as u64)).unwrap();
-        f.write_all(&b"\xde\xad\xbe\xef".repeat(size / 4)).unwrap();
-    }
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().write(true).open(db).unwrap();
+    f.seek(SeekFrom::Start((page - 1) * size as u64)).unwrap();
+    f.write_all(&b"\xde\xad\xbe\xef".repeat(size / 4)).unwrap();
+}
+
+/// The command exits 3 and its error names the file, SQLite's reason and
+/// the remedy.
+fn names_damage(s: &Sandbox, args: &[&str]) {
+    let o = s.run(args, &[]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{args:?}: {err}");
+    assert!(
+        err.contains(".ktesio/cache/index.db is damaged (") && err.contains("malformed"),
+        "{args:?}: {err}"
+    );
+    assert!(
+        err.trim_end().ends_with(ktesio_store::DAMAGED_REMEDY),
+        "{args:?}: {err}"
+    );
+}
+
+/// No folder the remedy makes: ktb moves nothing itself.
+fn moved_aside(s: &Sandbox) -> Vec<PathBuf> {
+    std::fs::read_dir(s.repo().join(".ktesio/cache"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("damaged-"))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// int-gr9eha#ac5: a cache with a page of garbage still opens, and doctor's
+/// counts can still answer, so doctor said ok while every command that
+/// syncs failed with SQLite's bare "malformed". Now doctor reads every
+/// page and says no, and the commands' error names the file and the
+/// remedy. Nothing moves the file: it is still there, byte for byte.
+#[test]
+fn a_damaged_cache_is_named_with_its_remedy() {
+    let (s, db) = synced("damaged");
+    // The root page of `files`, which every sync reads.
+    smash(&db, "files");
     let bytes = std::fs::read(&db).unwrap();
 
     let (v, code) = s.doctor(&[]);
@@ -687,25 +728,89 @@ fn a_damaged_cache_is_named_with_its_remedy() {
     assert_eq!((v["ok"].as_bool(), code), (Some(false), 3));
 
     s.put("src/m0.rs", "pub fn changed() {}\n");
-    for args in [&["sync"][..], &["pack", "part"]] {
-        let o = s.run(args, &[]);
-        let err = String::from_utf8_lossy(&o.stderr);
-        assert_eq!(o.status.code(), Some(3), "{args:?}: {err}");
-        assert!(
-            err.contains(".ktesio/cache/index.db is damaged (") && err.contains("malformed"),
-            "{args:?}: {err}"
-        );
-        assert!(
-            err.trim_end().ends_with(ktesio_store::DAMAGED_REMEDY),
-            "{args:?}: {err}"
-        );
-    }
-    assert!(
-        ktesio_store::DAMAGED_REMEDY
-            .contains("mv .ktesio/cache/index.db .ktesio/cache/index.db.corrupt && ktb sync")
-    );
+    names_damage(&s, &["sync"]);
+    names_damage(&s, &["pack", "part"]);
     assert_eq!(std::fs::read(&db).unwrap(), bytes, "left as it was");
-    assert!(!s.repo().join(".ktesio/cache/index.db.corrupt").exists());
+    assert!(moved_aside(&s).is_empty());
+}
+
+/// int-gr9eha#ac5: a bad page that open and sync never read is named too:
+/// run state read by `plan`, and the full-text index read by `pack` when no
+/// file changed.
+#[test]
+fn a_damaged_state_or_search_page_is_named_too() {
+    let (s, db) = synced("damaged-pages");
+    let healthy = std::fs::read(&db).unwrap();
+    let plan = r#"{"tasks": [{"goal": "Add a fee", "files": ["src/m1.rs"]}]}"#;
+    s.put("plan.json", plan);
+    for (table, args) in [
+        ("tasks", &["plan", "--file", "plan.json"][..]),
+        ("sym_fts_data", &["pack", "part"]),
+    ] {
+        for n in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(db.with_file_name(format!("index.db{n}")));
+        }
+        std::fs::write(&db, &healthy).unwrap();
+        smash(&db, table);
+        names_damage(&s, args);
+    }
+    assert!(moved_aside(&s).is_empty());
+}
+
+/// int-gr9eha#ac5: the remedy, run as printed, keeps run state that is
+/// still in the write-ahead log (a crash, or a `ktb mcp` that never
+/// checkpointed): the file and its log move together and pair again.
+#[cfg(unix)]
+#[test]
+fn the_remedy_keeps_commits_still_in_the_log() {
+    let (s, db) = synced("damaged-remedy");
+    let c = ktesio_store::rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(
+        "PRAGMA wal_autocheckpoint=0;
+         INSERT INTO slices(id, intent, at, base, status)
+         VALUES('slc-inlog', 'int-x', 0, 'b', 'open');",
+    )
+    .unwrap();
+    // Never closed, so never checkpointed: the slice is only in the log.
+    std::mem::forget(c);
+    let wal = db.with_file_name("index.db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+
+    let step = format!("{} && ktb sync", ktesio_store::DAMAGED_MOVE);
+    assert!(ktesio_store::DAMAGED_REMEDY.contains(&step));
+    let docs = include_str!("../../../docs/content/docs/search.md");
+    assert!(docs.contains(&step), "search.md shows the same step");
+    let base = s.cmd(&[]);
+    let o = Command::new("/bin/sh")
+        .args(["-c", &step])
+        .current_dir(s.repo())
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+        .envs(base.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+        .env("PATH", format!("{}:/bin:/usr/bin", s.path()))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let moved = moved_aside(&s);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].join("index.db-wal").is_file());
+    let slices = |p: &Path| -> i64 {
+        ktesio_store::rusqlite::Connection::open(p)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM slices WHERE id='slc-inlog'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        slices(&moved[0].join("index.db")),
+        1,
+        "kept in the moved files"
+    );
+    assert_eq!(slices(&db), 0, "a new cache");
 }
 
 #[test]
