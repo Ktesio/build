@@ -488,7 +488,9 @@ impl Capped {
                 dropped += (head.len() - i - 1) as u64;
                 head.truncate(i + 1);
             }
-            if let Some(i) = tail.iter().position(|&c| c == b'\n') {
+            // The tail's own last newline ends its last line: a tail that
+            // is one long line is kept whole, its start in part.
+            if let Some(i) = tail[..tail.len() - 1].iter().position(|&c| c == b'\n') {
                 dropped += (i + 1) as u64;
                 tail.drain(..=i);
             }
@@ -501,6 +503,20 @@ impl Capped {
         }
         tail.splice(0..0, head);
         lossy(tail)
+    }
+}
+
+/// Add what the reader read to the output, unless `run_cmd` has taken it:
+/// then a leftover still printing is drained and dropped, since closing
+/// the pipe would end it with SIGPIPE and a passed check keeps what it
+/// started. Whether the bytes were kept.
+fn feed(sink: &Mutex<Option<Capped>>, b: &[u8]) -> bool {
+    match sink.lock().expect("reader").as_mut() {
+        Some(c) => {
+            c.push(b);
+            true
+        }
+        None => false,
     }
 }
 
@@ -555,12 +571,7 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
             match pipe.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    // Once the output is taken, a leftover still printing is
-                    // drained and dropped: closing the pipe would end it with
-                    // SIGPIPE, and a passed check keeps what it started.
-                    if let Some(c) = sink.lock().expect("reader").as_mut() {
-                        c.push(&chunk[..n]);
-                    }
+                    feed(&sink, &chunk[..n]);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
@@ -838,6 +849,34 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         let text = small.text();
         assert_eq!(text.len(), HEAD + 6);
         assert!(text.starts_with("one\nx") && text.ends_with("x\u{e9}"));
+
+        // A tail that is one long line ending in a newline (a JSON report)
+        // keeps its end instead of ending at the marker.
+        let mut long = Capped::default();
+        long.push(&all[..HEAD]);
+        long.push(&vec![b'a'; TAIL + (2 << 20)]);
+        long.push(b"\n");
+        let text = long.text();
+        assert!(text.ends_with("aaaa\n"), "{}", &text[text.len() - 60..]);
+        // Whole head lines, the marker, and the tail whole.
+        let marker = text.lines().nth(HEAD / 9).unwrap();
+        assert!(marker.starts_with("[ktb: "), "{marker}");
+        assert_eq!(text.len(), HEAD / 9 * 9 + marker.len() + 1 + TAIL);
+    }
+
+    /// int-xnc5a1#ac7: once `run_cmd` takes the output, what a leftover
+    /// background process still prints is dropped, so the reader holds
+    /// nothing but its chunk however long that process prints.
+    #[test]
+    fn output_taken_keeps_nothing_after() {
+        let sink = Mutex::new(Some(Capped::default()));
+        assert!(feed(&sink, b"done\n"));
+        let out = sink.lock().unwrap().take().unwrap();
+        for _ in 0..1000 {
+            assert!(!feed(&sink, &[b'x'; 64 << 10]));
+        }
+        assert!(sink.lock().unwrap().is_none());
+        assert_eq!(out.text(), "done\n");
     }
 
     /// int-e4tm0h#ac3: `[verify] env` reaches the command, and `detach`
