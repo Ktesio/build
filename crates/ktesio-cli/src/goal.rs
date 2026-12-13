@@ -890,7 +890,12 @@ mod tests {
         };
         assert!(ktesio_guard::goal_alive(&cache, "run-live"));
         assert!(ktesio_guard::goal_alive(&cache, "run-old"));
-        assert!(!ktesio_guard::goal_alive(&cache, "run-dead"));
+        // Freed above; a child forked meanwhile may hold it a moment.
+        let t0 = Instant::now();
+        while ktesio_guard::goal_alive(&cache, "run-dead") {
+            assert!(t0.elapsed().as_secs() < 5, "run-dead's lock stayed held");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         reconcile(&s).unwrap();
         assert_eq!(row(&s, "run-dead"), ("error".into(), String::new(), 0));
         assert_eq!(row(&s, "run-live"), ("running".into(), "asking".into(), 1));
@@ -911,6 +916,13 @@ mod tests {
             }
         }
         drop(live);
+        // A test forking a child at this moment holds a copy of the lock's
+        // descriptor until its exec closes it, so the lock frees shortly.
+        let t0 = Instant::now();
+        while ktesio_guard::goal_alive(&cache, "run-live") {
+            assert!(t0.elapsed().as_secs() < 5, "run-live's lock stayed held");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         reconcile(&s).unwrap();
         assert_eq!(row(&s, "run-live"), ("error".into(), String::new(), 0));
     }
