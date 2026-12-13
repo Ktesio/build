@@ -6,14 +6,30 @@ use std::process::Command;
 
 use serde_json::Value;
 
-fn dir(name: &str) -> PathBuf {
+/// A temp folder that is removed when dropped, also when a test fails.
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Tmp {
     let d = std::env::temp_dir().join(format!("ktesio-ocdetect-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     for s in ["repo/.git", "home", "apps", "bin", "xdg"] {
         std::fs::create_dir_all(d.join(s)).unwrap();
     }
     std::fs::write(d.join("repo/ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
-    d
+    Tmp(d)
 }
 
 /// Whether `ktb init --dry-run` lists opencode, with `$HOME`, a PATH of the
@@ -56,16 +72,13 @@ fn repo_file(name: &str, file: &str) -> bool {
     } else {
         std::fs::write(&p, "{}").unwrap();
     }
-    let r = detected(&d, None);
-    let _ = std::fs::remove_dir_all(&d);
-    r
+    detected(&d, None)
 }
 
 #[test]
 fn nothing_is_not_detected() {
     let d = dir("none");
     assert!(!detected(&d, None));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -76,7 +89,6 @@ fn opencode_on_path() {
     std::fs::write(&bin, "#!/bin/sh\necho 2.0.0\n").unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(detected(&d, None));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -84,7 +96,6 @@ fn home_config_folder() {
     let d = dir("home");
     std::fs::create_dir_all(d.join("home/.config/opencode")).unwrap();
     assert!(detected(&d, None));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -92,7 +103,6 @@ fn absolute_xdg_config_home() {
     let d = dir("xdg");
     std::fs::create_dir_all(d.join("xdg/opencode")).unwrap();
     assert!(detected(&d, Some(&d.join("xdg"))));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -104,7 +114,6 @@ fn relative_xdg_config_home_is_ignored() {
     // Ignored, so `$HOME/.config/opencode` still counts.
     std::fs::create_dir_all(d.join("home/.config/opencode")).unwrap();
     assert!(detected(&d, Some(Path::new("rel"))));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -128,5 +137,4 @@ fn bare_opencode_folder_is_not_enough() {
     let d = dir("commands");
     std::fs::create_dir_all(d.join("repo/.opencode/commands")).unwrap();
     assert!(!detected(&d, None));
-    let _ = std::fs::remove_dir_all(&d);
 }

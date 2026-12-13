@@ -147,7 +147,8 @@ fn fts(store: &Store, table: &str, q: &str, k: usize) -> Result<Vec<i64>> {
 
 /// Text hits over all records, best first, with whether each is active. A
 /// superseded record keeps its place in the text ranking, so the order of
-/// the others stays what it was, but it is never an answer.
+/// the others stays what it was, but it is never an answer. Ranking only
+/// live records here gained nothing in bench-recall (dec-10nevf).
 fn fts_records(store: &Store, q: &str, k: usize) -> Result<Vec<(i64, bool)>> {
     let sql = format!(
         "SELECT rec_fts.rowid, recs.active FROM rec_fts JOIN recs ON recs.rid = rec_fts.rowid
