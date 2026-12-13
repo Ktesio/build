@@ -154,9 +154,8 @@ pub enum Watch {
 /// Called every [`WATCH_EVERY`] while a call runs, with its usage so far
 /// (Claude streams and `ktesio-usage:` lines, read once per complete line
 /// as it arrives; zero for hosts that report at the end) and its process
-/// group. Time spent inside the call (a
-/// paused session waiting for an answer, say) doesn't count toward the
-/// call's time limit or stall.
+/// group. Time spent inside the call (a paused session waiting for an
+/// answer, say) doesn't count toward the call's time limit or stall.
 pub type Watcher<'a> = &'a mut dyn FnMut(&Usage, u32) -> Watch;
 
 pub const WATCH_EVERY: Duration = Duration::from_secs(2);
@@ -871,6 +870,20 @@ const NEST_GRACE: Duration = Duration::from_secs(15);
 /// process that left the host's group can hold its pipes open for ever.
 const JOIN_GRACE: Duration = Duration::from_secs(5);
 
+/// The longest output line a [`Tally`] reads: no usage line comes near it,
+/// and a longer one kept whole would hold the output twice.
+const LINE_CAP: usize = 16 << 20;
+
+/// Add `part` to the line being read; past [`LINE_CAP`], unless the line
+/// may be Claude's result event (`all`), it is left out and `cut` set.
+fn keep(line: &mut Vec<u8>, cut: &mut bool, part: &[u8], all: bool) {
+    if all || (!*cut && line.len() + part.len() <= LINE_CAP) {
+        line.extend_from_slice(part);
+    } else {
+        *cut = true;
+    }
+}
+
 /// Whether a line of Claude's stream is its result event.
 fn result_event(line: &[u8]) -> bool {
     let line = String::from_utf8_lossy(line);
@@ -993,8 +1006,9 @@ pub fn exec_watched(
     let ro = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         // The line being read, kept while looking for the result or
-        // tallying usage.
+        // tallying usage, and whether part of it was left out.
         let mut line = Vec::new();
+        let mut cut = false;
         loop {
             let n = match so.read(&mut buf) {
                 Ok(0) => break,
@@ -1007,18 +1021,19 @@ pub fn exec_watched(
             let looking = || watch_result && !seen.load(std::sync::atomic::Ordering::Relaxed);
             while tally.is_some() || looking() {
                 let Some(i) = rest.iter().position(|&b| b == b'\n') else {
-                    line.extend_from_slice(rest);
+                    keep(&mut line, &mut cut, rest, looking());
                     break;
                 };
-                line.extend_from_slice(&rest[..=i]);
+                keep(&mut line, &mut cut, &rest[..=i], looking());
                 rest = &rest[i + 1..];
                 if looking() && result_event(&line) {
                     seen.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                if let Some(t) = tally.as_mut() {
+                if let Some(t) = tally.as_mut().filter(|_| !cut) {
                     t.feed(&line);
                 }
                 line.clear();
+                cut = false;
             }
             drop(tally);
             if let Ok(mut b) = out_w.lock() {
@@ -1555,6 +1570,23 @@ mod tests {
     /// int-xnc5a1#ac8: a custom runner's usage, taken in line by line, is
     /// what the whole output reads as: the last `ktesio-usage:` line wins,
     /// CRLF endings included. Hosts that report at the end have no tally.
+    #[test]
+    fn a_line_past_the_cap_is_left_out_unless_it_may_be_the_result() {
+        let (mut line, mut cut) = (Vec::new(), false);
+        keep(&mut line, &mut cut, &vec![b'x'; LINE_CAP], false);
+        assert!(!cut);
+        keep(&mut line, &mut cut, b"y", false);
+        // Left out for good: a later part that fits doesn't join it.
+        line.truncate(LINE_CAP - 1);
+        keep(&mut line, &mut cut, b"\n", false);
+        assert!(cut);
+        assert_eq!(line.len(), LINE_CAP - 1);
+        let (mut line, mut cut) = (vec![b'x'; LINE_CAP], false);
+        keep(&mut line, &mut cut, b"\n", true);
+        assert!(!cut);
+        assert_eq!(line.len(), LINE_CAP + 1);
+    }
+
     #[test]
     fn a_tally_reads_usage_lines_as_the_whole_output_does() {
         let out = "work\r\nktesio-usage: 10 0.5\r\nmore\nktesio-usage: 1200 0.25\nend\n";
