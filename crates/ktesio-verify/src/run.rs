@@ -522,6 +522,15 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn names_the_missing_tool() {
         let t = |cmd: &str, out: &str| missing_tool(cmd, out);
@@ -682,6 +691,7 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
     fn cargo_scope_follows_dependents() {
         let d = std::env::temp_dir().join(format!("ktesio-scope-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         let w = |p: &str, t: &str| {
             let f = d.join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -732,7 +742,6 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
             cargo_scope(&d, &f(&["crates/core/src/lib.rs"])),
             CargoScope::Packages(vec!["cli".into(), "core".into(), "engine".into()])
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// int-35atjd#ac2: pytest only when the repo configures or imports it.
@@ -740,6 +749,7 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
     fn pytest_only_when_configured() {
         let d = std::env::temp_dir().join(format!("ktesio-pytest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         std::fs::create_dir_all(d.join("tests")).unwrap();
         // A Rust crate with a pyproject for its scripts, and a custom runner.
         std::fs::write(d.join("Cargo.toml"), "").unwrap();
@@ -757,7 +767,6 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         std::fs::write(d.join("tests/test_a.py"), "").unwrap();
         std::fs::write(d.join("pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
         assert_eq!(detect_commands(&d), ["python3 -m pytest -q"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -765,6 +774,7 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         let d = std::env::temp_dir().join(format!("ktesio-detect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        let _rm = Rm(d.clone());
         std::fs::write(d.join("Cargo.toml"), "").unwrap();
         std::fs::write(
             d.join("package.json"),

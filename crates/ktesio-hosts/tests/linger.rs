@@ -14,6 +14,14 @@ fn a_finished_run_that_never_exits_is_ended() {
     use std::os::unix::fs::PermissionsExt;
     let d = std::env::temp_dir().join(format!("kt-linger-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
+    // Removes the folder when the test ends, also when it fails.
+    struct Rm(std::path::PathBuf);
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _rm = Rm(d.clone());
     let g = |a: &[&str]| {
         std::process::Command::new("git")
             .args(a)
@@ -67,5 +75,4 @@ fn a_finished_run_that_never_exits_is_ended() {
         assert_eq!(out.reply, "done", "{prompt}");
         assert_eq!(out.usage.usd, Some(0.01), "{prompt}");
     }
-    let _ = std::fs::remove_dir_all(&d);
 }

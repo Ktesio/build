@@ -321,9 +321,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let cfg = Config::load(&repo.root)?;
             let mut store = ktesio_store::Store::open(&repo.root)?;
             // Moves first, so the index sees the records they write.
-            let moved = ktesio_model::sync_moves(&repo)?;
+            let moves = ktesio_model::sync_moves(&repo)?;
             let mut out = ktesio_index::sync(&repo, &cfg, &mut store, full)?;
-            out.moved = moved;
+            (out.moved, out.warning) = (moves.moved, moves.warning);
             emit(json, &out, || {
                 let mut s = format!(
                     "synced {} changed, {} removed · {} symbols · {} edges · {} new vectors · {} records · {} ms\nembeddings {}\n",
@@ -344,6 +344,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                         "moved     {} {} -> {} on {} ({})\n",
                         m.id, m.from, m.to, m.event, m.commit
                     ));
+                }
+                if let Some(w) = &out.warning {
+                    s.push_str(&format!("warning: {w}\n"));
                 }
                 s
             })?;

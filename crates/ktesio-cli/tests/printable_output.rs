@@ -59,7 +59,8 @@ impl Repo {
             .env("HOME", self.dir.join("home"))
             .env("PATH", path)
             .env("TERM", "dumb")
-            .env("KTESIO_APPS_DIR", self.dir.join("apps"));
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1");
     }
     fn json(&self, args: &[&str], stdin: &str) -> Value {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"));

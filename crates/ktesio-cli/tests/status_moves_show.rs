@@ -129,6 +129,12 @@ impl Repo {
     }
 }
 
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// Three commits: two intents start in `ready`; the first moves to
 /// `in-progress` by ktb (its record names the `committed` event), the
 /// second by a person (`--state`, no mark).

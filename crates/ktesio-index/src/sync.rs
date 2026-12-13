@@ -87,6 +87,10 @@ pub struct SyncOut {
     /// Status moves `sync` wrote for commits ktb didn't make.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
+    /// Set when `.ktesio/cache/moved` could not be saved: the moves stand,
+    /// and the next sync reads the same commits again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 pub fn skipped(path: &str, extra: &[String]) -> bool {
