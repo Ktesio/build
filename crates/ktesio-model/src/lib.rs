@@ -31,8 +31,9 @@ pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
 pub use moves::{
-    Due, MOVED_BY_KTB, Move, Seen, any as any_moves, due, moved_line, moved_of, same_intent,
-    strip_moved, sync as sync_moves, write as write_moves, write_into as write_moves_into,
+    Due, MOVED_BY_KTB, Move, Seen, Synced as MovesSynced, any as any_moves, due, moved_line,
+    moved_of, same_intent, strip_moved, sync as sync_moves, write as write_moves,
+    write_into as write_moves_into,
 };
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
