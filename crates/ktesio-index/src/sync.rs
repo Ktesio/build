@@ -13,7 +13,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ktesio_embed::{Model, Vector, split_ident};
 use ktesio_model::{Config, Kind, Repo, git, path_matches};
-use ktesio_store::rusqlite::params;
+use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -247,6 +247,14 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     ))
 }
 
+// Runs once, between the read of the index and the write lock, so a test
+// can sync from a second store in that gap.
+#[cfg(test)]
+thread_local! {
+    static BEFORE_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// One sync; `None` when the index stopped being this build's schema
 /// before the write lock was taken.
 fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<Option<SyncOut>> {
@@ -257,14 +265,14 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
 
     // 1. What is on disk.
     let paths = list_files(root, &cfg.index.skip);
-    let known: HashMap<String, (i64, i64, i64, i64)> = {
+    // Read before the write lock: only to choose what to parse, never for
+    // the ids the writes use.
+    let known: HashMap<String, (i64, i64, i64)> = {
         let mut st = store
             .conn
-            .prepare_cached("SELECT path, id, size, mtime, hash FROM files")?;
-        st.query_map([], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-        })?
-        .collect::<std::result::Result<_, _>>()?
+            .prepare_cached("SELECT path, size, mtime, hash FROM files")?;
+        st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+            .collect::<std::result::Result<_, _>>()?
     };
 
     // 2. Stat, then hash, then parse only what changed (in parallel). A
@@ -286,7 +294,7 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             };
             let (size, mt) = (meta.len() as i64, mtime(&meta));
             let prev = known.get(p);
-            if !full && prev.is_some_and(|k| k.1 == size && k.2 == mt) {
+            if !full && prev.is_some_and(|k| k.0 == size && k.1 == mt) {
                 return None;
             }
             if meta.len() > max {
@@ -294,7 +302,7 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             }
             let bytes = ktesio_model::read_repo_file(root, &root.join(p), max).ok()?;
             let hash = xxh3_64(&bytes) as i64;
-            if !full && prev.is_some_and(|k| k.3 == hash) {
+            if !full && prev.is_some_and(|k| k.2 == hash) {
                 return Some(Ok(Parsed {
                     path: p.clone(),
                     hash,
@@ -332,17 +340,22 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             }
         }
     }
-    let removed: Vec<(String, i64)> = known
-        .iter()
-        .filter(|(p, _)| !on_disk.contains(p.as_str()))
-        .map(|(p, v)| (p.clone(), v.0))
+    let removed: Vec<&str> = known
+        .keys()
+        .map(String::as_str)
+        .filter(|p| !on_disk.contains(p))
         .collect();
 
     let changed: Vec<&Parsed> = parsed.iter().filter(|p| p.info.is_some()).collect();
     out.files = changed.len();
     out.removed = removed.len();
     let mut changed_paths: Vec<&str> = changed.iter().map(|p| p.path.as_str()).collect();
-    changed_paths.extend(removed.iter().map(|(p, _)| p.as_str()));
+    changed_paths.extend(removed.iter().copied());
+
+    #[cfg(test)]
+    if let Some(f) = BEFORE_LOCK.with(|h| h.borrow_mut().take()) {
+        f();
+    }
 
     // Load (or fetch, once) the model before taking the write lock.
     let model = model(store, cfg, true);
@@ -362,11 +375,16 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             "DELETE FROM sym_fts WHERE rowid IN (SELECT id FROM syms WHERE file=?1)",
         )?;
         let mut del_syms = tx.prepare_cached("DELETE FROM syms WHERE file=?1")?;
-        let mut del_file = tx.prepare_cached("DELETE FROM files WHERE id=?1")?;
-        for (_, id) in &removed {
-            del_fts.execute([id])?;
-            del_syms.execute([id])?;
-            del_file.execute([id])?;
+        // Rows go by path, and symbols by the id the write returns: the
+        // `known` ids were read before the lock, and another sync may have
+        // added, removed or re-added a file since.
+        let mut del_file = tx.prepare_cached("DELETE FROM files WHERE path=?1 RETURNING id")?;
+        for p in &removed {
+            let id: Option<i64> = del_file.query_row([p], |r| r.get(0)).optional()?;
+            if let Some(id) = id {
+                del_fts.execute([id])?;
+                del_syms.execute([id])?;
+            }
         }
         let mut up_file = tx.prepare_cached(
             "INSERT INTO files(path, hash, size, mtime, lang, lines, doc, tokens, eh)
@@ -383,10 +401,6 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         let mut ins_fts = tx.prepare_cached("INSERT INTO sym_fts(rowid, words) VALUES(?1, ?2)")?;
         for p in &changed {
             let info = p.info.as_ref().expect("changed");
-            if let Some(k) = known.get(&p.path) {
-                del_fts.execute([k.0])?;
-                del_syms.execute([k.0])?;
-            }
             let fid: i64 = up_file.query_row(
                 params![
                     p.path,
@@ -400,6 +414,8 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
                 ],
                 |r| r.get(0),
             )?;
+            del_fts.execute([fid])?;
+            del_syms.execute([fid])?;
             for s in &info.syms {
                 let sid: i64 = ins_sym.query_row(
                     params![fid, s.name, s.kind, s.sig, s.line, s.exported, s.doc],
@@ -711,6 +727,114 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// A repo folder with the model off, removed on drop.
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Tmp {
+            let dir =
+                std::env::temp_dir().join(format!("ktesio-sync-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+            Tmp(dir)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Sync `dir` from a store of its own.
+    fn sync_with(dir: &Path) {
+        let mut store = Store::open(dir).unwrap();
+        sync(
+            &Repo::new(dir),
+            &Config::load(dir).unwrap(),
+            &mut store,
+            false,
+        )
+        .unwrap();
+    }
+
+    /// Have the next sync on this thread run `f` after it reads the index
+    /// and before it takes the write lock.
+    fn before_lock(f: impl FnOnce() + 'static) {
+        BEFORE_LOCK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    fn n(store: &Store, sql: &str) -> i64 {
+        store.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// int-gr9eha#ac2: a sync that read the index before another sync added
+    /// a file still leaves one row per symbol, because the old rows go by
+    /// the id the upsert returns.
+    #[test]
+    fn interleaved_syncs_leave_one_row_per_symbol() {
+        let t = Tmp::new("dup");
+        let src = "pub fn alpha_one() {}\npub fn alpha_two() {}\n";
+        fs::write(t.0.join("src/a.rs"), src).unwrap();
+        let want = extract::extract("src/a.rs", src).unwrap().syms.len() as i64;
+        assert!(want >= 2);
+        let mut a = Store::open(&t.0).unwrap();
+        let dir = t.0.clone();
+        before_lock(move || sync_with(&dir));
+        sync(
+            &Repo::new(&t.0),
+            &Config::load(&t.0).unwrap(),
+            &mut a,
+            false,
+        )
+        .unwrap();
+        assert!(
+            BEFORE_LOCK.with(|h| h.borrow().is_none()),
+            "the hook never ran"
+        );
+        assert_eq!(n(&a, "SELECT count(*) FROM files"), 1);
+        assert_eq!(n(&a, "SELECT count(*) FROM syms"), want);
+        assert_eq!(n(&a, "SELECT count(*) FROM sym_fts"), want);
+    }
+
+    /// A sync that saw a file removed deletes it by path, so a file another
+    /// sync added meanwhile, which can take the removed file's id, stays.
+    #[test]
+    fn a_removal_never_deletes_a_file_added_meanwhile() {
+        let t = Tmp::new("reuse");
+        fs::write(t.0.join("src/a.rs"), "pub fn alpha_one() {}\n").unwrap();
+        fs::write(t.0.join("src/b.rs"), "pub fn beta_one() {}\n").unwrap();
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut a = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        fs::remove_file(t.0.join("src/b.rs")).unwrap();
+        let dir = t.0.clone();
+        before_lock(move || {
+            fs::write(dir.join("src/c.rs"), "pub fn gamma_one() {}\n").unwrap();
+            sync_with(&dir);
+        });
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        let paths: Vec<String> = a
+            .conn
+            .prepare("SELECT path FROM files ORDER BY path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(paths, ["src/a.rs", "src/c.rs"]);
+        assert_eq!(
+            n(
+                &a,
+                "SELECT count(*) FROM syms s JOIN files f ON f.id=s.file \
+                 WHERE f.path='src/c.rs' AND s.name='gamma_one'"
+            ),
+            1
+        );
+    }
 
     #[test]
     fn skips() {
