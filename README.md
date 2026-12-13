@@ -122,7 +122,7 @@ One setup in the repo serves all five hosts. They differ in what they let Ktesio
 
 The MCP tools are `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`.
 
-`ktb help` prints every command, and `ktb <command> --help` prints that command's lines. Output is one short screen on a terminal, and JSON when stdout isn't a terminal or with `--json`. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`). [CLI](https://build.ktesio.dev/docs/cli/) lists every flag.
+`ktb help` prints every command, and `ktb <command> --help` prints that command's lines. Output is one short screen on a terminal, and JSON when stdout isn't a terminal or with `--json`. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`), 128 plus the signal when Ctrl-C, SIGTERM or SIGHUP stopped a running check or `ktb run`. [CLI](https://build.ktesio.dev/docs/cli/) lists every flag.
 
 ## Its own cost
 

@@ -94,6 +94,8 @@ So a task gets at most three attempts: two on its own tier and one a tier up. Th
 - A stuck headless attempt skips the same-tier retry and escalates. An attempt is stuck when it times out or changes no file for `[run] stall_s` seconds.
 - A check that no attempt can fix, such as one that needs a tool that isn't installed, stops at once. See [When a check fails](@/docs/verification.md#when-a-check-fails).
 
+A headless attempt whose host failed, such as an outage or a spent quota, is not a failed attempt. It isn't verified and records no outcome, so it never counts against a tier. `ktb run` stops there. See [When an attempt goes wrong](@/docs/run.md#when-an-attempt-goes-wrong).
+
 `ktb run` follows the same steps without a person. See [Headless and goal runs](@/docs/run.md).
 
 ## How routing learns
