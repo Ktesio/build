@@ -16,6 +16,7 @@ mod ops;
 mod progress;
 mod record;
 mod scan;
+pub mod signal;
 mod status;
 mod util;
 mod version;

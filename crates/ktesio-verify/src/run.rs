@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ktesio_model::{Error, Result, Verify};
+use ktesio_model::{Error, Result, Verify, signal};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -431,7 +431,10 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
 /// Run `cmd` through `sh` in `root` with `[verify]`'s environment: what
 /// ran, and its stdout and stderr together. A command past its timeout is
 /// killed, with its process group when it has its own, and fails with
-/// `timeout` set.
+/// `timeout` set. SIGINT, SIGTERM or SIGHUP while it runs, or a client
+/// gone ([`signal::hang_up`]), kill it the same way and end ktb with 128
+/// plus the signal: the check's own group never sees the terminal's
+/// Ctrl-C, and nothing else would end it once ktb is gone.
 pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let t0 = Instant::now();
     let mut c = Command::new("sh");
@@ -454,7 +457,10 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
             c.stdin(tty);
         }
     }
+    let trap = signal::Trap::set();
     let mut child = c.spawn().map_err(|e| Error::env(format!("{cmd}: {e}")))?;
+    let group = cfg!(unix) && v.detach;
+    let running = signal::Running::new(child.id(), group);
     let mut pipe = child.stdout.take().expect("piped");
     let buf = Arc::new(Mutex::new(Vec::new()));
     let sink = buf.clone();
@@ -469,25 +475,38 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     });
     let limit = Duration::from_secs(v.timeout_s.max(1));
     let mut wait = Duration::from_millis(2);
+    let end = |child: &mut std::process::Child| {
+        if group {
+            signal::kill(-(child.id() as i32), signal::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let quit = |child: &mut std::process::Child, running: signal::Running, sig: i32| -> ! {
+        end(child);
+        drop(running);
+        std::process::exit(signal::exit_code(sig))
+    };
     let status = loop {
+        if let Some(sig) = signal::caught() {
+            quit(&mut child, running, sig);
+        }
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
         if t0.elapsed() >= limit {
-            #[cfg(unix)]
-            if v.detach {
-                let _ = Command::new("kill")
-                    .args(["-s", "KILL", "--", &format!("-{}", child.id())])
-                    .stderr(Stdio::null())
-                    .status();
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child);
             break None;
         }
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_millis(50));
     };
+    if let Some(sig) = signal::caught() {
+        // Caught as the check ended: what it left in its group goes too.
+        quit(&mut child, running, sig);
+    }
+    drop(running);
+    drop(trap);
     // Something the command started may live on and hold the pipe open (a
     // server left in the background): give the reader a moment to drain,
     // then take what was printed instead of waiting for it to exit.

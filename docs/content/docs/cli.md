@@ -309,3 +309,4 @@ Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry
 | 1 | a check failed | `verify` didn't pass, `check` found an error, a task in `run` didn't pass |
 | 2 | usage error. The message says what to change | an unknown option, `record` without `--title`, `import` with two frameworks and no `--from` |
 | 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found |
+| 128 + signal | Ctrl-C (130), SIGTERM (143) or SIGHUP (129) arrived while a check ran; the check's process group was killed | Ctrl-C during `verify`; an MCP client that closed stdin mid-check (129) |
