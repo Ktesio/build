@@ -120,7 +120,7 @@ One session may take `[run] session_s` seconds, its nested runs included. A sess
 
 ## At the cap
 
-The run checks each session every 2 seconds, counting the usage it has reported so far. When the cap is reached mid-session, the session keeps running and the run asks what to do, on stderr and in `ktb status` (its `next`). Its nested run starts no new attempt until there is an answer.
+The run checks each session every 2 seconds, counting the usage it has reported so far. When the cap is reached mid-session, the session keeps running and the run asks what to do, on stderr and in `ktb status` (its `next`). Its nested run starts no new attempt until there is an answer. If the goal run's `ktb` dies with the question open, the nested run stops waiting and leaves its task `capped`.
 
 Answer with `ktb run --answer WORD [RUN]` from any shell, or type the word in the terminal that runs the goal. Without `RUN`, the answer goes to the newest goal run that is waiting.
 
