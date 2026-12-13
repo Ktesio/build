@@ -78,7 +78,7 @@ Details that matter when you read the diff:
 - `init` and `ktb import` write config and rules files (`AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.agents/mcp.json`, `.codex/config.toml`, `ktesio.toml`) through a temp file and one rename, so it is the old file or the new one, never half written. A link inside the repo, such as `CLAUDE.md` pointing at `AGENTS.md`, stays a link and the file it names is written. The file keeps its permissions, the temp file too from its first byte, and a write that fails leaves no temp file and names the file in the error.
 - `init` stops with exit 3 and names the file when `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.agents/mcp.json` or `.codex/config.toml` exists but cannot be read (not UTF-8, no permission). It writes nothing, so the file keeps its bytes. Only a missing file counts as empty. `ktb doctor` shows such a file as `unreadable`. An OpenCode config it cannot read is `skipped` with a note to add the entry by hand.
 - When `.ktesio/installed` names a newer `ktb` than the one running, `init` stops before it writes older files over newer ones. Run `ktb update` first. See [Updating](@/docs/getting-started.md#updating).
-- The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import.
+- The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import. When it fetched or tried to fetch the embedding model, it also carries `embeddings`: `on (<model>)`, or `off (model not fetched: <why>; run ktb sync)`.
 
 ### The AGENTS.md block
 

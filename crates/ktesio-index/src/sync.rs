@@ -199,18 +199,24 @@ fn not_fetched(why: &str) -> String {
 
 /// Fetch the model `cfg` names with the full limits when it is not on this
 /// machine yet, as `ktb init` does after writing its files. `None` when
-/// there is nothing to fetch: the model is off or its file is there.
-/// Otherwise the reply for `embeddings`: `on (<model>)`, or `off (...)`
-/// saying why it was not fetched.
+/// there is nothing to fetch: the model is off, its file is there, or it is
+/// a local folder, which no command fetches. Otherwise the reply for
+/// `embeddings`: `on (<model>)`, or `off (...)` saying why it was not
+/// fetched.
 pub fn fetch_model(cfg: &Config) -> Option<std::result::Result<String, String>> {
     let spec = cfg.index.model.trim();
-    if spec.is_empty() || spec == "off" || ktesio_embed::file_id(spec).is_some() {
+    if spec.is_empty() || spec == "off" || is_local(spec) || ktesio_embed::file_id(spec).is_some() {
         return None;
     }
     Some(match ktesio_embed::open_with(spec, Fetch::Full) {
         Ok(_) => Ok(format!("on ({spec})")),
         Err(e) => Err(format!("off ({})", not_fetched(&e.0))),
     })
+}
+
+/// A model spec that names a folder on this machine, not a hub model.
+fn is_local(spec: &str) -> bool {
+    Path::new(spec).is_absolute() || spec.starts_with('.')
 }
 
 /// Load the embedding model named in config, fetching a missing hub model
@@ -250,8 +256,7 @@ pub fn model(store: &Store, cfg: &Config, how: Fetch) -> std::result::Result<Mod
                     [now_secs().to_string()],
                 );
             }
-            let local = Path::new(spec).is_absolute() || spec.starts_with('.');
-            if local || how == Fetch::Full || ktesio_embed::file_id(spec).is_some() {
+            if is_local(spec) || how == Fetch::Full || ktesio_embed::file_id(spec).is_some() {
                 Err(e.0)
             } else if how == Fetch::No {
                 Err(NOT_FETCHED.into())
@@ -1346,6 +1351,24 @@ mod tests {
         });
         fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
         fs::write(dir.join("config.json"), r#"{"normalize": true}"#).unwrap();
+    }
+
+    /// int-gr9eha#ac8: init has nothing to fetch for a local model folder
+    /// that is missing, so it names no `ktb sync` remedy for it.
+    #[test]
+    fn init_fetches_no_local_model() {
+        let t = Tmp::new("local");
+        for spec in [
+            "./models/m".to_string(),
+            t.0.join("none").display().to_string(),
+        ] {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {spec:?}\n"),
+            )
+            .unwrap();
+            assert_eq!(fetch_model(&Config::load(&t.0).unwrap()), None, "{spec}");
+        }
     }
 
     /// int-gr9eha#ac4: after a switch to a model of another size, every

@@ -31,6 +31,8 @@ impl Sandbox {
             .env_clear()
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
+            // Init's model fetch fails at once, so the test stays offline.
+            .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
             .env("PATH", Path::new(bin).parent().unwrap())
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
             .stdin(Stdio::piped())
@@ -1406,6 +1408,8 @@ fn nested_clone_is_its_own_repo() {
             .env_clear()
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", s.dir.join("home"))
+            // Init's model fetch fails at once, so the test stays offline.
+            .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
             .env("PATH", Path::new(bin).parent().unwrap())
             .env("KTESIO_APPS_DIR", s.dir.join("apps"))
             .stdin(Stdio::null())
