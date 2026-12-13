@@ -33,7 +33,8 @@ impl Repo {
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", Path::new(bin).parent().unwrap())
-            .env("KTESIO_APPS_DIR", self.dir.join("apps"));
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1");
         c
     }
     fn run(&self, args: &[&str], stdin: &str) -> Output {
@@ -76,7 +77,8 @@ impl Repo {
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", Path::new(bin).parent().unwrap())
-            .env("KTESIO_APPS_DIR", self.dir.join("apps"));
+            .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1");
         let o = c
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
