@@ -151,6 +151,12 @@ impl Server {
         Ok(self.repo.as_ref().expect("set above"))
     }
 
+    /// How many record files this session's `Repo` has parsed.
+    #[doc(hidden)]
+    pub fn parsed(&self) -> usize {
+        self.repo.as_ref().map_or(0, |(r, _)| r.parsed())
+    }
+
     /// The serve loop asks the client for its roots before this message.
     pub fn wants_roots(&self, msg: &Value) -> bool {
         self.roots && msg.get("method").and_then(Value::as_str) == Some("tools/call")
@@ -280,9 +286,14 @@ impl Server {
             None | Some(Value::Null) => json!({}),
             Some(a) => a.clone(),
         };
-        // Each call reads the records afresh: a person may have edited one
-        // since the last call.
-        if let Some((repo, _)) = &self.repo {
+        // A person may have edited a record since the last call. On unix a
+        // kind's listing (inodes, change times in ns) shows any edit, so
+        // parsed records are kept; elsewhere, or when `.ktesio` or a kind
+        // folder is a symlink that can be pointed elsewhere, they are read
+        // afresh.
+        if let Some((repo, _)) = &self.repo
+            && (cfg!(not(unix)) || linked_folders(repo))
+        {
             repo.forget();
         }
         let out = self.run(name, args);
@@ -387,6 +398,14 @@ impl Server {
         };
         v.map_err(|e| Error::env(e.to_string()))
     }
+}
+
+/// Whether `.ktesio` or a kind folder in it is a symlink: retargeted, it
+/// can list another folder whose entries a kept parse cannot vouch for.
+fn linked_folders(repo: &Repo) -> bool {
+    let link = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+    link(&repo.root.join(model::KTESIO_DIR))
+        || model::Kind::ALL.iter().any(|&k| link(&repo.kind_dir(k)))
 }
 
 /// The digest tool's arguments: a digest, or settling one assumption.

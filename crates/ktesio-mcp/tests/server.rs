@@ -359,6 +359,48 @@ fn a_deleted_or_replaced_cache_is_opened_again() {
     }
 }
 
+/// int-ed2rw5#ac2: on unix the server keeps parsed records between calls.
+/// A second `status` parses nothing again, an edit re-parses only its own
+/// kind, and a kind folder that is a symlink is parsed again each call.
+#[cfg(unix)]
+#[test]
+fn parsed_records_are_kept_between_calls() {
+    let (sb, mut s) = claude("keep-parsed");
+    let first = decision(&mut s);
+    for (kind, title) in [
+        ("decision", "Refunds post as reversals"),
+        ("lesson", "Fees round down"),
+    ] {
+        ok(
+            &mut s,
+            "record",
+            json!({"kind": kind, "title": title, "body": "Round toward zero."}),
+        );
+    }
+    ok(&mut s, "status", json!({}));
+    let base = s.parsed();
+    assert!(base >= 3, "the records were parsed: {base}");
+    ok(&mut s, "status", json!({}));
+    assert_eq!(s.parsed(), base, "a second status parses no record again");
+
+    // An edit to one decision re-parses the two decisions, not the lesson.
+    let path = sb.root().join(format!(".ktesio/decisions/{first}.md"));
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}\nAmounts never go negative.\n")).unwrap();
+    ok(&mut s, "status", json!({}));
+    assert_eq!(s.parsed(), base + 2, "only the decisions are parsed again");
+
+    // A kind folder that is a symlink can be pointed at another folder.
+    let lessons = sb.root().join(".ktesio/lessons");
+    fs::rename(&lessons, sb.root().join(".ktesio/lessons-real")).unwrap();
+    std::os::unix::fs::symlink("lessons-real", &lessons).unwrap();
+    for _ in 0..2 {
+        let before = s.parsed();
+        ok(&mut s, "status", json!({}));
+        assert!(s.parsed() > before, "a linked kind folder is parsed again");
+    }
+}
+
 #[test]
 fn digest_and_settling_assumptions() {
     let (_sb, mut s) = claude("digest-tool");
