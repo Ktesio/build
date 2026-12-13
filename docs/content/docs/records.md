@@ -11,11 +11,11 @@ Records are the project memory: what to build, what was decided and why, and wha
 Each record is one file under `.ktesio/`: Markdown with TOML front matter. Records are reviewed in PRs like code.
 
 ```text
-.ktesio/decisions/dec-06c2yb.md
+.ktesio/decisions/dec-10ynjm.md
 +++
-id = "dec-06c2yb"
+id = "dec-10ynjm"
 kind = "decision"
-title = "Hand-rolled synchronous MCP server, not rmcp"
+title = "Hand-rolled synchronous MCP server with one verify worker thread"
 created = "2026-11-26"
 links = ["depends_on:int-4k2m9p"]   # rel: implements | depends_on | touches | verified_by
 supersedes = ["asm-7q1x0d"]         # replaced records; they are never edited
