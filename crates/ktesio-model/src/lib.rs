@@ -16,6 +16,7 @@ mod ops;
 mod progress;
 mod record;
 mod scan;
+pub mod signal;
 mod status;
 mod util;
 mod version;
@@ -23,6 +24,7 @@ mod version;
 pub use branch::{
     BranchSlice, BranchTask, LENSES, SliceCommit, SliceHistory, SliceReverted,
     named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
+    task_commit,
 };
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,

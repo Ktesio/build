@@ -5,6 +5,7 @@
 //! screen a person reads. `accept` / `reject` settle assumptions, and a
 //! reject lists exactly the commits built on it.
 
+mod bounded;
 mod check;
 mod citations;
 mod confirm;
@@ -1746,7 +1747,10 @@ fn read_failure(ran: &mut [Ran], text: &str) {
 
 /// Stage the task's change: everything but tool droppings and `stray`.
 /// For a planned task, only its own paths instead ([`Staging::Only`]).
-fn stage(repo: &Repo, how: &Staging) -> Result<()> {
+/// `wrote` turns true once a git call of it has written the index: a git
+/// that fails writes nothing, so a first call failing leaves nothing to
+/// restore.
+fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
     let stray = match how {
         Staging::Except(s) => s,
         Staging::Only(own) => {
@@ -1760,6 +1764,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
             };
             if !here.is_empty() {
                 git_paths(repo, &["add", "-A"], &spec(here))?;
+                *wrote = true;
             }
             if !gone.is_empty() {
                 git_paths(
@@ -1767,6 +1772,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
                     &["rm", "-q", "--cached", "--ignore-unmatch"],
                     &spec(gone),
                 )?;
+                *wrote = true;
             }
             return Ok(());
         }
@@ -1774,22 +1780,40 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
     if stray.is_empty() {
         let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
         add.extend(JUNK);
-        return git(&repo.root, &add)
-            .map(|_| ())
-            .ok_or_else(|| Error::env("git add failed"));
+        git_checked(repo, &add, "", LOCK_WAIT)?;
+    } else {
+        // One exclude per stray file, on stdin: no argument-length limit.
+        git_paths(repo, &["add", "-A"], &staged_spec(how, &[]))?;
     }
-    // One exclude per stray file, on stdin: no argument-length limit.
-    let mut spec = String::from(".\0");
-    for j in JUNK {
-        spec.push_str(j);
-        spec.push('\0');
+    *wrote = true;
+    Ok(())
+}
+
+/// The NUL-separated pathspecs an attempt stages: what [`stage`] takes
+/// for `how`, and the `moved` paths. A failed commit restores just these.
+fn staged_spec(how: &Staging, moved: &[String]) -> String {
+    let mut spec = String::new();
+    match how {
+        Staging::Only(own) => {
+            for p in own {
+                spec.push_str(&format!(":(literal){p}\0"));
+            }
+        }
+        Staging::Except(stray) => {
+            spec.push_str(".\0");
+            for j in JUNK {
+                spec.push_str(j);
+                spec.push('\0');
+            }
+            for p in stray {
+                spec.push_str(&format!(":(exclude,literal){p}\0"));
+            }
+        }
     }
-    for p in stray {
-        spec.push_str(":(exclude,literal)");
-        spec.push_str(p);
-        spec.push('\0');
+    for p in moved {
+        spec.push_str(&format!(":(literal){p}\0"));
     }
-    git_paths(repo, &["add", "-A"], &spec)
+    spec
 }
 
 /// What a commit takes: every change but some paths, or only some.
@@ -1802,29 +1826,214 @@ enum Staging {
 
 /// Run git with NUL-separated pathspecs on stdin: no argument-length limit.
 fn git_paths(repo: &Repo, args: &[&str], spec: &str) -> Result<()> {
-    let out = std::process::Command::new("git")
+    let mut all = args.to_vec();
+    all.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    git_checked(repo, &all, spec, LOCK_WAIT).map(|_| ())
+}
+
+/// How long an index write waits out another git's `index.lock`.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// A commit waits longer: a sibling's commit hooks hold the lock a while.
+const COMMIT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run a git that writes the index, `input` on stdin; stdout on success,
+/// an error naming the command and git's words otherwise.
+fn git_checked(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+) -> Result<String> {
+    checked(args, git_waiting(repo, args, input, wait)?)
+}
+
+/// `out`'s stdout when git succeeded, else an error naming the command
+/// and git's words.
+fn checked(args: &[&str], out: std::process::Output) -> Result<String> {
+    if !out.status.success() {
+        return Err(Error::env(
+            format!(
+                "git {} failed: {} {}",
+                args[0],
+                String::from_utf8_lossy(&out.stderr).trim(),
+                String::from_utf8_lossy(&out.stdout).trim()
+            )
+            .trim_end()
+            .to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run a git that writes the index, `input` on stdin, and return how it
+/// ended. While another git holds `index.lock` (a sibling verify's commit
+/// and its hooks), it tries again, backing off from 20 ms, for up to
+/// `wait`: verifies take no lock of their own (dec-pa55dg). Err only when
+/// git can't start or the lock outlasts `wait`, naming the lock.
+fn git_waiting(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+) -> Result<std::process::Output> {
+    match git_waiting_for(repo, args, input, wait, None)? {
+        bounded::Ended::Done(out) => Ok(out),
+        bounded::Ended::Stopped { .. } => unreachable!("no time limit"),
+    }
+}
+
+/// How a task's `git commit` ended.
+enum Commit {
+    /// It was made; with a flag when a `post-commit` hook was stopped.
+    Made(Option<String>),
+    /// Nothing landed: the index is put back.
+    Failed(Error),
+    /// Stopped, and HEAD could not be read after: the index is left alone.
+    Unsure(Error),
+}
+
+/// A task's `git commit`, waiting out another git's `index.lock` as
+/// [`git_waiting`] does, each try stopped after `limit`
+/// (`[verify] commit_timeout_s`).
+fn git_commit(repo: &Repo, args: &[&str], input: &str, limit: std::time::Duration) -> Commit {
+    let s = limit.as_secs();
+    match git_waiting_for(repo, args, input, COMMIT_LOCK_WAIT, Some(limit)) {
+        Err(e) => Commit::Failed(e),
+        Ok(bounded::Ended::Done(out)) => match checked(args, out) {
+            Ok(_) => Commit::Made(None),
+            Err(e) => Commit::Failed(e),
+        },
+        Ok(bounded::Ended::Stopped {
+            landed: Some(true),
+            hooks,
+        }) => Commit::Made(Some(if hooks {
+            format!(
+                "committed, but a post-commit hook was still running after {s} s (`[verify] commit_timeout_s`) and was stopped"
+            )
+        } else {
+            format!(
+                "committed, but git was still running a post-commit hook after {s} s (`[verify] commit_timeout_s`): git was stopped, the hook may still be running"
+            )
+        })),
+        Ok(bounded::Ended::Stopped {
+            landed: Some(false),
+            ..
+        }) => Commit::Failed(Error::env(bounded::stopped(limit))),
+        Ok(bounded::Ended::Stopped { landed: None, .. }) => {
+            Commit::Unsure(Error::env(bounded::unsure(limit)))
+        }
+    }
+}
+
+/// [`git_waiting`], each try run for up to `limit` when one is given.
+fn git_waiting_for(
+    repo: &Repo,
+    args: &[&str],
+    input: &str,
+    wait: std::time::Duration,
+    limit: Option<std::time::Duration>,
+) -> Result<bounded::Ended> {
+    let t0 = Instant::now();
+    let mut pause = std::time::Duration::from_millis(20);
+    loop {
+        let out = match limit {
+            Some(l) => bounded::run(&repo.root, args, input, l),
+            None => piped(repo, args, input).map(bounded::Ended::Done),
+        }
+        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
+        let out = match out {
+            bounded::Ended::Done(out) => out,
+            stopped => return Ok(stopped),
+        };
+        let err = String::from_utf8_lossy(&out.stderr);
+        let lock = lock_named(&err);
+        // git's words follow the user's locale: a named lock that is on
+        // disk counts as held too.
+        let held = !out.status.success()
+            && err.contains("index.lock")
+            && (err.contains("File exists") || lock.is_some_and(|l| repo.root.join(l).exists()));
+        if !held {
+            return Ok(bounded::Ended::Done(out));
+        }
+        if t0.elapsed() + pause <= wait {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(320));
+            continue;
+        }
+        return Err(Error::env(format!(
+            "git {} failed: {} {HELD} {}s. Another git holds it, \
+             perhaps a sibling's commit hook; if none is running, remove the file",
+            args[0],
+            lock.unwrap_or(".git/index.lock"),
+            t0.elapsed().as_secs_f32().round()
+        )));
+    }
+}
+
+/// Run git in the repo with `input` on stdin and its output piped back.
+fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("git")
         .arg("-C")
         .arg(&repo.root)
         .args(args)
-        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .and_then(|mut ch| {
             use std::io::Write;
-            ch.stdin.take().expect("piped").write_all(spec.as_bytes())?;
+            ch.stdin
+                .take()
+                .expect("piped")
+                .write_all(input.as_bytes())?;
             ch.wait_with_output()
         })
-        .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
-    if !out.status.success() {
-        return Err(Error::env(format!(
-            "git {} failed: {}",
-            args[0],
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+}
+
+/// What a git error that outlasted another git's `index.lock` says.
+const HELD: &str = "stayed held for";
+
+/// The `index.lock` path a git error names, between whatever quotes the
+/// locale uses.
+fn lock_named(err: &str) -> Option<&str> {
+    let end = err.find("index.lock")? + "index.lock".len();
+    let head = &err[..end];
+    let start = head
+        .rfind([
+            '\'', '"', '`', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}',
+            '\u{bb}',
+        ])
+        .map(|i| i + head[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    Some(head[start..].trim()).filter(|l| !l.is_empty())
+}
+
+/// Put the paths `spec` names (what the attempt staged, [`staged_spec`])
+/// back to `tree` after a failed commit. The rest of the index is left as
+/// it is: what a sibling staged meanwhile stays staged, and git keeps its
+/// cached file stats, so nothing is hashed again (a whole `read-tree`
+/// dropped both). A restore that fails too is added to `e`, never
+/// dropped. After a lock that outlasted its wait the restore tries once:
+/// a sibling's commit may land meanwhile, and resetting the index to the
+/// old tree then would stage its reversal.
+fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error {
+    let Some(tree) = tree else { return e };
+    let wait = if e.msg().contains(HELD) {
+        std::time::Duration::ZERO
+    } else {
+        LOCK_WAIT
+    };
+    let args = [
+        "reset",
+        "-q",
+        tree.trim(),
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    match git_checked(repo, &args, spec, wait) {
+        Ok(_) => e,
+        Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
     }
-    Ok(())
 }
 
 /// Estimated tokens for a task when the host reports none.
@@ -2098,6 +2307,36 @@ pub fn verify(
         .iter()
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
+    // A planned task with nothing to commit whose own commit is on HEAD:
+    // the commit landed and its run state was lost (a crash between the
+    // two). Its state is written now from that commit, with nothing run
+    // and no attempt counted, instead of failing it as missing work. A
+    // check task with nothing of its own changed has its checks as work.
+    let check_only_now = t.kind == "check" && unnamed.is_empty();
+    if planned.is_some() && t.status != "done" && !merging && files.is_empty() && !check_only_now {
+        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id) {
+            out.pass = true;
+            out.sha = sha;
+            // The reply that would have asked for a task review was lost
+            // with the state: a risky task still gets its review.
+            let tags = ktesio_guard::tags_for(cfg, &rec_tags, &t.files);
+            out.review = lenses(&t.files, &tags, &BTreeSet::new());
+            let healed = in_one(store, |s| heal(s, &t, &out.sha));
+            if let Ok(Some(row)) = healed {
+                out.outcome = row;
+            }
+            after_commit(&mut out, healed.map(drop))?;
+            out.flags.push(format!(
+                "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
+                &out.sha[..out.sha.len().min(12)]
+            ));
+            if !unnamed.is_empty() {
+                out.flags.push(unnamed_flag(&unnamed, false));
+            }
+            out.ms = t0.elapsed().as_millis() as u64;
+            return Ok(out);
+        }
+    }
     // What there is to review. In a merge that is what differs from both
     // sides (resolved conflicts, fixes), not all the other branch brought.
     let own: Vec<String> = if merging {
@@ -2602,7 +2841,12 @@ pub fn verify(
             let index = if merging {
                 None
             } else {
-                git(&repo.root, &["write-tree"])
+                // An index git can't write as a tree (a stopped
+                // cherry-pick's conflicts) has nothing to restore.
+                let o = git_waiting(repo, &["write-tree"], "", LOCK_WAIT)?;
+                o.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
             };
             let intent_ref = if t.intent.is_empty() {
                 String::new()
@@ -2622,8 +2866,19 @@ pub fn verify(
                 }
                 m
             };
-            stage(repo, &stray)?;
+            // A staging step that fails after another wrote the index
+            // restores too.
+            let mut wrote = false;
+            if let Err(e) = stage(repo, &stray, &mut wrote) {
+                return Err(if wrote {
+                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), e)
+                } else {
+                    e
+                });
+            }
             let msg = with_message(&a.message, msg);
+            // The moves' paths, once staged, for a restore.
+            let mut staged_moves: Vec<String> = Vec::new();
             // A planned task's commit takes its own paths and the moves for
             // it. What another task or session staged since the checks
             // started is theirs: it stays staged and out of it (#266).
@@ -2631,6 +2886,7 @@ pub fn verify(
                 Ok(None)
             } else {
                 commit_moves(repo, store, &t, &msg, &mut out.moved)
+                    .inspect(|moved| staged_moves.clone_from(moved))
                     .and_then(|moved| match &stray {
                         // git refuses a partial commit while a cherry-pick
                         // or revert stops: that one takes the index whole.
@@ -2650,13 +2906,13 @@ pub fn verify(
                 Ok(only) => only,
                 Err(e) => {
                     // Nothing of this attempt stays staged or in the tree.
-                    if let Some(tree) = &index {
-                        git(&repo.root, &["read-tree", tree.trim()]);
-                    }
+                    // Moves written before a failure inside it are staged too.
+                    staged_moves.extend(out.moved.iter().map(|m| m.path.clone()));
                     for m in out.moved.drain(..) {
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
-                    return Err(e);
+                    let spec = staged_spec(&stray, &staged_moves);
+                    return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
             };
             let (only, msg_file) = match only {
@@ -2696,27 +2952,13 @@ pub fn verify(
                 .filter(|_| merging)
                 .map(|id| format!("--trailer=Ktesio-Warn: {id}"))
                 .collect();
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo.root)
-                .args(&how)
-                .args(&warn)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|mut ch| {
-                    use std::io::Write;
-                    ch.stdin
-                        .take()
-                        .expect("piped")
-                        .write_all(stdin.as_bytes())?;
-                    ch.wait_with_output()
-                });
+            let mut args = how;
+            args.extend(warn.iter().map(String::as_str));
+            let limit = std::time::Duration::from_secs(cfg.verify.commit_timeout_s.max(1));
+            let ok = git_commit(repo, &args, &stdin, limit);
             if let Some(f) = &msg_file {
                 let _ = std::fs::remove_file(f);
             }
-            let ok = ok.map_err(|e| Error::env(format!("git commit: {e}")))?;
             if let Some((_, theirs)) = &only {
                 // Staged since the checks started; the rest is named above.
                 let since: Vec<String> = theirs
@@ -2730,19 +2972,17 @@ pub fn verify(
                     out.left_out.sort();
                 }
             }
-            if !ok.status.success() {
-                if let Some(tree) = &index {
-                    git(&repo.root, &["read-tree", tree.trim()]);
+            match ok {
+                Commit::Made(flag) => out.flags.extend(flag),
+                Commit::Unsure(e) => return Err(e),
+                Commit::Failed(e) => {
+                    // The moves were for this commit.
+                    for m in out.moved.drain(..) {
+                        let _ = std::fs::remove_file(repo.root.join(&m.path));
+                    }
+                    let spec = staged_spec(&stray, &staged_moves);
+                    return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
-                // The moves were for this commit.
-                for m in out.moved.drain(..) {
-                    let _ = std::fs::remove_file(repo.root.join(&m.path));
-                }
-                return Err(Error::env(format!(
-                    "git commit failed: {} {}",
-                    String::from_utf8_lossy(&ok.stderr).trim(),
-                    String::from_utf8_lossy(&ok.stdout).trim()
-                )));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()
@@ -2802,17 +3042,6 @@ pub fn verify(
                 }
             ));
         }
-        let used = t.asms.iter().try_for_each(|asm| {
-            store
-                .conn
-                .execute(
-                    "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
-                    params![asm, t.id],
-                )
-                .map(drop)
-                .map_err(st)
-        });
-        after_commit(&mut out, used)?;
         if check_only {
             out.flags
                 .push("check task: its checks passed, nothing to commit".into());
@@ -2834,6 +3063,7 @@ pub fn verify(
     }
     if follow_up {
         if out.pass {
+            after_commit(&mut out, uses(store, &t))?;
             out.flags.push(
                 match (merging, out.sha.is_empty()) {
                     (false, _) => "follow-up fix on a done task: committed, not counted",
@@ -2869,79 +3099,151 @@ pub fn verify(
                 .map(|x| x.model.clone())
                 .unwrap_or_default()
         });
-    let stored = store
-        .conn
-        .execute(
-            "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
-            params![
-                now(),
-                if t.id.is_empty() { a.task.clone() } else { t.id.clone() },
-                t.kind,
-                t.tier,
-                out.pass,
-                out.pass && attempts == 1,
-                tokens as i64,
-                estimated,
-                a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64,
-                (attempts - 1) as i64,
-                t.slice,
-                out.sha,
-                host.unwrap_or(""),
-                model,
-                a.usd.unwrap_or(0.0),
-                note,
-            ],
-        )
-        .map_err(st)
-        .map(|_| out.outcome = store.conn.last_insert_rowid());
-    after_commit(&mut out, stored)?;
-    if !t.id.is_empty() {
-        let status = if out.pass {
-            "done"
-        } else if out.next == "stop" {
-            "stopped"
-        } else {
-            "failed"
-        };
-        if status == "stopped" && !t.intent.is_empty() {
-            match stopped_moves(repo, &t.intent) {
-                Ok(m) => out.moved = m,
-                Err(e) => out.flags.push(format!("status move not written: {e}")),
-            }
-            match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
-                Ok(c) => {
-                    out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c)
-                }
-                Err(e) => out
-                    .flags
-                    .push(format!("slice not carried to the moved intent: {e}")),
+    let status = if out.pass {
+        "done"
+    } else if out.next == "stop" {
+        "stopped"
+    } else {
+        "failed"
+    };
+    // A stopped task's status move: files and the slice it carries, never
+    // after a commit.
+    if !t.id.is_empty() && status == "stopped" && !t.intent.is_empty() {
+        match stopped_moves(repo, &t.intent) {
+            Ok(m) => out.moved = m,
+            Err(e) => out.flags.push(format!("status move not written: {e}")),
+        }
+        match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
+            Ok(c) => out.slice_intent = ktesio_guard::SliceIntent::then(out.slice_intent.take(), c),
+            Err(e) => out
+                .flags
+                .push(format!("slice not carried to the moved intent: {e}")),
+        }
+    }
+    // What the run state says of this attempt lands in one transaction: a
+    // crash after the commit keeps all of it or none, and none is healed
+    // from the commit's trailer by the next verify.
+    let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
+    let ms = a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64;
+    let pass = out.pass;
+    let stored = in_one(store, |s| {
+        if pass {
+            uses(s, &t)?;
+        }
+        s.conn
+            .execute(
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
+                params![
+                    now(),
+                    if t.id.is_empty() { &a.task } else { &t.id },
+                    t.kind,
+                    t.tier,
+                    pass,
+                    pass && attempts == 1,
+                    tokens as i64,
+                    estimated,
+                    ms,
+                    (attempts - 1) as i64,
+                    t.slice,
+                    out.sha,
+                    host.unwrap_or(""),
+                    model,
+                    a.usd.unwrap_or(0.0),
+                    note,
+                ],
+            )
+            .map_err(st)?;
+        let row = s.conn.last_insert_rowid();
+        if !t.id.is_empty() {
+            s.conn
+                .execute(
+                    "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
+                    params![t.id, attempts as i64, status, new_tier, tokens as i64],
+                )
+                .map_err(st)?;
+            if pass {
+                // The slice's last task: it stops being open.
+                ktesio_guard::task_done(s, &t.slice)?;
             }
         }
-        let new_tier = out.tier.clone().unwrap_or_else(|| t.tier.clone());
-        let done = store
-            .conn
-            .execute(
-                "UPDATE tasks SET attempts=?2, status=?3, tier=?4, tokens=tokens+?5 WHERE id=?1",
-                params![t.id, attempts as i64, status, new_tier, tokens as i64],
-            )
-            .map_err(st)
-            .and_then(|_| {
-                if out.pass {
-                    // The slice's last task: it stops being open.
-                    ktesio_guard::task_done(store, &t.slice)
-                } else {
-                    Ok(())
-                }
-            });
-        after_commit(&mut out, done)?;
-    }
+        Ok(row)
+    });
+    let stored = stored.map(|row| out.outcome = row);
+    after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
         let synced = ktesio_index::sync(repo, cfg, store, false);
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Run `f` in one `BEGIN IMMEDIATE` transaction: all of its writes land,
+/// or none do (dropped uncommitted, it rolls back). The state helpers take
+/// `&Store`, so it is opened on the shared connection.
+fn in_one<T>(store: &Store, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+    use ktesio_store::rusqlite::{Transaction, TransactionBehavior};
+    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).map_err(st)?;
+    let v = f(store)?;
+    tx.commit().map_err(st)?;
+    Ok(v)
+}
+
+/// The assumptions task `t` used, as written once its work passed.
+fn uses(store: &Store, t: &Task) -> Result<()> {
+    for asm in &t.asms {
+        store
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO asm_uses(asm, task) VALUES(?1, ?2)",
+                params![asm, t.id],
+            )
+            .map_err(st)?;
+    }
+    Ok(())
+}
+
+/// The state of task `t`, whose commit `sha` landed without it: the
+/// assumptions it used, done, and its slice settled. Its attempts stay as
+/// they are; an outcome is added only when none for `sha` was kept, and
+/// its row id returned.
+fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
+    uses(store, t)?;
+    let kept: bool = store
+        .conn
+        .prepare_cached("SELECT 1 FROM outcomes WHERE task=?1 AND sha=?2")
+        .map_err(st)?
+        .exists(params![t.id, sha])
+        .map_err(st)?;
+    let row = if kept {
+        None
+    } else {
+        store
+            .conn
+            .execute(
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
+                 VALUES(?1, ?2, ?3, ?4, 1, ?5, 0, 0, 0, ?6, ?7, ?8, 0, '', '', 0, '')",
+                params![
+                    now(),
+                    t.id,
+                    t.kind,
+                    t.tier,
+                    t.attempts == 0,
+                    t.attempts as i64,
+                    t.slice,
+                    sha,
+                ],
+            )
+            .map_err(st)?;
+        Some(store.conn.last_insert_rowid())
+    };
+    store
+        .conn
+        .execute("UPDATE tasks SET status='done' WHERE id=?1", params![t.id])
+        .map_err(st)?;
+    ktesio_guard::task_done(store, &t.slice)?;
+    Ok(row)
 }
 
 /// A step after the commit. Once the commit landed, its failure must not
@@ -2964,6 +3266,22 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-7j94kj#ac1: the lock a git error names, in English and in
+    /// locales that quote it otherwise, so a held lock is waited out in
+    /// any language.
+    #[test]
+    fn the_held_lock_is_named_in_any_locale() {
+        let en = "fatal: Unable to create '/r/.git/index.lock': File exists.";
+        assert_eq!(lock_named(en), Some("/r/.git/index.lock"));
+        let de = "fatal: Konnte '/r/.git/index.lock' nicht erstellen: Die Datei existiert bereits.";
+        assert_eq!(lock_named(de), Some("/r/.git/index.lock"));
+        let fr = "fatal : Impossible de créer « /r/.git/index.lock » : Le fichier existe.";
+        assert_eq!(lock_named(fr), Some("/r/.git/index.lock"));
+        let ja = "fatal: \u{201c}/r/my repo/.git/index.lock\u{201d} を作成できません";
+        assert_eq!(lock_named(ja), Some("/r/my repo/.git/index.lock"));
+        assert_eq!(lock_named("fatal: not a git repository"), None);
+    }
 
     /// int-j8j0f3#ac1, int-j8j0f3#ac3: what names a new file as a path or
     /// module, and the near misses.

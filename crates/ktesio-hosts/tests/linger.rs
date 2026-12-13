@@ -62,6 +62,7 @@ fn a_finished_run_that_never_exits_is_ended() {
             Limits {
                 timeout_s: 60,
                 stall_s,
+                nests: false,
             },
             &[],
         )

@@ -22,13 +22,18 @@ fn run(root: &Path, args: &[&str]) -> std::result::Result<String, String> {
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    let err = String::from_utf8_lossy(&out.stderr);
+    Err(first_line(&String::from_utf8_lossy(&out.stderr)))
+}
+
+/// The first line git wrote to stderr (empty when it said nothing),
+/// without control characters.
+fn first_line(err: &str) -> String {
     let first = err.lines().map(str::trim).find(|l| !l.is_empty());
-    Err(first
+    first
         .unwrap_or_default()
         .chars()
         .filter(|c| !c.is_control())
-        .collect())
+        .collect()
 }
 
 /// Why `revert_keep_records` stopped. Tree, index and HEAD are back as they
@@ -40,6 +45,8 @@ pub(crate) enum Fail {
     Nothing,
     /// A git step failed: its name and the first line of git's stderr.
     Step(&'static str, String),
+    /// The commit ran past `[verify] commit_timeout_s` and was stopped.
+    Stopped(std::time::Duration),
     /// A step failed and putting tracked files back failed too (git's first
     /// line): the tree may hold part of the revert.
     Stuck(Box<Fail>, String),
@@ -55,6 +62,7 @@ impl Fail {
             Fail::Step("git revert", w) => ("git revert failed (conflict?)", w),
             Fail::Step("git commit", w) => ("git commit was refused", w),
             Fail::Step(s, w) => return format!("{s} failed{}", tail(w)),
+            Fail::Stopped(limit) => return crate::bounded::stopped(*limit),
             Fail::Stuck(f, w) => {
                 return format!("{}; putting the files back failed{}", f.say(), tail(w));
             }
@@ -236,8 +244,21 @@ pub(crate) fn revert_keep_records(
     if git(root, &["diff", "--cached", "--quiet", "HEAD"]).is_some() {
         return Err(undo(Fail::Nothing));
     }
-    run(root, &["commit", "-q", "-m", msg]).map_err(|w| undo(Fail::Step("git commit", w)))?;
-    Ok(())
+    let limit = crate::bounded::limit_in(root);
+    match crate::bounded::run(root, &["commit", "-q", "-m", msg], "", limit) {
+        Ok(crate::bounded::Ended::Done(out)) if out.status.success() => Ok(()),
+        Ok(crate::bounded::Ended::Done(out)) => Err(undo(Fail::Step(
+            "git commit",
+            first_line(&String::from_utf8_lossy(&out.stderr)),
+        ))),
+        // A post-commit hook hung: the revert is made.
+        Ok(crate::bounded::Ended::Stopped {
+            landed: Some(true), ..
+        }) => Ok(()),
+        // Not made, or HEAD unreadable: resetting to `head` drops it either way.
+        Ok(crate::bounded::Ended::Stopped { .. }) => Err(undo(Fail::Stopped(limit))),
+        Err(e) => Err(undo(Fail::Step("git commit", e.to_string()))),
+    }
 }
 
 /// Revert exactly the named commits of `slice` (full shas or prefixes),
