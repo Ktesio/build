@@ -75,7 +75,9 @@ fn releases(root: &Path) -> (Vec<String>, HashMap<String, String>) {
 }
 
 pub fn report(root: &Path, store: &Store) -> Result<ReportOut> {
-    let st = |e: ktesio_store::rusqlite::Error| ktesio_model::Error::env(e.to_string());
+    let st = |e: ktesio_store::rusqlite::Error| {
+        ktesio_model::Error::env(ktesio_store::sql_error("state", &e))
+    };
     let mut tasks: BTreeMap<String, TaskCost> = BTreeMap::new();
     {
         let mut q = store
