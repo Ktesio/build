@@ -1,6 +1,6 @@
 {
   "recall": [
-    ["why is the tool server written by hand instead of using a library", ["dec-06c2yb"]],
+    ["why is the tool server written by hand instead of using a library", ["dec-06c2yb", "dec-10ynjm"]],
     ["where do embedding vectors get stored and why not a separate vector database", ["dec-0ncvrj"]],
     ["does building context refresh the index before it runs", ["dec-0rka11"]],
     ["how does the release workflow authenticate when pushing the brew formula", ["dec-10pxrt", "dec-ygf6h9", "dec-551w2r"]],
@@ -29,7 +29,7 @@
     ["is waiting for a human counted as a retry", ["dec-vtg0gp"]],
     ["how do we estimate token counts", ["dec-w6ypy2"]],
     ["how are dependencies between source files detected", ["dec-zrky64"]],
-    ["why does the server speak the protocol without an async runtime", ["dec-06c2yb"]],
+    ["why does the server speak the protocol without an async runtime", ["dec-06c2yb", "dec-10ynjm"]],
     ["is a second database needed for semantic search", ["dec-0ncvrj"]],
     ["is the context bundle reused when nothing changed", ["dec-0rka11"]],
     ["what credential lets CI update the homebrew repository", ["dec-10pxrt", "dec-ygf6h9", "dec-551w2r"]],
