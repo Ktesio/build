@@ -414,10 +414,7 @@ fn location(path: &str, no: &str, text: &str) -> String {
 /// `None` when git could not run (no git, not a repo).
 fn scan(root: &Path, signals: bool, skip: &[String]) -> Option<(HashSet<String>, Vec<Signal>)> {
     // Always every pattern, so one cache serves both.
-    let patterns: Vec<&str> = std::iter::once(CITE)
-        .chain(SIGNALS.iter().copied())
-        .collect();
-    let out = crate::scan::tracked(root, &patterns, SKIP)?;
+    let out = crate::scan::tracked(root, &patterns(), SKIP)?;
     let mut cited = HashSet::new();
     let mut sig: BTreeMap<&'static str, Signal> = BTreeMap::new();
     for line in out.lines() {
@@ -504,43 +501,30 @@ fn trailers(text: &str, ids: &mut HashSet<String>, claimed: &mut HashSet<String>
 /// Citations in the tracked files of commit `rev` (no tree signals). `None`
 /// when git could not run.
 fn scan_rev(root: &Path, rev: &str) -> Option<(HashSet<String>, Vec<Signal>)> {
-    scan_git(root, &[rev])
+    scan_blobs(root, crate::scan::Blobs::Rev(rev))
 }
 
 /// Citations in what the index holds (what a commit made now would contain).
 fn scan_staged(root: &Path) -> Option<(HashSet<String>, Vec<Signal>)> {
-    scan_git(root, &["--cached"])
+    scan_blobs(root, crate::scan::Blobs::Index)
 }
 
-fn scan_git(root: &Path, target: &[&str]) -> Option<(HashSet<String>, Vec<Signal>)> {
-    let ex: Vec<String> = SKIP.iter().map(|s| format!(":(exclude){s}")).collect();
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "-c",
-            "core.quotepath=off",
-            "grep",
-            "-z",
-            "-n",
-            "-I",
-            "-F",
-            "-e",
-        ])
-        .arg(CITE)
-        .args(target)
-        .args(["--", "."])
-        .args(&ex)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !matches!(out.status.code(), Some(0) | Some(1)) {
-        return None;
-    }
+/// Every pattern, so the work tree, revisions and the index share one
+/// scan cache.
+fn patterns() -> Vec<&'static str> {
+    std::iter::once(CITE)
+        .chain(SIGNALS.iter().copied())
+        .collect()
+}
+
+/// Citations in a commit or the index, served from the scan cache where it
+/// holds the blob. The extra patterns only add lines without a citation,
+/// so the answer is the one a grep for [`CITE`] alone gives.
+fn scan_blobs(root: &Path, target: crate::scan::Blobs) -> Option<(HashSet<String>, Vec<Signal>)> {
+    let out = crate::scan::blobs(root, target, &patterns(), SKIP)?;
     let mut cited = HashSet::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        // -z: rev:path NUL line-number NUL text.
+    for line in out.lines() {
+        // -z: path NUL line-number NUL text.
         if let Some(text) = line.splitn(3, '\0').nth(2).filter(|t| t.contains("int-")) {
             citations(text, &mut cited);
         }
@@ -1797,5 +1781,58 @@ mod tests {
         std::fs::write(root.join("src/a.rs"), "// int-aaaaaa#ac1 int-aaaaaa#ac2\n").unwrap();
         let edited = facts(&root, &recs, View::Work { msg: "" });
         assert!(edited["int-aaaaaa"].cited && !edited["int-aaaaaa"].committed);
+    }
+
+    /// int-ax39nt#ac3: citations at a revision and in the index, read
+    /// through the scan cache, are those one `git grep` for `#ac` finds.
+    #[test]
+    fn cached_revision_citations_equal_a_plain_grep() {
+        let (root, _) = facts_repo("cited");
+        std::fs::create_dir_all(root.join(".ktesio")).unwrap();
+        std::fs::write(
+            root.join("src/b.rs"),
+            "// TODO int-aaaaaa#ac2 int-bbbbbb#ac10\n",
+        )
+        .unwrap();
+        std::fs::write(root.join(".claude.md"), "int-aaaaaa#ac3\n").unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(&root, &["commit", "-qm", "two"]);
+        std::fs::write(root.join("src/c.rs"), "// int-aaaaaa#ac4\n").unwrap();
+        git_in(&root, &["add", "-A"]);
+        // As scans ran before the cache: one grep for `#ac` alone.
+        let plain = |target: &str| {
+            let ex: Vec<String> = SKIP.iter().map(|s| format!(":(exclude){s}")).collect();
+            let o = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    root.to_str().unwrap(),
+                    "grep",
+                    "-z",
+                    "-n",
+                    "-I",
+                    "-F",
+                    "-e",
+                    CITE,
+                ])
+                .args([target, "--", "."])
+                .args(&ex)
+                .output()
+                .unwrap();
+            let mut cited = HashSet::new();
+            for l in String::from_utf8_lossy(&o.stdout).lines() {
+                citations(l.splitn(3, '\0').nth(2).unwrap(), &mut cited);
+            }
+            cited
+        };
+        // Cold, then with the work tree's scan cached.
+        for _ in 0..2 {
+            for rev in ["HEAD", "HEAD~1"] {
+                assert_eq!(scan_rev(&root, rev).unwrap().0, plain(rev), "{rev}");
+            }
+            let staged = scan_staged(&root).unwrap().0;
+            assert_eq!(staged, plain("--cached"));
+            assert!(staged.contains("int-aaaaaa#ac4") && staged.contains("int-bbbbbb#ac10"));
+            assert!(scan(&root, true, &[]).is_some());
+        }
     }
 }
