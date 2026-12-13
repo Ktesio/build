@@ -58,6 +58,20 @@ pub fn lock_file(path: &Path, wait: Duration) -> io::Result<Option<FileLock>> {
     }
 }
 
+/// Whether a live process holds the OS lock on `path`, checked without
+/// creating or writing anything: a missing file is held by nobody, and a
+/// file that can't be checked (a symlink, an error) counts as held. The
+/// check takes the lock for an instant when it is free.
+pub fn lock_held(path: &Path) -> bool {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return true;
+    }
+    match File::open(path) {
+        Ok(file) => file.try_lock().is_err(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 /// The pid the holder of the lock on `path` wrote, if it can be read.
 pub fn lock_holder(path: &Path) -> Option<u32> {
     fs::read_to_string(pid_path(path)).ok()?.trim().parse().ok()
@@ -145,6 +159,22 @@ mod tests {
         assert!(lock_file(&p, Duration::from_secs(2)).unwrap().is_some());
     }
 
+    /// int-xnc5a1#ac4: `lock_held` tells a live holder from a dead one
+    /// and creates nothing for a missing file.
+    #[test]
+    fn lock_held_sees_only_a_live_holder() {
+        let t = tmp("held");
+        let p = t.0.join("cache/run.lock");
+        assert!(!lock_held(&p));
+        assert!(!p.exists());
+        let held = lock_file(&p, Duration::ZERO).unwrap().unwrap();
+        assert!(lock_held(&p));
+        drop(held);
+        assert!(!lock_held(&p));
+        // The probe let go of it again.
+        assert!(lock_file(&p, Duration::from_secs(2)).unwrap().is_some());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlinked_lock_file_is_refused() {
@@ -157,6 +187,8 @@ mod tests {
         let e = lock_file(&p, Duration::ZERO).unwrap_err();
         assert!(e.to_string().contains("symlink"), "{e}");
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        // What can't be checked counts as held.
+        assert!(lock_held(&p));
     }
 
     /// The Windows pid sidecar is never written through a symlink either.

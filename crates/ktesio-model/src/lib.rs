@@ -16,6 +16,7 @@ mod ops;
 mod progress;
 mod record;
 mod scan;
+pub mod signal;
 mod status;
 mod util;
 mod version;
@@ -23,6 +24,7 @@ mod version;
 pub use branch::{
     BranchSlice, BranchTask, LENSES, SliceCommit, SliceHistory, SliceReverted,
     named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
+    task_commit,
 };
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
@@ -31,7 +33,7 @@ pub use config::{
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
-pub use lock::{FileLock, lock_file, lock_holder};
+pub use lock::{FileLock, lock_file, lock_held, lock_holder};
 pub use moves::{
     Due, MOVED_BY_KTB, Move, MovesLock, Seen, Synced as MovesSynced, any as any_moves, due,
     moved_line, moved_of, same_intent, strip_moved, sync as sync_moves, write as write_moves,
