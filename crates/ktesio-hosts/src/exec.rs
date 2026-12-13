@@ -96,8 +96,9 @@ pub struct ExecOut {
     pub interrupted: bool,
     /// The host failed, not the model: it exited without success having
     /// produced no output tokens and changed nothing in the work tree, or
-    /// it reported an error from its model API with a status ([`api_error`]).
-    /// Never set for a call that was stopped, timed out or interrupted.
+    /// it reported an error from its model API with a status ([`api_error`]),
+    /// also in a result it lingered after. Never set for a call that was
+    /// stopped, timed out or interrupted.
     pub host_failed: bool,
 }
 
@@ -1203,15 +1204,16 @@ pub fn exec_watched(
     }
     let ok = ok && (exited_ok || lingered);
     // A host that exited on its own without success: an API error with a
-    // status, or no model output and no change, is the host's failure.
+    // status, or no model output and no change, is the host's failure. One
+    // ended after its result lingered still reported that result.
     let mut host_failed = false;
-    if !ok && status.is_some() && !lingered && !stopped && !interrupted {
+    if !ok && (status.is_some() || lingered) && !stopped && !interrupted {
         if let Some(e) = api_error(runner, &stdout) {
             if host_error.is_empty() {
                 host_error = clip(&e, 500);
             }
             host_failed = true;
-        } else {
+        } else if !lingered {
             // A custom runner reports one total, kept as input.
             let produced = match runner {
                 Runner::Cmd(_) => usage.total(),

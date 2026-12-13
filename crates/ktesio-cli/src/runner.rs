@@ -5,8 +5,8 @@
 //! the same tier with the failure in the prompt, then escalates one tier,
 //! then stops that branch only; its dependents are skipped and its work is
 //! stashed, so other branches keep going. A host failure (an outage or a
-//! quota, not the model) stops the whole run with the task still planned
-//! and no outcome recorded.
+//! quota, not the model) stops the whole run with no outcome recorded and
+//! the slice still open.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -39,8 +39,8 @@ pub struct TaskRun {
     /// done, stopped, paused (an assumption needs settling), skipped (a
     /// dependency stopped or paused), capped (a goal run's cap is reached),
     /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
-    /// unavailable (the host failed: the task stays planned, records no
-    /// outcome, and the run stops), error (verify itself failed; its work
+    /// unavailable (the host failed: the task keeps its state, records no
+    /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
     /// stays in the tree and the run stops), or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
@@ -452,7 +452,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             out.tokens += tokens;
             match usage.usd {
                 Some(u) => out.usd += u,
-                None => out.usd_partial = true,
+                // A host that never started cost nothing, reported or not.
+                None if ex.is_ok() => out.usd_partial = true,
+                None => {}
             }
             let model = if usage.model.is_empty() {
                 tier.model.clone()
@@ -461,11 +463,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             };
             // The host failed, not the model (it never started, or exited
             // with no output and no change, or its API returned an error):
-            // no verify, no outcome, the task stays planned and the run
-            // stops; a quota or an outage outlasts any retry here.
+            // no verify, no outcome, the task keeps its state and the run
+            // stops; a quota or an outage outlasts any retry here. A host
+            // that exited on a signal ktb caught too was interrupted.
             let host_down = match &ex {
                 Err(e) => Some(e.to_string()),
-                Ok(e) if e.host_failed && !e.interrupted => Some(
+                Ok(e) if e.host_failed && !e.interrupted && signal::caught().is_none() => Some(
                     [e.error.trim(), e.reply.trim()]
                         .into_iter()
                         .find(|s| !s.is_empty())
@@ -493,7 +496,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             let ex = ex?;
             // Interrupted: no verify and no outcome; the work stays in the
             // tree for the person who stopped it.
-            let v = if ex.interrupted {
+            let v = if ex.interrupted || (ex.host_failed && signal::caught().is_some()) {
                 None
             } else {
                 match ktesio_verify::verify(
@@ -636,8 +639,17 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     out.pass = out.interrupted.is_empty()
         && out.stopped.is_empty()
         && out.tasks.iter().all(|t| t.status == "done");
+    // A host failure leaves the slice open, so a bare `ktb run` and
+    // `ktb status` lead back to its planned task once the host is back.
+    let host_down = out.tasks.iter().any(|t| t.status == "unavailable");
     if !a.dry_run && only.is_none() {
-        let status = if out.pass { "done" } else { "stopped" };
+        let status = if out.pass {
+            "done"
+        } else if host_down {
+            "open"
+        } else {
+            "stopped"
+        };
         store
             .conn
             .execute(
@@ -692,7 +704,7 @@ pub fn human(o: &RunOut) -> String {
         s.push_str(&format!("interrupted by {}\n", o.interrupted));
     }
     if o.tasks.iter().any(|t| t.status == "unavailable") {
-        s.push_str("run stopped: the host failed; the task stays planned, run again later\n");
+        s.push_str("run stopped: the host failed; the task is left to run again later\n");
     } else if !o.stopped.is_empty() {
         s.push_str("run stopped: verify failed\n");
     }
