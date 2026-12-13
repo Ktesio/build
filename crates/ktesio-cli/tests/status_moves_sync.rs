@@ -110,6 +110,8 @@ impl Repo {
             .env_clear()
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
+            // Init's model fetch fails at once, so the test stays offline.
+            .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
             .env("KTESIO_APPS_DIR", &self.dir)
             .env("PATH", path)
             .stdin(Stdio::piped())
@@ -413,6 +415,8 @@ fn concurrent_syncs_write_one_move() {
                 .args(["sync", "--json"])
                 .current_dir(r.root())
                 .env("HOME", r.dir.join("home"))
+                // Init's model fetch fails at once, so the test stays offline.
+                .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
                 .env("KTESIO_APPS_DIR", &r.dir)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -469,6 +473,8 @@ fn a_restate_waits_for_a_move_under_the_lock() {
         .env_clear()
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
         .env("HOME", r.dir.join("home"))
+        // Init's model fetch fails at once, so the test stays offline.
+        .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
         .env("KTESIO_APPS_DIR", &r.dir)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .stdin(Stdio::null())

@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use ktesio_embed::{Model, Vector, split_ident};
+use ktesio_embed::{Fetch, Model, Vector, split_ident};
 use ktesio_model::{Config, Kind, Repo, git, path_matches};
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
@@ -189,32 +189,80 @@ fn now_secs() -> i64 {
 /// Why the model is off when `[index] model` turns it off.
 const OFF: &str = "off in ktesio.toml";
 
-/// Load the embedding model named in config. Fetching is attempted at most
-/// once an hour, so an offline machine pays nothing on later syncs.
-pub fn model(store: &Store, cfg: &Config, may_fetch: bool) -> std::result::Result<Model, String> {
+/// What a sync that fetched no model says about it.
+const NOT_FETCHED: &str = "model not fetched: run ktb sync";
+
+/// [`NOT_FETCHED`] with the reason a fetch failed.
+fn not_fetched(why: &str) -> String {
+    format!("model not fetched: {why}; run ktb sync")
+}
+
+/// Fetch the model `cfg` names with the full limits when it is not on this
+/// machine yet, as `ktb init` does after writing its files. `None` when
+/// there is nothing to fetch: the model is off, its file is there, or it is
+/// a local folder, which no command fetches. Otherwise the reply for
+/// `embeddings`: `on (<model>)`, or `off (...)` saying why it was not
+/// fetched.
+pub fn fetch_model(cfg: &Config) -> Option<std::result::Result<String, String>> {
+    let spec = cfg.index.model.trim();
+    if spec.is_empty() || spec == "off" || is_local(spec) || ktesio_embed::file_id(spec).is_some() {
+        return None;
+    }
+    Some(match ktesio_embed::open_with(spec, Fetch::Full) {
+        Ok(_) => Ok(format!("on ({spec})")),
+        Err(e) => Err(format!("off ({})", not_fetched(&e.0))),
+    })
+}
+
+/// A model spec that names a folder on this machine, not a hub model.
+fn is_local(spec: &str) -> bool {
+    Path::new(spec).is_absolute() || spec.starts_with('.')
+}
+
+/// Load the embedding model named in config, fetching a missing hub model
+/// as `how` allows. A sync another command runs ([`Fetch::Quick`]) tries at
+/// most once an hour, so an offline machine pays about 3 s an hour; `ktb
+/// sync` and MCP sync ([`Fetch::Full`]) always try. A hub model that is not
+/// there and was not fetched reports [`NOT_FETCHED`].
+pub fn model(store: &Store, cfg: &Config, how: Fetch) -> std::result::Result<Model, String> {
     let store = &store.conn;
     let spec = cfg.index.model.trim();
     if spec.is_empty() || spec == "off" {
         return Err(OFF.into());
     }
-    let last: i64 = store
-        .query_row("SELECT v FROM meta WHERE k='embed_try'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let fetch = may_fetch && now_secs() - last > 3600;
-    match ktesio_embed::open(spec, fetch) {
+    let how = match how {
+        Fetch::Quick => {
+            let last: i64 = store
+                .query_row("SELECT v FROM meta WHERE k='embed_try'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if now_secs() - last > 3600 {
+                Fetch::Quick
+            } else {
+                Fetch::No
+            }
+        }
+        how => how,
+    };
+    match ktesio_embed::open_with(spec, how) {
         Ok(m) => Ok(m),
         Err(e) => {
-            if fetch {
+            if how != Fetch::No {
                 let _ = store.execute(
                     "INSERT INTO meta(k, v) VALUES('embed_try', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
                     [now_secs().to_string()],
                 );
             }
-            Err(e.0)
+            if is_local(spec) || how == Fetch::Full || ktesio_embed::file_id(spec).is_some() {
+                Err(e.0)
+            } else if how == Fetch::No {
+                Err(NOT_FETCHED.into())
+            } else {
+                Err(not_fetched(&e.0))
+            }
         }
     }
 }
@@ -232,7 +280,7 @@ impl Models {
     /// The model `cfg` names, as [`model`] loads it without fetching, or the
     /// one kept when it is still that file.
     pub fn get(&mut self, store: &Store, cfg: &Config) -> Option<&Model> {
-        self.load(cfg, || model(store, cfg, false)).ok()
+        self.load(cfg, || model(store, cfg, Fetch::No)).ok()
     }
 
     /// The kept model when it is still the one `cfg` names, else `open`'s.
@@ -322,7 +370,10 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// Sync the cache. `full` re-parses every file.
+/// Sync the cache before another command reads it. `full` re-parses every
+/// file. A missing model is fetched with the short limits
+/// ([`Fetch::Quick`]): `ktb sync` itself passes [`Fetch::Full`] to
+/// [`sync_with`].
 ///
 /// A `ktb` of another version may have rebuilt the index for its own
 /// schema since this one opened the cache: the index is rebuilt for this
@@ -333,21 +384,23 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
 /// file the same and nothing waiting for a vector) takes no write lock,
 /// loads no record and no model, and writes nothing.
 pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<SyncOut> {
-    sync_with(repo, cfg, store, full, &mut Models::default())
+    sync_with(repo, cfg, store, full, &mut Models::default(), Fetch::Quick)
 }
 
 /// [`sync`], loading the model into `models` only when something is to be
-/// embedded, and reusing the one kept there.
+/// embedded, and reusing the one kept there. A missing model is fetched as
+/// `fetch` allows.
 pub fn sync_with(
     repo: &Repo,
     cfg: &Config,
     store: &mut Store,
     full: bool,
     models: &mut Models,
+    fetch: Fetch,
 ) -> Result<SyncOut> {
     for _ in 0..3 {
         store.rebuild_stale()?;
-        match sync_once(repo, cfg, store, full, models) {
+        match sync_once(repo, cfg, store, full, models, fetch) {
             Ok(Some(out)) => return Ok(out),
             Ok(None) => {}
             // Rebuilt by the other version during a read before the
@@ -379,6 +432,7 @@ fn sync_once(
     store: &mut Store,
     full: bool,
     models: &mut Models,
+    fetch: Fetch,
 ) -> Result<Option<SyncOut>> {
     let t0 = Instant::now();
     // Before any stat: a file racy as of its stat is racy as of this too.
@@ -509,7 +563,7 @@ fn sync_once(
     // Kept with the copy it describes; dropped when no listing can.
     let print_stale = recs.is_some() && print != copied;
 
-    // 2c. The model, loaded (or fetched, once) before the write lock, and
+    // 2c. The model, loaded (or fetched, as `fetch` allows) before the write lock, and
     // only when something will be embedded or its file is new to the cache.
     let spec = cfg.index.model.trim();
     let off = spec.is_empty() || spec == "off";
@@ -519,7 +573,7 @@ fn sync_once(
     let loaded: Option<std::result::Result<(), String>> = if off {
         Some(Err(OFF.into()))
     } else if !same_file || pending || !changed.is_empty() || !recs_same {
-        Some(models.load(cfg, || model(store, cfg, true)).map(|_| ()))
+        Some(models.load(cfg, || model(store, cfg, fetch)).map(|_| ()))
     } else {
         None
     };
@@ -1299,6 +1353,24 @@ mod tests {
         fs::write(dir.join("config.json"), r#"{"normalize": true}"#).unwrap();
     }
 
+    /// int-gr9eha#ac8: init has nothing to fetch for a local model folder
+    /// that is missing, so it names no `ktb sync` remedy for it.
+    #[test]
+    fn init_fetches_no_local_model() {
+        let t = Tmp::new("local");
+        for spec in [
+            "./models/m".to_string(),
+            t.0.join("none").display().to_string(),
+        ] {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {spec:?}\n"),
+            )
+            .unwrap();
+            assert_eq!(fetch_model(&Config::load(&t.0).unwrap()), None, "{spec}");
+        }
+    }
+
     /// int-gr9eha#ac4: after a switch to a model of another size, every
     /// symbol, module and record is embedded again, the vector table holds
     /// only the new model's vectors, and a record search by vector finds
@@ -1339,7 +1411,7 @@ mod tests {
         let cfg = use_model(&b);
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
         assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
-        let m = model(&s, &cfg, false).unwrap();
+        let m = model(&s, &cfg, Fetch::No).unwrap();
         assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 20"), 0);
         for table in ["syms WHERE exported=1", "files", "recs"] {
             assert_eq!(
@@ -1432,12 +1504,12 @@ mod tests {
         let mut s = Store::open(&t.0).unwrap();
         let cfg = use_model(&a);
         sync(&repo, &cfg, &mut s, false).unwrap();
-        let ma = model(&s, &cfg, false).unwrap();
+        let ma = model(&s, &cfg, Fetch::No).unwrap();
         let (_, _, va) = rec(&s);
 
         let cfg = use_model(&b);
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
-        let mb = model(&s, &cfg, false).unwrap();
+        let mb = model(&s, &cfg, Fetch::No).unwrap();
         assert_eq!(ma.id, mb.id, "the two models must share an id");
         assert!(out.embedded > 0, "{}", out.embeddings);
         let (title, body, vb) = rec(&s);
@@ -1530,7 +1602,7 @@ mod tests {
         assert!(out.synced.is_some(), "{out:?}");
         assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
         let mut models = Models::default();
-        sync_with(&repo, &cfg, &mut s, false, &mut models).unwrap();
+        sync_with(&repo, &cfg, &mut s, false, &mut models, Fetch::No).unwrap();
         assert!(models.held().is_none(), "no model loaded");
         holder.conn.execute_batch("ROLLBACK").unwrap();
         assert_eq!(stamp(), before, "nothing written");
@@ -1575,7 +1647,7 @@ mod tests {
             .execute("UPDATE recs SET eh=NULL WHERE id='dec-aaaaaa'", [])
             .unwrap();
         let mut models = Models::default();
-        let out = sync_with(&repo, &cfg, &mut s, false, &mut models).unwrap();
+        let out = sync_with(&repo, &cfg, &mut s, false, &mut models, Fetch::No).unwrap();
         assert_eq!(n(&s, "SELECT count(*) FROM recs WHERE eh IS NULL"), 0);
         assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
         let kept = models.held().map(|m| m.file.clone()).expect("model kept");
