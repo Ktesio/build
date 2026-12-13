@@ -4,7 +4,9 @@
 //! chose through the host's CLI, then `verify`. A failure retries once at
 //! the same tier with the failure in the prompt, then escalates one tier,
 //! then stops that branch only; its dependents are skipped and its work is
-//! stashed, so other branches keep going.
+//! stashed, so other branches keep going. A host failure (an outage or a
+//! quota, not the model) stops the whole run with the task still planned
+//! and no outcome recorded.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -37,7 +39,9 @@ pub struct TaskRun {
     /// done, stopped, paused (an assumption needs settling), skipped (a
     /// dependency stopped or paused), capped (a goal run's cap is reached),
     /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
-    /// or planned (dry run).
+    /// unavailable (the host failed: the task stays planned, records no
+    /// outcome, and the run stops), error (verify itself failed; its work
+    /// stays in the tree and the run stops), or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -62,6 +66,10 @@ pub struct RunOut {
     /// The signal that ended the run early: SIGINT, SIGTERM or SIGHUP.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub interrupted: String,
+    /// Why the run stopped early, other than a signal: `host unavailable:
+    /// <error>` or `verify failed: <error>`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stopped: String,
     pub ms: u64,
 }
 
@@ -440,8 +448,49 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             if let Some(row) = spend_row {
                 crate::goal::settle(store, row, &usage)?;
             }
-            let ex = ex?;
             let tokens = usage.total();
+            out.tokens += tokens;
+            match usage.usd {
+                Some(u) => out.usd += u,
+                None => out.usd_partial = true,
+            }
+            let model = if usage.model.is_empty() {
+                tier.model.clone()
+            } else {
+                usage.model.clone()
+            };
+            // The host failed, not the model (it never started, or exited
+            // with no output and no change, or its API returned an error):
+            // no verify, no outcome, the task stays planned and the run
+            // stops; a quota or an outage outlasts any retry here.
+            let host_down = match &ex {
+                Err(e) => Some(e.to_string()),
+                Ok(e) if e.host_failed && !e.interrupted => Some(
+                    [e.error.trim(), e.reply.trim()]
+                        .into_iter()
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("it exited with no reply")
+                        .to_string(),
+                ),
+                Ok(_) => None,
+            };
+            if let Some(why) = host_down {
+                let why = format!("host unavailable: {why}");
+                tr.status = "unavailable".into();
+                tr.attempts.push(Attempt {
+                    tier: t.tier.clone(),
+                    model,
+                    effort: tier.effort.clone(),
+                    ok: false,
+                    tokens,
+                    usd: usage.usd,
+                    ms: ex.as_ref().map(|e| e.ms).unwrap_or(0),
+                    failure: why.clone(),
+                });
+                out.stopped = why;
+                break;
+            }
+            let ex = ex?;
             // Interrupted: no verify and no outcome; the work stays in the
             // tree for the person who stopped it.
             let v = if ex.interrupted {
@@ -468,23 +517,31 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     Ok(v) => Some(v),
                     // A check ended by the signal: no outcome was recorded.
                     Err(_) if signal::caught().is_some() => None,
-                    Err(e) => return Err(e),
+                    // Verify itself failed (git, the state store): the run
+                    // stops with its reply, the work left in the tree.
+                    Err(e) => {
+                        let why = format!("verify failed: {e}");
+                        tr.status = "error".into();
+                        tr.attempts.push(Attempt {
+                            tier: t.tier.clone(),
+                            model,
+                            effort: tier.effort.clone(),
+                            ok: false,
+                            tokens,
+                            usd: usage.usd,
+                            ms: ex.ms,
+                            failure: why.clone(),
+                        });
+                        out.stopped = why;
+                        break;
+                    }
                 }
             };
-            out.tokens += tokens;
-            match usage.usd {
-                Some(u) => out.usd += u,
-                None => out.usd_partial = true,
-            }
             let Some(v) = v else {
                 tr.status = "interrupted".into();
                 tr.attempts.push(Attempt {
                     tier: t.tier.clone(),
-                    model: if usage.model.is_empty() {
-                        tier.model.clone()
-                    } else {
-                        usage.model.clone()
-                    },
+                    model,
                     effort: tier.effort.clone(),
                     ok: false,
                     tokens,
@@ -518,11 +575,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             }
             tr.attempts.push(Attempt {
                 tier: t.tier.clone(),
-                model: if usage.model.is_empty() {
-                    tier.model.clone()
-                } else {
-                    usage.model.clone()
-                },
+                model,
                 effort: tier.effort.clone(),
                 ok: v.pass,
                 tokens,
@@ -576,8 +629,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             out.interrupted = signal::name(sig);
             break;
         }
+        if !out.stopped.is_empty() {
+            break;
+        }
     }
-    out.pass = out.interrupted.is_empty() && out.tasks.iter().all(|t| t.status == "done");
+    out.pass = out.interrupted.is_empty()
+        && out.stopped.is_empty()
+        && out.tasks.iter().all(|t| t.status == "done");
     if !a.dry_run && only.is_none() {
         let status = if out.pass { "done" } else { "stopped" };
         store
@@ -632,6 +690,11 @@ pub fn human(o: &RunOut) -> String {
     };
     if !o.interrupted.is_empty() {
         s.push_str(&format!("interrupted by {}\n", o.interrupted));
+    }
+    if o.tasks.iter().any(|t| t.status == "unavailable") {
+        s.push_str("run stopped: the host failed; the task stays planned, run again later\n");
+    } else if !o.stopped.is_empty() {
+        s.push_str("run stopped: verify failed\n");
     }
     s.push_str(&format!(
         "{} · {} · {} tokens · {usd} · {:.1} s\n",
