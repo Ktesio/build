@@ -104,7 +104,7 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 | `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0 |
 | `detect` | `true` | with no `commands`, run the test, type and lint commands detected from the repo. `false` runs none: only task checks, rules and controls |
 | `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
-| `detach` | `true` | run each command in its own process group with no stdin, so a timeout or Ctrl-C ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one |
+| `detach` | `true` | run each command in its own process group with no stdin, so a timeout or Ctrl-C ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one. On Windows a timeout ends the command's whole process tree either way |
 | `require_ac_tests` | `true` | each acceptance check of the intent must be cited by a test, as `int-xxxxxx#ac1`. A `docs` or `chore` task cites its checks in the commit |
 | `timeout_s` | `900` | seconds one command may run. `ktb verify --timeout` or `KTESIO_VERIFY_TIMEOUT_S` overrides it for one run |
 | `commit_timeout_s` | `300` | seconds `git commit` may take, hooks and signing included, for a task's commit and a revert's. Past it git is stopped and verify errors with the index as it was. Raise it for a slow pre-commit hook |

@@ -124,9 +124,33 @@ fn protected() -> [u32; 4] {
     ktesio_model::signal::protected()
 }
 
+/// The pids of a Windows pids file ([`ktesio_model::signal::list`]: pid
+/// and start time per line) that still name the process listed: `started`
+/// gives its start time now. A pid that is gone, or that names a process
+/// started since (after a crash, a reboot or a tree kill), is skipped, as
+/// is a line with no start time and what [`listed_groups`] refuses.
+#[cfg(any(windows, test))]
+fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
+    let own = protected();
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let pid = f.next()?.parse::<u32>().ok()?;
+            let at = f.next()?.parse::<u64>().ok()?;
+            f.next().is_none().then_some((pid, at))
+        })
+        .filter(|(n, at)| {
+            *n > 1 && *n <= i32::MAX as u32 && !own.contains(n) && started(*n) == Some(*at)
+        })
+        .map(|(n, _)| n)
+        .collect()
+}
+
 /// End the process groups listed in a [`PIDS_ENV`] file, then remove the
 /// file. [`exec`] takes each child off the list once it is reaped, so what
 /// is left, once the session that wrote it is gone, are orphaned agents.
+/// On Windows each listed process that is still the one listed is ended
+/// with its tree (`taskkill /T`).
 pub fn kill_listed(file: &Path) {
     let Ok(t) = std::fs::read_to_string(file) else {
         return;
@@ -139,7 +163,11 @@ pub fn kill_listed(file: &Path) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    for pid in listed_alive(&t, ktesio_model::signal::started) {
+        ktesio_model::signal::kill(pid as i32, ktesio_model::signal::SIGKILL);
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = t;
 }
 
@@ -967,18 +995,11 @@ pub fn exec_watched(
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
-    #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
-        // Under a goal run: list this process group so the session's
-        // limit can end it even if this process is killed first.
-        use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(f)
-        {
-            let _ = writeln!(f, "{}", child.id());
-        }
+        // Under a goal run: list this process group (on Windows, this
+        // process and its tree) so the session's limit can end it even if
+        // this process is killed first.
+        ktesio_model::signal::list(Path::new(&f), child.id());
     }
     let mut stdin = child.stdin.take().expect("piped");
     let p = if by_arg {
@@ -1189,24 +1210,22 @@ pub fn exec_watched(
                         .status();
                 }
             }
+            // No groups on Windows: end the host's whole tree, which
+            // `child.kill` alone leaves running (dec-yc1myj).
+            #[cfg(windows)]
+            ktesio_model::signal::kill(
+                child.id().min(i32::MAX as u32) as i32,
+                ktesio_model::signal::SIGKILL,
+            );
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
         // Reaped: take it off the list, so a reused pid is never killed.
-        let pid = child.id().to_string();
-        if let Ok(t) = std::fs::read_to_string(&f) {
-            let keep: String = t
-                .lines()
-                .filter(|l| l.trim() != pid)
-                .map(|l| format!("{l}\n"))
-                .collect();
-            let _ = std::fs::write(&f, keep);
-        }
+        ktesio_model::signal::unlist(Path::new(&f), child.id());
     }
     // A reader still running past the grace serves a process that left the
     // host's group; it is left to finish on its own.
@@ -1472,6 +1491,53 @@ mod tests {
         let status = sleeper.wait().unwrap();
         assert_eq!(status.signal(), Some(9), "{status:?}");
         assert!(!file.exists(), "the list is removed");
+    }
+
+    /// int-xnc5a1#ac9: a Windows pids line names its process by pid and
+    /// start time, so `kill_listed` ends a listed tree only while the pid
+    /// still names that process: not one started since (after a crash, a
+    /// reboot or a tree kill), not one gone, not a line with no start time,
+    /// and nothing `listed_groups` refuses.
+    #[test]
+    fn listed_alive_skips_a_pid_that_now_names_another_process() {
+        let me = std::process::id();
+        let (a, b) = others();
+        let text =
+            format!("{a} 7\n{b} 8\n{a}\n{a} 7 1\n1 5\n0 5\n{me} 5\nabc 5\n{a} x\n2147483648 5\n");
+        let started = |p: u32| match p {
+            p if p == a => Some(7),
+            p if p == b => Some(99),
+            _ => Some(5),
+        };
+        assert_eq!(listed_alive(&text, started), [a]);
+        assert!(listed_alive(&text, |_| None).is_empty(), "all gone");
+    }
+
+    /// int-xnc5a1#ac9: a reaped pid comes off a pids file whether its line
+    /// holds a start time (Windows) or not, and no other pid does.
+    #[test]
+    fn unlist_takes_off_that_pid_only() {
+        let dir = std::env::temp_dir().join(format!("ktesio-unlist-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        std::fs::write(&file, "12\n12 345\n123\n123 12\n").unwrap();
+        ktesio_model::signal::unlist(&file, 12);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "123\n123 12\n");
+        let me = std::process::id();
+        ktesio_model::signal::list(&file, me);
+        let t = std::fs::read_to_string(&file).unwrap();
+        let last = t.lines().last().unwrap().to_string();
+        assert_eq!(
+            last.split_whitespace().next(),
+            Some(me.to_string().as_str())
+        );
+        assert_eq!(
+            last.split_whitespace().count(),
+            if cfg!(windows) { 2 } else { 1 }
+        );
+        ktesio_model::signal::unlist(&file, me);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "123\n123 12\n");
     }
 
     /// int-0kt6cz#ac1: hosts that take deny rules get one per DENY entry.
@@ -2281,5 +2347,112 @@ mod tests {
         let route = r#"{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}"#;
         assert_eq!(api_error(&Runner::Opencode, route), None);
         assert_eq!(api_error(&Runner::Codex { profile: false }, claude), None);
+    }
+
+    /// How many `ping.exe` run now.
+    #[cfg(windows)]
+    fn pings() -> usize {
+        let o = Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq ping.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("\"ping.exe\""))
+            .count()
+    }
+
+    /// Windows tests that count `ping.exe` take this, one at a time.
+    #[cfg(windows)]
+    static PINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Fails unless the `ping.exe` count falls back to `n` within 10 s.
+    #[cfg(windows)]
+    fn pings_back_to(n: usize) {
+        let t = Instant::now();
+        while pings() > n {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "ping outlived its tree"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// int-xnc5a1#ac9: on Windows a host stopped at its timeout is ended
+    /// with its whole tree: the `ping` its shell started dies with it.
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_timed_out_host_takes_its_tree() {
+        let _s = PINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("kt-wintree-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let before = pings();
+        let mut seen = false;
+        let mut watch = |_: &Usage, _: u32| {
+            seen = seen || pings() > before;
+            Watch::Go
+        };
+        let out = exec_watched(
+            &Runner::Cmd("ping -n 60 127.0.0.1 >/dev/null; echo done".into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            // Long enough for the watcher to look several times (every
+            // 2 s) while a cold `sh` starts; ping runs 60 s.
+            Limits {
+                timeout_s: 10,
+                stall_s: 0,
+                nests: false,
+            },
+            &[],
+            Some(&mut watch),
+        )
+        .unwrap();
+        assert!(!out.ok, "{}", out.reply);
+        assert!(seen, "ping never started");
+        pings_back_to(before);
+    }
+
+    /// int-xnc5a1#ac9: on Windows `kill_listed` ends each listed process
+    /// with its tree, and leaves alone a listed pid whose start time is
+    /// not that process's (it names another process).
+    #[cfg(windows)]
+    #[test]
+    fn windows_kill_listed_ends_the_listed_tree() {
+        let _s = PINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let before = pings();
+        let mut c = Command::new("cmd")
+            .args(["/C", "ping -n 60 127.0.0.1 >NUL & echo done"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while pings() <= before {
+            assert!(t.elapsed() < Duration::from_secs(20), "ping never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let dir = std::env::temp_dir().join(format!("kt-winlisted-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        let pid = c.id();
+        std::fs::write(&file, format!("{pid} 1\n{pid}\n")).unwrap();
+        kill_listed(&file);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            c.try_wait().unwrap().is_none(),
+            "another start time: left alone"
+        );
+        assert!(pings() > before, "its tree is left alone too");
+        assert!(!file.exists(), "the list is removed");
+        std::fs::write(&file, "1\n0\n").unwrap();
+        ktesio_model::signal::list(&file, pid);
+        kill_listed(&file);
+        let _ = c.wait();
+        pings_back_to(before);
+        assert!(!file.exists(), "the list is removed");
     }
 }
