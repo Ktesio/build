@@ -145,12 +145,14 @@ pub struct VerifyOut {
 /// left in the tree for this task's intent.
 ///
 /// Each move is pushed to `written` as it lands, so the caller can remove
-/// the files when a later step fails. Returns the paths it staged.
+/// the files when a later step fails. `changed` is the tree's changes the
+/// verify started from. Returns the paths it staged.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
     t: &Task,
     msg: &str,
+    changed: &[String],
     written: &mut Vec<ktesio_model::Move>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
@@ -192,8 +194,8 @@ fn commit_moves(
     let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
     if !t.intent.is_empty() && ktesio_model::stranded(&records, &t.intent).is_none() {
         let (records, _) = repo.load(&Kind::ALL)?;
-        let loose: BTreeSet<String> = changed_files(repo)
-            .into_iter()
+        let loose: BTreeSet<&String> = changed
+            .iter()
             .filter(|p| p.starts_with(".ktesio/intents/"))
             .collect();
         let mut at = ktesio_model::live_intent(&records, &t.intent).to_string();
@@ -253,43 +255,55 @@ pub(crate) fn st(e: ktesio_store::rusqlite::Error) -> Error {
     Error::env(format!("state: {e}"))
 }
 
+/// The working tree's changes, from one `git status`.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Paths changed against HEAD, staged or not, plus untracked ones;
+    /// never the cache or junk. Sorted.
+    pub files: Vec<String>,
+    /// Untracked, unignored paths, each file on its own, unfiltered.
+    pub untracked: Vec<String>,
+}
+
+/// The working tree's changes against HEAD, staged or not, and its
+/// untracked files, from one `git status --porcelain -z`. Unlike `git
+/// diff`, status writes back the index entries it refreshes, so a fresh
+/// clone's racily clean entries are hashed once, not on every call
+/// (dec-rnygjk). Before the first commit everything staged counts.
+pub fn changes(repo: &Repo) -> Changes {
+    let out = git(
+        &repo.root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .unwrap_or_default();
+    let mut c = Changes::default();
+    // `XY path\0`; a rename or copy adds `orig\0` after the new path.
+    let mut it = out.split('\0');
+    while let Some(e) = it.next() {
+        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
+            continue;
+        };
+        if xy.contains(['R', 'C']) {
+            it.next();
+        }
+        if path.is_empty() {
+            continue;
+        }
+        if xy == "??" {
+            c.untracked.push(path.to_string());
+        }
+        c.files.push(path.to_string());
+    }
+    c.files
+        .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
+    c.files.sort();
+    c.files.dedup();
+    c
+}
+
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
 pub fn changed_files(repo: &Repo) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    // NUL-separated: git quotes names with spaces or non-ASCII otherwise.
-    let names = |out: String| -> Vec<String> {
-        out.split('\0')
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    for args in [
-        &["diff", "--name-only", "-z", "HEAD"][..],
-        &["ls-files", "--others", "--exclude-standard", "-z"][..],
-    ] {
-        if let Some(out) = git(&repo.root, args) {
-            v.extend(names(out));
-        }
-    }
-    if v.is_empty() && git(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
-        // No commit yet: everything staged or not counts.
-        if let Some(out) = git(
-            &repo.root,
-            &[
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ],
-        ) {
-            v.extend(names(out));
-        }
-    }
-    v.retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
-    v.sort();
-    v.dedup();
-    v
+    changes(repo).files
 }
 
 /// Untracked files that are not this task's work, so they stay out of its
@@ -474,10 +488,11 @@ fn held_back(
         return Ok((ran_with, citing));
     }
     if h.checked {
-        let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+        // The unnamed files are changes against HEAD: those not untracked
+        // are tracked changes.
         ran_with.extend(
             code.iter()
-                .filter(|f| tracked.contains(f))
+                .filter(|f| !untracked.contains(f.as_str()))
                 .map(|f| f.to_string()),
         );
         // A file new since the slice that the commit's own code names as
@@ -2226,8 +2241,10 @@ pub fn verify(
     }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
-    let all = changed_files(repo);
-    let untracked = ktesio_model::untracked(&repo.root);
+    let Changes {
+        files: all,
+        untracked,
+    } = changes(repo);
     let junk = junk_of(&untracked);
     let stray = strays(store, &t, &a, &untracked)?;
     // A planned task's commit holds only its own work: in a checkout that
@@ -2885,7 +2902,7 @@ pub fn verify(
             let only = if merging {
                 Ok(None)
             } else {
-                commit_moves(repo, store, &t, &msg, &mut out.moved)
+                commit_moves(repo, store, &t, &msg, &all, &mut out.moved)
                     .inspect(|moved| staged_moves.clone_from(moved))
                     .and_then(|moved| match &stray {
                         // git refuses a partial commit while a cherry-pick
@@ -3270,6 +3287,66 @@ mod tests {
     /// int-7j94kj#ac1: the lock a git error names, in English and in
     /// locales that quote it otherwise, so a held lock is waited out in
     /// any language.
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-7j94kj#ac5: one `git status` names what `git diff HEAD` and
+    /// `ls-files --others` did: the new path of a rename, names with
+    /// spaces, untracked files on their own, and before the first commit
+    /// everything staged.
+    #[test]
+    fn changes_come_from_one_status() {
+        let d = std::env::temp_dir().join(format!("kt-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
+        g(&["init", "-q"]);
+        put("src/old.txt", "one\ntwo\nthree\n");
+        put("src/keep.txt", "k\n");
+        put("src/gone.txt", "g\n");
+        g(&["add", "-A"]);
+        let c = changes(&repo);
+        assert_eq!(
+            c.files,
+            ["src/gone.txt", "src/keep.txt", "src/old.txt"],
+            "staged before the first commit"
+        );
+        assert!(c.untracked.is_empty());
+        g(&["commit", "-qm", "start"]);
+        assert!(changes(&repo).files.is_empty());
+
+        g(&["mv", "src/old.txt", "src/new name.txt"]);
+        put("src/keep.txt", "k2\n");
+        std::fs::remove_file(d.join("src/gone.txt")).unwrap();
+        std::fs::create_dir_all(d.join("src/fresh")).unwrap();
+        put("src/fresh/a b.txt", "x\n");
+        put(".DS_Store", "junk");
+        let c = changes(&repo);
+        assert_eq!(
+            c.files,
+            [
+                "src/fresh/a b.txt",
+                "src/gone.txt",
+                "src/keep.txt",
+                "src/new name.txt"
+            ]
+        );
+        assert_eq!(c.untracked, [".DS_Store", "src/fresh/a b.txt"]);
+    }
+
     #[test]
     fn the_held_lock_is_named_in_any_locale() {
         let en = "fatal: Unable to create '/r/.git/index.lock': File exists.";
