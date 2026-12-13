@@ -57,14 +57,14 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
 | the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 
-A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going.
+A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going. The task's `stash` is the stash commit's sha, which still names that stash after later stashes move `stash@{0}`; `git stash apply <sha>` restores the work.
 
 Each task in the reply has a `status`:
 
 | Status | Meaning |
 | --- | --- |
 | `done` | verified and committed |
-| `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash` |
+| `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash`, at the sha in `stash` |
 | `paused` | an assumption must be settled first, or its commit is held over changes it would leave out |
 | `skipped` | a task it depends on stopped or paused |
 | `capped` | a goal run's cap was reached before it started |
@@ -150,7 +150,7 @@ A goal run's reply has:
 | `pass` | true when the goal is done |
 | `stopped` | why it ended early |
 | `steps` | one per session: `intent`, `done`, `tokens`, `usd`, `ms` and `reply` |
-| `stashes` | the work of stopped tasks kept in `git stash`, when there is any |
+| `stashes` | the work of stopped tasks kept in `git stash`, when there is any, each as `<sha> ktb: stopped ...`. `git stash apply <sha>` restores one |
 | `cap` and `spent` | the cap, and the spend across the goal's counted runs. See [Spend caps](@/docs/budgets.md#spend-caps) |
 | `order` | on a dry run: the unfinished intents in build order |
 

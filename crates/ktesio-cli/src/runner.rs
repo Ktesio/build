@@ -41,6 +41,7 @@ pub struct TaskRun {
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sha: String,
+    /// The stash commit holding a stopped task's work (`git stash apply <sha>`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stash: String,
     /// Changes verify left out of the task's commit (see `VerifyOut`).
@@ -487,25 +488,8 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     tr.status = "stopped".into();
                     blocked.insert(row.idx);
                     // Keep the stopped branch's work, out of the way of the next task.
-                    let msg = format!("ktb: stopped {}", t.id);
-                    if git(
-                        &repo.root,
-                        &[
-                            "stash",
-                            "push",
-                            "-u",
-                            "-m",
-                            &msg,
-                            "--",
-                            ".",
-                            ":(exclude).ktesio",
-                        ],
-                    )
-                    .is_some()
-                        && git(&repo.root, &["stash", "list", "-1"])
-                            .is_some_and(|l| l.contains(&msg))
-                    {
-                        tr.stash = "stash@{0}".into();
+                    if let Some(sha) = stash_work(&repo.root, &format!("ktb: stopped {}", t.id)) {
+                        tr.stash = sha;
                     }
                     break;
                 }
@@ -526,6 +510,33 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Stash the tree's uncommitted work (`.ktesio` stays) as `msg` and return
+/// the stash commit's sha, or None when nothing was stashed. The sha keeps
+/// naming this stash after later stashes shift `stash@{0}`.
+pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
+    let push = git(
+        root,
+        &[
+            "stash",
+            "push",
+            "-u",
+            "-m",
+            msg,
+            "--",
+            ".",
+            ":(exclude).ktesio",
+        ],
+    )?;
+    // "No local changes to save" makes no stash, so an older one with the
+    // same message must not be taken for it.
+    if !push.contains(msg) {
+        return None;
+    }
+    let top = git(root, &["stash", "list", "-1", "--format=%H %s"])?;
+    let (sha, subject) = top.trim().split_once(' ')?;
+    subject.ends_with(msg).then(|| sha.to_string())
 }
 
 pub fn human(o: &RunOut) -> String {
