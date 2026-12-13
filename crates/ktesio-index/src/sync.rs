@@ -873,8 +873,9 @@ mod tests {
     fn a_same_size_edit_in_the_racy_second_is_seen() {
         let t = Tmp::new("racy");
         let f = t.0.join("src/a.rs");
-        // A whole second just ahead: racy however late the sync starts.
-        let at = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 1);
+        // A whole second a minute ahead: after the sync's start, so racy
+        // however late the sync starts.
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 60);
         let write = |src: &str| {
             fs::write(&f, src).unwrap();
             fs::File::options()
@@ -915,7 +916,8 @@ mod tests {
             let h = fs::File::options().write(true).open(&f).unwrap();
             h.set_modified(at).unwrap();
         };
-        let near = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 1);
+        // A minute ahead, so still racy however late the sync starts.
+        let near = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 60);
         let old = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         set("near.rs", near);
         set("old.rs", old);
