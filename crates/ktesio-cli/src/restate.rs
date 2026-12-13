@@ -225,6 +225,7 @@ pub fn restate(
             subject: r.meta.subject.clone(),
             source: r.meta.source.clone(),
             tracker: Some(r.meta.tracker.clone()),
+            copied: true,
             ..Default::default()
         },
     )?;
@@ -346,7 +347,11 @@ pub fn map_status(cwd: &Path, a: &mut Args) -> Result<Mapped> {
             "usage: ktb record intent --map-status [OLD=NEW ...] [--write]",
         ));
     };
-    let repo = Repo::discover(cwd)?;
+    map_in(&Repo::discover(cwd)?, pairs, write)
+}
+
+/// `--map-status` on `repo`, with the OLD=NEW `pairs` given.
+fn map_in(repo: &Repo, pairs: &[String], write: bool) -> Result<Mapped> {
     let statuses = Statuses::of(&Config::load(&repo.root)?);
     let mut given: Vec<(String, String)> = Vec::new();
     for p in pairs {
@@ -468,7 +473,7 @@ pub fn map_status(cwd: &Path, a: &mut Args) -> Result<Mapped> {
     let mut written = 0;
     if write {
         for (r, to) in &todo {
-            let out = restate(&repo, r, to, None, false).map_err(|e| {
+            let out = restate(repo, r, to, None, false).map_err(|e| {
                 Error::env(format!(
                     "{e}; {written} of {} intent(s) were restated before it: run the dry run again to see what is left",
                     todo.len()
@@ -550,6 +555,56 @@ mod tests {
         )
         .unwrap()
         .id
+    }
+
+    /// int-ax39nt#ac4: `--map-status --write` restating 100 of 300 intents
+    /// parses the intents once, about 300 times in all, not once more for
+    /// each restatement (about 35,000). The files are new, so every load
+    /// that is made parses the whole kind again.
+    #[test]
+    fn a_bulk_restate_parses_the_intents_once() {
+        let dir = std::env::temp_dir().join(format!("ktb-restate-bulk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".ktesio/intents")).unwrap();
+        std::fs::write(dir.join("ktesio.toml"), "").unwrap();
+        let _tmp = Tmp(dir.clone());
+        let setup = Repo::new(&dir);
+        for i in 0..300 {
+            let word = if i % 3 == 0 { "todo" } else { "open" };
+            let meta = ktesio_model::Meta {
+                id: String::new(),
+                kind: Kind::Intent,
+                title: format!("Work {i}"),
+                created: String::new(),
+                links: vec![],
+                supersedes: vec![],
+                paths: vec![format!("src/{i}.rs")],
+                tags: vec![format!("status-{word}")],
+                subject: String::new(),
+                source: String::new(),
+                tracker: String::new(),
+                check: String::new(),
+                severity: String::new(),
+                confidence: None,
+                leash: None,
+            };
+            setup.create(meta, "Why.\nac1: it works\n").unwrap();
+        }
+
+        let repo = Repo::new(&dir);
+        let out = map_in(&repo, &["todo=in-progress".to_string()], true).unwrap();
+        assert_eq!(out.written, 100);
+        let parsed = repo.parsed();
+        assert!(parsed <= 400, "{parsed} parses for 100 restatements");
+
+        let (all, _) = repo.load(&[Kind::Intent]).unwrap();
+        assert_eq!(all.len(), 400);
+        let new = all
+            .iter()
+            .find(|r| r.meta.id == out.restated[0].to)
+            .unwrap();
+        assert!(new.meta.tags.contains(&"status-in-progress".to_string()));
+        assert_eq!(new.meta.paths.len(), 1);
     }
 
     /// int-ax39nt#ac2: while a writer holds the moves lock and writes a

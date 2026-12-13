@@ -362,6 +362,7 @@ fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> 
                 subject: r.meta.subject.clone(),
                 source: r.meta.source.clone(),
                 tracker: Some(r.meta.tracker.clone()),
+                copied: true,
                 ..Default::default()
             },
         )?;
