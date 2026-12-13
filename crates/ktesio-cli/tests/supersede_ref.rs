@@ -33,6 +33,7 @@ impl Repo {
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("KTESIO_APPS_DIR", &self.dir)
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

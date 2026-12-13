@@ -169,6 +169,15 @@ pub(crate) fn report(root: &Path, name: &str, cmd: &str, text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn short_output_is_whole_and_silence_has_a_reason() {
         let e = "ok\nerror[E1]: bad\nmore\n";
@@ -244,6 +253,7 @@ mod tests {
     fn log_is_saved_when_lines_are_left_out() {
         let d = std::env::temp_dir().join(format!("ktesio-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         let long: String = (0..90).map(|i| format!("line {i}\n")).collect();
         let r = report(&d, "tsk-abc123", "make test", &long);
         assert!(
@@ -255,6 +265,5 @@ mod tests {
         // Output that fits needs no file.
         assert_eq!(report(&d, "x", "false", "boom\n"), "$ false\nboom");
         assert!(!d.join(".ktesio/cache/logs/x.log").exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
