@@ -450,6 +450,11 @@ fn drive(
         let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
             .map(|h| h.trim().to_string())
             .unwrap_or_default();
+        // Caught since the top of the loop: no session starts.
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!("interrupted by {}", signal::name(sig));
+            break;
+        }
         let row = meter_start(store, id, &format!("session {}", part.id))?;
         // The session's own group, listed on the first watch so a later
         // run can end it if this one dies.
@@ -479,6 +484,7 @@ fn drive(
                 // Planning changes no file for a while; nested runs watch
                 // their own attempts.
                 stall_s: 0,
+                nests: true,
             },
             &[
                 (ENV, id.to_string()),

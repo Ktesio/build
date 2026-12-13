@@ -17,6 +17,8 @@ pub const SIGHUP: i32 = 1;
 pub const SIGINT: i32 = 2;
 pub const SIGKILL: i32 = 9;
 pub const SIGTERM: i32 = 15;
+/// Sends nothing: [`kill`] with it only says whether the target exists.
+pub const PROBE: i32 = 0;
 
 /// What a running check is killed through, as `kill(2)` takes it: minus
 /// its process group, or its pid when it shares ktb's group; 0 when none.

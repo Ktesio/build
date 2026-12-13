@@ -331,9 +331,11 @@ fn ctrl_c_during_a_runs_check_stops_the_run() {
 }
 
 /// int-xnc5a1#ac2: Ctrl-C during a goal run ends the agent of its nested
-/// run within the TERM grace plus 1 s, closes every open spend row, marks
-/// the goal run stopped with no question open, removes its pids file and
-/// exits 130 with its reply.
+/// run within the TERM grace plus 1 s. The nested run settles first: it
+/// prints its reply, marks its slice stopped and meters what its agent
+/// reported. The goal run closes every open spend row, is marked stopped
+/// with no question open, removes its pids file and exits 130 with its
+/// reply.
 #[test]
 fn ctrl_c_to_a_goal_run_ends_its_agents_and_settles() {
     let r = Repo::new("goal");
@@ -365,4 +367,29 @@ fn ctrl_c_to_a_goal_run_ends_its_agents_and_settles() {
         !r.root().join(format!(".ktesio/cache/{run}.pids")).exists(),
         "the pids file is left"
     );
+    // The nested run was not killed before it settled.
+    let nested = std::fs::read_to_string(r.dir.join("tmp/run.out")).unwrap();
+    let nested: Value = serde_json::from_str(&nested)
+        .unwrap_or_else(|e| panic!("the nested run printed no reply ({e}): {nested:?}"));
+    assert_eq!(nested["interrupted"], "SIGTERM", "{nested}");
+    assert_eq!(nested["tasks"][0]["status"], "interrupted", "{nested}");
+    let plan: Value =
+        serde_json::from_str(&std::fs::read_to_string(r.dir.join("tmp/plan.out")).unwrap())
+            .unwrap();
+    let slice = plan["slice"].as_str().unwrap();
+    assert_eq!(
+        r.count(&format!(
+            "SELECT count(*) FROM slices WHERE id='{slice}' AND status='stopped'"
+        )),
+        1
+    );
+    let (tokens, usd): (i64, Option<f64>) = r
+        .db()
+        .query_row(
+            "SELECT tokens, usd FROM spend WHERE what LIKE 'tsk-%'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((tokens, usd), (100, Some(0.25)));
 }

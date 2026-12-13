@@ -354,13 +354,18 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 if let Some(why) = crate::goal::over(*cap, crate::goal::spent(store, run)?)
                     .filter(|_| !crate::cap::wait_kept(store, run, &part).unwrap_or(false))
                 {
+                    if signal::caught().is_some() {
+                        // Ctrl-C ended the wait: interrupted, not capped.
+                        tr.status = "interrupted".into();
+                        break;
+                    }
                     tr.status = "capped".into();
+                    capped = true;
                     tr.attempts.push(Attempt {
                         tier: t.tier.clone(),
                         failure: why,
                         ..Default::default()
                     });
-                    capped = true;
                     break;
                 }
             }
@@ -387,6 +392,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     tokens: ktesio_model::est_tokens(&text) as u64,
                     ..Default::default()
                 });
+                break;
+            }
+            // Caught while the attempt was being prepared: none starts.
+            if signal::caught().is_some() {
+                tr.status = "interrupted".into();
                 break;
             }
             let env = [
@@ -419,6 +429,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 ktesio_hosts::Limits {
                     timeout_s: cfg.run.timeout_s,
                     stall_s: cfg.run.stall_s,
+                    nests: false,
                 },
                 &env,
                 spend_row

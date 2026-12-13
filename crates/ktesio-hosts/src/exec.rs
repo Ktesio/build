@@ -164,6 +164,9 @@ pub struct Limits {
     pub timeout_s: u64,
     /// Seconds without a file change before the attempt counts as stuck; 0 = off.
     pub stall_s: u64,
+    /// The call runs a nested `ktb run` (a goal session): interrupted, its
+    /// group gets [`NEST_GRACE`] to end, not [`TERM_GRACE`].
+    pub nests: bool,
 }
 
 /// What runs a task: a known host or a custom command.
@@ -784,7 +787,14 @@ fn clip(s: &str, n: usize) -> String {
 const LINGER: Duration = Duration::from_secs(30);
 
 /// How long a Claude run gets to report after SIGTERM.
+#[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_secs(10);
+
+/// How long an interrupted goal session's group gets after SIGTERM: more
+/// than [`TERM_GRACE`], so a nested `ktb run` that gives its own agent the
+/// whole grace still settles its state and prints its reply.
+#[cfg(unix)]
+const NEST_GRACE: Duration = Duration::from_secs(15);
 
 /// How long the output readers get to finish once the host is gone. A
 /// process that left the host's group can hold its pipes open for ever.
@@ -1038,21 +1048,40 @@ pub fn exec_watched(
                 // run that finished but never exited still reports. An
                 // interrupted call is asked too, so a nested `ktb run` in
                 // it settles its own state.
+                let pgid = -(child.id().min(i32::MAX as u32) as i32);
+                let mut gone = false;
                 if watch_result || interrupted {
                     let _ = Command::new("kill")
                         .args(["-s", "TERM", "--", &format!("-{}", child.id())])
                         .stderr(Stdio::null())
                         .status();
+                    // Interrupted, the whole group must end, not only its
+                    // leader: a nested `ktb run` in it settles first.
+                    let grace = if interrupted && lim.nests {
+                        NEST_GRACE
+                    } else {
+                        TERM_GRACE
+                    };
                     let asked = Instant::now();
-                    while asked.elapsed() < TERM_GRACE && child.try_wait().ok().flatten().is_none()
-                    {
+                    let mut reaped = false;
+                    while asked.elapsed() < grace {
+                        reaped = reaped || child.try_wait().ok().flatten().is_some();
+                        if reaped
+                            && (!interrupted
+                                || !ktesio_model::signal::kill(pgid, ktesio_model::signal::PROBE))
+                        {
+                            gone = interrupted;
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 }
-                let _ = Command::new("kill")
-                    .args(["-s", "KILL", "--", &format!("-{}", child.id())])
-                    .stderr(Stdio::null())
-                    .status();
+                if !gone {
+                    let _ = Command::new("kill")
+                        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+                        .stderr(Stdio::null())
+                        .status();
+                }
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -1402,6 +1431,7 @@ mod tests {
             Limits {
                 timeout_s: 30,
                 stall_s: 1,
+                nests: false,
             },
             &[],
         )
@@ -1456,6 +1486,7 @@ mod tests {
             Limits {
                 timeout_s: 5,
                 stall_s: 0,
+                nests: false,
             },
             &[],
         )
@@ -1739,6 +1770,7 @@ mod tests {
             Limits {
                 timeout_s: 120,
                 stall_s: 0,
+                nests: false,
             },
             &[],
         )
@@ -1830,6 +1862,7 @@ mod tests {
             Limits {
                 timeout_s: 5,
                 stall_s: 0,
+                nests: false,
             },
             &[("KT_X", "y".into())],
         )
