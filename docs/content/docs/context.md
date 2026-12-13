@@ -20,7 +20,7 @@ A context pack is the part of the project one task needs: the records that apply
 
 Symbols come from tree-sitter. Supported languages are Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C# and Kotlin, plus Vue and Svelte script blocks and CSS/SCSS design tokens.
 
-Sync is incremental. An unchanged file costs a `stat`, and text that was embedded once is never embedded again. These files are skipped:
+Sync is incremental. An unchanged file costs a `stat`, and text that was embedded once is never embedded again. A file whose modified time is in whole seconds and under 2 s old when synced is hashed again on the next sync, so a same-size edit within that second is not missed. These files are skipped:
 
 - dependency folders, build output and folders whose name starts with a dot, such as `node_modules/`, `vendor/`, `target/` and `dist/`;
 - generated files, such as `*.min.js` and `*.pb.go`;
@@ -111,4 +111,4 @@ On a terminal the last line reports the size, as in this example:
 -- ~3120 tokens (estimated) of 4000 · 9 records · 6 files · 14 ms
 ```
 
-Packs are cached until the index changes, or for a task id until the task is amended, so asking twice costs nothing. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).
+Packs are cached until the index changes, or for a task id until the task is amended, so asking twice costs nothing. A sync clears the cache in the same transaction as its index writes, so one that fails part way never leaves a stale pack behind. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).

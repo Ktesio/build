@@ -672,6 +672,26 @@ mod tests {
         assert!(o.status.success(), "git {args:?}: {o:?}");
     }
 
+    /// Date every work-tree file 10 s back, so the index the next commit
+    /// writes holds no entry as new as itself. An entry written in the
+    /// same clock tick as the index is racy and read again from the work
+    /// tree, and on a fast machine that made blob counts flake.
+    fn backdate(root: &Path) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let (p, t) = (e.path(), e.file_type().unwrap());
+                if t.is_dir() && e.file_name() != ".git" {
+                    dirs.push(p);
+                } else if t.is_file() {
+                    let f = std::fs::File::options().write(true).open(&p).unwrap();
+                    f.set_modified(then).unwrap();
+                }
+            }
+        }
+    }
+
     fn write(root: &Path, p: &str, t: &str) {
         let f = root.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -841,6 +861,8 @@ mod tests {
         git(&root, &["rm", "-q", "src/f4.rs"]);
         write(&root, "src/new.rs", "// int-abcdef#ac3\n");
         std::os::unix::fs::symlink("a.rs", root.join("link.rs")).unwrap();
+        backdate(&root);
+        git(&root, &["update-index", "-q", "--refresh"]);
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "three"]);
         let revs = [
