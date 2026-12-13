@@ -2900,6 +2900,14 @@ pub fn verify(
         }
     }
 
+    // An MCP client that cancelled this verify after its last check (all
+    // cached, none to run, or the last one passed) gets no commit and no
+    // outcome, as if a check had been stopped. Only the commit itself,
+    // once started, runs to its end.
+    if ktesio_model::signal::cancelled() {
+        return Err(Error::env(format!("{}: cancelled", a.task)));
+    }
+
     // Outcome, attempts and next step.
     let attempts = t.attempts + 1;
     // A chore that passed by changing records alone is bookkeeping done

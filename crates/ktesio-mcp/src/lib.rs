@@ -633,18 +633,24 @@ fn respond(id: Value, result: Value) -> Value {
 /// What the reader thread knows of the worker's requests, behind one mutex.
 #[derive(Default)]
 struct Pending {
-    /// Requests handed to the worker and not yet answered.
+    /// Jobs handed to the worker and not yet answered.
     queued: usize,
-    /// The request id of the verify queued or in progress.
+    /// The request id of the verify queued or in progress, unless the
+    /// client cancelled it: a new verify is refused while one is set.
     verify: Option<Value>,
-    /// The client cancelled that verify.
-    cancel: bool,
+    /// The id of the verify the worker is running now.
+    running: Option<Value>,
+    /// Verifies the client cancelled that the worker has not finished.
+    cancelled: Vec<Value>,
 }
 
-/// A request for the worker thread, or a mark the reader waits on.
+/// Work for the worker thread.
 enum Job {
     Call(Box<Call>),
-    Drained(Sender<()>),
+    /// A batch that holds a request for the worker: its calls run in
+    /// order, and their replies go out in one array with the replies the
+    /// reader thread already gave its other members.
+    Batch(Vec<Call>, Vec<Value>),
 }
 
 struct Call {
@@ -695,21 +701,23 @@ impl Worker {
         }
     }
 
-    /// The pending verify's request id, if one is queued or in progress.
-    fn verify(&self) -> Option<Value> {
-        hold(&self.pending).verify.clone()
-    }
-
-    fn busy(&self) -> bool {
-        hold(&self.pending).queued > 0
+    /// Whether the worker holds a job, and the id of the verify pending
+    /// on it that was not cancelled.
+    fn state(&self) -> (bool, Option<Value>) {
+        let p = hold(&self.pending);
+        (p.queued > 0, p.verify.clone())
     }
 
     fn push(&self, job: Job) {
-        if let Job::Call(c) = &job {
+        {
             let mut p = hold(&self.pending);
             p.queued += 1;
-            if c.name == "verify" {
-                (p.verify, p.cancel) = (Some(c.id.clone()), false);
+            let calls = match &job {
+                Job::Call(c) => std::slice::from_ref(&**c),
+                Job::Batch(calls, _) => calls.as_slice(),
+            };
+            if let Some(v) = calls.iter().find(|c| c.name == "verify") {
+                p.verify = Some(v.id.clone());
             }
         }
         // The worker only stops once this sender is dropped.
@@ -718,22 +726,20 @@ impl Worker {
 
     /// `notifications/cancelled` for the pending verify's id: kill its
     /// check through the stored process group, or skip it if not started.
+    /// A new verify is taken at once and runs after it.
     fn cancel(&self, msg: &Value) {
         let Some(req) = msg.pointer("/params/requestId") else {
             return;
         };
         let mut p = hold(&self.pending);
-        if p.verify.as_ref() == Some(req) && !p.cancel {
-            p.cancel = true;
+        if p.verify.as_ref() != Some(req) {
+            return;
+        }
+        p.verify = None;
+        p.cancelled.push(req.clone());
+        if p.running.as_ref() == Some(req) {
             ktesio_model::signal::cancel();
         }
-    }
-
-    /// Wait until every request handed over so far is answered.
-    fn drain(&self) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.push(Job::Drained(tx));
-        let _ = rx.recv();
     }
 
     /// No more requests: wait for the queued ones to finish.
@@ -746,52 +752,81 @@ impl Worker {
 fn work(cwd: PathBuf, jobs: Receiver<Job>, pending: &Mutex<Pending>) {
     let mut server = Server::new(cwd);
     for job in jobs {
-        let Call {
-            id,
-            name,
-            args,
-            session,
-            client,
-            notes,
-        } = match job {
-            Job::Drained(tx) => {
-                let _ = tx.send(());
-                continue;
+        let reply = match job {
+            Job::Call(c) => {
+                let id = c.id.clone();
+                respond(id, run_call(&mut server, *c, pending))
             }
-            Job::Call(c) => *c,
-        };
-        (server.session, server.client) = (session, client);
-        let verify = name == "verify";
-        // Cleared under the lock the reader cancels under, so a cancel
-        // lands on this verify only.
-        let skip = verify && {
-            let p = hold(pending);
-            if !p.cancel {
-                ktesio_model::signal::uncancel();
+            Job::Batch(calls, mut replies) => {
+                for c in calls {
+                    let id = c.id.clone();
+                    replies.push(respond(id, run_call(&mut server, c, pending)));
+                }
+                Value::Array(replies)
             }
-            p.cancel
         };
-        let mut reply = if skip {
-            text_reply("verify cancelled: it had not started", true)
-        } else {
-            server.answer(&name, args)
-        };
+        // Only now, so a write the reader thread runs itself never runs
+        // before one queued earlier.
+        hold(pending).queued -= 1;
+        // A client gone mid-request still gets the rest of the queue run,
+        // as the reader thread would have.
+        let _ = send(&reply);
+    }
+}
+
+/// Run one request on the worker. A verify the client cancelled before
+/// it started is answered without running; one cancelled while it runs
+/// stops at its running or next check, and its error says it was
+/// cancelled.
+fn run_call(server: &mut Server, call: Call, pending: &Mutex<Pending>) -> Value {
+    let Call {
+        id,
+        name,
+        args,
+        session,
+        client,
+        notes,
+    } = call;
+    (server.session, server.client) = (session, client);
+    let verify = name == "verify";
+    // Under the lock the reader cancels under, so a cancel lands on this
+    // verify only.
+    let skip = verify && {
         let mut p = hold(pending);
-        if verify {
-            if p.cancel && !skip && reply["isError"] == true {
+        match p.cancelled.iter().position(|c| *c == id) {
+            Some(i) => {
+                p.cancelled.remove(i);
+                true
+            }
+            None => {
+                p.running = Some(id.clone());
+                ktesio_model::signal::uncancel();
+                false
+            }
+        }
+    };
+    let mut reply = if skip {
+        text_reply("verify cancelled: it had not started", true)
+    } else {
+        server.answer(&name, args)
+    };
+    if verify && !skip {
+        let mut p = hold(pending);
+        p.running = None;
+        ktesio_model::signal::uncancel();
+        if let Some(i) = p.cancelled.iter().position(|c| *c == id) {
+            p.cancelled.remove(i);
+            if reply["isError"] == true {
                 let text = reply.pointer("/content/0/text").and_then(Value::as_str);
                 let text = format!("verify cancelled: {}", text.unwrap_or(""));
                 reply = text_reply(&text, true);
             }
-            (p.verify, p.cancel) = (None, false);
-            ktesio_model::signal::uncancel();
         }
-        p.queued -= 1;
-        drop(p);
-        // A client gone mid-request still gets the rest of the queue run,
-        // as the reader thread would have.
-        let _ = send(&respond(id, with_notes(reply, notes)));
+        if p.verify.as_ref() == Some(&id) {
+            p.verify = None;
+        }
     }
+    with_notes(reply, notes)
 }
 
 /// Where the reader thread sends a request.
@@ -802,18 +837,47 @@ enum Route {
     Busy(Value),
 }
 
-fn route(msg: &Value, worker: Option<&Worker>) -> Route {
+/// Route `msg`, given whether the worker holds a job and the id of the
+/// verify pending on it.
+fn route(msg: &Value, busy: bool, verify: Option<&Value>) -> Route {
     if msg.get("id").is_none() || msg.get("method").and_then(Value::as_str) != Some("tools/call") {
         return Route::Here;
     }
     match msg.pointer("/params/name").and_then(Value::as_str) {
-        Some("verify") => match worker.and_then(Worker::verify) {
-            Some(running) => Route::Busy(running),
+        Some("verify") => match verify {
+            Some(running) => Route::Busy(running.clone()),
             None => Route::Worker,
         },
-        Some(t) if QUEUED.contains(&t) && worker.is_some_and(Worker::busy) => Route::Worker,
+        Some(t) if QUEUED.contains(&t) && busy => Route::Worker,
         _ => Route::Here,
     }
+}
+
+fn busy_reply(msg: &Value, running: &Value) -> Value {
+    let text = format!(
+        "verify already running (request {running}): wait for its reply, or send notifications/cancelled with its id"
+    );
+    respond(msg["id"].clone(), text_reply(&text, true))
+}
+
+/// A request for the worker, with what the reader thread knows of the
+/// session when it arrived.
+fn hand_over(server: &mut Server, msg: &Value) -> Call {
+    let (name, args) = tool_of(&msg["params"]);
+    let name = name.to_string();
+    let notes = server.notes(&name);
+    Call {
+        id: msg["id"].clone(),
+        name,
+        args,
+        session: server.session.clone(),
+        client: server.client.clone(),
+        notes,
+    }
+}
+
+fn is_cancel(m: &Value) -> bool {
+    m.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
 }
 
 /// Serve until stdin closes. `verify` runs on one worker thread, so other
@@ -863,37 +927,55 @@ fn read_loop(
                 continue;
             }
         };
+        let (mut busy, mut verify) = worker.as_ref().map(Worker::state).unwrap_or_default();
         if let Value::Array(batch) = &msg {
-            // A batch is answered as one array: it waits for the worker,
-            // then runs in order here, as every request did before.
-            if let Some(w) = worker.as_ref() {
-                w.drain();
+            // A batch is answered as one array. Its members are routed as
+            // single requests are, cancels first; when one goes to the
+            // worker, so does the array, and the reader reads on.
+            for m in batch.iter().filter(|m| is_cancel(m)) {
+                if let Some(w) = worker.as_ref() {
+                    w.cancel(m);
+                }
             }
-            let mut r = Vec::new();
-            for m in batch {
+            let (mut here, mut calls) = (Vec::new(), Vec::new());
+            for m in batch.iter().filter(|m| !is_cancel(m)) {
+                let to = route(m, busy, verify.as_ref());
+                if let Route::Busy(running) = &to {
+                    here.push(busy_reply(m, running));
+                    continue;
+                }
                 if server.wants_roots(m) {
                     let reply = lines.roots()?;
                     server.take_roots(reply.as_ref());
                 }
-                r.extend(server.handle(m));
+                if let Route::Worker = to {
+                    let call = hand_over(server, m);
+                    if call.name == "verify" {
+                        verify = Some(call.id.clone());
+                    }
+                    busy = true;
+                    calls.push(call);
+                } else {
+                    here.extend(server.handle(m));
+                }
             }
-            if !r.is_empty() {
-                send(&Value::Array(r))?;
+            if !calls.is_empty() {
+                let w = worker.get_or_insert_with(|| Worker::start(server.cwd.clone()));
+                w.push(Job::Batch(calls, here));
+            } else if !here.is_empty() {
+                send(&Value::Array(here))?;
             }
             continue;
         }
-        if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+        if is_cancel(&msg) {
             if let Some(w) = worker.as_ref() {
                 w.cancel(&msg);
             }
             continue;
         }
-        let to = route(&msg, worker.as_ref());
+        let to = route(&msg, busy, verify.as_ref());
         if let Route::Busy(running) = to {
-            let text = format!(
-                "verify already running (request {running}): wait for its reply, or send notifications/cancelled with its id"
-            );
-            send(&respond(msg["id"].clone(), text_reply(&text, true)))?;
+            send(&busy_reply(&msg, &running))?;
             continue;
         }
         if server.wants_roots(&msg) {
@@ -902,18 +984,9 @@ fn read_loop(
         }
         match to {
             Route::Worker => {
-                let (name, args) = tool_of(&msg["params"]);
-                let name = name.to_string();
-                let notes = server.notes(&name);
+                let call = hand_over(server, &msg);
                 let w = worker.get_or_insert_with(|| Worker::start(server.cwd.clone()));
-                w.push(Job::Call(Box::new(Call {
-                    id: msg["id"].clone(),
-                    name,
-                    args,
-                    session: server.session.clone(),
-                    client: server.client.clone(),
-                    notes,
-                })));
+                w.push(Job::Call(Box::new(call)));
             }
             _ => {
                 if let Some(r) = server.handle(&msg) {

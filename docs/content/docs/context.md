@@ -93,7 +93,7 @@ Agents call `pack` before they read code. The `ktb-build` skill does it for the 
 ktb pack int-0ke8et                                      # the pack for an intent
 ktb pack tsk-4fq2mx --tier deep                          # the pack for a planned task, at its tier
 ktb pack "add transfer fees" --file src/pay --tier fast  # free text, a folder in scope, the fast budget
-ktb pack --id dec-06c2yb --file src/mcp.rs               # one record and one file
+ktb pack --id dec-10ynjm --file src/mcp.rs               # one record and one file
 ```
 
 | Argument | What it does |

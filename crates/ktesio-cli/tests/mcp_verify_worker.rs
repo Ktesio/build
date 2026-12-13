@@ -23,6 +23,10 @@ impl Repo {
     /// A git repo whose one check writes its process group to `pg` beside
     /// the repo, then runs `rest`; and a change to verify.
     fn new(name: &str, rest: &str) -> Repo {
+        Repo::with(name, rest, "")
+    }
+    /// [`Repo::new`] with more `[verify]` settings.
+    fn with(name: &str, rest: &str, verify: &str) -> Repo {
         let dir =
             std::env::temp_dir().join(format!("ktesio-mcp-worker-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -43,7 +47,7 @@ impl Repo {
         r.put(
             "ktesio.toml",
             &format!(
-                "[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\ncommands = [{check:?}]\ntimeout_s = 300\n"
+                "[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\ncommands = [{check:?}]\ntimeout_s = 300\n{verify}"
             ),
         );
         r.put("src/a.txt", "one\n");
@@ -99,11 +103,16 @@ impl Repo {
     }
     /// The check's process group, once it has started.
     fn group(&self) -> i32 {
+        self.group_after(0)
+    }
+    /// The process group of a check other than the one in group `old`.
+    fn group_after(&self, old: i32) -> i32 {
         let t0 = Instant::now();
         loop {
             if let Some(n) = std::fs::read_to_string(self.pg_file())
                 .ok()
                 .and_then(|t| t.trim().parse().ok())
+                .filter(|n| *n != old)
             {
                 return n;
             }
@@ -128,8 +137,13 @@ impl Drop for Repo {
 
 /// Some process of group `pg` is still alive.
 fn alive(pg: i32) -> bool {
+    exists(&format!("-{pg}"))
+}
+
+/// `kill -0` reaches `target`, a pid or minus a process group.
+fn exists(target: &str) -> bool {
     Command::new("kill")
-        .args(["-0", "--", &format!("-{pg}")])
+        .args(["-0", "--", target])
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
@@ -195,8 +209,15 @@ impl Mcp {
                 Ok(line) => {
                     let v: Value = serde_json::from_str(&line)
                         .unwrap_or_else(|e| panic!("not one JSON message ({e}): {line}"));
-                    assert_eq!(v["jsonrpc"], "2.0", "{line}");
-                    self.seen.push(v);
+                    // A batch's replies come as one array.
+                    let all = match v {
+                        Value::Array(a) => a,
+                        v => vec![v],
+                    };
+                    for v in all {
+                        assert_eq!(v["jsonrpc"], "2.0", "{line}");
+                        self.seen.push(v);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => panic!(
                     "no reply to request {id} within {PATIENCE:?}; replies so far: {:?}",
@@ -346,4 +367,136 @@ fn a_cancelled_verify_ends_its_check() {
     }
     std::fs::remove_file(r.pg_file()).unwrap();
     assert_eq!(m.ids(), [1, 3, 2, 4, 5]);
+}
+
+/// Wait until no process of group `pg` is left. The check would sleep far
+/// longer than the bound, which is generous for a loaded runner.
+fn gone(pg: i32) {
+    gone_target(&format!("-{pg}"));
+}
+
+fn gone_target(target: &str) {
+    let t0 = Instant::now();
+    while exists(target) {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "check group lives on"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn cancel(id: i64) -> Value {
+    json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})
+}
+
+/// int-r8rhdc#ac1: a JSON-RPC batch sent while a verify runs is answered
+/// at once, and so is what follows it. int-r8rhdc#ac4: a cancel sent
+/// after the batch, or inside one, still ends the check. int-r8rhdc#ac3:
+/// a write in a batch waits for the verify, and the batch's replies come
+/// in one array after it.
+#[test]
+fn a_batch_during_verify_holds_back_neither_replies_nor_a_cancel() {
+    let r = Repo::new("batch", "sleep 120");
+    let mut m = Mcp::start(&r);
+    m.tool(2, "verify", json!({"task":"Change a"}));
+    let pg = r.group();
+    m.send(json!([
+        {"jsonrpc":"2.0","id":3,"method":"ping"},
+        {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":{}}}
+    ]));
+    m.tool(5, "status", json!({}));
+    m.reply(3);
+    assert!(!text(&m.reply(4)).0);
+    m.reply(5);
+    assert!(alive(pg), "the check ended before the batch was answered");
+    m.send(cancel(2));
+    let (bad, t) = text(&m.reply(2));
+    assert!(bad && t.starts_with("verify cancelled: "), "{t}");
+    gone(pg);
+    // A cancel inside a batch, beside a write that waits for the verify.
+    m.tool(6, "verify", json!({"task":"Change a"}));
+    let pg = r.group_after(pg);
+    m.send(json!([
+        cancel(6),
+        {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"record","arguments":{"kind":"decision","title":"Batched record","body":"After the verify."}}},
+        {"jsonrpc":"2.0","id":8,"method":"ping"}
+    ]));
+    let (bad, t) = text(&m.reply(6));
+    assert!(bad && t.starts_with("verify cancelled: "), "{t}");
+    gone(pg);
+    let (bad, rec) = text(&m.reply(7));
+    assert!(!bad, "record: {rec}");
+    m.reply(8);
+    std::fs::remove_file(r.pg_file()).unwrap();
+    assert_eq!(m.ids()[..5], [1, 3, 4, 5, 2]);
+    assert!(m.arrived(6) < m.arrived(7) && m.arrived(6) < m.arrived(8));
+}
+
+/// int-r8rhdc#ac2 and int-r8rhdc#ac4: a verify sent right after a cancel
+/// is taken, not refused as already running, and runs once the cancelled
+/// one has stopped.
+#[test]
+fn a_verify_sent_after_a_cancel_is_taken() {
+    let r = Repo::new("retry", "sleep 120");
+    let mut m = Mcp::start(&r);
+    m.tool(2, "verify", json!({"task":"Change a"}));
+    let pg = r.group();
+    m.send(cancel(2));
+    m.tool(3, "verify", json!({"task":"Change a"}));
+    let (bad, t) = text(&m.reply(2));
+    assert!(bad && t.starts_with("verify cancelled: "), "{t}");
+    gone(pg);
+    let pg = r.group_after(pg);
+    assert!(m.seen.iter().all(|v| v["id"] != 3), "{:?}", m.seen);
+    m.send(cancel(3));
+    let (bad, t) = text(&m.reply(3));
+    assert!(bad && t.starts_with("verify cancelled: "), "{t}");
+    gone(pg);
+    std::fs::remove_file(r.pg_file()).unwrap();
+}
+
+/// int-r8rhdc#ac4: a verify cancelled once its checks are behind it (all
+/// cached here) commits nothing and replies with a cancelled error.
+#[test]
+fn a_verify_cancelled_after_its_checks_commits_nothing() {
+    let r = Repo::new("cached", "true");
+    let mut m = Mcp::start(&r);
+    m.tool(2, "verify", json!({"task":"Change a"}));
+    let (bad, t) = text(&m.reply(2));
+    assert!(!bad, "{t}");
+    m.tool(3, "verify", json!({"task":"Change a","commit":true}));
+    // Long enough for the worker to start it, far shorter than a verify.
+    std::thread::sleep(Duration::from_millis(20));
+    m.send(cancel(3));
+    let (bad, t) = text(&m.reply(3));
+    assert!(bad && t.starts_with("verify cancelled: "), "{t}");
+    let o = Command::new("git")
+        .args(["rev-list", "--count", "HEAD"])
+        .current_dir(r.root())
+        .output()
+        .unwrap();
+    std::fs::remove_file(r.pg_file()).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "1",
+        "it committed"
+    );
+}
+
+/// int-r8rhdc#ac4: with `detach = false` the check has no group of its
+/// own, so the cancelled error says what it started may still run.
+#[test]
+fn a_cancel_with_detach_off_says_what_may_run_on() {
+    let r = Repo::with("nodetach", "sleep 120", "detach = false\n");
+    let mut m = Mcp::start(&r);
+    m.tool(2, "verify", json!({"task":"Change a"}));
+    // The shell's pid: it runs `sleep` in its place.
+    let pid = r.group();
+    m.send(cancel(2));
+    let (bad, t) = text(&m.reply(2));
+    gone_target(&pid.to_string());
+    std::fs::remove_file(r.pg_file()).unwrap();
+    assert!(bad && t.starts_with("verify cancelled: "), "{t}");
+    assert!(t.contains("detach is off"), "{t}");
 }

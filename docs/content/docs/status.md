@@ -224,7 +224,7 @@ The default scope covers records whose `paths` match files changed since `HEAD`,
 An example:
 
 ```text
-warn  stale         dec-06c2yb (Hand-rolled synchronous MCP server, not rmcp) covers changed code: crates/ktesio-mcp/src/lib.rs; is it still true? If so: `ktb check --confirm dec-06c2yb`
+warn  stale         dec-10ynjm (Hand-rolled synchronous MCP server with one verify worker thread) covers changed code: crates/ktesio-mcp/src/lib.rs; is it still true? If so: `ktb check --confirm dec-10ynjm`
 ok · 212 records · 1 finding(s) · 41 ms
 ```
 
