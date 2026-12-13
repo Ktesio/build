@@ -534,9 +534,25 @@ fn lossy(v: Vec<u8>) -> String {
 /// plus the signal: the check's own group never sees the terminal's
 /// Ctrl-C, and nothing else would end it once ktb is gone. Inside `ktb
 /// run` ([`signal::nested`]) it fails with an error instead, so the run
-/// can settle its state first, and no outcome is recorded.
+/// can settle its state first, and no outcome is recorded. A verify the
+/// MCP client cancelled ([`signal::cancel`]) fails the same way, with no
+/// outcome recorded: the running check is killed with its group, and a
+/// later one never starts.
 pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let t0 = Instant::now();
+    let cancelled = || {
+        // Without its own group only the shell is killed: what it started
+        // lives on. Windows ends the whole tree whatever `detach` says.
+        let note = if v.detach || cfg!(windows) {
+            ""
+        } else {
+            " (detach is off: what it started may still be running)"
+        };
+        Error::env(format!("{cmd}: cancelled{note}"))
+    };
+    if signal::cancelled() {
+        return Err(cancelled());
+    }
     let mut c = Command::new("sh");
     c.arg("-c")
         .arg(format!("exec 2>&1; {cmd}"))
@@ -561,7 +577,9 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let nested = signal::nested();
     let mut child = c.spawn().map_err(|e| Error::env(format!("{cmd}: {e}")))?;
     let group = cfg!(unix) && v.detach;
-    let running = signal::Running::new(child.id(), group);
+    // Taken off the list before the child is reaped, so a kill from
+    // another thread never reaches a group id that may be reused.
+    let mut running = Some(signal::Running::new(child.id(), group));
     let mut pipe = child.stdout.take().expect("piped");
     let buf = Arc::new(Mutex::new(Some(Capped::default())));
     let sink = buf.clone();
@@ -599,14 +617,20 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     };
     let status = loop {
         if let Some(sig) = signal::caught() {
+            drop(running.take());
             end(&mut child);
-            drop(running);
             return Err(interrupted(sig));
+        }
+        if signal::cancelled() {
+            drop(running.take());
+            end(&mut child);
+            return Err(cancelled());
         }
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
         if t0.elapsed() >= limit {
+            drop(running.take());
             end(&mut child);
             break None;
         }
@@ -621,6 +645,11 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     if let Some(sig) = signal::caught() {
         end(&mut child);
         return Err(interrupted(sig));
+    }
+    // The check has ended and been reaped: a cancel now fails the verify,
+    // and kills nothing.
+    if signal::cancelled() {
+        return Err(cancelled());
     }
     // Something the command started may live on and hold the pipe open (a
     // server left in the background): give the reader a moment to drain,
