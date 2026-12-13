@@ -4,7 +4,9 @@
 //! chose through the host's CLI, then `verify`. A failure retries once at
 //! the same tier with the failure in the prompt, then escalates one tier,
 //! then stops that branch only; its dependents are skipped and its work is
-//! stashed, so other branches keep going.
+//! stashed, so other branches keep going. A host failure (an outage or a
+//! quota, not the model) stops the whole run with no outcome recorded and
+//! the slice still open.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -37,6 +39,10 @@ pub struct TaskRun {
     /// done, stopped, paused (an assumption needs settling), skipped (a
     /// dependency stopped or paused), capped (a goal run's cap is reached),
     /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
+    /// unavailable (the host failed: the task keeps its state, records no
+    /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
+    /// stays in the tree and the run stops), removed (a re-plan dropped it
+    /// mid-run; a running attempt's work is stashed and the run goes on),
     /// or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
@@ -63,6 +69,10 @@ pub struct RunOut {
     /// The signal that ended the run early: SIGINT, SIGTERM or SIGHUP.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub interrupted: String,
+    /// Why the run stopped early, other than a signal: `host unavailable:
+    /// <error>` or `verify failed: <error>`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stopped: String,
     pub ms: u64,
 }
 
@@ -77,7 +87,7 @@ struct Row {
 }
 
 fn rows(store: &Store, slice: &str) -> Result<Vec<Row>> {
-    let st = |e: ktesio_store::rusqlite::Error| Error::env(format!("state: {e}"));
+    let st = |e: ktesio_store::rusqlite::Error| Error::env(ktesio_store::sql_error("state", &e));
     let mut q = store
         .conn
         .prepare("SELECT id, idx, grp, goal, files, depends, status FROM tasks WHERE slice=?1 ORDER BY grp, idx")
@@ -252,6 +262,15 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             "ktb run takes a slice id (slc-...) or a task id (tsk-...)",
         ));
     };
+    // One run per checkout: a second one would race the first over the
+    // tree, the index and the same tasks. Held until the run returns; the
+    // OS lets go of it however ktb exits (dec-wxpr8d). A dry run starts
+    // nothing, so it needs none.
+    let _run_lock = if a.dry_run {
+        None
+    } else {
+        Some(run_lock(&repo.root)?)
+    };
     let all = rows(store, &slice)?;
     if all.is_empty() {
         // Run state is this checkout's; the slice's commits travel with
@@ -334,7 +353,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 tr.status = "interrupted".into();
                 break;
             }
-            let t = ktesio_guard::task(store, &row.id)?.expect("planned");
+            // A re-plan while this run was going removed the task: nothing
+            // is left to run for it, and the run goes on.
+            let Some(t) = ktesio_guard::task(store, &row.id)? else {
+                tr.status = "removed".into();
+                break;
+            };
             let tier = tier_cfg(cfg, &host, &t.tier);
             let pk = ktesio_context::pack(
                 repo,
@@ -441,11 +465,55 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             if let Some(row) = spend_row {
                 crate::goal::settle(store, row, &usage)?;
             }
-            let ex = ex?;
             let tokens = usage.total();
+            out.tokens += tokens;
+            match usage.usd {
+                Some(u) => out.usd += u,
+                // A host that never started cost nothing, reported or not.
+                None if ex.is_ok() => out.usd_partial = true,
+                None => {}
+            }
+            let model = if usage.model.is_empty() {
+                tier.model.clone()
+            } else {
+                usage.model.clone()
+            };
+            // The host failed, not the model (it never started, or exited
+            // with no output and no change, or its API returned an error):
+            // no verify, no outcome, the task keeps its state and the run
+            // stops; a quota or an outage outlasts any retry here. A host
+            // that exited on a signal ktb caught too was interrupted.
+            let host_down = match &ex {
+                Err(e) => Some(e.to_string()),
+                Ok(e) if e.host_failed && !e.interrupted && signal::caught().is_none() => Some(
+                    [e.error.trim(), e.reply.trim()]
+                        .into_iter()
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("it exited with no reply")
+                        .to_string(),
+                ),
+                Ok(_) => None,
+            };
+            if let Some(why) = host_down {
+                let why = format!("host unavailable: {why}");
+                tr.status = "unavailable".into();
+                tr.attempts.push(Attempt {
+                    tier: t.tier.clone(),
+                    model,
+                    effort: tier.effort.clone(),
+                    ok: false,
+                    tokens,
+                    usd: usage.usd,
+                    ms: ex.as_ref().map(|e| e.ms).unwrap_or(0),
+                    failure: why.clone(),
+                });
+                out.stopped = why;
+                break;
+            }
+            let ex = ex?;
             // Interrupted: no verify and no outcome; the work stays in the
             // tree for the person who stopped it.
-            let v = if ex.interrupted {
+            let v = if ex.interrupted || (ex.host_failed && signal::caught().is_some()) {
                 None
             } else {
                 match ktesio_verify::verify(
@@ -469,23 +537,53 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     Ok(v) => Some(v),
                     // A check ended by the signal: no outcome was recorded.
                     Err(_) if signal::caught().is_some() => None,
-                    Err(e) => return Err(e),
+                    // A re-plan removed the task while its attempt ran:
+                    // nothing to verify it against. Its work is stashed, as
+                    // a stopped task's is, so the next task's verify
+                    // neither holds on it nor commits it; the run goes on.
+                    Err(_) if ktesio_guard::task(store, &t.id)?.is_none() => {
+                        tr.status = "removed".into();
+                        if let Some(sha) = stash_work(&repo.root, &format!("ktb: removed {}", t.id))
+                        {
+                            tr.stash = sha;
+                        }
+                        tr.attempts.push(Attempt {
+                            tier: t.tier.clone(),
+                            model,
+                            effort: tier.effort.clone(),
+                            ok: false,
+                            tokens,
+                            usd: usage.usd,
+                            ms: ex.ms,
+                            failure: REMOVED.into(),
+                        });
+                        break;
+                    }
+                    // Verify itself failed (git, the state store): the run
+                    // stops with its reply, the work left in the tree.
+                    Err(e) => {
+                        let why = format!("verify failed: {e}");
+                        tr.status = "error".into();
+                        tr.attempts.push(Attempt {
+                            tier: t.tier.clone(),
+                            model,
+                            effort: tier.effort.clone(),
+                            ok: false,
+                            tokens,
+                            usd: usage.usd,
+                            ms: ex.ms,
+                            failure: why.clone(),
+                        });
+                        out.stopped = why;
+                        break;
+                    }
                 }
             };
-            out.tokens += tokens;
-            match usage.usd {
-                Some(u) => out.usd += u,
-                None => out.usd_partial = true,
-            }
             let Some(v) = v else {
                 tr.status = "interrupted".into();
                 tr.attempts.push(Attempt {
                     tier: t.tier.clone(),
-                    model: if usage.model.is_empty() {
-                        tier.model.clone()
-                    } else {
-                        usage.model.clone()
-                    },
+                    model,
                     effort: tier.effort.clone(),
                     ok: false,
                     tokens,
@@ -519,11 +617,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             }
             tr.attempts.push(Attempt {
                 tier: t.tier.clone(),
-                model: if usage.model.is_empty() {
-                    tier.model.clone()
-                } else {
-                    usage.model.clone()
-                },
+                model,
                 effort: tier.effort.clone(),
                 ok: v.pass,
                 tokens,
@@ -560,16 +654,61 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             out.interrupted = signal::name(sig);
             break;
         }
+        if !out.stopped.is_empty() {
+            break;
+        }
     }
-    out.pass = out.interrupted.is_empty() && out.tasks.iter().all(|t| t.status == "done");
-    if !a.dry_run && only.is_none() {
-        let status = if out.pass { "done" } else { "stopped" };
+    // A re-plan may change the slice under the run: dropping tasks (then
+    // `removed`, or gone while verify ran) or adding some. What the slice
+    // holds now decides whether it is done.
+    let now = rows(store, &slice)?;
+    let replanned = out.tasks.iter().any(|t| t.status == "removed")
+        || now.iter().map(|r| &r.id).collect::<BTreeSet<_>>()
+            != all.iter().map(|r| &r.id).collect::<BTreeSet<_>>();
+    out.pass = out.interrupted.is_empty()
+        && out.stopped.is_empty()
+        && if only.is_some() {
+            // A single task passes when it ran to done; a removed one didn't.
+            out.tasks.iter().all(|t| t.status == "done")
+        } else {
+            out.tasks
+                .iter()
+                .all(|t| t.status == "done" || t.status == "removed")
+                && !now.is_empty()
+                && now.iter().all(|r| r.status == "done")
+        };
+    // A host failure leaves the slice open, so a bare `ktb run` and
+    // `ktb status` lead back to its planned task once the host is back.
+    let host_down = out.tasks.iter().any(|t| t.status == "unavailable");
+    let failed = !out.interrupted.is_empty()
+        || !out.stopped.is_empty()
+        || out
+            .tasks
+            .iter()
+            .any(|t| !matches!(t.status.as_str(), "done" | "removed" | "unavailable"));
+    let status = if out.pass {
+        Some("done")
+    } else if host_down {
+        Some("open")
+    } else if failed || !replanned {
+        Some("stopped")
+    } else {
+        // Only tasks a re-plan added are left: the slice stays open for
+        // the next run.
+        None
+    };
+    if let Some(status) = status.filter(|_| !a.dry_run && only.is_none()) {
+        // A run never reopens a closed slice. After a re-plan it changes
+        // only a slice still open, so it keeps the status the re-plan and
+        // verify set (dec-yq0md3).
+        let sql = if replanned {
+            "UPDATE slices SET status=?2 WHERE id=?1 AND status='open'"
+        } else {
+            "UPDATE slices SET status=?2 WHERE id=?1 AND status!='closed'"
+        };
         store
             .conn
-            .execute(
-                "UPDATE slices SET status=?2 WHERE id=?1",
-                params![slice, status],
-            )
+            .execute(sql, params![slice, status])
             .map_err(|e| Error::env(e.to_string()))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
@@ -603,6 +742,28 @@ pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
     subject.ends_with(msg).then(|| sha.to_string())
 }
 
+/// Why a task is `removed`: a re-plan dropped it while the run went on.
+const REMOVED: &str = "removed by a re-plan";
+
+/// Where the run lock lives: beside the state it guards.
+const RUN_LOCK: &str = ".ktesio/cache/run.lock";
+
+/// Take the checkout's run lock at once, or say who holds it.
+fn run_lock(root: &std::path::Path) -> Result<ktesio_model::FileLock> {
+    let p = root.join(RUN_LOCK);
+    match ktesio_model::lock_file(&p, std::time::Duration::ZERO) {
+        Ok(Some(l)) => Ok(l),
+        Ok(None) => {
+            let who =
+                ktesio_model::lock_holder(&p).map_or(String::new(), |pid| format!(" (pid {pid})"));
+            Err(Error::env(format!(
+                "another `ktb run`{who} is running in this checkout ({RUN_LOCK}); wait for it to finish or stop it, or run from another worktree"
+            )))
+        }
+        Err(e) => Err(Error::env(format!("{RUN_LOCK}: {e}"))),
+    }
+}
+
 pub fn human(o: &RunOut) -> String {
     let mut s = String::new();
     for t in &o.tasks {
@@ -634,6 +795,8 @@ pub fn human(o: &RunOut) -> String {
             for l in a.failure.lines().take(6) {
                 s.push_str(&format!("    {l}\n"));
             }
+        } else if t.status == "removed" {
+            s.push_str(&format!("    {REMOVED}\n"));
         }
     }
     let usd = if o.usd_partial && o.usd == 0.0 {
@@ -643,6 +806,11 @@ pub fn human(o: &RunOut) -> String {
     };
     if !o.interrupted.is_empty() {
         s.push_str(&format!("interrupted by {}\n", o.interrupted));
+    }
+    if o.tasks.iter().any(|t| t.status == "unavailable") {
+        s.push_str("run stopped: the host failed; the task is left to run again later\n");
+    } else if !o.stopped.is_empty() {
+        s.push_str("run stopped: verify failed\n");
     }
     s.push_str(&format!(
         "{} · {} · {} tokens · {usd} · {:.1} s\n",

@@ -17,7 +17,7 @@ pub const ASKING: &[&str] = &["keep", "pause", "kill"];
 pub const PAUSED: &[&str] = &["continue", "redo", "kill"];
 
 fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
 }
 
 fn now() -> i64 {
@@ -220,16 +220,25 @@ impl Asker<'_> {
 /// A nested run found the cap reached before an attempt: wait while the
 /// question is open. True when the person kept `part`'s session running.
 /// No question within a few seconds (no goal session watching) is a no,
-/// and so is Ctrl-C, SIGTERM or SIGHUP.
+/// and so is Ctrl-C, SIGTERM or SIGHUP, or a goal run whose `ktb` died
+/// with the question open (its lock is free, dec-a67bmb). A paused
+/// question waits as long as the goal run lives.
 pub fn wait_kept(store: &Store, run: &str, part: &str) -> Result<bool> {
+    // An in-memory store has no cache folder: no lock to check.
+    let cache = store.path.parent().filter(|p| !p.as_os_str().is_empty());
     let mut quiet = Instant::now();
     loop {
         if ktesio_model::signal::caught().is_some() {
             return Ok(false);
         }
         let (ask, _, _, p) = state(store, run)?;
+        if ask == "kept" && p == part {
+            return Ok(true);
+        }
+        if cache.is_some_and(|c| !ktesio_guard::goal_alive(c, run)) {
+            return Ok(false);
+        }
         match ask.as_str() {
-            "kept" if p == part => return Ok(true),
             "asking" | "paused" => quiet = Instant::now(),
             "" if quiet.elapsed() < Duration::from_secs(10) => {}
             _ => return Ok(false),
@@ -302,6 +311,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A file store in a fresh temp folder, with goal run `run-a` asking
+    /// about `int-bbbbbb`.
+    fn asking_store(name: &str) -> (Store, Rm) {
+        let dir = std::env::temp_dir().join(format!(
+            "ktesio-cap-{name}-{}-{}",
+            std::process::id(),
+            ktesio_model::new_id("t")
+        ));
+        let rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir).unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO goal_runs(id, goal, at, max_usd, max_tokens, status, ask, ask_part)
+                 VALUES('run-a', 'int-aaaaaa', 0, 1, 0, 'running', 'asking', 'int-bbbbbb')",
+                [],
+            )
+            .unwrap();
+        (s, rm)
+    }
+
+    /// int-xnc5a1#ac4: a nested run stops waiting for a cap answer once
+    /// the goal run's `ktb` has died (its lock is free), though the
+    /// question still says asking, yet takes a keep it finds first.
+    #[test]
+    fn wait_kept_ends_when_the_goal_run_died() {
+        let (s, rm) = asking_store("dead");
+        let lock = ktesio_guard::goal_lock(&rm.0.join(".ktesio/cache"), "run-a");
+        drop(
+            ktesio_model::lock_file(&lock, Duration::ZERO)
+                .unwrap()
+                .unwrap(),
+        );
+        let t0 = Instant::now();
+        assert!(!wait_kept(&s, "run-a", "int-bbbbbb").unwrap());
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        keep(&s, "run-a", "int-bbbbbb").unwrap();
+        assert!(wait_kept(&s, "run-a", "int-bbbbbb").unwrap());
+    }
+
+    /// int-xnc5a1#ac4: a paused question waits for as long as the goal
+    /// run lives, so a continue after a long inspection still lets the
+    /// nested run go on.
+    #[test]
+    fn wait_kept_waits_out_a_live_pause() {
+        let (s, rm) = asking_store("paused");
+        let cache = rm.0.join(".ktesio/cache");
+        let held =
+            ktesio_model::lock_file(&ktesio_guard::goal_lock(&cache, "run-a"), Duration::ZERO)
+                .unwrap()
+                .unwrap();
+        set(&s, "run-a", "paused", None).unwrap();
+        let db = s.path.clone();
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let c = ktesio_store::rusqlite::Connection::open(db).unwrap();
+            c.busy_timeout(Duration::from_secs(5)).unwrap();
+            c.execute("UPDATE goal_runs SET ask='kept' WHERE id='run-a'", [])
+                .unwrap();
+        });
+        let t0 = Instant::now();
+        assert!(wait_kept(&s, "run-a", "int-bbbbbb").unwrap());
+        assert!(t0.elapsed() >= Duration::from_millis(1500));
+        answer.join().unwrap();
+        drop(held);
     }
 
     /// int-ctxn13#ac1: STOP and CONT reach the session's group and the

@@ -94,6 +94,12 @@ pub struct ExecOut {
     /// Ended because ktb caught SIGINT, SIGTERM or SIGHUP
     /// ([`ktesio_model::signal::caught`]) while it ran.
     pub interrupted: bool,
+    /// The host failed, not the model: it exited without success having
+    /// produced no output tokens and changed nothing in the work tree, or
+    /// it reported an error from its model API with a status ([`api_error`]),
+    /// also in a result it lingered after. Never set for a call that was
+    /// stopped, timed out or interrupted.
+    pub host_failed: bool,
 }
 
 /// Names a file where [`exec`] lists the process group of each child it
@@ -742,10 +748,18 @@ fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf>
 
 /// A cheap fingerprint of the working tree's changes: changed paths with
 /// their size and modified time. None when `root` is not a git work tree.
+/// Read-only: `--no-optional-locks` keeps git from taking `.git/index.lock`
+/// to refresh the index while the agent may be running git itself.
 fn tree_print(root: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let o = Command::new("git")
-        .args(["status", "--porcelain", "-uall", "-z"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-uall",
+            "-z",
+        ])
         .current_dir(root)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -869,6 +883,9 @@ pub fn exec_watched(
         use std::os::unix::process::CommandExt;
         c.process_group(0);
     }
+    // The tree as the host found it, read before it starts, to tell a host
+    // that failed before doing anything from a model that failed at the work.
+    let before = tree_print(root);
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
@@ -957,11 +974,7 @@ pub fn exec_watched(
     let limit = Duration::from_secs(timeout_s.max(1));
     let stall = Duration::from_secs(lim.stall_s);
     let every = Duration::from_secs(10).min(stall.max(Duration::from_secs(1)));
-    let mut print = if lim.stall_s > 0 {
-        tree_print(root)
-    } else {
-        None
-    };
+    let mut print = if lim.stall_s > 0 { before } else { None };
     let (mut changed_at, mut looked_at) = (Instant::now(), Instant::now());
     let mut stalled = false;
     let mut lingered = false;
@@ -1197,15 +1210,86 @@ pub fn exec_watched(
             .collect::<Vec<_>>()
             .join("\n");
     }
+    let ok = ok && (exited_ok || lingered);
+    // A host that exited on its own without success: an API error with a
+    // status, or no model output and no change, is the host's failure. One
+    // ended after its result lingered still reported that result.
+    let mut host_failed = false;
+    if !ok && (status.is_some() || lingered) && !stopped && !interrupted {
+        if let Some(e) = api_error(runner, &stdout) {
+            if host_error.is_empty() {
+                host_error = clip(&e, 500);
+            }
+            host_failed = true;
+        } else if !lingered {
+            // A custom runner reports one total, kept as input.
+            let produced = match runner {
+                Runner::Cmd(_) => usage.total(),
+                _ => usage.output,
+            };
+            host_failed = produced == 0 && before.is_some() && tree_print(root) == before;
+        }
+    }
     Ok(ExecOut {
-        ok: ok && (exited_ok || lingered),
+        ok,
         stuck: status.is_none() && !lingered && !stopped && !interrupted,
         reply: clip(&reply, 2000),
         error: host_error,
         usage,
         ms: t0.elapsed().saturating_sub(held).as_millis() as u64,
         interrupted,
+        host_failed,
     })
+}
+
+/// An error the host says its model API returned with a status, which no
+/// later step recovered from: a Claude Code result with `is_error` that
+/// has an `api_error_status` or whose text starts with "API Error", or an
+/// OpenCode `error` event named `APIError` or carrying a `statusCode`.
+fn api_error(runner: &Runner, stdout: &str) -> Option<String> {
+    let events = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    match runner {
+        Runner::Claude => {
+            let v = events
+                .rev()
+                .find(|v| v.get("type").and_then(Value::as_str) == Some("result"))?;
+            let text = v.get("result").and_then(Value::as_str).unwrap_or("");
+            let status = v.get("api_error_status").and_then(Value::as_u64);
+            (v.get("is_error").and_then(Value::as_bool) == Some(true)
+                && (status.is_some() || text.trim_start().starts_with("API Error")))
+            .then(|| match status {
+                Some(s) if !text.contains(&s.to_string()) => format!("API error {s}: {text}"),
+                _ => text.to_string(),
+            })
+        }
+        Runner::Opencode => {
+            let mut last = None;
+            for v in events {
+                match v["type"].as_str().unwrap_or("") {
+                    "error" => {
+                        let e = &v["error"];
+                        let status = e["data"]["statusCode"].as_u64();
+                        if status.is_some() || e["name"].as_str() == Some("APIError") {
+                            let msg = e["data"]["message"]
+                                .as_str()
+                                .or_else(|| e["message"].as_str())
+                                .unwrap_or("API error");
+                            last = Some(match status {
+                                Some(s) => format!("API error {s}: {msg}"),
+                                None => msg.to_string(),
+                            });
+                        }
+                    }
+                    "step_finish" => last = None,
+                    _ => {}
+                }
+            }
+            last
+        }
+        _ => None,
+    }
 }
 
 /// A custom runner reports usage on a line `ktesio-usage: TOKENS [USD]`,
@@ -1439,6 +1523,58 @@ mod tests {
         assert!(!out.ok && out.stuck);
         assert!(out.reply.starts_with("stuck"), "{}", out.reply);
         assert!(t0.elapsed() < Duration::from_secs(10));
+    }
+
+    /// int-ed2rw5#ac5: the stall probe is read-only. A tracked file whose
+    /// stat data is stale would make a plain `git status` refresh and
+    /// rewrite `.git/index`; the probe must leave it as it was.
+    #[test]
+    fn stall_probe_leaves_the_index_alone() {
+        let d = std::env::temp_dir().join(format!("kt-probe-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        // Setup git ignores the user's config, so a global signing key,
+        // hook path or init template can't fail or slow the commit.
+        // tree_print itself runs as it does in production.
+        let g = |a: &[&str]| {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(a)
+                .env("GIT_CONFIG_GLOBAL", d.join(".git/none"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{a:?}: {o:?}");
+        };
+        g(&["init", "-q"]);
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        g(&["add", "a.txt"]);
+        g(&["commit", "-q", "-m", "a"]);
+        // Same content, new mtime: the index's stat data for a.txt is stale.
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let f = std::fs::File::options()
+            .write(true)
+            .open(d.join("a.txt"))
+            .unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let index = d.join(".git/index");
+        let back = old - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(back)
+            .unwrap();
+        let before = std::fs::read(&index).unwrap();
+        let p1 = tree_print(&d);
+        let p2 = tree_print(&d);
+        assert!(p1.is_some() && p1 == p2);
+        assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), back);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert!(!d.join(".git/index.lock").exists());
     }
 
     #[test]
@@ -1869,5 +2005,66 @@ mod tests {
         .unwrap();
         assert!(out.ok);
         assert_eq!(out.reply, "hello y");
+    }
+
+    /// int-xnc5a1#ac5: a host that exits without success, no output and no
+    /// change is the host's failure; one that changed a file, or reported
+    /// tokens, failed at the work.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_that_fails_before_any_work_is_a_host_failure() {
+        let d = std::env::temp_dir().join(format!("kt-hostfail-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let git = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&d)
+            .status()
+            .unwrap();
+        assert!(git.success());
+        std::fs::write(d.join("kept.txt"), "a change made before the call\n").unwrap();
+        let (out, _) = run_host(&d, "echo 'quota reached' >&2; exit 1");
+        assert!(!out.ok && out.host_failed, "{out:?}");
+        assert_eq!(out.reply, "quota reached");
+        let (out, _) = run_host(&d, "echo done > work.txt; exit 1");
+        assert!(!out.ok && !out.host_failed, "a change is work: {out:?}");
+        let (out, _) = run_host(&d, "echo 'ktesio-usage: 50'; exit 1");
+        assert!(!out.ok && !out.host_failed, "tokens are work: {out:?}");
+        let (out, _) = run_host(&d, "exit 0");
+        assert!(out.ok && !out.host_failed, "{out:?}");
+    }
+
+    /// int-xnc5a1#ac5: an API error with a status is the host's failure,
+    /// whatever was done before it; one a later step recovered from is not.
+    #[test]
+    fn api_errors_with_a_status_are_read() {
+        let claude = r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 Overloaded","usage":{"output_tokens":40}}"#;
+        assert_eq!(
+            api_error(&Runner::Claude, claude).as_deref(),
+            Some("API Error: 529 Overloaded")
+        );
+        let status =
+            r#"{"type":"result","is_error":true,"api_error_status":429,"result":"Rate limited"}"#;
+        assert_eq!(
+            api_error(&Runner::Claude, status).as_deref(),
+            Some("API error 429: Rate limited")
+        );
+        let model = r#"{"type":"result","is_error":true,"result":"I could not finish the task"}"#;
+        assert_eq!(api_error(&Runner::Claude, model), None);
+        let fine = r#"{"type":"result","is_error":false,"result":"API Error: none"}"#;
+        assert_eq!(api_error(&Runner::Claude, fine), None);
+        let open = r#"{"type":"error","error":{"name":"APIError","data":{"message":"Too many requests","statusCode":429}}}"#;
+        assert_eq!(
+            api_error(&Runner::Opencode, open).as_deref(),
+            Some("API error 429: Too many requests")
+        );
+        let recovered = format!(
+            "{open}\n{}",
+            r#"{"type":"step_finish","part":{"tokens":{"input":3,"output":2}}}"#
+        );
+        assert_eq!(api_error(&Runner::Opencode, &recovered), None);
+        let route = r#"{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}"#;
+        assert_eq!(api_error(&Runner::Opencode, route), None);
+        assert_eq!(api_error(&Runner::Codex { profile: false }, claude), None);
     }
 }

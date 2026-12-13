@@ -120,6 +120,8 @@ A call that is killed before it can report stays open in the run state, and the 
 
 A session you end at the cap with `kill` or `redo` reported no final usage of its own, so expect to pass `--reset-spend` on the next run.
 
+A call another run of the goal still has open counts the same way: as closed, with whatever it reported so far. A goal run holds an OS lock on `.ktesio/cache/<run>.lock` while it runs. When `ktb` dies without settling a run (a crash, `kill -9`, a reboot), the next goal run in the checkout, or `ktb run --answer`, finds that lock free, marks the run `error` with no question left open, closes its spend rows and kills the process groups its pids file lists. `ktb status` asks nothing for such a run. A run started by an older `ktb`, which takes no lock, is left alone.
+
 ### At the cap
 
 Nothing new starts once the metered spend reaches the cap. Tasks a nested run doesn't start because of the cap get the status `capped` and keep their work in the tree. A session that is already running keeps going while the run asks you to `keep`, `pause` or `kill` it. See [At the cap](@/docs/run.md#at-the-cap).

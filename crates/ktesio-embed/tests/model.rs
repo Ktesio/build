@@ -460,6 +460,15 @@ fn in_child(test: &str, envs: &[(&str, &str)]) {
     );
 }
 
+/// No temp download (`<file>.part.<pid>`) is left in `dir`.
+fn no_parts(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .all(|e| !e.file_name().to_string_lossy().contains(".part"))
+}
+
 fn is_child() -> bool {
     std::env::var_os("KTESIO_EMBED_CHILD").is_some()
 }
@@ -527,7 +536,7 @@ fn fetch_downloads_from_the_endpoint_and_converts() {
         let e = fetch("org/gone", &dir).err().unwrap();
         assert!(e.0.starts_with("fetch file://"), "{e}");
         assert!(e.0.contains("org/gone/resolve/main/config.json"), "{e}");
-        assert!(!dir.join("config.json.part").exists());
+        assert!(no_parts(&dir));
         assert!(!dir.join(MODEL_FILE).exists());
         // Without permission to fetch, a missing hub model is only reported.
         let e = open("org/other", false).err().unwrap();
@@ -537,6 +546,10 @@ fn fetch_downloads_from_the_endpoint_and_converts() {
     }
     let t = Tmp::new("fetch");
     tiny(&t.join("hub/org/tiny/resolve/main"));
+    // int-gr9eha#ac6: a temp file a killed fetch left is removed by the next.
+    let left = t.join("home/models/org--tiny/model.safetensors.part.1");
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, b"half a download").unwrap();
     let root = t.0.to_str().unwrap().to_string();
     let home = format!("{root}/home");
     let endpoint = format!("file://{root}/hub");
@@ -553,5 +566,64 @@ fn fetch_downloads_from_the_endpoint_and_converts() {
     let dir = t.join("home/models/org--tiny");
     assert!(dir.join(MODEL_FILE).is_file());
     assert!(!dir.join("model.safetensors").exists(), "originals removed");
-    assert!(!dir.join("model.safetensors.part").exists());
+    assert!(no_parts(&dir), "temp files removed");
+}
+
+/// int-gr9eha#ac6: two processes that fetch the same model at once, through
+/// a slow mirror, both end with a loading model, and the folder survives
+/// with no temp files left.
+#[cfg(unix)]
+#[test]
+fn two_processes_fetching_one_model_both_load_it() {
+    if is_child() {
+        let m = open("org/tiny", true).unwrap();
+        assert_eq!(m.tokens("parse config"), vec![2, 3]);
+        println!("child done");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new("race");
+    tiny(&t.join("hub/org/tiny/resolve/main"));
+    let root = t.0.to_str().unwrap().to_string();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // A slow mirror: the real curl, then a pause before the file is used, so
+    // the two fetches overlap.
+    let bin = t.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!("#!/bin/sh\nPATH='{path}' curl \"$@\" || exit $?\n/bin/sleep 0.3\n");
+    fs::write(bin.join("curl"), script).unwrap();
+    fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let test = "two_processes_fetching_one_model_both_load_it";
+    let kids: Vec<_> = (0..2)
+        .map(|_| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .env_clear()
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+                .env("KTESIO_EMBED_CHILD", "1")
+                .env("KTESIO_HOME", format!("{root}/home"))
+                .env("KTESIO_HF_ENDPOINT", format!("file://{root}/hub"))
+                .env("PATH", &bin)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for k in kids {
+        let o = k.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(
+            o.status.success() && out.contains("child done"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let dir = t.join("home/models/org--tiny");
+    assert!(Model::load(&dir).is_ok(), "the folder survives");
+    let left: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, [MODEL_FILE], "no downloads or temp files left");
 }

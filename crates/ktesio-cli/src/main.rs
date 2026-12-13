@@ -135,9 +135,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 let (page, fetch) = model::search_window(limit, skip);
                 limit = Some(page);
                 let mut store = ktesio_store::Store::open(&repo.root)?;
-                ktesio_index::sync(&repo, &cfg, &mut store, false)?;
-                let m = ktesio_index::model(&store, &cfg, false).ok();
-                ids.extend(ktesio_context::recall_text(&store, m.as_ref(), t, fetch)?);
+                let mut models = ktesio_index::Models::default();
+                ktesio_index::sync_with(&repo, &cfg, &mut store, false, &mut models)?;
+                let m = models.get(&store, &cfg);
+                ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
             let out = if text.is_some() && ids.is_empty() {
                 model::RecallOut {
@@ -790,6 +791,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ));
                 }
                 let run = (!target.is_empty()).then_some(target.as_str());
+                // A run that died waits for no answer.
+                goal::reconcile(&store)?;
                 let said = cap::write(&store, run, &answer.trim().to_ascii_lowercase())?;
                 emit(json, &serde_json::json!({ "answered": said }), || {
                     format!("{said}\n")

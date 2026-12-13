@@ -25,9 +25,9 @@ The reply's fields are listed in [Verify output](@/docs/agents.md#verify-output)
 
 Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the repo configures or imports it (else unittest for `tests/test*.py`), ruff, Go, Gradle and Maven. Cargo tests are scoped to the touched crates and their dependents. `[verify] detect = false` runs none of them, for a repo whose task checks already cover them.
 
-With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
+With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`, with no digit after it: `#ac10` does not cite `ac1`. One `git grep` finds the citations for all of a task's checks. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
 
-Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice.
+Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice. The hash comes from HEAD, `git diff --raw` against it and each changed file's bytes, with external diff tools and textconv off, so a repo's `diff.external` never runs and a large change costs no patch text. A changed submodule adds the commit checked out in it; a changed file verify can't read runs its checks uncached.
 
 Before anything runs, verify stops in two cases:
 
@@ -77,6 +77,7 @@ Everything else stays out, tracked or new. Verify lists it in `left_out`, with a
 - **Checks see the whole tree:** they run on every change, the left-out ones too. So with `--commit`, a change the commit would leave out holds it when it is tracked, when it is a file new since the slice was planned that the commit's own lines name as a path or module, as an import does (`'./rowset'` or `from rowset` for `rowset.ts`, the folder of an `index`, `mod`, `lib`, `main` or `__init__` file; four characters or more), or when it cites one of the task's checks (`int-…#acN`). Prose, images, logs and build output (`dist`, `build`, `out`, `target`, `coverage`) count for neither. Verify answers `next: pause`, names the changes, counts no attempt, and gives the message for a hand commit. `git add` the ones that are the task's work and verify again; a check that passed with the same command is not run again. A change that is another session's holds the commit until that session commits it, or until you commit by hand. A record, a new untracked file nothing of the commit names, and a file of a task in its parallel group that isn't done don't hold it. A commit of records alone is held only by a change citing its checks. `ktb run` verifies a group's tasks one after another, so there an edit to a later sibling's file goes unheld.
 - **No `files`:** a task with no `files` commits every change.
 - **Other sessions:** verify stages and commits only the task's paths, so a file another task or session writes or stages while the checks run stays out. What they staged stays staged, and `left_out` names it. A commit that fails, or a staging step that fails after another, unstages only what the attempt staged: a path someone else staged meanwhile stays staged, and git keeps its cached file stats, so the next `git status` hashes nothing again. When another git holds `.git/index.lock`, such as a sibling's commit and its hooks, verify waits for it: about 3 s for staging, 10 s for the commit. A lock that stays, such as one left by a crash, ends in an error that names the file. If the commit gave up on the lock, verify tries to restore the index once instead of waiting, so a sibling commit that lands later is not undone in the index; the error says when the index was not restored.
+- **Git index:** verify, `check` and `digest` list the tree's changes with one `git status`, which writes back the file stats it refreshes when `.git/index` is free, as a shell prompt's `git status` does. A fresh clone's files are then hashed once, not on every verify. With `GIT_OPTIONAL_LOCKS=0` set, git leaves the index alone.
 - **Old untracked files:** `plan` notes the untracked files that exist when a slice starts. They stay out unless a task lists them in `files`.
 - **Tool droppings:** an untracked `node_modules`, `__pycache__`, `.pytest_cache`, `.DS_Store` or `*.pyc` that git doesn't ignore is never staged by verify. `left_out` names each one once, a folder or link by its own path. A `node_modules/` rule in `.gitignore` matches only a folder: write `node_modules` to ignore a link by that name too.
 
@@ -146,7 +147,9 @@ Give verify free text or a done task. A task that isn't done is refused until th
 2. other lines that mention an error;
 3. the last three lines.
 
-Lines that report a pass are never kept. The whole output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
+Lines that report a pass are never kept. The output is saved to `.ktesio/cache/logs/<task>.log`, and `failure` ends with that path. The file is replaced by the task's next failure and removed after a week.
+
+verify keeps at most the first 1 MiB and the last 4 MiB of a check's output, cut at line ends. A line `[ktb: N bytes of output left out]` marks the gap. So the output ktb holds stays near 6 MiB however much a check prints.
 
 `next` then says what to do: `retry` on the same tier, then `escalate` one tier, then `stop` for that branch only. [Escalation](@/docs/routing.md#escalation) covers the steps.
 

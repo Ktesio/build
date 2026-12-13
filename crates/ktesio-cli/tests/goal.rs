@@ -743,3 +743,129 @@ fn goal_run_lists_stashes() {
         "{out}"
     );
 }
+
+/// A goal run of `goal` that died while running: its row says running
+/// with a cap question open, and a call it started is still open with
+/// tokens and no cost.
+fn plant_dead_run(r: &Repo, goal: &str, run: &str) {
+    let c =
+        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    c.execute(
+        "INSERT INTO goal_runs(id, goal, at, max_usd, max_tokens, status, ask, ask_part, ask_at)
+         VALUES(?1, ?2, 0, 5, 0, 'running', 'asking', ?2, 0)",
+        [run, goal],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO spend(run, at, what, tokens, usd, open) VALUES(?1, 0, 'session', 800, NULL, 1)",
+        [run],
+    )
+    .unwrap();
+}
+
+fn goal_run_row(r: &Repo, run: &str) -> (String, String, i64) {
+    let c =
+        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    c.query_row(
+        "SELECT status, ask, (SELECT sum(open) FROM spend WHERE run=?1) FROM goal_runs WHERE id=?1",
+        [run],
+        |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+    )
+    .unwrap()
+}
+
+/// int-xnc5a1#ac4: the open call of a goal run that died counts against
+/// the next run's USD cap as unreported, so the next run stops with
+/// "reported no cost" instead of starting a session; the dead run is
+/// marked error with its question cleared, its spend closed and the
+/// groups its pids file lists killed, and status asks nothing for it.
+#[cfg(unix)]
+#[test]
+fn dead_run_stops_the_cap_and_is_reconciled() {
+    let r = Repo::new("deadrun", 60);
+    let (g, _a, _b) = r.goal();
+    r.ktb(&["sync"], &[]);
+    plant_dead_run(&r, &g, "run-dead");
+    let cache = r.root().join(".ktesio/cache");
+    // The dead owner's lock file stays behind, free.
+    drop(
+        ktesio_model::lock_file(&cache.join("run-dead.lock"), std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap(),
+    );
+    let mut agent = {
+        use std::os::unix::process::CommandExt as _;
+        Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    std::fs::write(cache.join("run-dead.pids"), format!("{}\n", agent.id())).unwrap();
+    let st = r.ktb(&["status"], &[]);
+    assert!(
+        !st["next"]["cmd"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--answer"),
+        "{st}"
+    );
+    let out = r.ktb(&["run", "--intent", &g, "--max-usd", "5"], &[]);
+    assert!(out["steps"].as_array().unwrap().is_empty(), "{out}");
+    assert!(
+        out["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("reported no cost"),
+        "{out}"
+    );
+    assert_eq!(out["spent"]["usd_partial"], true, "{out}");
+    assert_eq!(
+        goal_run_row(&r, "run-dead"),
+        ("error".into(), String::new(), 0)
+    );
+    assert!(!cache.join("run-dead.pids").exists());
+    assert!(!cache.join("run-dead.lock").exists());
+    let run = out["run"].as_str().unwrap();
+    assert!(!cache.join(format!("{run}.lock")).exists());
+    let t0 = std::time::Instant::now();
+    while agent.try_wait().unwrap().is_none() {
+        assert!(t0.elapsed().as_secs() < 5, "the dead run's agent lived on");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// int-xnc5a1#ac4: a goal run that runs beside this one, its owner alive,
+/// is left running, and its open call still counts as unreported.
+#[test]
+fn dead_run_check_leaves_a_live_run_alone() {
+    let r = Repo::new("liverun", 60);
+    let (g, _a, _b) = r.goal();
+    r.ktb(&["sync"], &[]);
+    plant_dead_run(&r, &g, "run-live");
+    let lock = r.root().join(".ktesio/cache/run-live.lock");
+    let held = ktesio_model::lock_file(&lock, std::time::Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    let out = r.ktb(&["run", "--intent", &g, "--max-usd", "5"], &[]);
+    assert!(
+        out["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("reported no cost"),
+        "{out}"
+    );
+    assert_eq!(
+        goal_run_row(&r, "run-live"),
+        ("running".into(), "asking".into(), 1)
+    );
+    let st = r.ktb(&["status"], &[]);
+    assert!(
+        st["next"]["cmd"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--answer"),
+        "{st}"
+    );
+    drop(held);
+}

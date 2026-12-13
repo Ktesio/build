@@ -59,7 +59,7 @@ Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and 
 ktb doctor
 ```
 
-Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH` or `mcp server` is `no`. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
+Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH` or `mcp server` is `no`, or when `.ktesio/cache/index.db` is damaged. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
 
 ### status
 
@@ -188,7 +188,7 @@ ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--res
 ktb run --answer keep|pause|kill|continue|redo [RUN]
 ```
 
-The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass.
+The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass. A host failure (an outage or a spent quota) stops the run with no outcome recorded, the slice still open and `stopped` naming the error.
 
 - `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host, alphabetically, among the tiers in `ktesio.toml` that can run headless. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
 - `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
@@ -308,5 +308,5 @@ Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry
 | 0 | ok | |
 | 1 | a check failed | `verify` didn't pass, `check` found an error, a task in `run` didn't pass |
 | 2 | usage error. The message says what to change | an unknown option, `record` without `--title`, `import` with two frameworks and no `--from` |
-| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found |
+| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found, a damaged `.ktesio/cache/index.db` |
 | 128 + signal | Ctrl-C (130), SIGTERM (143) or SIGHUP (129) arrived while a check ran, or during `run`; the check (its whole process group with `[verify] detach` on, the default) or the agent's process group was killed | Ctrl-C during `verify` or `run`; an MCP client that closed stdin mid-check (129) |

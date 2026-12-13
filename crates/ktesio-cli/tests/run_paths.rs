@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use ktesio_store::rusqlite::Connection;
 use serde_json::{Value, json};
 
 /// Stand-in for `[run] cmd`. A task attempt (KTESIO_TASK set) appends a line
@@ -74,8 +75,12 @@ if [ -z "$KTESIO_TASK" ]; then
   echo '{"type":"result","is_error":false,"result":"session done","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5}}'
   exit 0
 fi
-echo "$KTESIO_TASK" >> work.txt
 eval mode=\${FAKE_MODE_$KTESIO_TASK_IDX:-ok}
+if [ "$name.$mode" = claude.down ]; then
+  echo '{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached","usage":{"input_tokens":0,"output_tokens":0}}'
+  exit 1
+fi
+echo "$KTESIO_TASK" >> work.txt
 case "$name.$mode" in
 claude.ok)
   echo '{"type":"system","subtype":"init"}'
@@ -91,6 +96,14 @@ claude.partial)
   ;;
 claude.silent)
   echo 'no json here'
+  ;;
+claude.apierr)
+  echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":"API Error: 529 Overloaded","usage":{"input_tokens":10,"output_tokens":20}}'
+  exit 1
+  ;;
+claude.lock)
+  touch .git/index.lock
+  echo '{"type":"result","is_error":false,"result":"changed work.txt","usage":{"input_tokens":10,"output_tokens":20}}'
   ;;
 codex.ok)
   echo 'warming up'
@@ -787,6 +800,102 @@ fn stalled_attempt_escalates_at_once() {
     }
 }
 
+/// int-xnc5a1#ac5: a host failure (an error with no output tokens and no
+/// change, or an API error with a status) stops the run: no outcome is
+/// recorded, the task stays planned, and the reply is still printed. The
+/// slice stays open, so `ktb status` still leads to it and the next bare
+/// `ktb run` picks the task up again.
+#[test]
+fn host_failure_stops_the_run_and_leaves_the_task_planned() {
+    let r = Repo::new("hostdown", false, "");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "one", "files": ["work.txt"], "check": "test -f work.txt"},
+        {"goal": "two", "files": ["work.txt"], "check": "test -f work.txt"}
+    ]}));
+    let slice = p["slice"].as_str().unwrap();
+    let first = p["tasks"][0]["id"].as_str().unwrap();
+    let db = || Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    let failed = || -> i64 {
+        db().query_row("SELECT count(*) FROM outcomes WHERE pass=0", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let status = |id: &str| -> String {
+        db().query_row("SELECT status FROM tasks WHERE id=?1", [id], |r| r.get(0))
+            .unwrap()
+    };
+    let mode = "FAKE_MODE_0";
+    for (m, why) in [
+        ("down", "host unavailable: Claude AI usage limit reached"),
+        ("apierr", "host unavailable: API Error: 529 Overloaded"),
+    ] {
+        let o = r.run(&["run", "--host", "claude"], &[(mode, m)]);
+        assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+        let v = json(o);
+        assert_eq!(v["pass"], false, "{v}");
+        assert_eq!(v["stopped"], why, "{v}");
+        let tasks = v["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 1, "the run stops at the failure: {v}");
+        assert_eq!(tasks[0]["id"], first, "{v}");
+        assert_eq!(tasks[0]["status"], "unavailable", "{v}");
+        let at = tasks[0]["attempts"].as_array().unwrap();
+        assert_eq!(at.len(), 1, "no retry, no escalation: {v}");
+        assert_eq!(at[0]["failure"], why, "{v}");
+        assert_eq!(failed(), 0, "a host failure records no outcome");
+        assert_eq!(status(first), "planned");
+        let st = r.ktb(&["status"], &[]);
+        assert_eq!(st["next"]["cmd"], format!("ktb run {slice}"), "{st}");
+    }
+    let screen = r.screen(&["run", slice, "--host", "claude"], &[(mode, "down")]);
+    assert!(
+        screen.contains("unavailable")
+            && screen.contains("host unavailable: Claude AI usage limit reached")
+            && screen.contains("run stopped: the host failed; the task is left to run again later"),
+        "{screen}"
+    );
+    // The host is back: a bare run picks the task up.
+    let v = json(r.run(&["run", "--host", "claude"], &[]));
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(
+        v["tasks"][0]["attempts"].as_array().unwrap().len(),
+        1,
+        "{v}"
+    );
+    assert_eq!(failed(), 0);
+}
+
+/// An error from verify itself (git, locked by the host here) stops the
+/// run with its reply: the task is `error`, `stopped` says why, and the
+/// tasks after it don't start.
+#[test]
+fn verify_error_stops_the_run_with_its_reply() {
+    let r = Repo::new("verifyerr", false, "");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "one", "files": ["work.txt"], "check": "test -f work.txt"},
+        {"goal": "two", "files": ["work.txt"], "check": "test -f work.txt"}
+    ]}));
+    let o = r.run(
+        &["run", p["slice"].as_str().unwrap(), "--host", "claude"],
+        &[("FAKE_MODE_0", "lock")],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let v = json(o);
+    assert_eq!(v["pass"], false, "{v}");
+    assert!(
+        v["stopped"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("verify failed: ")),
+        "{v}"
+    );
+    let tasks = v["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1, "the run stops at the error: {v}");
+    assert_eq!(tasks[0]["status"], "error", "{v}");
+    let at = tasks[0]["attempts"].as_array().unwrap();
+    assert_eq!(at.len(), 1, "no retry: {v}");
+    assert_eq!(at[0]["failure"], v["stopped"], "{v}");
+}
+
 /// Claude's stream: the result object's usage, cost and main model; a run
 /// killed before its result counts the streamed messages; a run that
 /// prints nothing usable says so on stderr. With no host given, the host
@@ -945,11 +1054,19 @@ fn missing_host_cli_is_named() {
         &["run", p["slice"].as_str().unwrap(), "--host", "claude"],
         &[("PATH", &bare)],
     );
-    assert!(!o.status.success());
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    // A host that can't start is unavailable: the reply still comes.
+    let v = json(o);
+    let why = v["stopped"].as_str().unwrap();
     assert!(
-        err(&o).contains("claude: ") && err(&o).contains("(is it installed and on PATH?)"),
-        "{}",
-        err(&o)
+        why.starts_with("host unavailable: claude: ")
+            && why.contains("(is it installed and on PATH?)"),
+        "{v}"
+    );
+    assert_eq!(v["tasks"][0]["status"], "unavailable", "{v}");
+    assert_eq!(
+        v["usd_partial"], false,
+        "no call ran, so no cost is missing: {v}"
     );
 
     let (g, a, _b) = r.goal();

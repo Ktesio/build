@@ -145,12 +145,14 @@ pub struct VerifyOut {
 /// left in the tree for this task's intent.
 ///
 /// Each move is pushed to `written` as it lands, so the caller can remove
-/// the files when a later step fails. Returns the paths it staged.
+/// the files when a later step fails. `changed` is the tree's changes the
+/// verify started from. Returns the paths it staged.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
     t: &Task,
     msg: &str,
+    changed: &[String],
     written: &mut Vec<ktesio_model::Move>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
@@ -192,8 +194,8 @@ fn commit_moves(
     let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
     if !t.intent.is_empty() && ktesio_model::stranded(&records, &t.intent).is_none() {
         let (records, _) = repo.load(&Kind::ALL)?;
-        let loose: BTreeSet<String> = changed_files(repo)
-            .into_iter()
+        let loose: BTreeSet<&String> = changed
+            .iter()
             .filter(|p| p.starts_with(".ktesio/intents/"))
             .collect();
         let mut at = ktesio_model::live_intent(&records, &t.intent).to_string();
@@ -250,46 +252,58 @@ pub(crate) fn now() -> i64 {
 }
 
 pub(crate) fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
+}
+
+/// The working tree's changes, from one `git status`.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Paths changed against HEAD, staged or not, plus untracked ones;
+    /// never the cache or junk. Sorted.
+    pub files: Vec<String>,
+    /// Untracked, unignored paths, each file on its own, unfiltered.
+    pub untracked: Vec<String>,
+}
+
+/// The working tree's changes against HEAD, staged or not, and its
+/// untracked files, from one `git status --porcelain -z`. Unlike `git
+/// diff`, status writes back the index entries it refreshes, so a fresh
+/// clone's racily clean entries are hashed once, not on every call
+/// (dec-rnygjk). Before the first commit everything staged counts.
+pub fn changes(repo: &Repo) -> Changes {
+    let out = git(
+        &repo.root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .unwrap_or_default();
+    let mut c = Changes::default();
+    // `XY path\0`; a rename or copy adds `orig\0` after the new path.
+    let mut it = out.split('\0');
+    while let Some(e) = it.next() {
+        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
+            continue;
+        };
+        if xy.contains(['R', 'C']) {
+            it.next();
+        }
+        if path.is_empty() {
+            continue;
+        }
+        if xy == "??" {
+            c.untracked.push(path.to_string());
+        }
+        c.files.push(path.to_string());
+    }
+    c.files
+        .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
+    c.files.sort();
+    c.files.dedup();
+    c
 }
 
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
 pub fn changed_files(repo: &Repo) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    // NUL-separated: git quotes names with spaces or non-ASCII otherwise.
-    let names = |out: String| -> Vec<String> {
-        out.split('\0')
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    for args in [
-        &["diff", "--name-only", "-z", "HEAD"][..],
-        &["ls-files", "--others", "--exclude-standard", "-z"][..],
-    ] {
-        if let Some(out) = git(&repo.root, args) {
-            v.extend(names(out));
-        }
-    }
-    if v.is_empty() && git(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
-        // No commit yet: everything staged or not counts.
-        if let Some(out) = git(
-            &repo.root,
-            &[
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ],
-        ) {
-            v.extend(names(out));
-        }
-    }
-    v.retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
-    v.sort();
-    v.dedup();
-    v
+    changes(repo).files
 }
 
 /// Untracked files that are not this task's work, so they stay out of its
@@ -474,10 +488,11 @@ fn held_back(
         return Ok((ran_with, citing));
     }
     if h.checked {
-        let tracked = names(repo, &["diff", "--name-only", "-z", "HEAD"]);
+        // The unnamed files are changes against HEAD: those not untracked
+        // are tracked changes.
         ran_with.extend(
             code.iter()
-                .filter(|f| tracked.contains(f))
+                .filter(|f| !untracked.contains(f.as_str()))
                 .map(|f| f.to_string()),
         );
         // A file new since the slice that the commit's own code names as
@@ -605,6 +620,16 @@ fn cites(text: &str, needle: &str) -> bool {
                 .get(i + needle.len())
                 .is_some_and(u8::is_ascii_digit)
         })
+}
+
+/// The checks no line of `text` cites, each named by its first needle:
+/// `needles[i]` holds the ways (one per id the intent had) to cite check i.
+fn uncited(text: &str, needles: &[Vec<String>]) -> Vec<String> {
+    needles
+        .iter()
+        .filter(|ns| !text.lines().any(|l| ns.iter().any(|n| cites(l, n))))
+        .filter_map(|ns| ns.first().cloned())
+        .collect()
 }
 
 /// Calls `f` with each path's added text, one at a time: an untracked
@@ -869,17 +894,96 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Hash of the working tree's content state, for the verification cache.
-fn tree_key(repo: &Repo, files: &[String]) -> u64 {
+/// The check cache key: HEAD, the raw diff against it and the bytes of
+/// each changed file (a link's target). A raw diff with external diff tools
+/// and textconv off never runs a repo's `diff.external` and costs no patch
+/// text on a large change (dec-ypn0gk). Each entry keeps its modes, status
+/// and path; its blob ids go, since staging a file turns its zeros into an
+/// id: the key follows the content, staged or not, as the patch did. A
+/// submodule adds the commit checked out in it. None when a changed file
+/// can't be read (no access, or a name that isn't UTF-8): its bytes can't
+/// count, so its checks run uncached.
+fn tree_key(repo: &Repo, files: &[String]) -> Option<u64> {
     let head = git(&repo.root, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let diff = git(&repo.root, &["diff", "HEAD", "--binary"]).unwrap_or_default();
-    let mut s = format!("{head}\0{diff}");
-    for f in files {
-        if let Ok(b) = std::fs::read(repo.root.join(f)) {
-            s.push_str(&format!("\0{f}\0{:016x}", xxh3_64(&b)));
+    let raw = git(
+        &repo.root,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+        ],
+    )
+    .unwrap_or_default();
+    let mut s = head;
+    let mut paths: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    // Changed files on disk: their bytes are all the key has of them.
+    let mut must: BTreeSet<&str> = BTreeSet::new();
+    // `:<mode> <mode> <id> <id> <status>\0<path>\0` per entry.
+    let mut it = raw.split('\0');
+    while let (Some(meta), Some(path)) = (it.next(), it.next()) {
+        let f: Vec<&str> = meta.split(' ').collect();
+        if let [m1, m2, _, _, st] = f[..] {
+            s.push_str(&format!("\0{m1} {m2} {st}\0{path}"));
+            paths.insert(path);
+            if m2 == "160000" {
+                // A submodule's side reads as zeros too: its commit counts.
+                let at = bounded::head_commit(&repo.root.join(path));
+                s.push_str(&format!("\0{}", at.unwrap_or_default()));
+            } else if m2 != "000000" {
+                must.insert(path);
+            }
         }
     }
-    xxh3_64(s.as_bytes())
+    for f in paths {
+        let p = repo.root.join(f);
+        let b = match std::fs::read_link(&p) {
+            Ok(t) => Ok(t.to_string_lossy().into_owned().into_bytes()),
+            Err(_) => std::fs::read(&p),
+        };
+        match b {
+            Ok(b) => s.push_str(&format!("\0{f}\0{:016x}", xxh3_64(&b))),
+            Err(_) if must.contains(f) => return None,
+            Err(_) => {}
+        }
+    }
+    Some(xxh3_64(s.as_bytes()))
+}
+
+/// The cache key of check `cmd` on the tree `base` keys; None when the
+/// tree can't be keyed.
+fn check_key(base: Option<u64>, cmd: &str) -> Option<i64> {
+    base.map(|b| xxh3_64(format!("{b}\0{cmd}").as_bytes()) as i64)
+}
+
+/// Whether a check passed before on this tree.
+fn cache_has(store: &Store, key: Option<i64>) -> Result<bool> {
+    let Some(key) = key else { return Ok(false) };
+    store
+        .conn
+        .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
+        .map_err(st)?
+        .exists([key])
+        .map_err(st)
+}
+
+/// Remember a check that passed on this tree.
+fn cache_put(store: &Store, key: Option<i64>) -> Result<()> {
+    let Some(key) = key else { return Ok(()) };
+    store
+        .conn
+        .execute(
+            "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
+            params![key, now()],
+        )
+        .map(|_| ())
+        .map_err(st)
 }
 
 /// Why this task must wait: an assumption it builds on has used its leash
@@ -2226,8 +2330,10 @@ pub fn verify(
     }
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
-    let all = changed_files(repo);
-    let untracked = ktesio_model::untracked(&repo.root);
+    let Changes {
+        files: all,
+        untracked,
+    } = changes(repo);
     let junk = junk_of(&untracked);
     let stray = strays(store, &t, &a, &untracked)?;
     // A planned task's commit holds only its own work: in a checkout that
@@ -2472,14 +2578,8 @@ pub fn verify(
             );
         }
         for c in &cmds {
-            let key = xxh3_64(format!("{key_base}\0{c}").as_bytes()) as i64;
-            let hit: bool = store
-                .conn
-                .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
-                .map_err(st)?
-                .exists([key])
-                .map_err(st)?;
-            if hit {
+            let key = check_key(key_base, c);
+            if cache_has(store, key)? {
                 out.ran.push(Ran {
                     cmd: c.clone(),
                     ok: true,
@@ -2496,13 +2596,7 @@ pub fn verify(
             }
             out.ran.push(ran);
             if ok {
-                store
-                    .conn
-                    .execute(
-                        "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
-                        params![key, now()],
-                    )
-                    .map_err(st)?;
+                cache_put(store, key)?;
             } else {
                 failure = log::report(&repo.root, log_name, c, &text);
                 hopeless = run::cannot_pass(c, &text);
@@ -2560,21 +2654,25 @@ pub fn verify(
         && !t.intent.is_empty()
         && !t.acs.is_empty()
     {
-        let mut missing = Vec::new();
         // A test written before a status move cites the id the intent had.
         let ids = ktesio_model::status_aliases(&records, &t.intent);
-        for ac in &t.acs {
-            let bare = ktesio_model::ac_bare(ac);
-            let mut args = vec!["grep", "-l", "-F", "--untracked"];
-            let needles: Vec<String> = ids.iter().map(|id| format!("{id}#{bare}")).collect();
-            for n in &needles {
-                args.extend(["-e", n.as_str()]);
-            }
-            let found = git(&repo.root, &args).is_some_and(|o| !o.trim().is_empty());
-            if !found {
-                missing.push(needles[0].clone());
-            }
+        let needles: Vec<Vec<String>> = t
+            .acs
+            .iter()
+            .map(|ac| {
+                let bare = ktesio_model::ac_bare(ac);
+                ids.iter().map(|id| format!("{id}#{bare}")).collect()
+            })
+            .collect();
+        // One grep for every check. `-F` also matches `#ac1` inside
+        // `#ac10`, so the lines it prints are read again with `cites`.
+        // `--no-color`: a colour code after the match hides the digit.
+        let mut args = vec!["grep", "-h", "-I", "-F", "--no-color", "--untracked"];
+        for n in needles.iter().flatten() {
+            args.extend(["-e", n.as_str()]);
         }
+        let lines = git(&repo.root, &args).unwrap_or_default();
+        let missing = uncited(&lines, &needles);
         if !missing.is_empty() {
             failure = format!(
                 "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
@@ -2599,14 +2697,8 @@ pub fn verify(
             if !applies {
                 continue;
             }
-            let key = xxh3_64(format!("{key_base}\0{}", c.meta.check).as_bytes()) as i64;
-            let hit: bool = store
-                .conn
-                .prepare_cached("SELECT 1 FROM verify_cache WHERE key=?1")
-                .map_err(st)?
-                .exists([key])
-                .map_err(st)?;
-            if hit {
+            let key = check_key(key_base, &c.meta.check);
+            if cache_has(store, key)? {
                 out.ran.push(Ran {
                     cmd: c.meta.check.clone(),
                     ok: true,
@@ -2620,13 +2712,7 @@ pub fn verify(
             let (ok, timeout) = (ran.ok, ran.timeout);
             out.ran.push(ran);
             if ok {
-                store
-                    .conn
-                    .execute(
-                        "INSERT OR REPLACE INTO verify_cache(key, at) VALUES(?1, ?2)",
-                        params![key, now()],
-                    )
-                    .map_err(st)?;
+                cache_put(store, key)?;
             } else if c.meta.severity == "warn" {
                 warned.push(c.meta.id.clone());
                 out.flags.push(format!(
@@ -2885,7 +2971,7 @@ pub fn verify(
             let only = if merging {
                 Ok(None)
             } else {
-                commit_moves(repo, store, &t, &msg, &mut out.moved)
+                commit_moves(repo, store, &t, &msg, &all, &mut out.moved)
                     .inspect(|moved| staged_moves.clone_from(moved))
                     .and_then(|moved| match &stray {
                         // git refuses a partial commit while a cherry-pick
@@ -3267,6 +3353,187 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-7j94kj#ac5: one `git status` names what `git diff HEAD` and
+    /// `ls-files --others` did: the new path of a rename, names with
+    /// spaces, untracked files on their own, and before the first commit
+    /// everything staged.
+    #[test]
+    fn changes_come_from_one_status() {
+        let d = std::env::temp_dir().join(format!("kt-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
+        g(&["init", "-q"]);
+        // Local settings beat a contributor's global ignore file and
+        // rename settings, so the asserts below hold on any machine.
+        g(&["config", "status.renames", "true"]);
+        std::fs::create_dir_all(d.join(".git/info")).unwrap();
+        put(".git/info/exclude", "!.DS_Store\n");
+        put("src/old.txt", "one\ntwo\nthree\n");
+        put("src/keep.txt", "k\n");
+        put("src/gone.txt", "g\n");
+        g(&["add", "-A"]);
+        let c = changes(&repo);
+        assert_eq!(
+            c.files,
+            ["src/gone.txt", "src/keep.txt", "src/old.txt"],
+            "staged before the first commit"
+        );
+        assert!(c.untracked.is_empty());
+        g(&["commit", "-qm", "start"]);
+        assert!(changes(&repo).files.is_empty());
+
+        g(&["mv", "src/old.txt", "src/new name.txt"]);
+        put("src/keep.txt", "k2\n");
+        std::fs::remove_file(d.join("src/gone.txt")).unwrap();
+        std::fs::create_dir_all(d.join("src/fresh")).unwrap();
+        put("src/fresh/a b.txt", "x\n");
+        put(".DS_Store", "junk");
+        let c = changes(&repo);
+        assert_eq!(
+            c.files,
+            [
+                "src/fresh/a b.txt",
+                "src/gone.txt",
+                "src/keep.txt",
+                "src/new name.txt"
+            ]
+        );
+        assert_eq!(c.untracked, [".DS_Store", "src/fresh/a b.txt"]);
+    }
+
+    /// int-7j94kj#ac6: the cache key comes from a raw diff: a repo's
+    /// `diff.external` and textconv never run, the key still moves with
+    /// each change, named in `files` or not, and staging does not move it.
+    #[test]
+    fn tree_key_runs_no_external_diff() {
+        let d = std::env::temp_dir().join(format!("kt-tree-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
+        g(&["init", "-q"]);
+        for p in ["a.txt", "b.txt", "c.txt"] {
+            put(p, "one\n");
+        }
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "start"]);
+        // Each tool, if run, leaves a mark in `ran` (git's sh adds the
+        // tool's arguments after `"$@"`; `:` swallows them).
+        let ran = d.join("ran");
+        let tool = format!("printf x >> '{}'; :", ran.display());
+        g(&["config", "diff.external", &tool]);
+        g(&["config", "diff.t.textconv", &tool]);
+        put(".gitattributes", "*.txt diff=t\n");
+        g(&["add", ".gitattributes"]);
+        g(&["commit", "-qm", "attrs"]);
+        let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let key = |f: &[String]| tree_key(&repo, f).expect("a readable tree has a key");
+        let k0 = key(&[]);
+        for p in ["a.txt", "b.txt", "c.txt"] {
+            put(p, "two\n");
+        }
+        let k1 = key(&files(&["a.txt", "b.txt", "c.txt"]));
+        assert!(!ran.exists(), "an external diff or textconv ran");
+        assert_ne!(k0, k1);
+        // Not in `files`: the raw diff names it, so its content counts.
+        let k2 = key(&[]);
+        put("a.txt", "three\n");
+        let k3 = key(&[]);
+        assert_ne!(k2, k3);
+        // Staging changes no content, so it keeps the key, and the checks
+        // that passed before `git add` stay cached.
+        g(&["add", "a.txt"]);
+        assert_eq!(k3, key(&[]), "staging moves the key");
+        std::fs::remove_file(d.join("b.txt")).unwrap();
+        assert_ne!(k3, key(&[]), "a deletion moves the key");
+        assert_eq!(key(&[]), key(&[]));
+        assert!(!ran.exists(), "an external diff or textconv ran");
+
+        // A submodule moved to another commit reads as zeros in the raw
+        // diff whichever commit it is; the commit checked out still counts.
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let gs = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&sub, &a).is_some(), "{args:?}");
+        };
+        gs(&["init", "-q"]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s1"]);
+        g(&["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
+        g(&["commit", "-qm", "sub"]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s2"]);
+        let k4 = key(&[]);
+        gs(&["commit", "-q", "--allow-empty", "-m", "s3"]);
+        assert_ne!(k4, key(&[]), "a submodule's commit counts");
+    }
+
+    /// int-7j94kj#ac6: a changed file the key can't read (no access, or a
+    /// name that isn't UTF-8 and reads back lossy) leaves the tree without a
+    /// key, so its checks run rather than pass from the cache.
+    #[cfg(unix)]
+    #[test]
+    fn tree_key_skips_a_file_it_cannot_read() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("kt-tree-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        let g = |args: &[&str]| {
+            let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
+            a.extend(args);
+            assert!(git(&d, &a).is_some(), "{args:?}");
+        };
+        let a = d.join("a.txt");
+        // Linux takes any bytes in a name; macOS refuses this one.
+        let odd = d.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+        let odd_ok = std::fs::write(&odd, "one\n").is_ok();
+        std::fs::write(&a, "one\n").unwrap();
+        g(&["init", "-q"]);
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "start"]);
+        std::fs::write(&a, "two\n").unwrap();
+        assert!(tree_key(&repo, &[]).is_some());
+        if odd_ok {
+            std::fs::write(&odd, "two\n").unwrap();
+            assert_eq!(tree_key(&repo, &[]), None, "a lossy name was keyed");
+            std::fs::remove_file(&odd).unwrap();
+            assert!(tree_key(&repo, &[]).is_some(), "a deletion needs no read");
+        }
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads any file: nothing to show there.
+        if std::fs::read(&a).is_err() {
+            assert_eq!(tree_key(&repo, &[]), None, "an unreadable file was keyed");
+        }
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(tree_key(&repo, &[]).is_some());
+    }
+
     /// int-7j94kj#ac1: the lock a git error names, in English and in
     /// locales that quote it otherwise, so a held lock is waited out in
     /// any language.
@@ -3316,6 +3583,26 @@ mod tests {
         assert!(!unscanned("src/build.rs"));
         assert!(!unscanned("src/out.ts"));
         assert_eq!(c_quote("a \"b\"\\c\td"), "a \\\"b\\\"\\\\c\\td");
+    }
+
+    /// int-7j94kj#ac7: one grep's lines settle every check: `#ac10` alone
+    /// leaves ac1 uncited, and a check cited under the id the intent had
+    /// before a status move counts.
+    #[test]
+    fn uncited_reads_every_check_from_one_grep() {
+        let needles = |acs: &[&str]| -> Vec<Vec<String>> {
+            acs.iter()
+                .map(|ac| vec![format!("int-new000#{ac}"), format!("int-old000#{ac}")])
+                .collect()
+        };
+        let n = needles(&["ac1", "ac10", "ac2"]);
+        assert_eq!(
+            uncited("/// int-new000#ac10: rows load\n", &n),
+            ["int-new000#ac1", "int-new000#ac2"]
+        );
+        let text = "/// int-new000#ac10\n// int-old000#ac2, int-new000#ac1.\n";
+        assert!(uncited(text, &n).is_empty());
+        assert_eq!(uncited("", &needles(&["ac3"])), ["int-new000#ac3"]);
     }
 
     fn subject_cut(s: &str) -> String {

@@ -95,6 +95,8 @@ pub struct Server {
     /// The `ktesio.toml` text `repo`'s config was parsed from.
     toml: Option<String>,
     store: Option<Store>,
+    /// The embedding model, kept between calls while its file is the same.
+    models: ktesio_index::Models,
     /// The framework block (framework, file) the session started under.
     deferred: Option<(&'static str, &'static str)>,
     /// That block is gone and a reply has said so.
@@ -114,6 +116,7 @@ impl Server {
             repo: None,
             toml: None,
             store: None,
+            models: ktesio_index::Models::default(),
             deferred: None,
             switched: false,
         }
@@ -367,9 +370,9 @@ impl Server {
                     let (page, fetch) = model::search_window(a.limit, a.skip);
                     (a.limit, a.searched) = (Some(page), true);
                     let store = open_store(&mut self.store, repo)?;
-                    ktesio_index::sync(repo, cfg, store, false)?;
-                    let m = ktesio_index::model(store, cfg, false).ok();
-                    let found = ktesio_context::recall_text(store, m.as_ref(), &t, fetch)?;
+                    ktesio_index::sync_with(repo, cfg, store, false, &mut self.models)?;
+                    let m = self.models.get(store, cfg);
+                    let found = ktesio_context::recall_text(store, m, &t, fetch)?;
                     a.ids.extend(found);
                     if a.ids.is_empty() {
                         return Ok(serde_json::json!({ "records": [] }));
@@ -385,19 +388,25 @@ impl Server {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
                 let moves = ktesio_model::sync_moves(repo)?;
                 let store = open_store(&mut self.store, repo)?;
-                let mut out = ktesio_index::sync(repo, cfg, store, full)?;
+                let mut out = ktesio_index::sync_with(repo, cfg, store, full, &mut self.models)?;
                 (out.moved, out.warning) = (moves.moved, moves.warning);
                 serde_json::to_value(out)
             }
             "pack" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
                 let store = open_store(&mut self.store, repo)?;
-                serde_json::to_value(ktesio_context::pack(repo, cfg, store, a)?)
+                serde_json::to_value(ktesio_context::pack_with(
+                    repo,
+                    cfg,
+                    store,
+                    a,
+                    &mut self.models,
+                )?)
             }
             "plan" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
                 let store = open_store(&mut self.store, repo)?;
-                ktesio_index::sync(repo, cfg, store, false)?;
+                ktesio_index::sync_with(repo, cfg, store, false, &mut self.models)?;
                 serde_json::to_value(ktesio_guard::plan(repo, cfg, store, host.as_deref(), a)?)
             }
             "verify" => {

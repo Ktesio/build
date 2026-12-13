@@ -119,7 +119,7 @@ fn load_recs(store: &Store) -> Result<Vec<(i64, Rec)>> {
 }
 
 fn st_err(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("index: {e}"))
+    Error::env(ktesio_store::sql_error("index", &e))
 }
 
 /// Reciprocal-rank fusion of ranked id lists.
@@ -409,9 +409,20 @@ fn rec_short(r: &Rec) -> String {
 /// Build a context pack. Syncs the index first (a no-op stat pass when
 /// nothing changed) and serves repeated packs from the cache.
 pub fn pack(repo: &Repo, cfg: &Config, store: &mut Store, args: PackArgs) -> Result<PackOut> {
+    pack_with(repo, cfg, store, args, &mut ktesio_index::Models::default())
+}
+
+/// [`pack`], with the embedding model kept in `models` between calls.
+pub fn pack_with(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    args: PackArgs,
+    models: &mut ktesio_index::Models,
+) -> Result<PackOut> {
     let t0 = Instant::now();
     let budget = budget(cfg, args.tier.as_deref())?;
-    ktesio_index::sync(repo, cfg, store, false)?;
+    ktesio_index::sync_with(repo, cfg, store, false, models)?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
     // A task's plan lives in run state, which no sync sees change: the
@@ -431,9 +442,11 @@ pub fn pack(repo: &Repo, cfg: &Config, store: &mut Store, args: PackArgs) -> Res
             return Ok(out);
         }
     }
-    let model = ktesio_index::model(store, cfg, false).ok();
-    let out = build(store, model.as_ref(), &args, task.as_ref(), budget, t0)?;
-    store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default())?;
+    let model = models.get(store, cfg);
+    let out = build(store, model, &args, task.as_ref(), budget, t0)?;
+    // Only a speed-up: a pack that could not be kept (another ktb holding
+    // the write lock past the busy wait) is still the answer.
+    let _ = store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default());
     Ok(out)
 }
 

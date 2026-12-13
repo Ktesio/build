@@ -544,7 +544,7 @@ fn now() -> i64 {
 }
 
 fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
 }
 
 /// Plan a slice. Writes the slice and its tasks to the run state, an
@@ -1951,18 +1951,43 @@ fn open_slices_conn(
     .map_err(st)
 }
 
-/// The newest running goal run's open cap question, for `status`.
-pub fn cap_ask(store: &Store) -> Option<ktesio_model::CapAsk> {
-    cap_ask_conn(&store.conn)
+/// The OS lock a goal run holds from before its row is written until its
+/// row says how it ended, beside its pids file in the cache folder. A
+/// `running` row whose lock is free belongs to a run that died
+/// (dec-a67bmb).
+pub fn goal_lock(cache: &std::path::Path, run: &str) -> std::path::PathBuf {
+    cache.join(format!("{run}.lock"))
 }
 
-fn cap_ask_conn(conn: &ktesio_store::rusqlite::Connection) -> Option<ktesio_model::CapAsk> {
-    // A cache from an older build has no ask columns: no question.
-    conn.query_row(
-        "SELECT id, ask_part, ask, ask_at FROM goal_runs
-         WHERE status='running' AND ask IN ('asking','paused') ORDER BY at DESC LIMIT 1",
-        [],
-        |r| {
+/// Whether the goal run `run` may still have a live owner: its lock is
+/// held, or it has no lock file (a run from a build before the lock,
+/// whose owner can't be told dead from alive).
+pub fn goal_alive(cache: &std::path::Path, run: &str) -> bool {
+    let lock = goal_lock(cache, run);
+    std::fs::symlink_metadata(&lock).is_err() || ktesio_model::lock_held(&lock)
+}
+
+/// The newest running goal run's open cap question, for `status`.
+pub fn cap_ask(store: &Store) -> Option<ktesio_model::CapAsk> {
+    // An in-memory store has no cache folder, so no run to check.
+    let cache = store.path.parent().filter(|p| !p.as_os_str().is_empty())?;
+    cap_ask_conn(&store.conn, cache)
+}
+
+fn cap_ask_conn(
+    conn: &ktesio_store::rusqlite::Connection,
+    cache: &std::path::Path,
+) -> Option<ktesio_model::CapAsk> {
+    // A cache from an older build has no ask columns: no question. A run
+    // that died asks nothing; the next goal run marks it error.
+    let mut q = conn
+        .prepare(
+            "SELECT id, ask_part, ask, ask_at FROM goal_runs
+             WHERE status='running' AND ask IN ('asking','paused') ORDER BY at DESC",
+        )
+        .ok()?;
+    let mut rows = q
+        .query_map([], |r| {
             Ok(ktesio_model::CapAsk {
                 run: r.get(0)?,
                 part: r.get(1)?,
@@ -1970,9 +1995,9 @@ fn cap_ask_conn(conn: &ktesio_store::rusqlite::Connection) -> Option<ktesio_mode
                 at: r.get(3)?,
                 wait_s: 0,
             })
-        },
-    )
-    .ok()
+        })
+        .ok()?;
+    rows.find_map(|r| r.ok().filter(|a| goal_alive(cache, &a.run)))
 }
 
 /// The unfinished tasks of this checkout's run state, each with its files,
@@ -1984,7 +2009,8 @@ fn unfinished_tasks(
     let Some(conn) = ktesio_store::open_read_only(root) else {
         return Ok(Vec::new());
     };
-    let bad = |e: ktesio_store::rusqlite::Error| format!("run state unreadable: {e}");
+    let bad =
+        |e: ktesio_store::rusqlite::Error| ktesio_store::sql_error("run state unreadable", &e);
     let conn = conn.map_err(bad)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
     let mut q = conn
@@ -2012,7 +2038,7 @@ pub fn local_at(
     };
     (
         open_slices_conn(&conn).unwrap_or_default(),
-        cap_ask_conn(&conn),
+        cap_ask_conn(&conn, &root.join(".ktesio/cache")),
     )
 }
 
