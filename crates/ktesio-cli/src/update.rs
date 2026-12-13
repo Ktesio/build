@@ -400,6 +400,29 @@ fn installed_exe(exe: &Path, m: Method) -> PathBuf {
     exe.to_path_buf()
 }
 
+/// Whether what the installed ktb says holds `latest`. `ktb --version`
+/// prints one version. With `listed`, `said` is `brew list --versions ktb`,
+/// which lists every version still in the Cellar and keeps the old ones
+/// when cleanup is off (`HOMEBREW_NO_INSTALL_CLEANUP`), as in
+/// `ktb 0.0.33 0.0.34`; a formula revision shows as `0.0.34_1`.
+fn has_latest(said: &str, latest: &str, listed: bool) -> bool {
+    if !listed {
+        return said == format!("ktb {latest}");
+    }
+    let mut words = said.split_whitespace();
+    words.next() == Some("ktb")
+        && words.any(|v| {
+            v.strip_prefix(latest)
+                .is_some_and(|rest| rest.is_empty() || is_revision(rest))
+        })
+}
+
+/// A Homebrew formula revision suffix: `_` and digits.
+fn is_revision(s: &str) -> bool {
+    s.strip_prefix('_')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Run `<exe> init --host <hosts> --json` in `root` and count its steps;
 /// with `dry`, as `init --dry-run`, which writes nothing. Without `init`
 /// (no `--init`), name the command that writes them.
@@ -588,10 +611,15 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
                 return Err(Error::env(format!("`{}` failed", out.command)));
             }
             // brew upgrade succeeds with nothing to do when the tap hasn't
-            // caught up with the release yet: check what is installed.
-            let (cmd, args): (&Path, &[&str]) = match m {
-                Method::Brew => (Path::new("brew"), &["list", "--versions", "ktb"]),
-                _ => (&exe, &["--version"]),
+            // caught up with the release yet: check what is installed. The
+            // `ktb` brew links is the one that runs, so it answers when it
+            // is there; a keg that failed to link stays in the Cellar.
+            let linked = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
+            let listed = m == Method::Brew && linked.is_none();
+            let (cmd, args): (&Path, &[&str]) = if listed {
+                (Path::new("brew"), &["list", "--versions", "ktb"])
+            } else {
+                (linked.as_deref().unwrap_or(&exe), &["--version"])
             };
             let said = Command::new(cmd)
                 .args(args)
@@ -599,7 +627,7 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default();
-            if said != format!("ktb {}", out.latest) {
+            if !has_latest(&said, &out.latest, listed) {
                 return Err(Error::env(format!(
                     "`{}` left {said:?}, not ktb {}; the {} package may lag the release by a few minutes, so try again later",
                     out.command,
@@ -934,6 +962,27 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-c0kkth#ac4: brew may list older versions, in any order, and a
+    /// formula revision; the latest must be one of them, as a whole word.
+    #[test]
+    fn brew_list_with_old_versions_holds_the_latest() {
+        let brew = |said| has_latest(said, "0.0.34", true);
+        assert!(brew("ktb 0.0.34"));
+        assert!(brew("ktb 0.0.33 0.0.34"));
+        assert!(brew("ktb 0.0.34 0.0.33"));
+        assert!(brew("ktb 0.0.33 0.0.34_1"));
+        assert!(!brew("ktb 0.0.33"));
+        assert!(!brew("ktb 0.0.340"));
+        assert!(!brew("ktb 0.0.34_"));
+        assert!(!brew("ktb 0.0.34-rc1"));
+        assert!(!brew("ktbx 0.0.34"));
+        assert!(!brew("0.0.34"));
+        assert!(!brew(""));
+        // `ktb --version` prints exactly one version.
+        assert!(has_latest("ktb 0.0.34", "0.0.34", false));
+        assert!(!has_latest("ktb 0.0.33 0.0.34", "0.0.34", false));
+    }
 
     /// int-e7wcqn#ac1, int-e7wcqn#ac3: a dry run's text lists the files, and says when a newer
     /// ktb's init would do the refresh instead. int-vg9cj4#ac2, int-vg9cj4#ac3: only `--init`

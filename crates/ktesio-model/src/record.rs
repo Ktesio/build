@@ -872,7 +872,7 @@ fn follow_links(path: &Path) -> PathBuf {
 #[cfg(test)]
 thread_local! {
     /// Makes the next renames in `write_atomic` fail, on this thread only.
-    static FAIL_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, unix))]

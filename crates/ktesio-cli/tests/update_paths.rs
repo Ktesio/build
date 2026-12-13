@@ -564,8 +564,8 @@ mod unix {
         })
     }
 
-    /// brew upgrades, the installed version is checked, and the repo is
-    /// refreshed by the stable `<prefix>/bin/ktb` brew leaves behind.
+    /// brew upgrades, the linked `<prefix>/bin/ktb` brew leaves behind
+    /// answers for the installed version, and it refreshes the repo.
     #[test]
     fn brew_installs_upgrade_with_brew() {
         let s = Sandbox::new("brew");
@@ -583,7 +583,7 @@ mod unix {
         assert_eq!(v["updated"], true, "{v}");
         assert!(v["repo"].get("error").is_none(), "{v}");
         let args = std::fs::read_to_string(s.0.join("home/brew-args")).unwrap();
-        assert_eq!(args, "upgrade ktb\nlist --versions ktb\n");
+        assert_eq!(args, "upgrade ktb\n");
         let init = std::fs::read_to_string(s.0.join("home/init-args")).unwrap();
         assert!(
             init.starts_with(&format!(
@@ -592,6 +592,37 @@ mod unix {
             )),
             "{init}"
         );
+    }
+
+    /// int-c0kkth#ac4: with Homebrew's cleanup off, `brew list --versions`
+    /// keeps the old version next to the new one; the upgrade still counts.
+    #[test]
+    fn brew_that_keeps_old_versions_is_a_success() {
+        let s = Sandbox::new("brewold");
+        s.index(&["9.9.9"]);
+        exec(&s.0.join("fake/brew"), BREW);
+        let exe = brew_exe(&s);
+        let o = brew(&s, &exe, &s.0, &[("BREW_SAYS", "ktb 0.0.1 9.9.9")]);
+        assert!(o.status.success(), "{o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        let args = std::fs::read_to_string(s.0.join("home/brew-args")).unwrap();
+        assert_eq!(args, "upgrade ktb\nlist --versions ktb\n");
+    }
+
+    /// int-c0kkth#ac4: a new keg in the Cellar is not enough when the
+    /// linked `ktb` is still the old one (its link step failed).
+    #[test]
+    fn brew_with_the_old_ktb_still_linked_is_an_error() {
+        let s = Sandbox::new("brewlink");
+        s.index(&["9.9.9"]);
+        exec(&s.0.join("fake/brew"), BREW);
+        let exe = brew_exe(&s);
+        exec(&s.0.join("bin/ktb"), &script(INIT_OK, "ktb 0.0.1"));
+        let o = brew(&s, &exe, &s.0, &[("BREW_SAYS", "ktb 0.0.1 9.9.9")]);
+        assert_eq!(o.status.code(), Some(3), "{o:?}");
+        let err = stderr(&o);
+        assert!(err.contains("left \"ktb 0.0.1\", not ktb 9.9.9"), "{err}");
     }
 
     #[test]

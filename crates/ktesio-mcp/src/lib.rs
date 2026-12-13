@@ -345,10 +345,10 @@ impl Server {
             }
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                let moved = ktesio_model::sync_moves(repo)?;
+                let moves = ktesio_model::sync_moves(repo)?;
                 let store = open_store(&mut self.store, repo)?;
                 let mut out = ktesio_index::sync(repo, cfg, store, full)?;
-                out.moved = moved;
+                (out.moved, out.warning) = (moves.moved, moves.warning);
                 serde_json::to_value(out)
             }
             "pack" => {
