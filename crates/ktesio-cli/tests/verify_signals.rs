@@ -69,13 +69,17 @@ impl Repo {
         );
     }
     fn cmd(&self, args: &[&str]) -> Command {
+        self.run(env!("CARGO_BIN_EXE_ktb"), args)
+    }
+    /// `program` run as ktb is: in the repo, with a clean environment.
+    fn run(&self, program: &str, args: &[&str]) -> Command {
         let bin = env!("CARGO_BIN_EXE_ktb");
         let path = format!(
             "{}:{}",
             Path::new(bin).parent().unwrap().display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let mut c = Command::new(bin);
+        let mut c = Command::new(program);
         c.args(args)
             .current_dir(self.root())
             .env_clear()
@@ -110,7 +114,9 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        // A failed run leaves the sleeping check behind: end it here.
+        // A failed run leaves the sleeping check behind: end it here. A
+        // test that saw the group gone took the file away first, so a
+        // group id reused since then is never hit.
         if let Ok(t) = std::fs::read_to_string(self.pg_file()) {
             let _ = Command::new("kill")
                 .args(["-s", "KILL", "--", &format!("-{}", t.trim())])
@@ -118,6 +124,13 @@ impl Drop for Repo {
                 .status();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Repo {
+    /// The check's group is gone: Drop has nothing left to kill.
+    fn settled(&self) {
+        std::fs::remove_file(self.pg_file()).unwrap();
     }
 }
 
@@ -177,6 +190,7 @@ fn a_signal_to_verify_ends_the_check_group() {
         assert!(ok.success());
         let code = exit_within(&mut ktb, Duration::from_secs(10));
         gone_within(pg, sent, Duration::from_secs(1));
+        r.settled();
         assert_eq!(code, Some(128 + sig), "SIG{name}");
     }
 }
@@ -203,5 +217,39 @@ fn mcp_stdin_closed_ends_the_check_group() {
     drop(stdin);
     let code = exit_within(&mut ktb, Duration::from_secs(10));
     gone_within(pg, closed, Duration::from_secs(1));
+    r.settled();
     assert_eq!(code, Some(129));
+}
+
+/// int-xnc5a1#ac1: a SIGHUP that ktb was started ignoring, as under
+/// `nohup`, stays ignored: verify and its check run on.
+#[test]
+fn an_ignored_hangup_leaves_verify_running() {
+    let r = Repo::new("nohup");
+    let mut ktb = r
+        .run(
+            "sh",
+            &["-c", "trap '' HUP; exec ktb verify 'Change a' --json"],
+        )
+        .spawn()
+        .unwrap();
+    let pg = r.group();
+    let ok = Command::new("kill")
+        .args(["-s", "HUP", &ktb.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(ktb.try_wait().unwrap().is_none(), "ktb ended on SIGHUP");
+    assert!(alive(pg), "the check ended on SIGHUP");
+    let sent = Instant::now();
+    let ok = Command::new("kill")
+        .args(["-s", "TERM", &ktb.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let code = exit_within(&mut ktb, Duration::from_secs(10));
+    gone_within(pg, sent, Duration::from_secs(1));
+    r.settled();
+    assert_eq!(code, Some(143));
 }

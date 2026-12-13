@@ -501,12 +501,15 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_millis(50));
     };
-    if let Some(sig) = signal::caught() {
-        // Caught as the check ended: what it left in its group goes too.
-        quit(&mut child, running, sig);
-    }
+    // Nothing runs from here, so a client gone sets nothing more, and the
+    // signals go back to their own handlers. One caught as the check ended
+    // still ends ktb, and what the check left in its group goes too.
     drop(running);
     drop(trap);
+    if let Some(sig) = signal::caught() {
+        end(&mut child);
+        std::process::exit(signal::exit_code(sig));
+    }
     // Something the command started may live on and hold the pipe open (a
     // server left in the background): give the reader a moment to drain,
     // then take what was printed instead of waiting for it to exit.

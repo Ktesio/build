@@ -160,26 +160,42 @@ fn raw_kill(_target: i32, _sig: i32) -> bool {
 }
 
 /// SIGINT, SIGTERM and SIGHUP set [`caught`] instead of ending ktb while
-/// this is held; the handlers before it come back when it is dropped.
-/// Off Linux and macOS it does nothing.
+/// this is held; the handlers before it come back when it is dropped. A
+/// signal ktb was started ignoring (`nohup`, a background job of a script)
+/// stays ignored, by ktb and the check alike. Setting it forgets a signal
+/// caught before, so a late one never ends the next check. Off Linux and
+/// macOS it does nothing.
 pub struct Trap {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    old: [sys::SigAction; 3],
+    old: [Option<sys::SigAction>; 3],
 }
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 const TRAPPED: [i32; 3] = [SIGINT, SIGTERM, SIGHUP];
 
+/// `SIG_IGN` as a handler value, the same on Linux and macOS.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+const SIG_IGN: usize = 1;
+
 impl Trap {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub fn set() -> Trap {
-        let mut old = [sys::SigAction::default(); 3];
+        CAUGHT.store(0, Ordering::SeqCst);
+        let mut old = [None; 3];
         let new = sys::SigAction::handler(on_signal as extern "C" fn(i32) as usize);
         for (sig, o) in TRAPPED.iter().zip(old.iter_mut()) {
+            let mut was = sys::SigAction::default();
             // SAFETY: both pointers are to live values of the platform's
-            // `struct sigaction` layout, and the handler only stores an
-            // atomic, which is async-signal-safe.
-            unsafe { sys::sigaction(*sig, &new, o) };
+            // `struct sigaction` layout (or null), and the handler only
+            // stores an atomic, which is async-signal-safe.
+            unsafe {
+                if sys::sigaction(*sig, std::ptr::null(), &mut was) != 0 || was.handler == SIG_IGN {
+                    continue;
+                }
+                if sys::sigaction(*sig, &new, &mut was) == 0 {
+                    *o = Some(was);
+                }
+            }
         }
         Trap { old }
     }
@@ -194,8 +210,10 @@ impl Drop for Trap {
     fn drop(&mut self) {
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         for (sig, o) in TRAPPED.iter().zip(self.old.iter()) {
-            // SAFETY: as in `set`; the old action is put back as it was.
-            unsafe { sys::sigaction(*sig, o, std::ptr::null_mut()) };
+            if let Some(o) = o {
+                // SAFETY: as in `set`; the old action is put back as it was.
+                unsafe { sys::sigaction(*sig, o, std::ptr::null_mut()) };
+            }
         }
     }
 }
@@ -282,24 +300,56 @@ mod tests {
         }
     }
 
+    /// Tests that set handlers or read [`CAUGHT`] take this, one at a time.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    unsafe extern "C" {
+        safe fn raise(sig: i32) -> i32;
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    fn handler(sig: i32) -> usize {
+        let mut a = sys::SigAction::default();
+        unsafe { sys::sigaction(sig, std::ptr::null(), &mut a) };
+        a.handler
+    }
+
     /// int-xnc5a1#ac1: a caught signal sets the flag while the trap is
     /// held, and the old handler is back once it is dropped.
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     #[test]
     fn a_trapped_signal_sets_the_flag() {
-        unsafe extern "C" {
-            safe fn raise(sig: i32) -> i32;
-        }
-        let mut before = sys::SigAction::default();
-        unsafe { sys::sigaction(SIGHUP, std::ptr::null(), &mut before) };
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let before = handler(SIGHUP);
         {
             let _t = Trap::set();
             raise(SIGHUP);
             assert_eq!(caught(), Some(SIGHUP));
         }
-        let mut after = sys::SigAction::default();
-        unsafe { sys::sigaction(SIGHUP, std::ptr::null(), &mut after) };
-        assert_eq!(before.handler, after.handler);
-        CAUGHT.store(0, Ordering::SeqCst);
+        assert_eq!(handler(SIGHUP), before);
+        // A new trap forgets what the last one caught.
+        drop(Trap::set());
+        assert_eq!(caught(), None);
+    }
+
+    /// int-xnc5a1#ac1: a signal ktb was started ignoring (`nohup`) is left
+    /// ignored: the trap neither catches it nor changes its handler.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn an_ignored_signal_stays_ignored() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let ign = sys::SigAction::handler(SIG_IGN);
+        let mut before = sys::SigAction::default();
+        unsafe { sys::sigaction(SIGHUP, &ign, &mut before) };
+        {
+            let _t = Trap::set();
+            assert_eq!(handler(SIGHUP), SIG_IGN);
+            raise(SIGHUP);
+            assert_eq!(caught(), None);
+        }
+        assert_eq!(handler(SIGHUP), SIG_IGN);
+        unsafe { sys::sigaction(SIGHUP, &before, std::ptr::null_mut()) };
     }
 }
