@@ -167,6 +167,13 @@ impl Model {
         self.dim
     }
 
+    /// The whole model file. [`Model::id`] hashes only its first MiB, so
+    /// two models with one large vocabulary can share it; hashing this
+    /// tells them apart.
+    pub fn bytes(&self) -> &[u8] {
+        &self.map
+    }
+
     fn row(&self, tok: u32) -> (f32, &[u8]) {
         let b = &self.map[..];
         let r = match self.mapping_at {
