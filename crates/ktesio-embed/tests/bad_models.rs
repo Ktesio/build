@@ -420,6 +420,15 @@ fn in_child(test: &str, envs: &[(&str, &str)]) {
     );
 }
 
+/// No temp download (`<file>.part.<pid>`) is left in `dir`.
+fn no_parts(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .all(|e| !e.file_name().to_string_lossy().contains(".part"))
+}
+
 #[test]
 fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
     if std::env::var_os("KTESIO_EMBED_CHILD").is_some() {
@@ -437,14 +446,14 @@ fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
                 // The stand-in curl fails; nothing is left behind.
                 let e = fetch("org/tiny", &dir).unwrap_err();
                 assert!(e.0.starts_with("fetch https://hub.invalid/"), "{e}");
-                assert!(!dir.join("config.json.part").exists());
+                assert!(no_parts(&dir));
             }
             "big" => {
                 // The stand-in curl "succeeds" with a file over the cap, as
                 // a server that announces no size can make it.
                 let e = fetch("org/tiny", &dir).unwrap_err();
                 assert!(e.0.contains("over the 1073741824-byte limit"), "{e}");
-                assert!(!dir.join("config.json.part").exists());
+                assert!(no_parts(&dir));
                 assert!(!dir.join("config.json").exists());
             }
             _ => {

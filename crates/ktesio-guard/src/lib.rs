@@ -544,7 +544,7 @@ fn now() -> i64 {
 }
 
 fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
 }
 
 /// Plan a slice. Writes the slice and its tasks to the run state, an
@@ -2009,7 +2009,8 @@ fn unfinished_tasks(
     let Some(conn) = ktesio_store::open_read_only(root) else {
         return Ok(Vec::new());
     };
-    let bad = |e: ktesio_store::rusqlite::Error| format!("run state unreadable: {e}");
+    let bad =
+        |e: ktesio_store::rusqlite::Error| ktesio_store::sql_error("run state unreadable", &e);
     let conn = conn.map_err(bad)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
     let mut q = conn

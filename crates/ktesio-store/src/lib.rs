@@ -1,6 +1,8 @@
 //! The rebuildable cache at `.ktesio/cache/index.db`: files, symbols,
 //! module edges, record copies, full-text search (FTS5) and quantized
-//! vectors. Git holds the truth; deleting this file loses nothing but time.
+//! vectors, plus run state that is not derivable (see `STATE_DDL`). Git
+//! holds the truth for the index; a damaged file is reported, never
+//! repaired or moved by ktb (see [`DAMAGED_REMEDY`]).
 //!
 //! Vectors are keyed by the hash of the text they embed, so a re-parsed file
 //! whose symbols did not change re-embeds nothing.
@@ -46,9 +48,63 @@ impl std::fmt::Display for Error {
     }
 }
 
+macro_rules! damaged_move {
+    () => {
+        "(cd .ktesio/cache && d=damaged-$(date +%Y%m%d%H%M%S) && mkdir $d && \
+         for f in index.db index.db-wal index.db-shm; do [ ! -e $f ] || mv $f $d/ || exit 1; done)"
+    };
+}
+
+/// The shell step of [`DAMAGED_REMEDY`], run from the repo root: the file
+/// and its `-wal` and `-shm` go into a new folder under the same names, so
+/// SQLite pairs them again and commits still in the log are kept. `mkdir`
+/// refuses a folder that exists, so an earlier one is never overwritten.
+pub const DAMAGED_MOVE: &str = damaged_move!();
+
+/// What to do about a damaged cache. The file is moved aside with its
+/// sidecars, never deleted with its folder: run state (slices, tasks,
+/// outcomes, spend) lives in it too and cannot be rebuilt. A `ktb mcp`
+/// still running would keep writing to the moved file, so it stops first.
+/// ktb never moves or repairs the file itself; a person decides
+/// (dec-q1k2qb).
+pub const DAMAGED_REMEDY: &str = concat!(
+    "stop ktb (end the host session running `ktb mcp`), then move the file, \
+     its -wal and -shm into a new folder and rebuild the index: ",
+    damaged_move!(),
+    " && ktb sync (the moved files keep the run state; ktb does not repair them)"
+);
+
+/// SQLite found the cache file is not a database, or its pages are
+/// malformed. Only these two codes: busy, locked and I/O errors are not
+/// damage.
+pub fn damaged(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
+}
+
+/// A SQLite error as a message after `prefix`: a damaged cache names the
+/// file and [`DAMAGED_REMEDY`], so every caller that reads the cache says
+/// the same, whichever table the bad page belongs to.
+pub fn sql_error(prefix: &str, e: &rusqlite::Error) -> String {
+    if damaged(e) {
+        format!("{prefix}: .ktesio/cache/{DB_FILE} is damaged ({e}); {DAMAGED_REMEDY}")
+    } else {
+        format!("{prefix}: {e}")
+    }
+}
+
+impl Error {
+    /// This error says the cache file is damaged (see [`damaged`]).
+    pub fn is_damaged(&self) -> bool {
+        self.0.ends_with(DAMAGED_REMEDY)
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        Error(format!("index: {e}"))
+        Error(sql_error("index", &e))
     }
 }
 
@@ -69,6 +125,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Store {
     pub conn: Connection,
     pub path: PathBuf,
+    /// The cache file's [`file_id`] when this store opened it.
+    opened: Option<String>,
 }
 
 /// The index: derived from git and the working tree, dropped and rebuilt
@@ -163,10 +221,15 @@ const LOCK: &str = "vet.lock";
 /// A bind mount, an overlay copy-up or a restored CI cache can change it
 /// too: such a file is vetted once more, and kept when git does not track it.
 fn file_id(path: &Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
+    id_of(&std::fs::metadata(path).ok()?, path)
+}
+
+/// [`file_id`] from metadata already read.
+fn id_of(m: &std::fs::Metadata, path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let _ = path; // only the fallback below names the file by its path
         Some(format!("{}:{}", m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
@@ -384,9 +447,24 @@ impl Store {
             "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
              PRAGMA mmap_size=268435456; PRAGMA cache_size=-32000;",
         )?;
-        let mut s = Store { conn, path };
+        let opened = file_id(&path);
+        let mut s = Store { conn, path, opened };
         s.migrate()?;
         Ok(s)
+    }
+
+    /// Whether the file this store opened is no longer at its path:
+    /// deleted (`rm -rf .ktesio/cache`, `git clean -fdx`), replaced by
+    /// another file, or turned into a symlink. In WAL mode SQLite keeps
+    /// taking writes into a deleted file, so a long-lived holder (the MCP
+    /// server) asks this before each call and opens the cache again. One
+    /// lstat; never true for an in-memory store.
+    pub fn moved(&self) -> bool {
+        self.opened.is_some()
+            && match std::fs::symlink_metadata(&self.path) {
+                Ok(m) if !m.file_type().is_symlink() => id_of(&m, &self.path) != self.opened,
+                _ => true,
+            }
     }
 
     /// An in-memory store, for tests.
@@ -396,6 +474,7 @@ impl Store {
         let mut s = Store {
             conn,
             path: PathBuf::from(":memory:"),
+            opened: None,
         };
         s.migrate()?;
         Ok(s)
@@ -518,10 +597,25 @@ impl Store {
     }
 
     pub fn bump_generation(&self) -> Result<u64> {
-        let g = self.generation()? + 1;
-        self.set_meta("gen", &g.to_string())?;
-        self.conn.execute("DELETE FROM packs", [])?;
+        let tx = self.conn.unchecked_transaction()?;
+        let g = bump_generation(&tx)?;
+        tx.commit()?;
         Ok(g)
+    }
+
+    /// SQLite's `quick_check`, stopped at the first problem: `None` when the
+    /// file is sound, else what is wrong. A busy or I/O error is not
+    /// damage. Reads every page, so only doctor calls it.
+    pub fn damage(&self) -> Option<String> {
+        match self
+            .conn
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+        {
+            Ok(s) if s == "ok" => None,
+            Ok(s) => Some(s),
+            Err(e) if damaged(&e) => Some(e.to_string()),
+            Err(_) => None,
+        }
     }
 
     pub fn counts(&self) -> Result<(u64, u64, u64, u64)> {
@@ -548,6 +642,22 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Bump the generation counter and clear the pack cache on `conn`, in one
+/// statement each so no other writer's bump is lost. Run it inside the
+/// transaction that changed the index, so the data and the cache it
+/// invalidates commit together or not at all.
+pub fn bump_generation(conn: &Connection) -> Result<u64> {
+    let g: i64 = conn.query_row(
+        "INSERT INTO meta(k, v) VALUES('gen', '1') \
+         ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) \
+         RETURNING CAST(v AS INTEGER)",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute("DELETE FROM packs", [])?;
+    Ok(g as u64)
 }
 
 /// Whether the index tables on `conn` are this build's schema. Run it
@@ -620,5 +730,39 @@ mod tests {
             .unwrap();
         assert_eq!(s.counts().unwrap(), (0, 0, 0, 0));
         assert!(fts_query("a to the", 8).is_none());
+    }
+
+    /// int-gr9eha#ac5: only "not a database" and "malformed" name the file
+    /// as damaged; busy, locked and I/O errors keep the plain message.
+    #[test]
+    fn only_damage_names_the_remedy() {
+        let sq = |c: i32| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(c), None);
+        for c in [rusqlite::ffi::SQLITE_CORRUPT, rusqlite::ffi::SQLITE_NOTADB] {
+            let e = Error::from(sq(c));
+            assert!(e.is_damaged(), "{e}");
+            assert!(
+                e.0.starts_with("index: .ktesio/cache/index.db is damaged ("),
+                "{e}"
+            );
+            let m = sql_error("state", &sq(c));
+            assert!(
+                m.starts_with("state: .ktesio/cache/index.db is damaged (")
+                    && m.ends_with(DAMAGED_REMEDY),
+                "{m}"
+            );
+        }
+        for c in [
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_IOERR,
+            rusqlite::ffi::SQLITE_FULL,
+        ] {
+            let e = Error::from(sq(c));
+            assert!(!e.is_damaged(), "{e}");
+            assert!(!e.0.contains("damaged"), "{e}");
+            assert_eq!(sql_error("state", &sq(c)), format!("state: {}", sq(c)));
+        }
+        assert!(DAMAGED_REMEDY.contains(DAMAGED_MOVE), "{DAMAGED_REMEDY}");
+        assert_eq!(Store::memory().unwrap().damage(), None);
     }
 }

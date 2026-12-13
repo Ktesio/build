@@ -64,6 +64,9 @@ pub struct Model {
     rows_at: usize,
     /// Content hash of the model file, so cached vectors know their model.
     pub id: String,
+    /// The identity of the file this model was read from ([`file_id`]), so
+    /// a sync can tell the model is unchanged without loading it.
+    pub file: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -81,6 +84,7 @@ impl Model {
         let f = fs::File::open(&path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
         // SAFETY: the file is only read; Ktesio Build replaces it by rename, never in place.
         let map = unsafe { memmap2::Mmap::map(&f)? };
+        let file = ident(&f.metadata()?);
         let b = &map[..];
         if b.len() < 24 || &b[..4] != MAGIC {
             return Err(Error(format!(
@@ -155,11 +159,19 @@ impl Model {
             scales_at,
             rows_at,
             id,
+            file,
         })
     }
 
     pub fn dim(&self) -> usize {
         self.dim
+    }
+
+    /// The whole model file. [`Model::id`] hashes only its first MiB, so
+    /// two models with one large vocabulary can share it; hashing this
+    /// tells them apart.
+    pub fn bytes(&self) -> &[u8] {
+        &self.map
     }
 
     fn row(&self, tok: u32) -> (f32, &[u8]) {
@@ -239,6 +251,32 @@ impl Vector {
     }
 }
 
+/// The identity of the model file `spec` names, from one `stat`: device,
+/// inode, mtime and length on unix, mtime and length elsewhere. The file is
+/// replaced by rename, never in place, so the same identity means the same
+/// model. `None` when there is no such file.
+pub fn file_id(spec: &str) -> Option<String> {
+    let path = model_dir(spec)?.join(MODEL_FILE);
+    fs::metadata(path).ok().map(|m| ident(&m))
+}
+
+fn ident(m: &fs::Metadata) -> String {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}:{mtime}:{}", m.dev(), m.ino(), m.len())
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{mtime}:{}", m.len())
+    }
+}
+
 pub(crate) fn fnv(b: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &x in b {
@@ -280,6 +318,8 @@ pub fn model_dir(spec: &str) -> Option<PathBuf> {
 /// one: only a hub model's downloads in the cache are removed once converted.
 /// A hub model that fails to convert or load is removed from the cache, so
 /// the next fetch starts over instead of failing on the same files forever.
+/// A hub model's folder is written and removed only under its fetch lock,
+/// and never removed while its `model.kte` loads.
 pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
     let local = Path::new(spec).is_absolute() || spec.starts_with('.');
     if !local {
@@ -298,7 +338,17 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
         }
         return Err(not_found());
     }
-    // A hub model: `dir` is one checked folder inside ktb's cache.
+    // A hub model: `dir` is one checked folder inside ktb's cache. A model
+    // that loads needs no lock: `model.kte` is only ever replaced by rename.
+    if has(MODEL_FILE) {
+        if let Ok(m) = Model::load(&dir) {
+            return Ok(m);
+        }
+    } else if !has("model.safetensors") && !fetch_ok {
+        return Err(not_found());
+    }
+    let _lock = convert::FetchLock::take(&dir, convert::FETCH_WAIT)?;
+    // Look again: another ktb may have finished the model while this one waited.
     let got = if has(MODEL_FILE) {
         Model::load(&dir)
     } else if has("model.safetensors") {
@@ -307,11 +357,11 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
             Model::load(&dir)
         })
     } else if fetch_ok {
-        fetch(spec, &dir).and_then(|()| Model::load(&dir))
+        convert::download(spec, &dir).and_then(|()| Model::load(&dir))
     } else {
         return Err(not_found());
     };
-    // Another ktb may have finished the same model meanwhile: use it if so.
+    // A ktb that takes no lock (an older build) may have finished it meanwhile.
     let got = got.or_else(|e| Model::load(&dir).map_err(|_| e));
     if got.is_err() {
         let _ = fs::remove_dir_all(&dir);

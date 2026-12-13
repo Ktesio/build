@@ -282,7 +282,12 @@ fn a_task_removed_by_a_re_plan_lets_the_run_finish() {
                 removed["attempts"][0]["failure"], "removed by a re-plan",
                 "{v}"
             );
-            assert_eq!(removed["stash"], "stash@{0}", "{v}");
+            // The stash is named by its commit's sha: the one this run made.
+            assert_eq!(
+                removed["stash"].as_str().unwrap_or_default(),
+                r.out(&["rev-parse", "stash@{0}"]).trim(),
+                "{v}"
+            );
             assert!(
                 r.out(&["stash", "list"])
                     .contains(&format!("ktb: removed {gone}")),

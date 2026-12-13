@@ -690,6 +690,34 @@ fn acceptance_checks_need_a_citing_test_unless_docs_claim_them() {
     );
 }
 
+/// int-7j94kj#ac7: a test citing only `#ac10` doesn't cite `ac1`, even
+/// when git config colours grep's output.
+#[test]
+fn a_citation_of_ac10_leaves_ac1_uncited_under_colour() {
+    let r = Repo::new("ac10");
+    r.git(&["config", "color.ui", "always"]);
+    let intent = r.record(
+        "intent",
+        "Rows load",
+        &[],
+        "Rows load.\n\nac1: rows load\nac10: rows sort\n",
+    );
+    let p = r.plan(json!({"intent": intent, "tasks": [
+        {"goal": "Load rows", "files": ["src/load.txt", "tests/load.txt"], "acs": ["ac1"]}
+    ]}));
+    let t = ids(&p);
+    r.put("src/load.txt", "rows\n");
+    r.put("tests/load.txt", &format!("covers {intent}#ac10\n"));
+    let v = r.verify(&[&t[0]]);
+    assert_eq!(v["pass"], false, "{v}");
+    assert!(
+        v["failure"].as_str().unwrap().contains(&format!(
+            "acceptance checks with no test referencing them: {intent}#ac1"
+        )),
+        "{v}"
+    );
+}
+
 /// Controls run when their paths match: an error control fails verify, a
 /// warn control only flags, one for other paths is skipped, and passing
 /// commands are cached for the same tree.
