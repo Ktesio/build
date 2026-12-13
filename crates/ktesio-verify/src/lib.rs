@@ -1866,8 +1866,12 @@ fn git_waiting(
             })
             .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
         let err = String::from_utf8_lossy(&out.stderr);
-        let held =
-            !out.status.success() && err.contains("index.lock") && err.contains("File exists");
+        let lock = lock_named(&err);
+        // git's words follow the user's locale: a named lock that is on
+        // disk counts as held too.
+        let held = !out.status.success()
+            && err.contains("index.lock")
+            && (err.contains("File exists") || lock.is_some_and(|l| repo.root.join(l).exists()));
         if !held {
             return Ok(out);
         }
@@ -1876,24 +1880,46 @@ fn git_waiting(
             pause = (pause * 2).min(std::time::Duration::from_millis(320));
             continue;
         }
-        let lock = err
-            .split('\'')
-            .find(|s| s.ends_with("index.lock"))
-            .unwrap_or(".git/index.lock");
         return Err(Error::env(format!(
-            "git {} failed: {lock} stayed held for {}s. Another git holds it, \
+            "git {} failed: {} {HELD} {}s. Another git holds it, \
              perhaps a sibling's commit hook; if none is running, remove the file",
             args[0],
+            lock.unwrap_or(".git/index.lock"),
             t0.elapsed().as_secs_f32().round()
         )));
     }
 }
 
+/// What a git error that outlasted another git's `index.lock` says.
+const HELD: &str = "stayed held for";
+
+/// The `index.lock` path a git error names, between whatever quotes the
+/// locale uses.
+fn lock_named(err: &str) -> Option<&str> {
+    let end = err.find("index.lock")? + "index.lock".len();
+    let head = &err[..end];
+    let start = head
+        .rfind([
+            '\'', '"', '`', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{ab}',
+            '\u{bb}',
+        ])
+        .map(|i| i + head[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    Some(head[start..].trim()).filter(|l| !l.is_empty())
+}
+
 /// Put the index back to `tree` after a failed commit. A restore that
-/// fails too is added to `e`, never dropped.
+/// fails too is added to `e`, never dropped. After a lock that outlasted
+/// its wait the restore tries once: a sibling's commit may land meanwhile,
+/// and resetting the index to the old tree then would stage its reversal.
 fn restore_index(repo: &Repo, tree: Option<&str>, e: Error) -> Error {
     let Some(tree) = tree else { return e };
-    match git_checked(repo, &["read-tree", tree.trim()], "", LOCK_WAIT) {
+    let wait = if e.msg().contains(HELD) {
+        std::time::Duration::ZERO
+    } else {
+        LOCK_WAIT
+    };
+    match git_checked(repo, &["read-tree", tree.trim()], "", wait) {
         Ok(_) => e,
         Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
     }
@@ -3016,6 +3042,22 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-7j94kj#ac1: the lock a git error names, in English and in
+    /// locales that quote it otherwise, so a held lock is waited out in
+    /// any language.
+    #[test]
+    fn the_held_lock_is_named_in_any_locale() {
+        let en = "fatal: Unable to create '/r/.git/index.lock': File exists.";
+        assert_eq!(lock_named(en), Some("/r/.git/index.lock"));
+        let de = "fatal: Konnte '/r/.git/index.lock' nicht erstellen: Die Datei existiert bereits.";
+        assert_eq!(lock_named(de), Some("/r/.git/index.lock"));
+        let fr = "fatal : Impossible de créer « /r/.git/index.lock » : Le fichier existe.";
+        assert_eq!(lock_named(fr), Some("/r/.git/index.lock"));
+        let ja = "fatal: \u{201c}/r/my repo/.git/index.lock\u{201d} を作成できません";
+        assert_eq!(lock_named(ja), Some("/r/my repo/.git/index.lock"));
+        assert_eq!(lock_named("fatal: not a git repository"), None);
+    }
 
     /// int-j8j0f3#ac1, int-j8j0f3#ac3: what names a new file as a path or
     /// module, and the near misses.

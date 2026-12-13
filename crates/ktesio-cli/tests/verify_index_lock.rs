@@ -63,8 +63,10 @@ impl Repo {
     }
     fn run(&self, args: &[&str]) -> Output {
         let bin = env!("CARGO_BIN_EXE_ktb");
+        // A `git` in `bin/` (a test's shim) comes first.
         let path = format!(
-            "{}:{}",
+            "{}:{}:{}",
+            self.dir.join("bin").display(),
             Path::new(bin).parent().unwrap().display(),
             std::env::var("PATH").unwrap_or_default()
         );
@@ -133,5 +135,47 @@ fn a_lock_that_stays_is_named() {
     );
     std::fs::remove_file(r.root().join(".git/index.lock")).unwrap();
     assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(r.git(&["log", "--format=%s"]), "start\n");
+}
+
+/// int-7j94kj#ac1: when the commit gives up on a lock that stays, the
+/// index restore tries once instead of waiting: a sibling's commit landing
+/// meanwhile must not get its reversal staged. A `git` shim takes the lock
+/// as the commit starts, the way a sibling's would.
+#[cfg(unix)]
+#[test]
+fn a_commit_that_loses_the_lock_restores_without_waiting() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("restore", "true");
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let log = r.dir.join("git.log");
+    let lock = r.root().join(".git/index.lock");
+    let shim = r.dir.join("bin/git");
+    std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \" $* \" in *' commit -q '*) : > '{}';; esac\nexec '{real}' \"$@\"\n",
+            log.display(),
+            lock.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = r.run(&["verify", "Change a", "--commit", "--json"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{err}");
+    assert!(
+        err.contains("index.lock") && err.contains("not restored"),
+        "{err}"
+    );
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let restores = calls.lines().filter(|l| l.contains(" read-tree ")).count();
+    assert_eq!(restores, 1, "{calls}");
+    std::fs::remove_file(&lock).unwrap();
     assert_eq!(r.git(&["log", "--format=%s"]), "start\n");
 }
