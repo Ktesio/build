@@ -270,9 +270,11 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         ),
     });
     k.push(mcp_selftest(cwd));
-    if let (Some(r), Some(c)) = (&repo, &cfg) {
-        index_rows(r, c, &mut k);
-    }
+    // A damaged cache fails every command that syncs, so it fails doctor.
+    let damaged = match (&repo, &cfg) {
+        (Some(r), Some(c)) => index_rows(r, c, &mut k),
+        _ => false,
+    };
 
     // --- Hosts: configured ones plus any detected on this machine.
     let found = hosts::detect(&root, &env);
@@ -349,9 +351,9 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     }
 
     let critical = ["config", "on PATH", "mcp server"];
-    let ok = k
-        .iter()
-        .all(|c| !(critical.contains(&c.name) && c.state == State::No));
+    let ok = !damaged
+        && k.iter()
+            .all(|c| !(critical.contains(&c.name) && c.state == State::No));
     let out = Out {
         ok,
         root: repo.map(|r| r.root.display().to_string()),
@@ -929,7 +931,9 @@ fn human(o: &Out) -> String {
 }
 
 /// Index and embedding rows. Opening the cache is cheap; no sync runs here.
-fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
+/// True when the cache file is damaged: the row names it and the remedy,
+/// and nothing moves or repairs it (dec-q1k2qb).
+fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
     let db = repo.root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
     if !db.is_file() {
         k.push(row(
@@ -938,10 +942,27 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
             "no index yet",
             "run `ktb sync` (pack also syncs on first use)",
         ));
-        return;
+        return false;
     }
     match ktesio_store::Store::open(&repo.root) {
         Ok(st) => {
+            // A damaged file can still answer the counts below, so look
+            // at every page first.
+            if let Some(why) = st.damage() {
+                // quick_check answers in lines, the first a heading.
+                let why: Vec<&str> = why.lines().filter(|l| !l.starts_with("***")).collect();
+                k.push(row(
+                    "index",
+                    State::No,
+                    format!(
+                        ".ktesio/cache/{} is damaged ({})",
+                        ktesio_store::DB_FILE,
+                        why.join("; ")
+                    ),
+                    ktesio_store::DAMAGED_REMEDY,
+                ));
+                return true;
+            }
             let (f, s, e, v) = st.counts().unwrap_or_default();
             let synced = st
                 .meta("synced")
@@ -972,11 +993,26 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) {
                 ),
             });
         }
+        Err(e) if e.is_damaged() => {
+            let how =
+                e.0.strip_suffix(ktesio_store::DAMAGED_REMEDY)
+                    .unwrap_or(&e.0);
+            k.push(row(
+                "index",
+                State::No,
+                how.strip_prefix("index: ")
+                    .unwrap_or(how)
+                    .trim_end_matches([';', ' ']),
+                ktesio_store::DAMAGED_REMEDY,
+            ));
+            return true;
+        }
         Err(e) => k.push(row(
             "index",
             State::No,
             e.0,
-            "delete .ktesio/cache/ and run `ktb sync`",
+            "fix what it names and run `ktb sync`; keep .ktesio/cache/: it holds run state too",
         )),
     }
+    false
 }

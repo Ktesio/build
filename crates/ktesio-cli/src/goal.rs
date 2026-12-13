@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use ktesio_hosts::Usage;
-use ktesio_model::{Config, Error, Kind, Repo, Result};
+use ktesio_model::{Config, Error, Kind, Repo, Result, signal};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -40,7 +40,7 @@ pub struct Spent {
 }
 
 fn st(e: ktesio_store::rusqlite::Error) -> Error {
-    Error::env(format!("state: {e}"))
+    Error::env(ktesio_store::sql_error("state", &e))
 }
 
 fn now() -> i64 {
@@ -52,12 +52,15 @@ fn now() -> i64 {
 
 /// What counts against `run`'s cap: the spend of every counted run of
 /// its goal, so a rerun can't start the cap over (`--reset-spend` does).
+/// A row another run left open counts as closed: that run died, or runs
+/// beside this one, and its call may never report.
 pub fn spent(store: &Store, run: &str) -> Result<Spent> {
     store
         .conn
         .query_row(
-            "SELECT coalesce(sum(tokens), 0), coalesce(sum(usd), 0), coalesce(sum(open = 0 AND usd IS NULL), 0),
-               coalesce(sum(open = 0 AND tokens = 0 AND usd IS NULL), 0) FROM spend
+            "SELECT coalesce(sum(tokens), 0), coalesce(sum(usd), 0),
+               coalesce(sum((open = 0 OR run != ?1) AND usd IS NULL), 0),
+               coalesce(sum((open = 0 OR run != ?1) AND tokens = 0 AND usd IS NULL), 0) FROM spend
              WHERE run IN (SELECT id FROM goal_runs WHERE counted = 1
                AND goal = (SELECT goal FROM goal_runs WHERE id = ?1))",
             [run],
@@ -179,6 +182,72 @@ pub fn from_env(store: &Store) -> Result<Option<(String, Cap)>> {
     }
 }
 
+/// End the goal runs whose owner died (its OS lock is free, dec-a67bmb)
+/// while their row still says running: mark them error with no question
+/// open, close their spend rows, and kill the process groups their pids
+/// file lists. A run whose lock can't be checked, or that has no lock
+/// file (an older build's run), is left alone.
+pub fn reconcile(store: &Store) -> Result<()> {
+    // An in-memory store has no cache folder: nothing to reconcile.
+    let Some(cache) = store.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    let ids: Vec<String> = store
+        .conn
+        .prepare("SELECT id FROM goal_runs WHERE status='running'")
+        .and_then(|mut q| {
+            q.query_map([], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()
+        })
+        .map_err(st)?;
+    for id in ids {
+        if ktesio_guard::goal_alive(cache, &id) {
+            continue;
+        }
+        let lock = ktesio_guard::goal_lock(cache, &id);
+        // Held while this one settles the run, so no other start does it too.
+        let Ok(Some(held)) = ktesio_model::lock_file(&lock, std::time::Duration::ZERO) else {
+            continue;
+        };
+        let held = Owned(lock, held);
+        // Zero when its owner settled it since the list was read.
+        let ended = store
+            .conn
+            .execute(
+                "UPDATE goal_runs SET status='error', ask='' WHERE id=?1 AND status='running'",
+                [&id],
+            )
+            .map_err(st)?;
+        if ended == 1 {
+            store
+                .conn
+                .execute("UPDATE spend SET open=0 WHERE run=?1 AND open=1", [&id])
+                .map_err(st)?;
+            ktesio_hosts::kill_listed(&cache.join(format!("{id}.pids")));
+        }
+        drop(held);
+    }
+    Ok(())
+}
+
+/// A goal run's lock: its file goes first, then the OS lock, on any return.
+struct Owned(
+    std::path::PathBuf,
+    #[allow(dead_code)] ktesio_model::FileLock,
+);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if cfg!(windows) {
+            // Where Windows keeps the holder's pid.
+            let mut pid = self.0.as_os_str().to_owned();
+            pid.push(".pid");
+            let _ = std::fs::remove_file(pid);
+        }
+    }
+}
+
 pub struct GoalArgs {
     pub intent: String,
     pub host: Option<String>,
@@ -218,7 +287,8 @@ pub struct GoalOut {
     pub order: Vec<String>,
     pub cap: Cap,
     pub spent: Spent,
-    /// Work of stopped tasks, kept in `git stash`: `stash@{n} ktb: stopped tsk-...`.
+    /// Work of stopped tasks, kept in `git stash`: `<sha> ktb: stopped tsk-...`,
+    /// restored with `git stash apply <sha>`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stashes: Vec<String>,
     pub ms: u64,
@@ -310,7 +380,20 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
+    // Ctrl-C, SIGTERM or SIGHUP end the session (and the agents of its
+    // nested run) and stop the goal run with its state settled
+    // (dec-ncqyzv).
+    let _trap = signal::Trap::set();
     let id = ktesio_model::new_id("run");
+    // Held until the row says how the run ended, taken before the row is
+    // written: a later run that finds it free knows this one died.
+    let cache = repo.root.join(".ktesio/cache");
+    let lock_path = ktesio_guard::goal_lock(&cache, &id);
+    let lock = ktesio_model::lock_file(&lock_path, std::time::Duration::ZERO)
+        .map_err(|e| Error::env(format!("{}: {e}", lock_path.display())))?
+        .ok_or_else(|| Error::env(format!("{} is held", lock_path.display())))?;
+    let lock = Owned(lock_path, lock);
+    reconcile(store)?;
     if a.reset_spend {
         store
             .conn
@@ -325,13 +408,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         )
         .map_err(st)?;
     out.run = id.clone();
-    let pids = repo.root.join(".ktesio/cache").join(format!("{id}.pids"));
+    let pids = cache.join(format!("{id}.pids"));
     let res = drive(
         repo, cfg, store, &a, &id, &runner, &tier_name, &tier, &pids, &mut out,
     );
     let _ = std::fs::remove_file(&pids);
     out.spent = spent(store, &id)?;
-    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%gd %s"])
+    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%H %s"])
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
@@ -345,13 +428,17 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         (_, true) => "done",
         _ => "stopped",
     };
+    // A run that ended waits for no answer.
     store
         .conn
         .execute(
-            "UPDATE goal_runs SET status=?2 WHERE id=?1",
+            "UPDATE goal_runs SET status=?2,
+               ask=CASE WHEN ask IN ('asking','paused') THEN '' ELSE ask END WHERE id=?1",
             params![id, status],
         )
         .map_err(st)?;
+    // The row is settled: the lock and its file can go.
+    drop(lock);
     res?;
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
@@ -388,6 +475,10 @@ fn drive(
         typed: None,
     };
     loop {
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!("interrupted by {}", signal::name(sig));
+            break;
+        }
         let (records, _) = repo.load(&Kind::ALL)?;
         let skip: Vec<String> = blocked.iter().map(|(p, _)| p.clone()).collect();
         let Some(view) = ktesio_model::goal_view_skipping(&repo.root, &records, &a.intent, &skip)
@@ -440,9 +531,21 @@ fn drive(
         let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
             .map(|h| h.trim().to_string())
             .unwrap_or_default();
+        // Caught since the top of the loop: no session starts.
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!("interrupted by {}", signal::name(sig));
+            break;
+        }
         let row = meter_start(store, id, &format!("session {}", part.id))?;
+        // The session's own group, listed on the first watch so a later
+        // run can end it if this one dies.
+        let mut session = 0u32;
         // At the cap the session keeps running while the person is asked.
         let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
+            if session == 0 {
+                session = pgid;
+                list(pids, pgid);
+            }
             let tick = meter_partial(store, row, u)
                 .and_then(|_| spent(store, id))
                 .and_then(|s| asker.tick(over(cap, s), pgid));
@@ -462,6 +565,7 @@ fn drive(
                 // Planning changes no file for a while; nested runs watch
                 // their own attempts.
                 stall_s: 0,
+                nests: true,
             },
             &[
                 (ENV, id.to_string()),
@@ -473,8 +577,10 @@ fn drive(
             ],
             Some(&mut watch),
         );
-        // A session killed at its limit kills the nested `ktb run`, but not
-        // the agents it started in their own process groups.
+        // Reaped, its group killed: off the list, so a reused id is never
+        // hit. A session killed at its limit kills the nested `ktb run`, but
+        // not the agents it started in their own process groups.
+        unlist(pids, session);
         ktesio_hosts::kill_listed(pids);
         if ex.is_err() {
             settle(store, row, &Usage::default())?;
@@ -503,6 +609,14 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!(
+                "interrupted by {} while {} ran; its work stays in the tree",
+                signal::name(sig),
+                part.id
+            );
+            break;
+        }
         let ended = crate::cap::outcome(store, id)?;
         if ended == "killed" || ended == "redo" {
             let stash = stash_part(&repo.root, &part.id);
@@ -555,24 +669,37 @@ fn drive(
     Ok(())
 }
 
+/// Add the session's group to the pids file.
+fn list(pids: &std::path::Path, pgid: u32) {
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(pids)
+    {
+        let _ = writeln!(f, "{pgid}");
+    }
+}
+
+/// Take the session's group off the pids file.
+fn unlist(pids: &std::path::Path, pgid: u32) {
+    if pgid == 0 {
+        return;
+    }
+    let pgid = pgid.to_string();
+    if let Ok(t) = std::fs::read_to_string(pids) {
+        let keep: String = t
+            .lines()
+            .filter(|l| l.trim() != pgid)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = std::fs::write(pids, keep);
+    }
+}
+
 /// Stash a stopped session's uncommitted work; true when there was some.
 fn stash_part(root: &std::path::Path, part: &str) -> bool {
-    let msg = format!("ktb: stopped {part} at the cap");
-    ktesio_model::git(
-        root,
-        &[
-            "stash",
-            "push",
-            "-u",
-            "-m",
-            &msg,
-            "--",
-            ".",
-            ":(exclude).ktesio",
-        ],
-    )
-    .is_some()
-        && ktesio_model::git(root, &["stash", "list", "-1"]).is_some_and(|l| l.contains(&msg))
+    crate::runner::stash_work(root, &format!("ktb: stopped {part} at the cap")).is_some()
 }
 
 /// Unfinished intents under `goal`, in the order a run would build them,
@@ -635,7 +762,10 @@ pub fn human(o: &GoalOut) -> String {
         s.push_str(&format!("stopped: {}\n", o.stopped));
     }
     for st in &o.stashes {
-        s.push_str(&format!("stashed: {st} (`git stash pop` to restore)\n"));
+        let (sha, msg) = st.split_once(' ').unwrap_or((st, ""));
+        s.push_str(&format!(
+            "stashed: {msg} (`git stash apply {sha}` to restore)\n"
+        ));
     }
     let cap = match (o.cap.usd > 0.0, o.cap.tokens > 0) {
         (true, true) => format!("${:.2} / {} tokens", o.cap.usd, o.cap.tokens),
@@ -658,6 +788,149 @@ pub fn human(o: &GoalOut) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A store whose cache folder is a fresh temp folder.
+    fn store(name: &str) -> (Store, Rm) {
+        let dir = std::env::temp_dir().join(format!(
+            "ktesio-goal-{name}-{}-{}",
+            std::process::id(),
+            ktesio_model::new_id("t")
+        ));
+        let rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::memory().unwrap();
+        s.path = dir.join("index.db");
+        (s, rm)
+    }
+
+    fn running(s: &Store, id: &str) {
+        s.conn
+            .execute(
+                "INSERT INTO goal_runs(id, goal, at, max_usd, max_tokens, status, ask, ask_part)
+                 VALUES(?1, 'int-aaaaaa', 0, 1, 0, 'running', 'asking', 'int-bbbbbb')",
+                [id],
+            )
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO spend(run, at, what, tokens, usd, open) VALUES(?1, 0, 'session', 500, NULL, 1)",
+                [id],
+            )
+            .unwrap();
+    }
+
+    fn row(s: &Store, id: &str) -> (String, String, i64) {
+        s.conn
+            .query_row(
+                "SELECT status, ask, (SELECT sum(open) FROM spend WHERE run=?1) FROM goal_runs WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    /// int-xnc5a1#ac4: a call another run of the goal left open counts as
+    /// closed and unreported; this run's own open call does not.
+    #[test]
+    fn open_spend_of_another_run_counts_as_closed() {
+        let (s, _rm) = store("spent");
+        running(&s, "run-mine");
+        assert!(!spent(&s, "run-mine").unwrap().usd_partial);
+        running(&s, "run-other");
+        let sp = spent(&s, "run-mine").unwrap();
+        assert!(sp.usd_partial && !sp.unmetered, "{sp:?}");
+        assert_eq!(sp.tokens, 1000);
+        let usd = Cap {
+            usd: 5.0,
+            tokens: 0,
+        };
+        assert!(over(usd, sp).unwrap().contains("reported no cost"));
+    }
+
+    /// int-xnc5a1#ac4: a running goal run whose lock is free is marked
+    /// error with its question cleared, its spend closed and its listed
+    /// groups killed; one whose owner still holds its lock, or that has no
+    /// lock file (an older build's run), is left alone.
+    #[test]
+    fn reconcile_ends_only_runs_whose_owner_died() {
+        let (s, rm) = store("reconcile");
+        running(&s, "run-dead");
+        running(&s, "run-live");
+        running(&s, "run-old");
+        let cache = rm.0.clone();
+        // The dead owner's lock file stays behind, free.
+        drop(
+            ktesio_model::lock_file(
+                &ktesio_guard::goal_lock(&cache, "run-dead"),
+                std::time::Duration::ZERO,
+            )
+            .unwrap()
+            .unwrap(),
+        );
+        let live = ktesio_model::lock_file(
+            &ktesio_guard::goal_lock(&cache, "run-live"),
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .unwrap();
+        #[cfg(unix)]
+        let mut agent = {
+            use std::os::unix::process::CommandExt as _;
+            let c = std::process::Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            std::fs::write(cache.join("run-dead.pids"), format!("{}\n", c.id())).unwrap();
+            c
+        };
+        assert!(ktesio_guard::goal_alive(&cache, "run-live"));
+        assert!(ktesio_guard::goal_alive(&cache, "run-old"));
+        // Freed above; a child forked meanwhile may hold it a moment.
+        let t0 = Instant::now();
+        while ktesio_guard::goal_alive(&cache, "run-dead") {
+            assert!(t0.elapsed().as_secs() < 5, "run-dead's lock stayed held");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        reconcile(&s).unwrap();
+        assert_eq!(row(&s, "run-dead"), ("error".into(), String::new(), 0));
+        assert_eq!(row(&s, "run-live"), ("running".into(), "asking".into(), 1));
+        assert_eq!(row(&s, "run-old"), ("running".into(), "asking".into(), 1));
+        assert!(!ktesio_guard::goal_lock(&cache, "run-old").exists());
+        assert!(!cache.join("run-dead.pids").exists());
+        assert!(!ktesio_guard::goal_lock(&cache, "run-dead").exists());
+        assert!(ktesio_guard::goal_alive(&cache, "run-live"));
+        #[cfg(unix)]
+        {
+            let t0 = Instant::now();
+            while agent.try_wait().unwrap().is_none() {
+                assert!(
+                    t0.elapsed().as_secs() < 5,
+                    "listed agent outlived its dead run"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        drop(live);
+        // A test forking a child at this moment holds a copy of the lock's
+        // descriptor until its exec closes it, so the lock frees shortly.
+        let t0 = Instant::now();
+        while ktesio_guard::goal_alive(&cache, "run-live") {
+            assert!(t0.elapsed().as_secs() < 5, "run-live's lock stayed held");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        reconcile(&s).unwrap();
+        assert_eq!(row(&s, "run-live"), ("error".into(), String::new(), 0));
+    }
 
     #[test]
     fn caps() {

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use ktesio_store::rusqlite::Connection;
 use serde_json::{Value, json};
 
 /// Stand-in for `[run] cmd`. A task attempt (KTESIO_TASK set) appends a line
@@ -74,8 +75,12 @@ if [ -z "$KTESIO_TASK" ]; then
   echo '{"type":"result","is_error":false,"result":"session done","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5}}'
   exit 0
 fi
-echo "$KTESIO_TASK" >> work.txt
 eval mode=\${FAKE_MODE_$KTESIO_TASK_IDX:-ok}
+if [ "$name.$mode" = claude.down ]; then
+  echo '{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached","usage":{"input_tokens":0,"output_tokens":0}}'
+  exit 1
+fi
+echo "$KTESIO_TASK" >> work.txt
 case "$name.$mode" in
 claude.ok)
   echo '{"type":"system","subtype":"init"}'
@@ -91,6 +96,14 @@ claude.partial)
   ;;
 claude.silent)
   echo 'no json here'
+  ;;
+claude.apierr)
+  echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":"API Error: 529 Overloaded","usage":{"input_tokens":10,"output_tokens":20}}'
+  exit 1
+  ;;
+claude.lock)
+  touch .git/index.lock
+  echo '{"type":"result","is_error":false,"result":"changed work.txt","usage":{"input_tokens":10,"output_tokens":20}}'
   ;;
 codex.ok)
   echo 'warming up'
@@ -618,11 +631,11 @@ fn stopped_task_escalates_stashes_and_skips_dependents() {
         );
     }
     assert!(at.iter().all(|x| x["ok"] == false), "{v}");
-    assert_eq!(a["stash"], "stash@{0}", "{v}");
-    let stash = r.git(&["stash", "list"]);
+    let stash = r.git(&["stash", "list", "-1", "--format=%H %s"]);
     assert!(
-        stash.contains(&format!("ktb: stopped {}", ids[0])),
-        "{stash}"
+        stash.starts_with(a["stash"].as_str().unwrap())
+            && stash.contains(&format!("ktb: stopped {}", ids[0])),
+        "{stash} {v}"
     );
     let b = task(ids[1]);
     assert_eq!(b["status"], "skipped", "{v}");
@@ -631,6 +644,45 @@ fn stopped_task_escalates_stashes_and_skips_dependents() {
     // The slice is closed as stopped: `ktb run` with no target finds none.
     let o = r.run(&["run", "--dry-run"], &[]);
     assert!(err(&o).contains("no open slice"), "{}", err(&o));
+}
+
+/// int-ed2rw5#ac4: two tasks stopped in one run each report their own
+/// stash by its commit sha, not the position `stash@{0}` that the second
+/// stash shifts; `git stash apply <sha>` restores each one.
+#[test]
+fn two_stopped_tasks_report_their_own_stash_sha() {
+    let r = Repo::new("stashsha", true, "");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "first never passes", "files": ["work.txt"], "check": "false"},
+        {"goal": "second never passes", "files": ["work.txt"], "check": "false"}
+    ]}));
+    let slice = p["slice"].as_str().unwrap();
+    let v = json(r.run(&["run", slice], &[]));
+    let tasks = v["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2, "{v}");
+    let mut shas = Vec::new();
+    for t in tasks {
+        assert_eq!(t["status"], "stopped", "{v}");
+        let sha = t["stash"].as_str().unwrap_or_default().to_string();
+        assert!(
+            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+            "stash is a commit sha: {v}"
+        );
+        let subject = r.git(&["log", "-1", "--format=%s", &sha]);
+        assert!(
+            subject.contains(&format!("ktb: stopped {}", t["id"].as_str().unwrap())),
+            "{sha} is {subject}"
+        );
+        shas.push(sha);
+    }
+    assert_ne!(shas[0], shas[1], "{v}");
+    r.git(&["stash", "apply", &shas[0]]);
+    assert!(
+        std::fs::read_to_string(r.root().join("work.txt"))
+            .unwrap()
+            .contains(tasks[0]["id"].as_str().unwrap()),
+        "the first task's work is back"
+    );
 }
 
 /// The human screen of a run: one line per task with its tiers, the last
@@ -746,6 +798,102 @@ fn stalled_attempt_escalates_at_once() {
             "a stuck attempt skips the same-tier retry: {v}"
         );
     }
+}
+
+/// int-xnc5a1#ac5: a host failure (an error with no output tokens and no
+/// change, or an API error with a status) stops the run: no outcome is
+/// recorded, the task stays planned, and the reply is still printed. The
+/// slice stays open, so `ktb status` still leads to it and the next bare
+/// `ktb run` picks the task up again.
+#[test]
+fn host_failure_stops_the_run_and_leaves_the_task_planned() {
+    let r = Repo::new("hostdown", false, "");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "one", "files": ["work.txt"], "check": "test -f work.txt"},
+        {"goal": "two", "files": ["work.txt"], "check": "test -f work.txt"}
+    ]}));
+    let slice = p["slice"].as_str().unwrap();
+    let first = p["tasks"][0]["id"].as_str().unwrap();
+    let db = || Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    let failed = || -> i64 {
+        db().query_row("SELECT count(*) FROM outcomes WHERE pass=0", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let status = |id: &str| -> String {
+        db().query_row("SELECT status FROM tasks WHERE id=?1", [id], |r| r.get(0))
+            .unwrap()
+    };
+    let mode = "FAKE_MODE_0";
+    for (m, why) in [
+        ("down", "host unavailable: Claude AI usage limit reached"),
+        ("apierr", "host unavailable: API Error: 529 Overloaded"),
+    ] {
+        let o = r.run(&["run", "--host", "claude"], &[(mode, m)]);
+        assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+        let v = json(o);
+        assert_eq!(v["pass"], false, "{v}");
+        assert_eq!(v["stopped"], why, "{v}");
+        let tasks = v["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 1, "the run stops at the failure: {v}");
+        assert_eq!(tasks[0]["id"], first, "{v}");
+        assert_eq!(tasks[0]["status"], "unavailable", "{v}");
+        let at = tasks[0]["attempts"].as_array().unwrap();
+        assert_eq!(at.len(), 1, "no retry, no escalation: {v}");
+        assert_eq!(at[0]["failure"], why, "{v}");
+        assert_eq!(failed(), 0, "a host failure records no outcome");
+        assert_eq!(status(first), "planned");
+        let st = r.ktb(&["status"], &[]);
+        assert_eq!(st["next"]["cmd"], format!("ktb run {slice}"), "{st}");
+    }
+    let screen = r.screen(&["run", slice, "--host", "claude"], &[(mode, "down")]);
+    assert!(
+        screen.contains("unavailable")
+            && screen.contains("host unavailable: Claude AI usage limit reached")
+            && screen.contains("run stopped: the host failed; the task is left to run again later"),
+        "{screen}"
+    );
+    // The host is back: a bare run picks the task up.
+    let v = json(r.run(&["run", "--host", "claude"], &[]));
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(
+        v["tasks"][0]["attempts"].as_array().unwrap().len(),
+        1,
+        "{v}"
+    );
+    assert_eq!(failed(), 0);
+}
+
+/// An error from verify itself (git, locked by the host here) stops the
+/// run with its reply: the task is `error`, `stopped` says why, and the
+/// tasks after it don't start.
+#[test]
+fn verify_error_stops_the_run_with_its_reply() {
+    let r = Repo::new("verifyerr", false, "");
+    let p = r.plan(json!({"tasks": [
+        {"goal": "one", "files": ["work.txt"], "check": "test -f work.txt"},
+        {"goal": "two", "files": ["work.txt"], "check": "test -f work.txt"}
+    ]}));
+    let o = r.run(
+        &["run", p["slice"].as_str().unwrap(), "--host", "claude"],
+        &[("FAKE_MODE_0", "lock")],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let v = json(o);
+    assert_eq!(v["pass"], false, "{v}");
+    assert!(
+        v["stopped"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("verify failed: ")),
+        "{v}"
+    );
+    let tasks = v["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1, "the run stops at the error: {v}");
+    assert_eq!(tasks[0]["status"], "error", "{v}");
+    let at = tasks[0]["attempts"].as_array().unwrap();
+    assert_eq!(at.len(), 1, "no retry: {v}");
+    assert_eq!(at[0]["failure"], v["stopped"], "{v}");
 }
 
 /// Claude's stream: the result object's usage, cost and main model; a run
@@ -906,11 +1054,19 @@ fn missing_host_cli_is_named() {
         &["run", p["slice"].as_str().unwrap(), "--host", "claude"],
         &[("PATH", &bare)],
     );
-    assert!(!o.status.success());
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    // A host that can't start is unavailable: the reply still comes.
+    let v = json(o);
+    let why = v["stopped"].as_str().unwrap();
     assert!(
-        err(&o).contains("claude: ") && err(&o).contains("(is it installed and on PATH?)"),
-        "{}",
-        err(&o)
+        why.starts_with("host unavailable: claude: ")
+            && why.contains("(is it installed and on PATH?)"),
+        "{v}"
+    );
+    assert_eq!(v["tasks"][0]["status"], "unavailable", "{v}");
+    assert_eq!(
+        v["usd_partial"], false,
+        "no call ran, so no cost is missing: {v}"
     );
 
     let (g, a, _b) = r.goal();
@@ -1199,9 +1355,11 @@ fn pause_then_kill_keeps_commits_and_stashes_work() {
             && screen.contains("; its uncommitted work is stashed below"),
         "{screen}"
     );
+    let sha = r.git(&["rev-parse", "refs/stash"]);
     assert!(
         screen.contains(&format!(
-            "stashed: stash@{{0}} ktb: stopped {a} at the cap (`git stash pop` to restore)"
+            "stashed: ktb: stopped {a} at the cap (`git stash apply {}` to restore)",
+            sha.trim()
         )),
         "{screen}"
     );

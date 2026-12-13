@@ -20,7 +20,7 @@ A context pack is the part of the project one task needs: the records that apply
 
 Symbols come from tree-sitter. Supported languages are Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C# and Kotlin, plus Vue and Svelte script blocks and CSS/SCSS design tokens.
 
-Sync is incremental. An unchanged file costs a `stat`, and text that was embedded once is never embedded again. These files are skipped:
+Sync is incremental. An unchanged file costs a `stat`, and text that was embedded once is never embedded again. A file whose modified time is in whole seconds and under 2 s old when synced is hashed again on the next sync, so a same-size edit within that second is not missed. These files are skipped:
 
 - dependency folders, build output and folders whose name starts with a dot, such as `node_modules/`, `vendor/`, `target/` and `dist/`;
 - generated files, such as `*.min.js` and `*.pb.go`;
@@ -41,7 +41,7 @@ Search uses full text and embeddings together. The embeddings run locally, insid
 
 - **The model.** `minishlab/potion-base-8M` by default, a static [model2vec](https://github.com/MinishLab/model2vec) model.
 - **The one download.** The first sync fetches the model with `curl` into the user cache folder, once per machine, over https only, at most 1 GiB a file, each try cut off after 10 minutes. Every repo on the machine shares it. `KTESIO_HOME` moves the folder.
-- **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept.
+- **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept. The next sync after a change of model embeds everything again.
 - **Without a model.** Search falls back to full text plus graph walks, as it does when the model files are broken. The `embeddings` row of `ktb doctor` says when that is the case, and why.
 
 [Storage and search](@/docs/search.md) covers the tables, the search pipeline, the measurements, and how the model was chosen.

@@ -36,6 +36,14 @@ The MCP server keeps its connection open between calls. Before each call it chec
 
 A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. Where git cannot answer (no checkout, git missing), a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-8d5hnj`).
 
+A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite says `index.db` is not a database or is malformed, any command that writes or reads the index or run state (`sync`, `pack`, `plan`, `verify`, `run` and the rest) exits 3 with an error that names the file and the remedy, and the `index` row of `ktb doctor` says `no`. `status` reads the cache read-only and shows no run state from a damaged file instead of failing. The remedy: stop ktb (end the host session that runs `ktb mcp`, which would keep writing to the moved file), then, from the repo root, move the file and its `-wal` and `-shm` into a new folder and rebuild the index:
+
+```sh
+(cd .ktesio/cache && d=damaged-$(date +%Y%m%d%H%M%S) && mkdir $d && for f in index.db index.db-wal index.db-shm; do [ ! -e $f ] || mv $f $d/ || exit 1; done) && ktb sync
+```
+
+The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. Busy, locked and I/O errors are not damage and keep their own message.
+
 ## What gets a vector
 
 `ktb sync` embeds three things:
@@ -46,7 +54,7 @@ A cache file is someone else's when it came with a clone. Every connection runs 
 | File | one summary: path words, doc, up to 24 exported names |
 | Active record | title twice, then the first 600 characters of the body without its `acN` checks |
 
-A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again, and a different model gets different keys. Vectors that nothing refers to are dropped at the end of each sync.
+A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. The id hashes the model file's first MiB, so a replaced file is also checked by a hash of all of it, and a model that shares the id gets no vector from the cache. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync.
 
 Sync does the embedding. At query time only the query itself is embedded.
 

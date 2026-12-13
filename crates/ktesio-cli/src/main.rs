@@ -790,6 +790,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ));
                 }
                 let run = (!target.is_empty()).then_some(target.as_str());
+                // A run that died waits for no answer.
+                goal::reconcile(&store)?;
                 let said = cap::write(&store, run, &answer.trim().to_ascii_lowercase())?;
                 emit(json, &serde_json::json!({ "answered": said }), || {
                     format!("{said}\n")
@@ -818,7 +820,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     },
                 )?;
                 emit(json, &out, || goal::human(&out))?;
-                return Ok(u8::from(!out.pass && !dry_run));
+                return Ok(run_code(out.pass || dry_run));
             }
             if max_usd > 0.0 || max_tokens > 0 || reset_spend {
                 return Err(Error::usage(
@@ -836,7 +838,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 },
             )?;
             emit(json, &out, || runner::human(&out))?;
-            u8::from(!out.pass && !dry_run)
+            run_code(out.pass || dry_run)
         }
         "plan" => {
             let file = a.value("file")?;
@@ -1234,6 +1236,15 @@ fn parse_kind(s: &str) -> Result<Kind> {
         let all: Vec<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
         Error::usage(format!("kind must be one of {}", all.join(", ")))
     })
+}
+
+/// `ktb run`'s exit code: 128 plus the signal that stopped it, else 0 when
+/// done and 1 when not.
+fn run_code(done: bool) -> u8 {
+    match model::signal::caught() {
+        Some(sig) => model::signal::exit_code(sig).clamp(0, 255) as u8,
+        None => u8::from(!done),
+    }
 }
 
 /// Print JSON (one line) or the human screen, which shows commit subjects

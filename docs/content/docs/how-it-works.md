@@ -64,7 +64,7 @@ Every reply names the review lenses for the change. To merge another branch in, 
 3. reads back the token use and, where the host reports it, the cost;
 4. calls `verify` with `--commit`.
 
-A failed attempt retries once on the same tier, then escalates one tier, then stops that branch and skips its dependents. A headless session may not install software outside the repo: Claude Code and Copilot run with deny rules, and Codex runs in its sandbox. See [Headless and goal runs](@/docs/run.md).
+A failed attempt retries once on the same tier, then escalates one tier, then stops that branch and skips its dependents. A host failure, such as an outage or a spent quota, is not a failed attempt: it records no outcome, leaves the task and its slice to run again and stops the run. A headless session may not install software outside the repo: Claude Code and Copilot run with deny rules, and Codex runs in its sandbox. See [Headless and goal runs](@/docs/run.md).
 
 ### Run a goal
 
