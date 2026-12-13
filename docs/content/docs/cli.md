@@ -188,7 +188,7 @@ ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--res
 ktb run --answer keep|pause|kill|continue|redo [RUN]
 ```
 
-The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass.
+The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass. A host failure (an outage or a spent quota) stops the run with no outcome recorded, the slice still open and `stopped` naming the error.
 
 - `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host, alphabetically, among the tiers in `ktesio.toml` that can run headless. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
 - `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
