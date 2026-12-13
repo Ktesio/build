@@ -200,6 +200,8 @@ impl Asker<'_> {
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let next = match self.answer()?.as_str() {
+                // Ctrl-C ends the paused session; the run stops itself.
+                _ if ktesio_model::signal::caught().is_some() => Some(("", Watch::Stop)),
                 "continue" => Some(("kept", Watch::Go)),
                 "redo" => Some(("redo", Watch::Stop)),
                 "kill" => Some(("killed", Watch::Stop)),
@@ -217,10 +219,14 @@ impl Asker<'_> {
 
 /// A nested run found the cap reached before an attempt: wait while the
 /// question is open. True when the person kept `part`'s session running.
-/// No question within a few seconds (no goal session watching) is a no.
+/// No question within a few seconds (no goal session watching) is a no,
+/// and so is Ctrl-C, SIGTERM or SIGHUP.
 pub fn wait_kept(store: &Store, run: &str, part: &str) -> Result<bool> {
     let mut quiet = Instant::now();
     loop {
+        if ktesio_model::signal::caught().is_some() {
+            return Ok(false);
+        }
         let (ask, _, _, p) = state(store, run)?;
         match ask.as_str() {
             "kept" if p == part => return Ok(true),

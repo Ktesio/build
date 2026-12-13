@@ -91,6 +91,9 @@ pub struct ExecOut {
     pub error: String,
     pub usage: Usage,
     pub ms: u64,
+    /// Ended because ktb caught SIGINT, SIGTERM or SIGHUP
+    /// ([`ktesio_model::signal::caught`]) while it ran.
+    pub interrupted: bool,
 }
 
 /// Names a file where [`exec`] lists the process group of each child it
@@ -962,6 +965,9 @@ pub fn exec_watched(
     let mut held = Duration::ZERO;
     let mut watched_at = Instant::now();
     let mut stopped = false;
+    // A signal the caller's trap caught: the call ends as when stopped,
+    // asked to finish first whatever the host (dec-ncqyzv).
+    let mut interrupted = false;
     let mut ticked_at = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -1017,12 +1023,22 @@ pub fn exec_watched(
                 stalled = true;
             }
         }
-        if lingered || stalled || stopped || t0.elapsed().saturating_sub(held) >= limit {
+        if ktesio_model::signal::caught().is_some() {
+            interrupted = true;
+        }
+        if lingered
+            || stalled
+            || stopped
+            || interrupted
+            || t0.elapsed().saturating_sub(held) >= limit
+        {
             #[cfg(unix)]
             {
                 // Claude prints its result event on SIGTERM: ask first, so a
-                // run that finished but never exited still reports.
-                if watch_result {
+                // run that finished but never exited still reports. An
+                // interrupted call is asked too, so a nested `ktb run` in
+                // it settles its own state.
+                if watch_result || interrupted {
                     let _ = Command::new("kill")
                         .args(["-s", "TERM", "--", &format!("-{}", child.id())])
                         .stderr(Stdio::null())
@@ -1133,7 +1149,9 @@ pub fn exec_watched(
         }
     }
     let mut reply = reply;
-    if stopped && !lingered {
+    if interrupted && !lingered {
+        reply = "interrupted".into();
+    } else if stopped && !lingered {
         reply = "stopped by its run".into();
     } else if stalled && !lingered {
         reply = format!("stuck: no file changed in {} s", lim.stall_s);
@@ -1152,11 +1170,12 @@ pub fn exec_watched(
     }
     Ok(ExecOut {
         ok: ok && (exited_ok || lingered),
-        stuck: status.is_none() && !lingered && !stopped,
+        stuck: status.is_none() && !lingered && !stopped && !interrupted,
         reply: clip(&reply, 2000),
         error: host_error,
         usage,
         ms: t0.elapsed().saturating_sub(held).as_millis() as u64,
+        interrupted,
     })
 }
 

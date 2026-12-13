@@ -5,11 +5,13 @@
 //! [`Trap`] catches SIGINT, SIGTERM and SIGHUP into a flag that the wait
 //! loop reads ([`caught`]), and [`Running`] holds what to kill. Another
 //! thread can end that process with [`kill_running`] (an MCP client that
-//! closed stdin, a cancelled call) without knowing what runs. Nothing is
+//! closed stdin, a cancelled call) without knowing what runs. `ktb run`
+//! holds a trap for the whole run, so it can stop its agents and settle
+//! its state; a check's trap inside it is then [`nested`]. Nothing is
 //! installed at startup.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 pub const SIGHUP: i32 = 1;
 pub const SIGINT: i32 = 2;
@@ -23,6 +25,9 @@ static RUNNING: AtomicI32 = AtomicI32::new(0);
 /// The signal caught while a [`Trap`] was set, or one [`hang_up`] set; 0
 /// when none.
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
+
+/// How many [`Trap`]s are held; only the outermost sets handlers.
+static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Names a file where a goal run lists the process groups to end when its
 /// session does: one pid per line.
@@ -39,6 +44,23 @@ pub fn caught() -> Option<i32> {
 /// The exit code for a process ended by `sig`: 128 plus its number.
 pub fn exit_code(sig: i32) -> i32 {
     128 + sig
+}
+
+/// `SIGINT`, `SIGTERM` or `SIGHUP` for those, else `signal N`.
+pub fn name(sig: i32) -> String {
+    match sig {
+        SIGINT => "SIGINT".into(),
+        SIGTERM => "SIGTERM".into(),
+        SIGHUP => "SIGHUP".into(),
+        n => format!("signal {n}"),
+    }
+}
+
+/// A trap further out is held (`ktb run`'s): a caught signal is for its
+/// holder to act on, after it settles its own state, not a reason for an
+/// inner wait to end ktb.
+pub fn nested() -> bool {
+    DEPTH.load(Ordering::SeqCst) > 1
 }
 
 /// The process ktb waits on, listed in [`RUNNING`] until dropped. A
@@ -162,9 +184,10 @@ fn raw_kill(_target: i32, _sig: i32) -> bool {
 /// SIGINT, SIGTERM and SIGHUP set [`caught`] instead of ending ktb while
 /// this is held; the handlers before it come back when it is dropped. A
 /// signal ktb was started ignoring (`nohup`, a background job of a script)
-/// stays ignored, by ktb and the check alike. Setting it forgets a signal
-/// caught before, so a late one never ends the next check. Off Linux and
-/// macOS it does nothing.
+/// stays ignored, by ktb and the check alike. Setting the outermost trap
+/// forgets a signal caught before, so a late one never ends the next
+/// check; a trap set inside another keeps it and changes no handler. Off
+/// Linux and macOS it only counts.
 pub struct Trap {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     old: [Option<sys::SigAction>; 3],
@@ -180,8 +203,11 @@ const SIG_IGN: usize = 1;
 impl Trap {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub fn set() -> Trap {
-        CAUGHT.store(0, Ordering::SeqCst);
         let mut old = [None; 3];
+        if DEPTH.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Trap { old };
+        }
+        CAUGHT.store(0, Ordering::SeqCst);
         let new = sys::SigAction::handler(on_signal as extern "C" fn(i32) as usize);
         for (sig, o) in TRAPPED.iter().zip(old.iter_mut()) {
             let mut was = sys::SigAction::default();
@@ -202,12 +228,14 @@ impl Trap {
 
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     pub fn set() -> Trap {
+        DEPTH.fetch_add(1, Ordering::SeqCst);
         Trap {}
     }
 }
 
 impl Drop for Trap {
     fn drop(&mut self) {
+        DEPTH.fetch_sub(1, Ordering::SeqCst);
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         for (sig, o) in TRAPPED.iter().zip(self.old.iter()) {
             if let Some(o) = o {
@@ -330,6 +358,31 @@ mod tests {
         }
         assert_eq!(handler(SIGHUP), before);
         // A new trap forgets what the last one caught.
+        drop(Trap::set());
+        assert_eq!(caught(), None);
+    }
+
+    /// int-xnc5a1#ac2: a trap set inside `ktb run`'s keeps a signal the
+    /// outer one caught, and is [`nested`] while both are held.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn an_inner_trap_keeps_what_the_outer_caught() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let before = handler(SIGTERM);
+        {
+            let _outer = Trap::set();
+            assert!(!nested());
+            raise(SIGTERM);
+            {
+                let _inner = Trap::set();
+                assert!(nested());
+                assert_eq!(caught(), Some(SIGTERM));
+            }
+            assert!(!nested());
+            assert_eq!(caught(), Some(SIGTERM));
+            assert_ne!(handler(SIGTERM), before);
+        }
+        assert_eq!(handler(SIGTERM), before);
         drop(Trap::set());
         assert_eq!(caught(), None);
     }

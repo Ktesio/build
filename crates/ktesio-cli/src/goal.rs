@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use ktesio_hosts::Usage;
-use ktesio_model::{Config, Error, Kind, Repo, Result};
+use ktesio_model::{Config, Error, Kind, Repo, Result, signal};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -310,6 +310,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
+    // Ctrl-C, SIGTERM or SIGHUP end the session (and the agents of its
+    // nested run) and stop the goal run with its state settled
+    // (dec-ncqyzv).
+    let _trap = signal::Trap::set();
     let id = ktesio_model::new_id("run");
     if a.reset_spend {
         store
@@ -345,10 +349,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         (_, true) => "done",
         _ => "stopped",
     };
+    // A run that ended waits for no answer.
     store
         .conn
         .execute(
-            "UPDATE goal_runs SET status=?2 WHERE id=?1",
+            "UPDATE goal_runs SET status=?2,
+               ask=CASE WHEN ask IN ('asking','paused') THEN '' ELSE ask END WHERE id=?1",
             params![id, status],
         )
         .map_err(st)?;
@@ -388,6 +394,10 @@ fn drive(
         typed: None,
     };
     loop {
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!("interrupted by {}", signal::name(sig));
+            break;
+        }
         let (records, _) = repo.load(&Kind::ALL)?;
         let skip: Vec<String> = blocked.iter().map(|(p, _)| p.clone()).collect();
         let Some(view) = ktesio_model::goal_view_skipping(&repo.root, &records, &a.intent, &skip)
@@ -441,8 +451,15 @@ fn drive(
             .map(|h| h.trim().to_string())
             .unwrap_or_default();
         let row = meter_start(store, id, &format!("session {}", part.id))?;
+        // The session's own group, listed on the first watch so a later
+        // run can end it if this one dies.
+        let mut session = 0u32;
         // At the cap the session keeps running while the person is asked.
         let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
+            if session == 0 {
+                session = pgid;
+                list(pids, pgid);
+            }
             let tick = meter_partial(store, row, u)
                 .and_then(|_| spent(store, id))
                 .and_then(|s| asker.tick(over(cap, s), pgid));
@@ -473,8 +490,10 @@ fn drive(
             ],
             Some(&mut watch),
         );
-        // A session killed at its limit kills the nested `ktb run`, but not
-        // the agents it started in their own process groups.
+        // Reaped, its group killed: off the list, so a reused id is never
+        // hit. A session killed at its limit kills the nested `ktb run`, but
+        // not the agents it started in their own process groups.
+        unlist(pids, session);
         ktesio_hosts::kill_listed(pids);
         if ex.is_err() {
             settle(store, row, &Usage::default())?;
@@ -503,6 +522,14 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
+        if let Some(sig) = signal::caught() {
+            out.stopped = format!(
+                "interrupted by {} while {} ran; its work stays in the tree",
+                signal::name(sig),
+                part.id
+            );
+            break;
+        }
         let ended = crate::cap::outcome(store, id)?;
         if ended == "killed" || ended == "redo" {
             let stash = stash_part(&repo.root, &part.id);
@@ -553,6 +580,34 @@ fn drive(
         }
     }
     Ok(())
+}
+
+/// Add the session's group to the pids file.
+fn list(pids: &std::path::Path, pgid: u32) {
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(pids)
+    {
+        let _ = writeln!(f, "{pgid}");
+    }
+}
+
+/// Take the session's group off the pids file.
+fn unlist(pids: &std::path::Path, pgid: u32) {
+    if pgid == 0 {
+        return;
+    }
+    let pgid = pgid.to_string();
+    if let Ok(t) = std::fs::read_to_string(pids) {
+        let keep: String = t
+            .lines()
+            .filter(|l| l.trim() != pgid)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = std::fs::write(pids, keep);
+    }
 }
 
 /// Stash a stopped session's uncommitted work; true when there was some.
