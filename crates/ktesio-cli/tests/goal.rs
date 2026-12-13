@@ -785,6 +785,13 @@ fn dead_run_stops_the_cap_and_is_reconciled() {
     let (g, _a, _b) = r.goal();
     r.ktb(&["sync"], &[]);
     plant_dead_run(&r, &g, "run-dead");
+    let cache = r.root().join(".ktesio/cache");
+    // The dead owner's lock file stays behind, free.
+    drop(
+        ktesio_model::lock_file(&cache.join("run-dead.lock"), std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap(),
+    );
     let mut agent = {
         use std::os::unix::process::CommandExt as _;
         Command::new("sleep")
@@ -793,7 +800,6 @@ fn dead_run_stops_the_cap_and_is_reconciled() {
             .spawn()
             .unwrap()
     };
-    let cache = r.root().join(".ktesio/cache");
     std::fs::write(cache.join("run-dead.pids"), format!("{}\n", agent.id())).unwrap();
     let st = r.ktb(&["status"], &[]);
     assert!(

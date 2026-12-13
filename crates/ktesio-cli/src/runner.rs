@@ -351,14 +351,8 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 // At the cap, wait for the person's answer: keep lets this
                 // part's session go on past it.
                 let part = std::env::var("KTESIO_INTENT").unwrap_or_default();
-                if let Some(why) =
-                    crate::goal::over(*cap, crate::goal::spent(store, run)?).filter(|_| {
-                        // The question pauses after cap_wait_s; a minute more
-                        // for the answer to land.
-                        let limit =
-                            std::time::Duration::from_secs(cfg.run.cap_wait_s.saturating_add(60));
-                        !crate::cap::wait_kept(store, run, &part, limit).unwrap_or(false)
-                    })
+                if let Some(why) = crate::goal::over(*cap, crate::goal::spent(store, run)?)
+                    .filter(|_| !crate::cap::wait_kept(store, run, &part).unwrap_or(false))
                 {
                     if signal::caught().is_some() {
                         // Ctrl-C ended the wait: interrupted, not capped.

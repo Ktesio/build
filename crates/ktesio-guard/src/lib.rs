@@ -1959,9 +1959,12 @@ pub fn goal_lock(cache: &std::path::Path, run: &str) -> std::path::PathBuf {
     cache.join(format!("{run}.lock"))
 }
 
-/// Whether the goal run `run` still has a live owner.
+/// Whether the goal run `run` may still have a live owner: its lock is
+/// held, or it has no lock file (a run from a build before the lock,
+/// whose owner can't be told dead from alive).
 pub fn goal_alive(cache: &std::path::Path, run: &str) -> bool {
-    ktesio_model::lock_held(&goal_lock(cache, run))
+    let lock = goal_lock(cache, run);
+    std::fs::symlink_metadata(&lock).is_err() || ktesio_model::lock_held(&lock)
 }
 
 /// The newest running goal run's open cap question, for `status`.

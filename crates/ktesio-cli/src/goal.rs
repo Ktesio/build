@@ -185,7 +185,8 @@ pub fn from_env(store: &Store) -> Result<Option<(String, Cap)>> {
 /// End the goal runs whose owner died (its OS lock is free, dec-a67bmb)
 /// while their row still says running: mark them error with no question
 /// open, close their spend rows, and kill the process groups their pids
-/// file lists. A run whose lock can't be checked is left alone.
+/// file lists. A run whose lock can't be checked, or that has no lock
+/// file (an older build's run), is left alone.
 pub fn reconcile(store: &Store) -> Result<()> {
     // An in-memory store has no cache folder: nothing to reconcile.
     let Some(cache) = store.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
@@ -200,6 +201,9 @@ pub fn reconcile(store: &Store) -> Result<()> {
         })
         .map_err(st)?;
     for id in ids {
+        if ktesio_guard::goal_alive(cache, &id) {
+            continue;
+        }
         let lock = ktesio_guard::goal_lock(cache, &id);
         // Held while this one settles the run, so no other start does it too.
         let Ok(Some(held)) = ktesio_model::lock_file(&lock, std::time::Duration::ZERO) else {
@@ -865,13 +869,24 @@ mod tests {
 
     /// int-xnc5a1#ac4: a running goal run whose lock is free is marked
     /// error with its question cleared, its spend closed and its listed
-    /// groups killed; one whose owner still holds its lock is left alone.
+    /// groups killed; one whose owner still holds its lock, or that has no
+    /// lock file (an older build's run), is left alone.
     #[test]
     fn reconcile_ends_only_runs_whose_owner_died() {
         let (s, rm) = store("reconcile");
         running(&s, "run-dead");
         running(&s, "run-live");
+        running(&s, "run-old");
         let cache = rm.0.clone();
+        // The dead owner's lock file stays behind, free.
+        drop(
+            ktesio_model::lock_file(
+                &ktesio_guard::goal_lock(&cache, "run-dead"),
+                std::time::Duration::ZERO,
+            )
+            .unwrap()
+            .unwrap(),
+        );
         let live = ktesio_model::lock_file(
             &ktesio_guard::goal_lock(&cache, "run-live"),
             std::time::Duration::ZERO,
@@ -890,10 +905,13 @@ mod tests {
             c
         };
         assert!(ktesio_guard::goal_alive(&cache, "run-live"));
+        assert!(ktesio_guard::goal_alive(&cache, "run-old"));
         assert!(!ktesio_guard::goal_alive(&cache, "run-dead"));
         reconcile(&s).unwrap();
         assert_eq!(row(&s, "run-dead"), ("error".into(), String::new(), 0));
         assert_eq!(row(&s, "run-live"), ("running".into(), "asking".into(), 1));
+        assert_eq!(row(&s, "run-old"), ("running".into(), "asking".into(), 1));
+        assert!(!ktesio_guard::goal_lock(&cache, "run-old").exists());
         assert!(!cache.join("run-dead.pids").exists());
         assert!(!ktesio_guard::goal_lock(&cache, "run-dead").exists());
         assert!(ktesio_guard::goal_alive(&cache, "run-live"));
