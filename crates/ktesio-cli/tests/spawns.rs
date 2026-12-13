@@ -20,11 +20,11 @@ const CAPS: &[(&str, usize)] = &[
     ("pack", 2),
     ("recall --text", 2),
     ("recall <id>", 0),
-    ("check", 5),
-    ("digest", 6),
+    ("check", 3),
+    ("digest", 4),
     ("plan", 5),
-    ("verify", 8),
-    ("verify --commit", 18),
+    ("verify", 6),
+    ("verify --commit", 16),
 ];
 
 struct Repo {

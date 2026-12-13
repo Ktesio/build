@@ -748,10 +748,18 @@ fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf>
 
 /// A cheap fingerprint of the working tree's changes: changed paths with
 /// their size and modified time. None when `root` is not a git work tree.
+/// Read-only: `--no-optional-locks` keeps git from taking `.git/index.lock`
+/// to refresh the index while the agent may be running git itself.
 fn tree_print(root: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let o = Command::new("git")
-        .args(["status", "--porcelain", "-uall", "-z"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-uall",
+            "-z",
+        ])
         .current_dir(root)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1515,6 +1523,58 @@ mod tests {
         assert!(!out.ok && out.stuck);
         assert!(out.reply.starts_with("stuck"), "{}", out.reply);
         assert!(t0.elapsed() < Duration::from_secs(10));
+    }
+
+    /// int-ed2rw5#ac5: the stall probe is read-only. A tracked file whose
+    /// stat data is stale would make a plain `git status` refresh and
+    /// rewrite `.git/index`; the probe must leave it as it was.
+    #[test]
+    fn stall_probe_leaves_the_index_alone() {
+        let d = std::env::temp_dir().join(format!("kt-probe-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        // Setup git ignores the user's config, so a global signing key,
+        // hook path or init template can't fail or slow the commit.
+        // tree_print itself runs as it does in production.
+        let g = |a: &[&str]| {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(a)
+                .env("GIT_CONFIG_GLOBAL", d.join(".git/none"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{a:?}: {o:?}");
+        };
+        g(&["init", "-q"]);
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        g(&["add", "a.txt"]);
+        g(&["commit", "-q", "-m", "a"]);
+        // Same content, new mtime: the index's stat data for a.txt is stale.
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let f = std::fs::File::options()
+            .write(true)
+            .open(d.join("a.txt"))
+            .unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let index = d.join(".git/index");
+        let back = old - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(back)
+            .unwrap();
+        let before = std::fs::read(&index).unwrap();
+        let p1 = tree_print(&d);
+        let p2 = tree_print(&d);
+        assert!(p1.is_some() && p1 == p2);
+        assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), back);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert!(!d.join(".git/index.lock").exists());
     }
 
     #[test]
