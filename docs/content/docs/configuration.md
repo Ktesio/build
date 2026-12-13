@@ -140,7 +140,7 @@ How `ktb run` drives tasks and goals headless. See [Headless and goal runs](@/do
 | `host` | `""` | the host to run on: a `[tiers]` key. Empty means the host `ktb` runs inside, else the first one in `ktesio.toml` |
 | `cmd` | `""` | a custom runner, in place of a host CLI (see below) |
 | `timeout_s` | `1800` | seconds one attempt may take |
-| `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off |
+| `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off. The check is a read-only `git status` that takes no lock |
 | `max_usd` | `0.0` | goal runs: the spend cap in USD. `0` means none |
 | `max_tokens` | `0` | goal runs: the spend cap in tokens. `0` means none. A goal run needs one cap, here or as a flag |
 | `goal_tier` | `"balanced"` | the tier of the session that plans and drives each intent of a goal: `fast`, `balanced` or `deep` |
