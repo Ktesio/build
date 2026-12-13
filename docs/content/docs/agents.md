@@ -32,7 +32,7 @@ A reply that holds only part of what matched is a page. It has `total`, `more` (
 
 - `recall` with ids or `from` returns every record asked for, unless `limit` or the budget cuts it.
 - `recall` by kind and `status` with `left` list 20 at a time.
-- A `text` search has no fixed total. Its page says `1-10 of more matches, next skip 10` while more matched, and it pages through the best 1,000 matches.
+- A `text` search has no fixed total. Its page says `1-10 of more matches, next skip 10` while more matched, and it pages through the best 1,000 matches. Every page of one search cuts the same order.
 
 ## The loop
 
