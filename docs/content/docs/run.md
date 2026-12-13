@@ -53,6 +53,7 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | a check no attempt can fix: a missing tool, or one that needs a clean tree | it stops that branch at once and says why |
 | the attempt is stuck: it changes no file for `[run] stall_s` seconds, or passes `[run] timeout_s` | the attempt is stopped and the task escalates straight away. Its tokens still count |
 | the host finishes but never exits | the process is ended, and its result still counts |
+| the host exits but leaves processes behind (a shell it moved to the background) | on Unix each host runs in its own process group, and what is left in it is killed as the host exits. A process that left the group keeps running, but `ktb` waits at most 5 s more for the output it still holds |
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
 | the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 

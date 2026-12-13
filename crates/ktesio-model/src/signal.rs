@@ -1,0 +1,355 @@
+//! Terminal signals and the process ktb is waiting on.
+//!
+//! A check runs in its own process group, so Ctrl-C at the terminal never
+//! reaches it, and once ktb is gone nothing ends it. While a check runs,
+//! [`Trap`] catches SIGINT, SIGTERM and SIGHUP into a flag that the wait
+//! loop reads ([`caught`]), and [`Running`] holds what to kill. Another
+//! thread can end that process with [`kill_running`] (an MCP client that
+//! closed stdin, a cancelled call) without knowing what runs. Nothing is
+//! installed at startup.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+pub const SIGHUP: i32 = 1;
+pub const SIGINT: i32 = 2;
+pub const SIGKILL: i32 = 9;
+pub const SIGTERM: i32 = 15;
+
+/// What a running check is killed through, as `kill(2)` takes it: minus
+/// its process group, or its pid when it shares ktb's group; 0 when none.
+static RUNNING: AtomicI32 = AtomicI32::new(0);
+
+/// The signal caught while a [`Trap`] was set, or one [`hang_up`] set; 0
+/// when none.
+static CAUGHT: AtomicI32 = AtomicI32::new(0);
+
+/// Names a file where a goal run lists the process groups to end when its
+/// session does: one pid per line.
+pub const GOAL_PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
+
+/// The signal that should end ktb now, if any.
+pub fn caught() -> Option<i32> {
+    match CAUGHT.load(Ordering::SeqCst) {
+        0 => None,
+        s => Some(s),
+    }
+}
+
+/// The exit code for a process ended by `sig`: 128 plus its number.
+pub fn exit_code(sig: i32) -> i32 {
+    128 + sig
+}
+
+/// The process ktb waits on, listed in [`RUNNING`] until dropped. A
+/// process group is also listed in the [`GOAL_PIDS_ENV`] file when one is
+/// set, so a goal session that ends this ktb with SIGKILL still ends it.
+pub struct Running {
+    target: i32,
+}
+
+impl Running {
+    /// `pid` leads its own process group when `group` is set.
+    pub fn new(pid: u32, group: bool) -> Running {
+        let pid = pid.min(i32::MAX as u32) as i32;
+        let target = if group { -pid } else { pid };
+        RUNNING.store(target, Ordering::SeqCst);
+        if group {
+            if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(f)
+                {
+                    let _ = writeln!(f, "{pid}");
+                }
+            }
+        }
+        Running { target }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = RUNNING.compare_exchange(self.target, 0, Ordering::SeqCst, Ordering::SeqCst);
+        if self.target < 0 {
+            if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
+                unlist(Path::new(&f), (-self.target) as u32);
+            }
+        }
+    }
+}
+
+/// Take `pid` off a pids file, so a reused pid is never killed.
+fn unlist(file: &Path, pid: u32) {
+    let pid = pid.to_string();
+    if let Ok(t) = std::fs::read_to_string(file) {
+        let keep: String = t
+            .lines()
+            .filter(|l| l.trim() != pid)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = std::fs::write(file, keep);
+    }
+}
+
+/// SIGKILL what [`Running`] lists, its whole group when it has one. False
+/// when nothing runs.
+pub fn kill_running() -> bool {
+    let target = RUNNING.load(Ordering::SeqCst);
+    target != 0 && kill(target, SIGKILL)
+}
+
+/// The client that started ktb is gone (an MCP client closed stdin): end
+/// the running check, if any, and have its wait end ktb as on SIGHUP.
+/// Nothing happens when no check runs.
+pub fn hang_up() {
+    if RUNNING.load(Ordering::SeqCst) != 0 {
+        let _ = CAUGHT.compare_exchange(0, SIGHUP, Ordering::SeqCst, Ordering::SeqCst);
+        kill_running();
+    }
+}
+
+/// Send `sig` as `kill(2)` takes its target: a pid, or minus a process
+/// group. Refused, false, for a target that is 0, 1 or -1, or names ktb,
+/// its parent or either one's group (dec-dsnrsj).
+pub fn kill(target: i32, sig: i32) -> bool {
+    let n = target.unsigned_abs();
+    if n <= 1 || protected().contains(&n) {
+        return false;
+    }
+    raw_kill(target, sig)
+}
+
+/// This process, its parent and their process groups: never signalled.
+#[cfg(unix)]
+pub fn protected() -> [u32; 4] {
+    unsafe extern "C" {
+        // POSIX: takes nothing, always succeeds.
+        safe fn getpgrp() -> i32;
+        // POSIX: any pid; -1 when there is no such process.
+        safe fn getpgid(pid: i32) -> i32;
+    }
+    let parent = std::os::unix::process::parent_id();
+    [
+        std::process::id(),
+        getpgrp() as u32,
+        parent,
+        getpgid(parent as i32) as u32,
+    ]
+}
+
+#[cfg(not(unix))]
+pub fn protected() -> [u32; 4] {
+    [std::process::id(); 4]
+}
+
+#[cfg(unix)]
+fn raw_kill(target: i32, sig: i32) -> bool {
+    unsafe extern "C" {
+        // POSIX: any pid and signal number; -1 on error, nothing else.
+        safe fn kill(pid: i32, sig: i32) -> i32;
+    }
+    kill(target, sig) == 0
+}
+
+#[cfg(not(unix))]
+fn raw_kill(_target: i32, _sig: i32) -> bool {
+    false
+}
+
+/// SIGINT, SIGTERM and SIGHUP set [`caught`] instead of ending ktb while
+/// this is held; the handlers before it come back when it is dropped. A
+/// signal ktb was started ignoring (`nohup`, a background job of a script)
+/// stays ignored, by ktb and the check alike. Setting it forgets a signal
+/// caught before, so a late one never ends the next check. Off Linux and
+/// macOS it does nothing.
+pub struct Trap {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    old: [Option<sys::SigAction>; 3],
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+const TRAPPED: [i32; 3] = [SIGINT, SIGTERM, SIGHUP];
+
+/// `SIG_IGN` as a handler value, the same on Linux and macOS.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+const SIG_IGN: usize = 1;
+
+impl Trap {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    pub fn set() -> Trap {
+        CAUGHT.store(0, Ordering::SeqCst);
+        let mut old = [None; 3];
+        let new = sys::SigAction::handler(on_signal as extern "C" fn(i32) as usize);
+        for (sig, o) in TRAPPED.iter().zip(old.iter_mut()) {
+            let mut was = sys::SigAction::default();
+            // SAFETY: both pointers are to live values of the platform's
+            // `struct sigaction` layout (or null), and the handler only
+            // stores an atomic, which is async-signal-safe.
+            unsafe {
+                if sys::sigaction(*sig, std::ptr::null(), &mut was) != 0 || was.handler == SIG_IGN {
+                    continue;
+                }
+                if sys::sigaction(*sig, &new, &mut was) == 0 {
+                    *o = Some(was);
+                }
+            }
+        }
+        Trap { old }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    pub fn set() -> Trap {
+        Trap {}
+    }
+}
+
+impl Drop for Trap {
+    fn drop(&mut self) {
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        for (sig, o) in TRAPPED.iter().zip(self.old.iter()) {
+            if let Some(o) = o {
+                // SAFETY: as in `set`; the old action is put back as it was.
+                unsafe { sys::sigaction(*sig, o, std::ptr::null_mut()) };
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+extern "C" fn on_signal(sig: i32) {
+    let _ = CAUGHT.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// `struct sigaction` as the C library declares it.
+#[cfg(target_vendor = "apple")]
+mod sys {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct SigAction {
+        pub(super) handler: usize,
+        mask: u32,
+        flags: i32,
+    }
+
+    /// Restart a read or wait the signal broke into.
+    const SA_RESTART: i32 = 0x0002;
+
+    impl SigAction {
+        pub fn handler(f: usize) -> SigAction {
+            SigAction {
+                handler: f,
+                mask: 0,
+                flags: SA_RESTART,
+            }
+        }
+    }
+
+    unsafe extern "C" {
+        pub fn sigaction(sig: i32, new: *const SigAction, old: *mut SigAction) -> i32;
+    }
+}
+
+/// `struct sigaction` as glibc and musl declare it on Linux.
+#[cfg(target_os = "linux")]
+mod sys {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct SigAction {
+        pub(super) handler: usize,
+        mask: [u64; 16],
+        flags: i32,
+        restorer: usize,
+    }
+
+    /// Restart a read or wait the signal broke into.
+    const SA_RESTART: i32 = 0x1000_0000;
+
+    impl SigAction {
+        pub fn handler(f: usize) -> SigAction {
+            SigAction {
+                handler: f,
+                flags: SA_RESTART,
+                ..SigAction::default()
+            }
+        }
+    }
+
+    unsafe extern "C" {
+        pub fn sigaction(sig: i32, new: *const SigAction, old: *mut SigAction) -> i32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// int-xnc5a1#ac1: the kill never reaches pid 0, 1 or -1, ktb itself,
+    /// its parent or either one's group.
+    #[test]
+    fn never_kills_its_own_or_everyone() {
+        for t in [0, 1, -1] {
+            assert!(!kill(t, 0), "{t}");
+        }
+        for p in protected() {
+            let p = p as i32;
+            assert!(!kill(p, 0), "{p}");
+            assert!(!kill(-p, 0), "-{p}");
+        }
+    }
+
+    /// Tests that set handlers or read [`CAUGHT`] take this, one at a time.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    unsafe extern "C" {
+        safe fn raise(sig: i32) -> i32;
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    fn handler(sig: i32) -> usize {
+        let mut a = sys::SigAction::default();
+        unsafe { sys::sigaction(sig, std::ptr::null(), &mut a) };
+        a.handler
+    }
+
+    /// int-xnc5a1#ac1: a caught signal sets the flag while the trap is
+    /// held, and the old handler is back once it is dropped.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn a_trapped_signal_sets_the_flag() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let before = handler(SIGHUP);
+        {
+            let _t = Trap::set();
+            raise(SIGHUP);
+            assert_eq!(caught(), Some(SIGHUP));
+        }
+        assert_eq!(handler(SIGHUP), before);
+        // A new trap forgets what the last one caught.
+        drop(Trap::set());
+        assert_eq!(caught(), None);
+    }
+
+    /// int-xnc5a1#ac1: a signal ktb was started ignoring (`nohup`) is left
+    /// ignored: the trap neither catches it nor changes its handler.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn an_ignored_signal_stays_ignored() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let ign = sys::SigAction::handler(SIG_IGN);
+        let mut before = sys::SigAction::default();
+        unsafe { sys::sigaction(SIGHUP, &ign, &mut before) };
+        {
+            let _t = Trap::set();
+            assert_eq!(handler(SIGHUP), SIG_IGN);
+            raise(SIGHUP);
+            assert_eq!(caught(), None);
+        }
+        assert_eq!(handler(SIGHUP), SIG_IGN);
+        unsafe { sys::sigaction(SIGHUP, &before, std::ptr::null_mut()) };
+    }
+}
