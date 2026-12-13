@@ -301,52 +301,6 @@ pub fn changes(repo: &Repo) -> Changes {
     c
 }
 
-/// The working tree's changes, from one `git status`.
-#[derive(Debug, Default)]
-pub struct Changes {
-    /// Paths changed against HEAD, staged or not, plus untracked ones;
-    /// never the cache or junk. Sorted.
-    pub files: Vec<String>,
-    /// Untracked, unignored paths, each file on its own, unfiltered.
-    pub untracked: Vec<String>,
-}
-
-/// The working tree's changes against HEAD, staged or not, and its
-/// untracked files, from one `git status --porcelain -z`. Unlike `git
-/// diff`, status writes back the index entries it refreshes, so a fresh
-/// clone's racily clean entries are hashed once, not on every call
-/// (dec-rnygjk). Before the first commit everything staged counts.
-pub fn changes(repo: &Repo) -> Changes {
-    let out = git(
-        &repo.root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    .unwrap_or_default();
-    let mut c = Changes::default();
-    // `XY path\0`; a rename or copy adds `orig\0` after the new path.
-    let mut it = out.split('\0');
-    while let Some(e) = it.next() {
-        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
-            continue;
-        };
-        if xy.contains(['R', 'C']) {
-            it.next();
-        }
-        if path.is_empty() {
-            continue;
-        }
-        if xy == "??" {
-            c.untracked.push(path.to_string());
-        }
-        c.files.push(path.to_string());
-    }
-    c.files
-        .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
-    c.files.sort();
-    c.files.dedup();
-    c
-}
-
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
 pub fn changed_files(repo: &Repo) -> Vec<String> {
     changes(repo).files
