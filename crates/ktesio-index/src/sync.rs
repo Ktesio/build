@@ -1,9 +1,11 @@
 //! `sync`: bring the cache in step with the working tree and `.ktesio/`.
 //!
 //! Driven by size and mtime, then content hash, so unchanged files cost a
-//! `stat`. Changed files are parsed in parallel; symbols, module edges,
-//! records and embeddings are updated in one transaction. No model work:
-//! summaries come from doc comments and signatures.
+//! `stat`; a racy mtime is stored smudged, so the file is hashed again.
+//! Changed files are parsed in parallel; symbols, module edges, records,
+//! embeddings and the generation bump that clears the pack cache are
+//! updated in one transaction; a model change embeds everything again.
+//! No model work: summaries come from doc comments and signatures.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,7 +14,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ktesio_embed::{Model, Vector, split_ident};
 use ktesio_model::{Config, Kind, Repo, git, path_matches};
-use ktesio_store::rusqlite::params;
+use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -157,6 +159,26 @@ fn mtime(m: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// Stored for a racy mtime in place of it, so the next sync hashes the
+/// file again; `mtime` never gives it.
+const SMUDGED: i64 = -1;
+
+/// dec-0cr82d's racy rule, for an mtime in ns: in whole seconds and less
+/// than 2 s before `start` (or after it). On a file system with one- or
+/// two-second times, an edit that keeps the size within that second keeps
+/// the mtime too, so the stored mtime could not tell it apart.
+fn racy(mt: i64, start: i64) -> bool {
+    const NS: i64 = 1_000_000_000;
+    mt % NS == 0 && mt > start - 2 * NS
+}
+
+fn now_nanos() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0)
+}
+
 fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -246,24 +268,34 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     ))
 }
 
+// Runs once, between the read of the index and the write lock, so a test
+// can sync from a second store in that gap.
+#[cfg(test)]
+thread_local! {
+    static BEFORE_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// One sync; `None` when the index stopped being this build's schema
 /// before the write lock was taken.
 fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<Option<SyncOut>> {
     let t0 = Instant::now();
+    // Before any stat: a file racy as of its stat is racy as of this too.
+    let start = now_nanos();
     let root = &repo.root;
     let mut out = SyncOut::default();
     let max = cfg.index.max_file_kb as u64 * 1024;
 
     // 1. What is on disk.
     let paths = list_files(root, &cfg.index.skip);
-    let known: HashMap<String, (i64, i64, i64, i64)> = {
+    // Read before the write lock: only to choose what to parse, never for
+    // the ids the writes use.
+    let known: HashMap<String, (i64, i64, i64)> = {
         let mut st = store
             .conn
-            .prepare_cached("SELECT path, id, size, mtime, hash FROM files")?;
-        st.query_map([], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-        })?
-        .collect::<std::result::Result<_, _>>()?
+            .prepare_cached("SELECT path, size, mtime, hash FROM files")?;
+        st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+            .collect::<std::result::Result<_, _>>()?
     };
 
     // 2. Stat, then hash, then parse only what changed (in parallel). A
@@ -285,15 +317,21 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             };
             let (size, mt) = (meta.len() as i64, mtime(&meta));
             let prev = known.get(p);
-            if !full && prev.is_some_and(|k| k.1 == size && k.2 == mt) {
+            if !full && prev.is_some_and(|k| k.0 == size && k.1 == mt) {
                 return None;
             }
+            // A racy mtime is stored smudged, so the next sync hashes the
+            // file again rather than trust it.
+            let mt = if racy(mt, start) { SMUDGED } else { mt };
             if meta.len() > max {
                 return None;
             }
             let bytes = ktesio_model::read_repo_file(root, &root.join(p), max).ok()?;
             let hash = xxh3_64(&bytes) as i64;
-            if !full && prev.is_some_and(|k| k.3 == hash) {
+            if !full && prev.is_some_and(|k| k.2 == hash) {
+                if prev.is_some_and(|k| (k.0, k.1) == (size, mt)) {
+                    return None;
+                }
                 return Some(Ok(Parsed {
                     path: p.clone(),
                     hash,
@@ -331,17 +369,22 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             }
         }
     }
-    let removed: Vec<(String, i64)> = known
-        .iter()
-        .filter(|(p, _)| !on_disk.contains(p.as_str()))
-        .map(|(p, v)| (p.clone(), v.0))
+    let removed: Vec<&str> = known
+        .keys()
+        .map(String::as_str)
+        .filter(|p| !on_disk.contains(p))
         .collect();
 
     let changed: Vec<&Parsed> = parsed.iter().filter(|p| p.info.is_some()).collect();
     out.files = changed.len();
     out.removed = removed.len();
     let mut changed_paths: Vec<&str> = changed.iter().map(|p| p.path.as_str()).collect();
-    changed_paths.extend(removed.iter().map(|(p, _)| p.as_str()));
+    changed_paths.extend(removed.iter().copied());
+
+    #[cfg(test)]
+    if let Some(f) = BEFORE_LOCK.with(|h| h.borrow_mut().take()) {
+        f();
+    }
 
     // Load (or fetch, once) the model before taking the write lock.
     let model = model(store, cfg, true);
@@ -361,11 +404,16 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             "DELETE FROM sym_fts WHERE rowid IN (SELECT id FROM syms WHERE file=?1)",
         )?;
         let mut del_syms = tx.prepare_cached("DELETE FROM syms WHERE file=?1")?;
-        let mut del_file = tx.prepare_cached("DELETE FROM files WHERE id=?1")?;
-        for (_, id) in &removed {
-            del_fts.execute([id])?;
-            del_syms.execute([id])?;
-            del_file.execute([id])?;
+        // Rows go by path, and symbols by the id the write returns: the
+        // `known` ids were read before the lock, and another sync may have
+        // added, removed or re-added a file since.
+        let mut del_file = tx.prepare_cached("DELETE FROM files WHERE path=?1 RETURNING id")?;
+        for p in &removed {
+            let id: Option<i64> = del_file.query_row([p], |r| r.get(0)).optional()?;
+            if let Some(id) = id {
+                del_fts.execute([id])?;
+                del_syms.execute([id])?;
+            }
         }
         let mut up_file = tx.prepare_cached(
             "INSERT INTO files(path, hash, size, mtime, lang, lines, doc, tokens, eh)
@@ -382,10 +430,6 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
         let mut ins_fts = tx.prepare_cached("INSERT INTO sym_fts(rowid, words) VALUES(?1, ?2)")?;
         for p in &changed {
             let info = p.info.as_ref().expect("changed");
-            if let Some(k) = known.get(&p.path) {
-                del_fts.execute([k.0])?;
-                del_syms.execute([k.0])?;
-            }
             let fid: i64 = up_file.query_row(
                 params![
                     p.path,
@@ -399,6 +443,8 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
                 ],
                 |r| r.get(0),
             )?;
+            del_fts.execute([fid])?;
+            del_syms.execute([fid])?;
             for s in &info.syms {
                 let sid: i64 = ins_sym.query_row(
                     params![fid, s.name, s.kind, s.sig, s.line, s.exported, s.doc],
@@ -566,25 +612,53 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     }
 
     // 5. Embeddings for exported symbols, module summaries and records.
+    // Another model's vectors share no space with this one's, and unchanged
+    // rows would keep them: a model change resets every vector. With the
+    // model off nothing is reset, so the same model, back on, reuses them.
+    // The id hashes only the file's first MiB, so a replaced file is also
+    // compared by a hash of all of it (`embed_print`); a model that shares
+    // the id gets no vector from the cache either, as its keys collide.
+    let mut reset = false;
     out.embeddings = match &model {
         Err(e) => format!("off ({e})"),
         Ok(m) => {
+            let same_id = meta(&tx, "embed_model")?.as_deref() == Some(m.id.as_str());
+            let same_file = meta(&tx, "embed_file")?.as_deref() == Some(m.file.as_str());
+            let mut clear = !same_id;
+            if !same_id || !same_file {
+                let print = format!("{:016x}", xxh3_64(m.bytes()));
+                if same_id && meta(&tx, "embed_print")?.is_some_and(|p| p != print) {
+                    clear = true;
+                    tx.execute("DELETE FROM emb", [])?;
+                }
+                set_meta(&tx, "embed_print", &print)?;
+            }
+            if clear {
+                for t in ["syms", "files", "recs"] {
+                    reset |= tx
+                        .execute(&format!("UPDATE {t} SET eh=NULL WHERE eh IS NOT NULL"), [])?
+                        > 0;
+                }
+                set_meta(&tx, "embed_model", &m.id)?;
+            }
             out.embedded = embed_pending(&tx, m)?;
+            if !same_file {
+                set_meta(&tx, "embed_file", &m.file)?;
+            }
             format!("on ({})", cfg.index.model)
         }
     };
 
     let head = git(root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string());
     if let Some(h) = &head {
-        tx.execute(
-            "INSERT INTO meta(k, v) VALUES('synced', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-            [h],
-        )?;
+        set_meta(&tx, "synced", h)?;
+    }
+    // The pack cache goes with the data it was built from: a crash before
+    // the commit leaves both as they were.
+    if reset || out.files + out.removed + out.records + out.embedded > 0 {
+        ktesio_store::bump_generation(&tx)?;
     }
     tx.commit()?;
-    if out.files + out.removed + out.records + out.embedded > 0 {
-        store.bump_generation()?;
-    }
     if let Some(h) = &head {
         let _ = fs::write(root.join(".ktesio/cache/synced"), h);
     }
@@ -594,6 +668,20 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
     out.edges = edges;
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(Some(out))
+}
+
+fn meta(conn: &ktesio_store::rusqlite::Connection, k: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+        .optional()?)
+}
+
+fn set_meta(conn: &ktesio_store::rusqlite::Connection, k: &str, v: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES(?1, ?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        [k, v],
+    )?;
+    Ok(())
 }
 
 /// The text a record's vector is computed from: the title twice, then the
@@ -708,6 +796,392 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// A repo folder with the model off, removed on drop.
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Tmp {
+            let dir =
+                std::env::temp_dir().join(format!("ktesio-sync-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+            Tmp(dir)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Sync `dir` from a store of its own.
+    fn sync_with(dir: &Path) {
+        let mut store = Store::open(dir).unwrap();
+        sync(
+            &Repo::new(dir),
+            &Config::load(dir).unwrap(),
+            &mut store,
+            false,
+        )
+        .unwrap();
+    }
+
+    /// Have the next sync on this thread run `f` after it reads the index
+    /// and before it takes the write lock.
+    fn before_lock(f: impl FnOnce() + 'static) {
+        BEFORE_LOCK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    fn n(store: &Store, sql: &str) -> i64 {
+        store.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// int-gr9eha#ac2: a sync that read the index before another sync added
+    /// a file still leaves one row per symbol, because the old rows go by
+    /// the id the upsert returns.
+    #[test]
+    fn interleaved_syncs_leave_one_row_per_symbol() {
+        let t = Tmp::new("dup");
+        let src = "pub fn alpha_one() {}\npub fn alpha_two() {}\n";
+        fs::write(t.0.join("src/a.rs"), src).unwrap();
+        let want = extract::extract("src/a.rs", src).unwrap().syms.len() as i64;
+        assert!(want >= 2);
+        let mut a = Store::open(&t.0).unwrap();
+        let dir = t.0.clone();
+        before_lock(move || sync_with(&dir));
+        sync(
+            &Repo::new(&t.0),
+            &Config::load(&t.0).unwrap(),
+            &mut a,
+            false,
+        )
+        .unwrap();
+        assert!(
+            BEFORE_LOCK.with(|h| h.borrow().is_none()),
+            "the hook never ran"
+        );
+        assert_eq!(n(&a, "SELECT count(*) FROM files"), 1);
+        assert_eq!(n(&a, "SELECT count(*) FROM syms"), want);
+        assert_eq!(n(&a, "SELECT count(*) FROM sym_fts"), want);
+    }
+
+    /// A sync that saw a file removed deletes it by path, so a file another
+    /// sync added meanwhile, which can take the removed file's id, stays.
+    #[test]
+    fn a_removal_never_deletes_a_file_added_meanwhile() {
+        let t = Tmp::new("reuse");
+        fs::write(t.0.join("src/a.rs"), "pub fn alpha_one() {}\n").unwrap();
+        fs::write(t.0.join("src/b.rs"), "pub fn beta_one() {}\n").unwrap();
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut a = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        fs::remove_file(t.0.join("src/b.rs")).unwrap();
+        let dir = t.0.clone();
+        before_lock(move || {
+            fs::write(dir.join("src/c.rs"), "pub fn gamma_one() {}\n").unwrap();
+            sync_with(&dir);
+        });
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        let paths: Vec<String> = a
+            .conn
+            .prepare("SELECT path FROM files ORDER BY path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(paths, ["src/a.rs", "src/c.rs"]);
+        assert_eq!(
+            n(
+                &a,
+                "SELECT count(*) FROM syms s JOIN files f ON f.id=s.file \
+                 WHERE f.path='src/c.rs' AND s.name='gamma_one'"
+            ),
+            1
+        );
+    }
+
+    /// int-gr9eha#ac3: a file rewritten with the same size and the same
+    /// whole-second mtime, as a one-second file system leaves it, is hashed
+    /// again because its mtime was racy when synced, so its new symbol is
+    /// found.
+    #[test]
+    fn a_same_size_edit_in_the_racy_second_is_seen() {
+        let t = Tmp::new("racy");
+        let f = t.0.join("src/a.rs");
+        // A whole second a minute ahead: after the sync's start, so racy
+        // however late the sync starts.
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 60);
+        let write = |src: &str| {
+            fs::write(&f, src).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut a = Store::open(&t.0).unwrap();
+        write("pub fn alpha_one() {}\n");
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        write("pub fn gamma_one() {}\n");
+        let out = sync(&repo, &cfg, &mut a, false).unwrap();
+        assert_eq!(out.files, 1);
+        let names: Vec<String> = a
+            .conn
+            .prepare("SELECT name FROM syms ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, ["gamma_one"]);
+    }
+
+    /// An mtime that is old, or not in whole seconds, is stored as is, and
+    /// a racy one is smudged, then stored once it is no longer racy.
+    #[test]
+    fn only_a_racy_mtime_is_smudged() {
+        let t = Tmp::new("smudge");
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut a = Store::open(&t.0).unwrap();
+        let set = |name: &str, at: SystemTime| {
+            let f = t.0.join("src").join(name);
+            fs::write(&f, "pub fn alpha_one() {}\n").unwrap();
+            let h = fs::File::options().write(true).open(&f).unwrap();
+            h.set_modified(at).unwrap();
+        };
+        // A minute ahead, so still racy however late the sync starts.
+        let near = UNIX_EPOCH + std::time::Duration::from_secs(now_secs() as u64 + 60);
+        let old = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        set("near.rs", near);
+        set("old.rs", old);
+        set("fine.rs", near + std::time::Duration::from_nanos(123));
+        sync(&repo, &cfg, &mut a, false).unwrap();
+        let stored = |a: &Store, p: &str| {
+            a.conn
+                .query_row(
+                    "SELECT mtime FROM files WHERE path=?1",
+                    [format!("src/{p}")],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(stored(&a, "near.rs"), SMUDGED);
+        assert_eq!(stored(&a, "old.rs"), 1_700_000_000 * 1_000_000_000);
+        assert_eq!(
+            stored(&a, "fine.rs"),
+            mtime(&fs::metadata(t.0.join("src/fine.rs")).unwrap())
+        );
+        set("near.rs", old);
+        let out = sync(&repo, &cfg, &mut a, false).unwrap();
+        assert_eq!(out.files, 0, "same content: hashed, not parsed");
+        assert_eq!(stored(&a, "near.rs"), 1_700_000_000 * 1_000_000_000);
+    }
+
+    /// A tiny WordPiece model of `dim` dimensions in `dir`, converted on
+    /// first load.
+    fn tiny_model(dir: &Path, dim: usize) {
+        tiny_model_with(dir, dim, 0, 0.0);
+    }
+
+    /// [`tiny_model`] with `extra` filler words and `shift` added to every
+    /// row value off the diagonal.
+    fn tiny_model_with(dir: &Path, dim: usize, extra: usize, shift: f32) {
+        fs::create_dir_all(dir).unwrap();
+        let words: Vec<String> = [
+            "[PAD]", "[UNK]", "parse", "config", "file", "##s", "money", "pay", "fn", "pub",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain((0..extra).map(|i| format!("w{i:06}")))
+        .collect();
+        let mut data = Vec::new();
+        for i in 0..words.len() {
+            for d in 0..dim {
+                let v: f32 = if d == i % dim {
+                    1.0
+                } else {
+                    0.05 * d as f32 + shift
+                };
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let header = serde_json::json!({
+            "embeddings": {"dtype": "F32", "shape": [words.len(), dim], "data_offsets": [0, data.len()]}
+        })
+        .to_string();
+        let mut st = (header.len() as u64).to_le_bytes().to_vec();
+        st.extend_from_slice(header.as_bytes());
+        st.extend_from_slice(&data);
+        fs::write(dir.join("model.safetensors"), st).unwrap();
+        let vocab: serde_json::Map<String, serde_json::Value> = words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.to_string(), serde_json::json!(i)))
+            .collect();
+        let tok = serde_json::json!({
+            "normalizer": {"type": "BertNormalizer", "lowercase": true},
+            "model": {"type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##", "vocab": vocab}
+        });
+        fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
+        fs::write(dir.join("config.json"), r#"{"normalize": true}"#).unwrap();
+    }
+
+    /// int-gr9eha#ac4: after a switch to a model of another size, every
+    /// symbol, module and record is embedded again, the vector table holds
+    /// only the new model's vectors, and a record search by vector finds
+    /// the record. Unchanged rows used to keep the old model's vectors, which
+    /// score 0 against the new model's query.
+    #[test]
+    fn a_model_switch_re_embeds_everything() {
+        let t = Tmp::new("model");
+        let (a, b) = (t.0.join(".models/a"), t.0.join(".models/b"));
+        tiny_model(&a, 8);
+        tiny_model(&b, 16);
+        fs::write(
+            t.0.join("src/a.rs"),
+            "//! Parse config files.\n\npub fn parse_config_file() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(t.0.join(".ktesio/decisions")).unwrap();
+        fs::write(
+            t.0.join(".ktesio/decisions/dec-aaaaaa.md"),
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Parse config files\"\n+++\n\nConfig files are parsed once.\n",
+        )
+        .unwrap();
+        let use_model = |dir: &Path| {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {:?}\n", dir.display().to_string()),
+            )
+            .unwrap();
+            Config::load(&t.0).unwrap()
+        };
+        let repo = Repo::new(&t.0);
+        let mut s = Store::open(&t.0).unwrap();
+        let cfg = use_model(&a);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert!(out.embedded > 0, "{}", out.embeddings);
+        assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 12"), 0);
+
+        let cfg = use_model(&b);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
+        let m = model(&s, &cfg, false).unwrap();
+        assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 20"), 0);
+        for table in ["syms WHERE exported=1", "files", "recs"] {
+            assert_eq!(
+                n(
+                    &s,
+                    &format!(
+                        "SELECT count(*) FROM {table} \
+                         {} eh IS NULL OR eh NOT IN (SELECT h FROM emb)",
+                        if table.contains("WHERE") {
+                            "AND"
+                        } else {
+                            "WHERE"
+                        }
+                    )
+                ),
+                0,
+                "{table}"
+            );
+        }
+        // The record's vector scores against the new model's query.
+        let q = Vector::quantize(&m.embed("config").unwrap());
+        let v: Vec<u8> = s
+            .conn
+            .query_row(
+                "SELECT e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.id='dec-aaaaaa'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(Vector::dot(&q, &v) > 0.12, "{}", Vector::dot(&q, &v));
+        // The model and its file's identity are kept for the next sync.
+        let meta = |k: &str| -> String {
+            s.conn
+                .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(meta("embed_model"), m.id);
+        assert_eq!(meta("embed_file"), m.file);
+        assert_eq!(
+            Some(m.file.clone()),
+            ktesio_embed::file_id(&b.display().to_string())
+        );
+        // Back to the first model: its vectors are made again.
+        let cfg = use_model(&a);
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(n(&s, "SELECT count(*) FROM emb WHERE length(v) != 12"), 0);
+        assert!(n(&s, "SELECT count(*) FROM emb") > 0);
+    }
+
+    /// int-gr9eha#ac4: a model whose id matches the old one (its first MiB,
+    /// all vocabulary, and its length are the same) but whose rows differ
+    /// still gets every vector made again, none taken from the cache.
+    #[test]
+    fn a_model_sharing_the_id_re_embeds_everything() {
+        let t = Tmp::new("model-id");
+        let (a, b) = (t.0.join(".models/a"), t.0.join(".models/b"));
+        // 120,000 filler words fill well over the first MiB.
+        tiny_model_with(&a, 8, 120_000, 0.0);
+        tiny_model_with(&b, 8, 120_000, 0.3);
+        fs::write(
+            t.0.join("src/a.rs"),
+            "//! Parse config files.\n\npub fn parse_config_file() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(t.0.join(".ktesio/decisions")).unwrap();
+        fs::write(
+            t.0.join(".ktesio/decisions/dec-aaaaaa.md"),
+            "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Parse config files\"\n+++\n\nConfig files are parsed once.\n",
+        )
+        .unwrap();
+        let use_model = |dir: &Path| {
+            fs::write(
+                t.0.join("ktesio.toml"),
+                format!("[index]\nmodel = {:?}\n", dir.display().to_string()),
+            )
+            .unwrap();
+            Config::load(&t.0).unwrap()
+        };
+        let rec = |s: &Store| -> (String, String, Vec<u8>) {
+            s.conn
+                .query_row(
+                    "SELECT r.title, r.body, e.v FROM recs r JOIN emb e ON e.h=r.eh \
+                     WHERE r.id='dec-aaaaaa'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap()
+        };
+        let repo = Repo::new(&t.0);
+        let mut s = Store::open(&t.0).unwrap();
+        let cfg = use_model(&a);
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        let ma = model(&s, &cfg, false).unwrap();
+        let (_, _, va) = rec(&s);
+
+        let cfg = use_model(&b);
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let mb = model(&s, &cfg, false).unwrap();
+        assert_eq!(ma.id, mb.id, "the two models must share an id");
+        assert!(out.embedded > 0, "{}", out.embeddings);
+        let (title, body, vb) = rec(&s);
+        let want = Vector::quantize(&mb.embed(&rec_text(&title, &body)).unwrap());
+        assert_ne!(va, want);
+        assert_eq!(vb, want);
+        // The same file again changes nothing.
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(out.embedded, 0);
+    }
 
     #[test]
     fn skips() {

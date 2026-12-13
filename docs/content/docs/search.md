@@ -32,6 +32,8 @@ Run state is never dropped, only added to:
 - `outcomes`, which routing learns from
 - `triaged` (`triage` holds what earlier builds stored by kind), `team`, `asm_uses`, `verify_cache`, `meta`
 
+The MCP server keeps its connection open between calls. Before each call it checks that the file at `.ktesio/cache/index.db` is still the one it opened (the same device and inode). If the file was deleted (`rm -rf .ktesio/cache`, `git clean -fdx`), replaced, or turned into a symlink, the server opens the cache again. Otherwise SQLite would keep writing run state into the deleted file, where no other `ktb` sees it.
+
 A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. Where git cannot answer (no checkout, git missing), a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-8d5hnj`).
 
 ## What gets a vector
@@ -44,7 +46,7 @@ A cache file is someone else's when it came with a clone. Every connection runs 
 | File | one summary: path words, doc, up to 24 exported names |
 | Active record | title twice, then the first 600 characters of the body without its `acN` checks |
 
-A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again, and a different model gets different keys. Vectors that nothing refers to are dropped at the end of each sync.
+A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. The id hashes the model file's first MiB, so a replaced file is also checked by a hash of all of it, and a model that shares the id gets no vector from the cache. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync.
 
 Sync does the embedding. At query time only the query itself is embedded.
 
