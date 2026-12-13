@@ -38,6 +38,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+CI's `msrv` job also runs `cargo check --locked --workspace --all-targets` on the minimum Rust that `rust-version` in `Cargo.toml` declares, 1.90. Raise both together when a change or a dependency needs a newer Rust.
+
 ## Budgets checked in CI
 
 Each limit is a ceiling or a floor, and a breach fails the build. Token counts are estimates: bytes divided by 3.5.

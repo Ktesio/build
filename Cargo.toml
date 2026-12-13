@@ -5,11 +5,19 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.0.34"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.90"
 license = "Apache-2.0"
 repository = "https://github.com/ktesio/build"
 homepage = "https://github.com/ktesio/build"
 readme = "README.md"
+
+# Raising rust-version to 1.90 turned these on (let chains, `as_chunks`,
+# `is_multiple_of`). They are allowed until one change adopts them across
+# the workspace.
+[workspace.lints.clippy]
+collapsible_if = "allow"
+chunks_exact_to_as_chunks = "allow"
+manual_is_multiple_of = "allow"
 
 [workspace.dependencies]
 ktesio-model = { path = "crates/ktesio-model", version = "0.0.34" }

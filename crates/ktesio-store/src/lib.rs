@@ -154,10 +154,8 @@ const FROM_GIT: &str = "index.db.from-git";
 /// one that is a symlink, is moved, to start a new one.
 const UNVETTED: &str = "index.db.unvetted";
 /// Held while a cache file is vetted, moved or created; never on the usual
-/// open of a vetted cache.
+/// open of a vetted cache. The file stays; only its OS lock comes and goes.
 const LOCK: &str = "vet.lock";
-/// A [`LOCK`] older than this was left by a `ktb` that died.
-const LOCK_STALE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What tells this cache file from a copy of it: device and inode on unix,
 /// the creation time elsewhere, else its real path. A file checked out of
@@ -257,45 +255,27 @@ fn untrusted(root: &Path, path: &Path) -> Option<(&'static str, String)> {
     }
 }
 
-/// [`LOCK`], taken by creating it; removed on drop.
-struct VetLock(PathBuf);
+/// An OS lock on [`LOCK`], held until dropped; the OS lets go of it when
+/// its ktb dies, so it is never stale (see `ktesio_model::lock_file`).
+struct VetLock {
+    _held: ktesio_model::FileLock,
+}
 
 impl VetLock {
     fn take(dir: &Path) -> Result<VetLock> {
         let p = dir.join(LOCK);
-        let t0 = std::time::Instant::now();
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&p)
-            {
-                Ok(_) => return Ok(VetLock(p)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&p)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > LOCK_STALE);
-                    if stale {
-                        let _ = std::fs::remove_file(&p);
-                    } else if t0.elapsed() > BUSY {
-                        return Err(Error(format!(
-                            ".ktesio/cache/{LOCK}: another ktb is opening the cache; if none is running, remove the file"
-                        )));
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
-                }
-                Err(e) => return Err(Error(format!(".ktesio/cache/{LOCK}: {e}"))),
+        match ktesio_model::lock_file(&p, BUSY) {
+            Ok(Some(l)) => Ok(VetLock { _held: l }),
+            Ok(None) => {
+                let who = ktesio_model::lock_holder(&p)
+                    .map_or(String::new(), |pid| format!(" (pid {pid})"));
+                Err(Error(format!(
+                    ".ktesio/cache/{LOCK}: another ktb{who} is still opening the cache after {}s; try again when it is done",
+                    BUSY.as_secs()
+                )))
             }
+            Err(e) => Err(Error(format!(".ktesio/cache/{LOCK}: {e}"))),
         }
-    }
-}
-
-impl Drop for VetLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 

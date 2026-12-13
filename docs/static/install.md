@@ -35,8 +35,8 @@ irm https://build.ktesio.dev/install.ps1 | iex         # Windows, in PowerShell
 
 The script picks the method for this machine: Homebrew when brew has the formula; else the prebuilt binary from GitHub Releases, checked against `SHA256SUMS`, in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to the user PATH); else `cargo install --locked ktesio-build` from crates.io.
 
-- Where no prebuilt binary fits, or no release can be downloaded yet, it builds with cargo. That takes a few minutes: give the command a 10-minute timeout.
-- If it stops with `cargo isn't installed`, the build needs Rust. Ask the user before installing Rust (https://rustup.rs), then run the script again.
+- Where no prebuilt binary fits, or no release can be downloaded yet, it builds with cargo. That takes minutes: give the command a 10-minute timeout.
+- If it stops with `cargo isn't installed`, the build needs Rust 1.90+. Ask the user before installing Rust (https://rustup.rs), then run the script again.
 
 Then run `ktb --version`. If the shell can't find `ktb`, it is in `~/.local/bin` or `~/.cargo/bin` (Windows: open a new terminal). Hosts start the MCP server as `ktb mcp`, so `ktb` must be on PATH:
 
