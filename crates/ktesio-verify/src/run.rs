@@ -434,7 +434,9 @@ pub fn cargo_scope(root: &Path, files: &[String]) -> CargoScope {
 /// `timeout` set. SIGINT, SIGTERM or SIGHUP while it runs, or a client
 /// gone ([`signal::hang_up`]), kill it the same way and end ktb with 128
 /// plus the signal: the check's own group never sees the terminal's
-/// Ctrl-C, and nothing else would end it once ktb is gone.
+/// Ctrl-C, and nothing else would end it once ktb is gone. Inside `ktb
+/// run` ([`signal::nested`]) it fails with an error instead, so the run
+/// can settle its state first, and no outcome is recorded.
 pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let t0 = Instant::now();
     let mut c = Command::new("sh");
@@ -458,6 +460,7 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
         }
     }
     let trap = signal::Trap::set();
+    let nested = signal::nested();
     let mut child = c.spawn().map_err(|e| Error::env(format!("{cmd}: {e}")))?;
     let group = cfg!(unix) && v.detach;
     let running = signal::Running::new(child.id(), group);
@@ -482,14 +485,17 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
         let _ = child.kill();
         let _ = child.wait();
     };
-    let quit = |child: &mut std::process::Child, running: signal::Running, sig: i32| -> ! {
-        end(child);
-        drop(running);
-        std::process::exit(signal::exit_code(sig))
+    let interrupted = |sig: i32| -> Error {
+        if !nested {
+            std::process::exit(signal::exit_code(sig));
+        }
+        Error::env(format!("{cmd}: interrupted by {}", signal::name(sig)))
     };
     let status = loop {
         if let Some(sig) = signal::caught() {
-            quit(&mut child, running, sig);
+            end(&mut child);
+            drop(running);
+            return Err(interrupted(sig));
         }
         if let Some(s) = child.try_wait()? {
             break Some(s);
@@ -508,7 +514,7 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     drop(trap);
     if let Some(sig) = signal::caught() {
         end(&mut child);
-        std::process::exit(signal::exit_code(sig));
+        return Err(interrupted(sig));
     }
     // Something the command started may live on and hold the pipe open (a
     // server left in the background): give the reader a moment to drain,
