@@ -97,7 +97,6 @@ fn removed_by_hand(text: &str) -> Vec<usize> {
             continue; // a sub-folder, removed as a step of the test
         }
         let var = name.split('.').next().unwrap();
-        let prev = i.checked_sub(1).map_or("", |j| lines[j].trim());
         let next = lines.get(i + 1).map_or("", |n| n.trim());
         // The statement before: back to the line that ends the one before it.
         let mut start = i.saturating_sub(1);
@@ -108,7 +107,15 @@ fn removed_by_hand(text: &str) -> Vec<usize> {
             let s = s.trim();
             s.starts_with(&format!("let {var} ")) || s.starts_with(&format!("let {var}:"))
         });
-        if !prev.starts_with("fn drop") && !named && !next.contains("create_dir") {
+        // Inside a `Drop`: the nearest function above is `fn drop`, so a
+        // removal after other clean-up steps (a permission reset) counts.
+        let in_drop = lines[..i]
+            .iter()
+            .rev()
+            .map(|s| s.trim())
+            .find(|s| s.starts_with("fn ") || s.contains(" fn "))
+            .is_some_and(|s| s.starts_with("fn drop"));
+        if !in_drop && !named && !next.contains("create_dir") {
             out.push(i + 1);
         }
     }
@@ -133,7 +140,8 @@ fn temp_folders_are_not_removed_by_hand() {
 }
 
 /// int-qfs6ja#ac4: the scan flags a removal at the end of a test and lets
-/// a `Drop`, a clear right after naming the folder and a reset pass.
+/// a `Drop` (also after other clean-up steps), a clear right after naming
+/// the folder and a reset pass.
 #[test]
 fn a_removal_at_the_end_of_a_test_is_flagged() {
     let t = "fn t() {
@@ -148,6 +156,12 @@ fn a_removal_at_the_end_of_a_test_is_flagged() {
 }
 impl Drop for Rm {
     fn drop(&mut self) {
+        RM(&self.0);
+    }
+}
+impl Drop for Locked {
+    fn drop(&mut self) {
+        unlock(&self.0);
         RM(&self.0);
     }
 }
