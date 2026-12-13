@@ -33,8 +33,8 @@ pub use error::{Error, Result};
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
 pub use lock::{FileLock, lock_file, lock_holder};
 pub use moves::{
-    Due, MOVED_BY_KTB, Move, MovesLock, Seen, any as any_moves, due, moved_line, moved_of,
-    same_intent, strip_moved, sync as sync_moves, write as write_moves,
+    Due, MOVED_BY_KTB, Move, MovesLock, Seen, Synced as MovesSynced, any as any_moves, due,
+    moved_line, moved_of, same_intent, strip_moved, sync as sync_moves, write as write_moves,
     write_held as write_moves_held, write_into as write_moves_into,
 };
 pub use ops::{
@@ -49,7 +49,7 @@ pub use progress::{
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,
-    set_status, valid_id, validate,
+    set_status, valid_id, validate, write_atomic,
 };
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{

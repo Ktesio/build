@@ -669,6 +669,15 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn tmp_repo(name: &str) -> Repo {
         let d: PathBuf =
             std::env::temp_dir().join(format!("ktesio-ops-{name}-{}", std::process::id()));
@@ -702,6 +711,7 @@ mod tests {
     #[test]
     fn same_title_twice_returns_the_first() {
         let repo = tmp_repo("dedup");
+        let _rm = Rm(repo.root.clone());
         let a = rec(
             &repo,
             Kind::Decision,
@@ -733,12 +743,12 @@ mod tests {
             )
             .existing
         );
-        let _ = fs::remove_dir_all(&repo.root);
     }
 
     #[test]
     fn record_recall_status() {
         let repo = tmp_repo("rrs");
+        let _rm = Rm(repo.root.clone());
         let a = rec(&repo, Kind::Assumption, "Export is CSV only", vec![]);
         let q = rec(&repo, Kind::Question, "Which locales?", vec![]);
         let d = rec(
@@ -814,12 +824,12 @@ mod tests {
                 .findings,
             1
         );
-        let _ = fs::remove_dir_all(&repo.root);
     }
 
     #[test]
     fn superseding_carries_source_ref_and_paths() {
         let repo = tmp_repo("carry");
+        let _rm = Rm(repo.root.clone());
         let new = |title: &str, a: RecordArgs| {
             record(
                 &repo,
@@ -955,12 +965,12 @@ mod tests {
         )
         .unwrap();
         assert!(meta(&dropped.id).paths.is_empty());
-        let _ = fs::remove_dir_all(&repo.root);
     }
 
     #[test]
     fn record_rejects_unknown_refs() {
         let repo = tmp_repo("refs");
+        let _rm = Rm(repo.root.clone());
         let r = record(
             &repo,
             RecordArgs {
@@ -973,12 +983,12 @@ mod tests {
             },
         );
         assert!(matches!(r, Err(Error::Usage(m)) if m.contains("unknown record")));
-        let _ = fs::remove_dir_all(&repo.root);
     }
 
     #[test]
     fn reply_budget_cuts() {
         let repo = tmp_repo("budget");
+        let _rm = Rm(repo.root.clone());
         for i in 0..30 {
             rec(
                 &repo,
@@ -1004,6 +1014,5 @@ mod tests {
             "{}",
             crate::est_tokens(&json)
         );
-        let _ = fs::remove_dir_all(&repo.root);
     }
 }

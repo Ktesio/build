@@ -344,6 +344,15 @@ pub fn split_ident(s: &str) -> String {
 pub(crate) mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// Write a tiny WordPiece model2vec-style folder and convert it.
     pub fn tiny_model(dir: &Path) {
         fs::create_dir_all(dir).unwrap();
@@ -386,6 +395,7 @@ pub(crate) mod tests {
     fn embeds_and_ranks() {
         let d = std::env::temp_dir().join(format!("ktesio-embed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
         tiny_model(&d);
         assert!(d.join("model.safetensors").exists(), "originals kept");
         let m = Model::load(&d).unwrap();
@@ -398,7 +408,6 @@ pub(crate) mod tests {
         assert!(Vector::dot(&a, &b) > Vector::dot(&a, &c));
         assert!((Vector::dot(&a, &a) - 1.0).abs() < 0.02);
         assert!(m.embed("qqq").is_none());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

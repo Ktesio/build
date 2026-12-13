@@ -196,10 +196,20 @@ mod tests {
     use super::*;
     use ktesio_store::rusqlite::params;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn cost_per_change_by_release() {
         let root = std::env::temp_dir().join(format!("kt-report-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let _rm = Rm(root.clone());
         std::fs::create_dir_all(&root).unwrap();
         let g = |a: &[&str]| {
             let o = std::process::Command::new("git")
@@ -253,6 +263,5 @@ mod tests {
         assert!((o.releases[0].usd_per_change - 0.5).abs() < 1e-9);
         assert_eq!(o.trend, "falling");
         assert_eq!((o.unmerged_tasks, o.unmerged_usd), (1, 0.1));
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
