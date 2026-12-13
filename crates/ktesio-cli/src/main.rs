@@ -790,6 +790,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ));
                 }
                 let run = (!target.is_empty()).then_some(target.as_str());
+                // A run that died waits for no answer.
+                goal::reconcile(&store)?;
                 let said = cap::write(&store, run, &answer.trim().to_ascii_lowercase())?;
                 emit(json, &serde_json::json!({ "answered": said }), || {
                     format!("{said}\n")

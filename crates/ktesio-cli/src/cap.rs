@@ -220,11 +220,13 @@ impl Asker<'_> {
 /// A nested run found the cap reached before an attempt: wait while the
 /// question is open. True when the person kept `part`'s session running.
 /// No question within a few seconds (no goal session watching) is a no,
-/// and so is Ctrl-C, SIGTERM or SIGHUP.
-pub fn wait_kept(store: &Store, run: &str, part: &str) -> Result<bool> {
+/// and so is Ctrl-C, SIGTERM or SIGHUP, or a wait past `limit` (the goal
+/// session that asked may have died with the question open).
+pub fn wait_kept(store: &Store, run: &str, part: &str, limit: Duration) -> Result<bool> {
+    let start = Instant::now();
     let mut quiet = Instant::now();
     loop {
-        if ktesio_model::signal::caught().is_some() {
+        if ktesio_model::signal::caught().is_some() || start.elapsed() >= limit {
             return Ok(false);
         }
         let (ask, _, _, p) = state(store, run)?;
@@ -302,6 +304,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// int-xnc5a1#ac4: a nested run stops waiting for a cap answer after
+    /// its limit, though the question still says asking: the goal
+    /// session that asked may have died.
+    #[test]
+    fn wait_kept_gives_up_at_its_limit() {
+        let s = Store::memory().unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO goal_runs(id, goal, at, max_usd, max_tokens, status, ask, ask_part)
+                 VALUES('run-a', 'int-aaaaaa', 0, 1, 0, 'running', 'asking', 'int-bbbbbb')",
+                [],
+            )
+            .unwrap();
+        let t0 = Instant::now();
+        assert!(!wait_kept(&s, "run-a", "int-bbbbbb", Duration::from_millis(700)).unwrap());
+        let took = t0.elapsed();
+        assert!(
+            took >= Duration::from_millis(700) && took < Duration::from_secs(5),
+            "{took:?}"
+        );
     }
 
     /// int-ctxn13#ac1: STOP and CONT reach the session's group and the
