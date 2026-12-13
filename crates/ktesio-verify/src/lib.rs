@@ -3284,9 +3284,6 @@ fn after_commit(out: &mut VerifyOut, step: Result<()>) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// int-7j94kj#ac1: the lock a git error names, in English and in
-    /// locales that quote it otherwise, so a held lock is waited out in
-    /// any language.
     /// Removes a test folder when the test ends, failing or not.
     struct Rm(std::path::PathBuf);
 
@@ -3314,6 +3311,11 @@ mod tests {
         };
         let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
         g(&["init", "-q"]);
+        // Local settings beat a contributor's global ignore file and
+        // rename settings, so the asserts below hold on any machine.
+        g(&["config", "status.renames", "true"]);
+        std::fs::create_dir_all(d.join(".git/info")).unwrap();
+        put(".git/info/exclude", "!.DS_Store\n");
         put("src/old.txt", "one\ntwo\nthree\n");
         put("src/keep.txt", "k\n");
         put("src/gone.txt", "g\n");
@@ -3347,6 +3349,9 @@ mod tests {
         assert_eq!(c.untracked, [".DS_Store", "src/fresh/a b.txt"]);
     }
 
+    /// int-7j94kj#ac1: the lock a git error names, in English and in
+    /// locales that quote it otherwise, so a held lock is waited out in
+    /// any language.
     #[test]
     fn the_held_lock_is_named_in_any_locale() {
         let en = "fatal: Unable to create '/r/.git/index.lock': File exists.";
