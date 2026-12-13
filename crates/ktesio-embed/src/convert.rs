@@ -26,8 +26,9 @@ const MAX_VALUES: usize = (MAX_FILE_BYTES / 4) as usize;
 /// Seconds one try at one file of a model may take (curl retries twice).
 const FETCH_TIMEOUT_S: &str = "600";
 /// How long a ktb waits for another one fetching the same model: one
-/// file's three tries of 600 s, and a minute.
-const FETCH_WAIT: Duration = Duration::from_secs(31 * 60);
+/// file's three tries of 600 s, and a minute. A caller with a shorter fetch
+/// budget passes its own wait to [`FetchLock::take`].
+pub(crate) const FETCH_WAIT: Duration = Duration::from_secs(31 * 60);
 
 /// The OS lock on one hub model's cache folder, held while that folder is
 /// written or removed, so two ktb starting at once never clobber or delete
@@ -39,8 +40,8 @@ pub(crate) struct FetchLock {
 }
 
 impl FetchLock {
-    /// Wait for the lock on `dir`, polling every 50 ms for up to 31 minutes.
-    pub(crate) fn take(dir: &Path) -> Result<FetchLock> {
+    /// Wait for the lock on `dir`, polling every 50 ms for up to `wait`.
+    pub(crate) fn take(dir: &Path, wait: Duration) -> Result<FetchLock> {
         let bad = || Error(format!("{}: not a model cache folder", dir.display()));
         let name = dir.file_name().ok_or_else(bad)?;
         let locks = dir.parent().ok_or_else(bad)?.join(".locks");
@@ -63,7 +64,7 @@ impl FetchLock {
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(FetchLock { _file: file }),
-                Err(TryLockError::WouldBlock) if start.elapsed() < FETCH_WAIT => {
+                Err(TryLockError::WouldBlock) if start.elapsed() < wait => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(TryLockError::WouldBlock) => {
@@ -84,7 +85,7 @@ impl FetchLock {
 /// and remove the downloaded files, under the folder's fetch lock.
 pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
     check_name(repo)?;
-    let _lock = FetchLock::take(dir)?;
+    let _lock = FetchLock::take(dir, FETCH_WAIT)?;
     download(repo, dir)
 }
 
@@ -474,7 +475,38 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{f16_to_f32, part_of};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use super::{FetchLock, f16_to_f32, part_of};
+
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-gr9eha#ac6: a second ktb waits for the holder's lock, gives up
+    /// after its own wait with an error that says why, and gets the lock once
+    /// the holder lets go.
+    #[test]
+    fn a_waiter_gives_up_after_its_wait() {
+        let tmp = Tmp(std::env::temp_dir().join(format!("ktb-lock-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&tmp.0);
+        let dir = tmp.0.join("org--model");
+        let held = FetchLock::take(&dir, Duration::ZERO).expect("free lock");
+        let start = Instant::now();
+        let err = FetchLock::take(&dir, Duration::from_millis(200))
+            .err()
+            .expect("held lock")
+            .to_string();
+        assert!(err.contains("another ktb is still fetching"), "{err}");
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        drop(held);
+        FetchLock::take(&dir, Duration::ZERO).expect("freed lock");
+        assert!(tmp.0.join(".locks/org--model").is_file());
+    }
 
     #[test]
     fn temp_names_carry_a_pid() {

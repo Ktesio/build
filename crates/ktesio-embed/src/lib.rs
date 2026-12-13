@@ -347,7 +347,7 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
     } else if !has("model.safetensors") && !fetch_ok {
         return Err(not_found());
     }
-    let _lock = convert::FetchLock::take(&dir)?;
+    let _lock = convert::FetchLock::take(&dir, convert::FETCH_WAIT)?;
     // Look again: another ktb may have finished the model while this one waited.
     let got = if has(MODEL_FILE) {
         Model::load(&dir)
