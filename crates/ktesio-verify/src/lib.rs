@@ -1746,7 +1746,10 @@ fn read_failure(ran: &mut [Ran], text: &str) {
 
 /// Stage the task's change: everything but tool droppings and `stray`.
 /// For a planned task, only its own paths instead ([`Staging::Only`]).
-fn stage(repo: &Repo, how: &Staging) -> Result<()> {
+/// `wrote` turns true once a git call of it has written the index: a git
+/// that fails writes nothing, so a first call failing leaves nothing to
+/// restore.
+fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
     let stray = match how {
         Staging::Except(s) => s,
         Staging::Only(own) => {
@@ -1760,6 +1763,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
             };
             if !here.is_empty() {
                 git_paths(repo, &["add", "-A"], &spec(here))?;
+                *wrote = true;
             }
             if !gone.is_empty() {
                 git_paths(
@@ -1767,6 +1771,7 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
                     &["rm", "-q", "--cached", "--ignore-unmatch"],
                     &spec(gone),
                 )?;
+                *wrote = true;
             }
             return Ok(());
         }
@@ -1774,20 +1779,40 @@ fn stage(repo: &Repo, how: &Staging) -> Result<()> {
     if stray.is_empty() {
         let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
         add.extend(JUNK);
-        return git_checked(repo, &add, "", LOCK_WAIT).map(|_| ());
+        git_checked(repo, &add, "", LOCK_WAIT)?;
+    } else {
+        // One exclude per stray file, on stdin: no argument-length limit.
+        git_paths(repo, &["add", "-A"], &staged_spec(how, &[]))?;
     }
-    // One exclude per stray file, on stdin: no argument-length limit.
-    let mut spec = String::from(".\0");
-    for j in JUNK {
-        spec.push_str(j);
-        spec.push('\0');
+    *wrote = true;
+    Ok(())
+}
+
+/// The NUL-separated pathspecs an attempt stages: what [`stage`] takes
+/// for `how`, and the `moved` paths. A failed commit restores just these.
+fn staged_spec(how: &Staging, moved: &[String]) -> String {
+    let mut spec = String::new();
+    match how {
+        Staging::Only(own) => {
+            for p in own {
+                spec.push_str(&format!(":(literal){p}\0"));
+            }
+        }
+        Staging::Except(stray) => {
+            spec.push_str(".\0");
+            for j in JUNK {
+                spec.push_str(j);
+                spec.push('\0');
+            }
+            for p in stray {
+                spec.push_str(&format!(":(exclude,literal){p}\0"));
+            }
+        }
     }
-    for p in stray {
-        spec.push_str(":(exclude,literal)");
-        spec.push_str(p);
-        spec.push('\0');
+    for p in moved {
+        spec.push_str(&format!(":(literal){p}\0"));
     }
-    git_paths(repo, &["add", "-A"], &spec)
+    spec
 }
 
 /// What a commit takes: every change but some paths, or only some.
@@ -1908,18 +1933,29 @@ fn lock_named(err: &str) -> Option<&str> {
     Some(head[start..].trim()).filter(|l| !l.is_empty())
 }
 
-/// Put the index back to `tree` after a failed commit. A restore that
-/// fails too is added to `e`, never dropped. After a lock that outlasted
-/// its wait the restore tries once: a sibling's commit may land meanwhile,
-/// and resetting the index to the old tree then would stage its reversal.
-fn restore_index(repo: &Repo, tree: Option<&str>, e: Error) -> Error {
+/// Put the paths `spec` names (what the attempt staged, [`staged_spec`])
+/// back to `tree` after a failed commit. The rest of the index is left as
+/// it is: what a sibling staged meanwhile stays staged, and git keeps its
+/// cached file stats, so nothing is hashed again (a whole `read-tree`
+/// dropped both). A restore that fails too is added to `e`, never
+/// dropped. After a lock that outlasted its wait the restore tries once:
+/// a sibling's commit may land meanwhile, and resetting the index to the
+/// old tree then would stage its reversal.
+fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error {
     let Some(tree) = tree else { return e };
     let wait = if e.msg().contains(HELD) {
         std::time::Duration::ZERO
     } else {
         LOCK_WAIT
     };
-    match git_checked(repo, &["read-tree", tree.trim()], "", wait) {
+    let args = [
+        "reset",
+        "-q",
+        tree.trim(),
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    match git_checked(repo, &args, spec, wait) {
         Ok(_) => e,
         Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
     }
@@ -2725,8 +2761,19 @@ pub fn verify(
                 }
                 m
             };
-            stage(repo, &stray)?;
+            // A staging step that fails after another wrote the index
+            // restores too.
+            let mut wrote = false;
+            if let Err(e) = stage(repo, &stray, &mut wrote) {
+                return Err(if wrote {
+                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), e)
+                } else {
+                    e
+                });
+            }
             let msg = with_message(&a.message, msg);
+            // The moves' paths, once staged, for a restore.
+            let mut staged_moves: Vec<String> = Vec::new();
             // A planned task's commit takes its own paths and the moves for
             // it. What another task or session staged since the checks
             // started is theirs: it stays staged and out of it (#266).
@@ -2734,6 +2781,7 @@ pub fn verify(
                 Ok(None)
             } else {
                 commit_moves(repo, store, &t, &msg, &mut out.moved)
+                    .inspect(|moved| staged_moves.clone_from(moved))
                     .and_then(|moved| match &stray {
                         // git refuses a partial commit while a cherry-pick
                         // or revert stops: that one takes the index whole.
@@ -2753,10 +2801,13 @@ pub fn verify(
                 Ok(only) => only,
                 Err(e) => {
                     // Nothing of this attempt stays staged or in the tree.
+                    // Moves written before a failure inside it are staged too.
+                    staged_moves.extend(out.moved.iter().map(|m| m.path.clone()));
                     for m in out.moved.drain(..) {
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
-                    return Err(restore_index(repo, index.as_deref(), e));
+                    let spec = staged_spec(&stray, &staged_moves);
+                    return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
             };
             let (only, msg_file) = match only {
@@ -2820,7 +2871,8 @@ pub fn verify(
                 for m in out.moved.drain(..) {
                     let _ = std::fs::remove_file(repo.root.join(&m.path));
                 }
-                return Err(restore_index(repo, index.as_deref(), e));
+                let spec = staged_spec(&stray, &staged_moves);
+                return Err(restore_index(repo, index.as_deref(), &spec, e));
             }
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()

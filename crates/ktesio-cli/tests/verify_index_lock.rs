@@ -1,6 +1,7 @@
 //! `verify --commit` while another git holds `.git/index.lock`: it waits the
 //! lock out and commits, and a lock that stays ends in an error naming it,
-//! with nothing of the attempt staged.
+//! with nothing of the attempt staged. A commit that fails unstages only
+//! what the attempt staged.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -82,6 +83,54 @@ impl Repo {
             .output()
             .unwrap()
     }
+    /// Plan `tasks` (JSON) and return the task ids.
+    fn plan(&self, tasks: &str) -> Vec<String> {
+        let f = self.dir.join("plan.json");
+        std::fs::write(&f, format!("{{\"tasks\": {tasks}}}")).unwrap();
+        let o = self.run(&["plan", "--file", &f.display().to_string(), "--json"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+    /// A `git` in `bin/` that logs its arguments and runs the `case` arms
+    /// `cases` before the real git; `$REAL` names the real one. Returns
+    /// the log's path.
+    #[cfg(unix)]
+    fn shim(&self, cases: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+        let log = self.dir.join("git.log");
+        let shim = self.dir.join("bin/git");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nREAL='{real}'\necho \"$*\" >> '{}'\ncase \" $* \" in\n{cases}\nesac\nexec \"$REAL\" \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        log
+    }
+    /// A pre-commit hook that refuses every commit.
+    #[cfg(unix)]
+    fn refuse_commits(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = self.root().join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 impl Drop for Repo {
@@ -145,27 +194,9 @@ fn a_lock_that_stays_is_named() {
 #[cfg(unix)]
 #[test]
 fn a_commit_that_loses_the_lock_restores_without_waiting() {
-    use std::os::unix::fs::PermissionsExt;
     let r = Repo::new("restore", "true");
-    let real = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
-    let log = r.dir.join("git.log");
     let lock = r.root().join(".git/index.lock");
-    let shim = r.dir.join("bin/git");
-    std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \" $* \" in *' commit -q '*) : > '{}';; esac\nexec '{real}' \"$@\"\n",
-            log.display(),
-            lock.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = r.shim(&format!("*' commit -q '*) : > '{}';;", lock.display()));
     let o = r.run(&["verify", "Change a", "--commit", "--json"]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success(), "{err}");
@@ -174,8 +205,64 @@ fn a_commit_that_loses_the_lock_restores_without_waiting() {
         "{err}"
     );
     let calls = std::fs::read_to_string(&log).unwrap();
-    let restores = calls.lines().filter(|l| l.contains(" read-tree ")).count();
+    let restores = calls.lines().filter(|l| l.contains(" reset -q ")).count();
     assert_eq!(restores, 1, "{calls}");
     std::fs::remove_file(&lock).unwrap();
     assert_eq!(r.git(&["log", "--format=%s"]), "start\n");
+}
+
+/// int-7j94kj#ac2: a commit that fails unstages only what the attempt
+/// staged. A path staged before verify and one a sibling stages as the
+/// commit starts both stay staged, and git keeps its cached file stats:
+/// `git diff-files` lists only the task's real change, not every file.
+#[cfg(unix)]
+#[test]
+fn a_failed_commit_restores_only_its_own_paths() {
+    let r = Repo::new("own", "true");
+    let t = r.plan(r#"[{"goal": "Change a", "files": ["src/a.txt"]}]"#);
+    r.put("src/early.txt", "staged before\n");
+    r.git(&["add", "src/early.txt"]);
+    r.put("src/sib.txt", "a sibling's\n");
+    let root = r.root();
+    r.shim(&format!(
+        "*' commit -q '*) \"$REAL\" -C '{}' add src/sib.txt </dev/null;;",
+        root.display()
+    ));
+    r.refuse_commits();
+    let o = r.run(&["verify", &t[0], "--commit", "--json"]);
+    assert!(
+        !o.status.success(),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    assert_eq!(
+        r.git(&["diff", "--cached", "--name-only"]),
+        "src/early.txt\nsrc/sib.txt\n"
+    );
+    assert_eq!(r.git(&["diff-files", "--name-only"]), "src/a.txt\n");
+    assert_eq!(r.git(&["log", "--format=%s"]), "start\n");
+}
+
+/// int-7j94kj#ac2: a staging step that fails after an earlier one wrote
+/// the index restores it too: the task's staged edit does not stay
+/// staged for the next verify to claim.
+#[cfg(unix)]
+#[test]
+fn a_failed_staging_step_restores_the_index() {
+    let r = Repo::new("stage", "true");
+    r.put("src/old.txt", "old\n");
+    r.git(&["add", "src/old.txt"]);
+    r.git(&["commit", "-qm", "old"]);
+    let t = r.plan(r#"[{"goal": "Change a, drop old", "files": ["src/a.txt", "src/old.txt"]}]"#);
+    std::fs::remove_file(r.root().join("src/old.txt")).unwrap();
+    r.shim("*' rm -q --cached '*) echo 'fatal: refused' >&2; exit 128;;");
+    let o = r.run(&["verify", &t[0], "--commit", "--json"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("refused"), "{err}");
+    assert!(!err.contains("not restored"), "{err}");
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        r.git(&["diff-files", "--name-only"]),
+        "src/a.txt\nsrc/old.txt\n"
+    );
 }
