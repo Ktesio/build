@@ -542,8 +542,8 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
     let t0 = Instant::now();
     let cancelled = || {
         // Without its own group only the shell is killed: what it started
-        // lives on.
-        let note = if v.detach {
+        // lives on. Windows ends the whole tree whatever `detach` says.
+        let note = if v.detach || cfg!(windows) {
             ""
         } else {
             " (detach is off: what it started may still be running)"

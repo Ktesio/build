@@ -199,8 +199,7 @@ pub fn kill_running() -> bool {
 /// The MCP client cancelled the verify in progress: SIGKILL its running
 /// check, if any, and fail every check from now on at once, until
 /// [`uncancel`]. The wait loop reads [`cancelled`] too, so a check that
-/// starts just as this runs is ended all the same, and off unix, where
-/// nothing is killed here, its shell is.
+/// starts just as this runs is ended all the same.
 pub fn cancel() {
     CANCELLED.store(true, Ordering::SeqCst);
     kill_running();

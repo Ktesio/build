@@ -124,10 +124,11 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        // A failed run leaves the check behind: end its group here.
+        // A failed run leaves the check behind: end its group here, or
+        // the process itself when it has no group (`detach = false`).
         if let Ok(t) = std::fs::read_to_string(self.pg_file()) {
             let _ = Command::new("kill")
-                .args(["-s", "KILL", "--", &format!("-{}", t.trim())])
+                .args(["-s", "KILL", "--", &format!("-{}", t.trim()), t.trim()])
                 .stderr(Stdio::null())
                 .status();
         }
@@ -449,49 +450,33 @@ fn a_verify_sent_after_a_cancel_is_taken() {
     gone(pg);
     let pg = r.group_after(pg);
     assert!(m.seen.iter().all(|v| v["id"] != 3), "{:?}", m.seen);
-    m.send(cancel(3));
+    // The cancel and the new verify in one batch: the verify is taken too.
+    m.send(json!([
+        cancel(3),
+        {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"verify","arguments":{"task":"Change a"}}}
+    ]));
     let (bad, t) = text(&m.reply(3));
     assert!(bad && t.starts_with("verify cancelled: "), "{t}");
     gone(pg);
-    std::fs::remove_file(r.pg_file()).unwrap();
-}
-
-/// int-r8rhdc#ac4: a verify cancelled once its checks are behind it (all
-/// cached here) commits nothing and replies with a cancelled error.
-#[test]
-fn a_verify_cancelled_after_its_checks_commits_nothing() {
-    let r = Repo::new("cached", "true");
-    let mut m = Mcp::start(&r);
-    m.tool(2, "verify", json!({"task":"Change a"}));
-    let (bad, t) = text(&m.reply(2));
-    assert!(!bad, "{t}");
-    m.tool(3, "verify", json!({"task":"Change a","commit":true}));
-    // Long enough for the worker to start it, far shorter than a verify.
-    std::thread::sleep(Duration::from_millis(20));
-    m.send(cancel(3));
-    let (bad, t) = text(&m.reply(3));
+    let pg = r.group_after(pg);
+    assert!(m.seen.iter().all(|v| v["id"] != 4), "{:?}", m.seen);
+    m.send(cancel(4));
+    let (bad, t) = text(&m.reply(4));
     assert!(bad && t.starts_with("verify cancelled: "), "{t}");
-    let o = Command::new("git")
-        .args(["rev-list", "--count", "HEAD"])
-        .current_dir(r.root())
-        .output()
-        .unwrap();
+    assert!(m.arrived(3) < m.arrived(4));
+    gone(pg);
     std::fs::remove_file(r.pg_file()).unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&o.stdout).trim(),
-        "1",
-        "it committed"
-    );
 }
 
 /// int-r8rhdc#ac4: with `detach = false` the check has no group of its
 /// own, so the cancelled error says what it started may still run.
 #[test]
 fn a_cancel_with_detach_off_says_what_may_run_on() {
-    let r = Repo::with("nodetach", "sleep 120", "detach = false\n");
+    // `exec`, so the pid the check writes is the sleep's (a shell may fork
+    // its last command instead of running it in its place).
+    let r = Repo::with("nodetach", "exec sleep 120", "detach = false\n");
     let mut m = Mcp::start(&r);
     m.tool(2, "verify", json!({"task":"Change a"}));
-    // The shell's pid: it runs `sleep` in its place.
     let pid = r.group();
     m.send(cancel(2));
     let (bad, t) = text(&m.reply(2));

@@ -936,16 +936,17 @@ fn read_loop(
                 continue;
             }
         };
-        let (mut busy, mut verify) = worker.as_ref().map(Worker::state).unwrap_or_default();
         if let Value::Array(batch) = &msg {
             // A batch is answered as one array. Its members are routed as
-            // single requests are, cancels first; when one goes to the
+            // single requests are, cancels first, so a verify sent with the
+            // cancel of the running one is taken; when one goes to the
             // worker, so does the array, and the reader reads on.
             for m in batch.iter().filter(|m| is_cancel(m)) {
                 if let Some(w) = worker.as_ref() {
                     w.cancel(m);
                 }
             }
+            let (mut busy, mut verify) = worker.as_ref().map(Worker::state).unwrap_or_default();
             let (mut here, mut calls) = (Vec::new(), Vec::new());
             for m in batch.iter().filter(|m| !is_cancel(m)) {
                 let to = route(m, busy, verify.as_ref());
@@ -982,6 +983,7 @@ fn read_loop(
             }
             continue;
         }
+        let (busy, verify) = worker.as_ref().map(Worker::state).unwrap_or_default();
         let to = route(&msg, busy, verify.as_ref());
         if let Route::Busy(running) = to {
             send(&busy_reply(&msg, &running))?;
