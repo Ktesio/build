@@ -47,6 +47,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Budget | Limit | Where |
 | --- | --- | --- |
 | Cold start | < 20 ms median (`ktb status`, 50 runs) | `scripts/cold-start.py` |
+| `ktb status` on 400 records | < 80 ms CPU median (50 runs) | same |
 | Each skill or agent file | < 1,200 tokens | `crates/ktesio-cli/tests/budgets.rs` |
 | The agent install guide, `docs/static/install.md` | < 1,200 tokens | same |
 | All 9 tool schemas | < 1,500 tokens | same |
@@ -57,7 +58,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
 | Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 16 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
-`cold-start.py` also times `ktb status` and `ktb recall <id>` in a git repo with 400 generated records (embeddings off) and prints the median CPU time of each. That figure is measured only: nothing fails on it yet, and `COLD_START_RUNS` sets the runs per command (default 50).
+`cold-start.py` also times `ktb status` and `ktb recall <id>` in a git repo with 400 generated records (embeddings off) and prints the median CPU time (user plus system) of each. The `status` figure fails the script at 80 ms CPU or more; `COLD_START_CPU_LIMIT_MS` overrides that limit, for tests. The `recall <id>` figure is measured only. `COLD_START_RUNS` sets the runs per command (default 50). Hosted CI runners print about 5 to 12 ms for `status`, and a loaded Apple silicon Mac about 20 to 45 ms.
 
 `bench-pack.py` then adds the same 400 generated records (`scripts/bench_records.py`) to its 100k-line repo and prints two more lines, measured only: the median wall and CPU time of a `ktb sync` with nothing to do (`BENCH_PACK_RUNS` runs, default 5), and the wall time until 8 `ktb recall --text` calls started at once have all answered, next to one call alone. `BENCH_PACK_MODEL` sets the bench repo's `[index] model`. Without Python's `resource` module (Windows), both lines print `CPU n/a` and the pack budget still holds.
 

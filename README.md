@@ -131,14 +131,15 @@ A tool that sits in every session has to be cheap to keep there. CI fails a chan
 | What | Limit | Measured |
 | --- | --- | --- |
 | Cold start: `ktb status`, median of 50 runs | under 20 ms | 3.5 ms |
+| CPU time of `ktb status` on 400 records, median of 50 runs | under 80 ms | 28 ms |
 | A context pack on a 100k-line repo | under 1 s | 34 ms |
 | All nine MCP tool schemas together | under 1,500 tokens | |
 | Each skill or agent file | under 1,200 tokens | |
 | Line coverage of the workspace | at least 90% | 96% |
 
-CI also prints, with no limit yet, the CPU time of `ktb status` and `ktb recall <id>` on 400 records: 33 ms and 23 ms on 12 December 2026, a release build on an Apple silicon Mac under load.
+The 400-record `status` figure is the median of 13 runs on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners print 5 to 12 ms. CI also prints, with no limit, the CPU time of `ktb recall <id>` on the same records (15 ms).
 
-It also prints, with no limit yet, the CPU time of a `ktb sync` with nothing to do in the 100k-line repo with the same 400 records (34 ms, median of 9 runs), and how long eight `ktb recall --text` calls started at once take until the last answers (124 ms, against 56 ms for one call alone in the same run), in one run of `BENCH_PACK_RUNS=9 scripts/bench-pack.py` on 13 December 2026 on the same Mac.
+It also prints, with no limit yet, the CPU time of a `ktb sync` with nothing to do in the 100k-line repo with the same 400 records (17 ms, median of 9 runs), and how long eight `ktb recall --text` calls started at once take until the last answers (69 ms, against 35 ms for one call alone in the same run), the median of three runs of `BENCH_PACK_RUNS=9 scripts/bench-pack.py` on 13 December 2026 on the same Mac.
 
 Measured figures are one run each: cold start and pack on 29 November 2026, on the v0.0.6 release build on an Apple silicon Mac; coverage from the CI job. There is no async runtime and no vector database, and search makes no network call. [Development](https://build.ktesio.dev/docs/development/) has every limit and the script that holds it.
 
