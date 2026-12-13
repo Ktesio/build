@@ -9,7 +9,9 @@
 //! verify on the MCP worker thread at its running or next check. `ktb run`
 //! holds a trap for the whole run, so it can stop its agents and settle
 //! its state; a check's trap inside it is then [`nested`]. Nothing is
-//! installed at startup.
+//! installed at startup. Windows has no process groups: [`kill`] with
+//! [`SIGKILL`] runs `taskkill /T /F`, which ends the process and every
+//! process it started, so a timeout or a cancel still ends the whole tree.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -37,7 +39,7 @@ static CANCELLED: AtomicBool = AtomicBool::new(false);
 static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Names a file where a goal run lists the process groups to end when its
-/// session does: one pid per line.
+/// session does: one pid per line ([`list`]).
 pub const GOAL_PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
 
 /// The signal that should end ktb now, if any.
@@ -71,10 +73,12 @@ pub fn nested() -> bool {
 }
 
 /// The process ktb waits on, listed in [`RUNNING`] until dropped. A
-/// process group is also listed in the [`GOAL_PIDS_ENV`] file when one is
-/// set, so a goal session that ends this ktb with SIGKILL still ends it.
+/// process group, or on Windows any process (its tree is what [`kill`]
+/// ends), is also listed in the [`GOAL_PIDS_ENV`] file when one is set, so
+/// a goal session that ends this ktb with SIGKILL still ends it.
 pub struct Running {
     target: i32,
+    listed: bool,
 }
 
 impl Running {
@@ -83,44 +87,106 @@ impl Running {
         let pid = pid.min(i32::MAX as u32) as i32;
         let target = if group { -pid } else { pid };
         RUNNING.store(target, Ordering::SeqCst);
-        if group {
+        let listed = group || cfg!(windows);
+        if listed {
             if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
-                use std::io::Write as _;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(f)
-                {
-                    let _ = writeln!(f, "{pid}");
-                }
+                list(Path::new(&f), pid as u32);
             }
         }
-        Running { target }
+        Running { target, listed }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = RUNNING.compare_exchange(self.target, 0, Ordering::SeqCst, Ordering::SeqCst);
-        if self.target < 0 {
+        if self.listed {
             if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
-                unlist(Path::new(&f), (-self.target) as u32);
+                unlist(Path::new(&f), self.target.unsigned_abs());
             }
         }
     }
 }
 
+/// Add `pid` to a goal run's pids file. On Windows the line also holds
+/// when the process started ([`started`]), so a pid that names another
+/// process by the time the list is read is never killed (dec-yc1myj); a
+/// process whose start can't be read is not listed there.
+pub fn list(file: &Path, pid: u32) {
+    #[cfg(windows)]
+    let Some(line) = started(pid).map(|t| format!("{pid} {t}")) else {
+        return;
+    };
+    #[cfg(not(windows))]
+    let line = pid.to_string();
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// Take `pid` off a pids file, so a reused pid is never killed.
-fn unlist(file: &Path, pid: u32) {
+pub fn unlist(file: &Path, pid: u32) {
     let pid = pid.to_string();
     if let Ok(t) = std::fs::read_to_string(file) {
         let keep: String = t
             .lines()
-            .filter(|l| l.trim() != pid)
+            .filter(|l| l.split_whitespace().next() != Some(pid.as_str()))
             .map(|l| format!("{l}\n"))
             .collect();
         let _ = std::fs::write(file, keep);
     }
+}
+
+/// When process `pid` started, in 100 ns ticks since 1601, or None when
+/// it is gone or can't be opened. A pid used again later names a process
+/// that started later, so this tells the two apart.
+#[cfg(windows)]
+pub fn started(pid: u32) -> Option<u64> {
+    type Handle = *mut std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn GetProcessTimes(
+            process: Handle,
+            created: *mut FileTime,
+            exited: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn CloseHandle(h: Handle) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    let mut created = FileTime::default();
+    let (mut exited, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
+    // SAFETY: Win32 calls as documented: a null handle is checked before
+    // use, the four out-pointers are to live `FILETIME`-layout values, and
+    // the handle is closed once, after its last use.
+    let ok = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(h);
+        ok
+    };
+    let FileTime { low, high } = created;
+    ok.then_some(((high as u64) << 32) | low as u64)
 }
 
 /// SIGKILL what [`Running`] lists, its whole group when it has one. False
@@ -163,7 +229,8 @@ pub fn hang_up() {
 
 /// Send `sig` as `kill(2)` takes its target: a pid, or minus a process
 /// group. Refused, false, for a target that is 0, 1 or -1, or names ktb,
-/// its parent or either one's group (dec-dsnrsj).
+/// its parent or either one's group (dec-dsnrsj). On Windows only
+/// [`SIGKILL`] does anything: it ends the process and its whole tree.
 pub fn kill(target: i32, sig: i32) -> bool {
     let n = target.unsigned_abs();
     if n <= 1 || protected().contains(&n) {
@@ -204,7 +271,24 @@ fn raw_kill(target: i32, sig: i32) -> bool {
     kill(target, sig) == 0
 }
 
-#[cfg(not(unix))]
+/// `taskkill /T /F`: ends the process and every process it started, which
+/// `Child::kill` alone leaves running (dec-yc1myj). One spawn, only when
+/// something is ended. False for any other signal, so [`PROBE`] finds
+/// nothing and nothing is asked to finish first.
+#[cfg(windows)]
+fn raw_kill(target: i32, sig: i32) -> bool {
+    use std::process::{Command, Stdio};
+    sig == SIGKILL
+        && Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &target.unsigned_abs().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn raw_kill(_target: i32, _sig: i32) -> bool {
     false
 }
@@ -354,6 +438,54 @@ mod tests {
             assert!(!kill(p, 0), "{p}");
             assert!(!kill(-p, 0), "-{p}");
         }
+    }
+
+    /// How many `ping.exe` run now.
+    #[cfg(windows)]
+    fn pings() -> usize {
+        let o = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq ping.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("\"ping.exe\""))
+            .count()
+    }
+
+    /// int-xnc5a1#ac9: on Windows SIGKILL ends the whole tree: the `ping`
+    /// a `cmd` started dies with it, which `Child::kill` alone leaves
+    /// running.
+    #[cfg(windows)]
+    #[test]
+    fn windows_sigkill_ends_the_whole_tree() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let before = pings();
+        let mut c = Command::new("cmd")
+            .args(["/C", "ping -n 60 127.0.0.1 >NUL & echo done"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while pings() <= before {
+            assert!(t.elapsed() < Duration::from_secs(20), "ping never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(started(c.id()).is_some_and(|t| t > 0), "its start is read");
+        assert!(kill(c.id() as i32, SIGKILL));
+        let _ = c.kill();
+        let _ = c.wait();
+        let t = Instant::now();
+        while pings() > before {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "ping outlived its tree"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Nothing to end: no spawn reaches anyone, and PROBE finds nothing.
+        assert!(!kill(c.id() as i32, PROBE));
     }
 
     /// Tests that set handlers or read [`CAUGHT`] take this, one at a time.

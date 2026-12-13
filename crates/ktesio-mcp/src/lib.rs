@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use ktesio_index::Fetch;
 use ktesio_model::{self as model, Config, Error, Repo};
 use ktesio_store::Store;
 use serde_json::{Value, json};
@@ -370,7 +371,14 @@ impl Server {
                     let (page, fetch) = model::search_window(a.limit, a.skip);
                     (a.limit, a.searched) = (Some(page), true);
                     let store = open_store(&mut self.store, repo)?;
-                    ktesio_index::sync_with(repo, cfg, store, false, &mut self.models)?;
+                    ktesio_index::sync_with(
+                        repo,
+                        cfg,
+                        store,
+                        false,
+                        &mut self.models,
+                        Fetch::Quick,
+                    )?;
                     let m = self.models.get(store, cfg);
                     let found = ktesio_context::recall_text(store, m, &t, fetch)?;
                     a.ids.extend(found);
@@ -388,7 +396,8 @@ impl Server {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
                 let moves = ktesio_model::sync_moves(repo)?;
                 let store = open_store(&mut self.store, repo)?;
-                let mut out = ktesio_index::sync_with(repo, cfg, store, full, &mut self.models)?;
+                let mut out =
+                    ktesio_index::sync_with(repo, cfg, store, full, &mut self.models, Fetch::Full)?;
                 (out.moved, out.warning) = (moves.moved, moves.warning);
                 serde_json::to_value(out)
             }
@@ -406,7 +415,7 @@ impl Server {
             "plan" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
                 let store = open_store(&mut self.store, repo)?;
-                ktesio_index::sync_with(repo, cfg, store, false, &mut self.models)?;
+                ktesio_index::sync_with(repo, cfg, store, false, &mut self.models, Fetch::Quick)?;
                 serde_json::to_value(ktesio_guard::plan(repo, cfg, store, host.as_deref(), a)?)
             }
             "verify" => {

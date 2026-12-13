@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use convert::{MAX_FILE_BYTES, MAX_TOKENIZER_BYTES, convert_dir, fetch};
+pub use convert::{Fetch, MAX_FILE_BYTES, MAX_TOKENIZER_BYTES, convert_dir, fetch};
 
 /// The default model: small, English, 256 dimensions (~8 MB on disk once converted).
 pub const DEFAULT_MODEL: &str = "minishlab/potion-base-8M";
@@ -319,8 +319,15 @@ pub fn model_dir(spec: &str) -> Option<PathBuf> {
 /// A hub model that fails to convert or load is removed from the cache, so
 /// the next fetch starts over instead of failing on the same files forever.
 /// A hub model's folder is written and removed only under its fetch lock,
-/// and never removed while its `model.kte` loads.
+/// and never removed while its `model.kte` loads. A fetch uses the full
+/// limits ([`Fetch::Full`]).
 pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
+    open_with(spec, if fetch_ok { Fetch::Full } else { Fetch::No })
+}
+
+/// [`open`], fetching a missing hub model as `how` allows.
+pub fn open_with(spec: &str, how: Fetch) -> Result<Model> {
+    let fetch_ok = how != Fetch::No;
     let local = Path::new(spec).is_absolute() || spec.starts_with('.');
     if !local {
         convert::check_name(spec)?;
@@ -347,7 +354,7 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
     } else if !has("model.safetensors") && !fetch_ok {
         return Err(not_found());
     }
-    let _lock = convert::FetchLock::take(&dir, convert::FETCH_WAIT)?;
+    let _lock = convert::FetchLock::take(&dir, how.wait())?;
     // Look again: another ktb may have finished the model while this one waited.
     let got = if has(MODEL_FILE) {
         Model::load(&dir)
@@ -357,7 +364,7 @@ pub fn open(spec: &str, fetch_ok: bool) -> Result<Model> {
             Model::load(&dir)
         })
     } else if fetch_ok {
-        convert::download(spec, &dir).and_then(|()| Model::load(&dir))
+        convert::download(spec, &dir, how).and_then(|()| Model::load(&dir))
     } else {
         return Err(not_found());
     };

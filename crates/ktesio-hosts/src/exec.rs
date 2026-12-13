@@ -124,9 +124,33 @@ fn protected() -> [u32; 4] {
     ktesio_model::signal::protected()
 }
 
+/// The pids of a Windows pids file ([`ktesio_model::signal::list`]: pid
+/// and start time per line) that still name the process listed: `started`
+/// gives its start time now. A pid that is gone, or that names a process
+/// started since (after a crash, a reboot or a tree kill), is skipped, as
+/// is a line with no start time and what [`listed_groups`] refuses.
+#[cfg(any(windows, test))]
+fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
+    let own = protected();
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let pid = f.next()?.parse::<u32>().ok()?;
+            let at = f.next()?.parse::<u64>().ok()?;
+            f.next().is_none().then_some((pid, at))
+        })
+        .filter(|(n, at)| {
+            *n > 1 && *n <= i32::MAX as u32 && !own.contains(n) && started(*n) == Some(*at)
+        })
+        .map(|(n, _)| n)
+        .collect()
+}
+
 /// End the process groups listed in a [`PIDS_ENV`] file, then remove the
 /// file. [`exec`] takes each child off the list once it is reaped, so what
 /// is left, once the session that wrote it is gone, are orphaned agents.
+/// On Windows each listed process that is still the one listed is ended
+/// with its tree (`taskkill /T`).
 pub fn kill_listed(file: &Path) {
     let Ok(t) = std::fs::read_to_string(file) else {
         return;
@@ -139,7 +163,11 @@ pub fn kill_listed(file: &Path) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    for pid in listed_alive(&t, ktesio_model::signal::started) {
+        ktesio_model::signal::kill(pid as i32, ktesio_model::signal::SIGKILL);
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = t;
 }
 
@@ -152,10 +180,10 @@ pub enum Watch {
 }
 
 /// Called every [`WATCH_EVERY`] while a call runs, with its usage so far
-/// (Claude streams and `ktesio-usage:` lines; zero for hosts that report
-/// at the end) and its process group. Time spent inside the call (a
-/// paused session waiting for an answer, say) doesn't count toward the
-/// call's time limit or stall.
+/// (Claude streams and `ktesio-usage:` lines, read once per complete line
+/// as it arrives; zero for hosts that report at the end) and its process
+/// group. Time spent inside the call (a paused session waiting for an
+/// answer, say) doesn't count toward the call's time limit or stall.
 pub type Watcher<'a> = &'a mut dyn FnMut(&Usage, u32) -> Watch;
 
 pub const WATCH_EVERY: Duration = Duration::from_secs(2);
@@ -482,50 +510,114 @@ fn head(s: &str, n: usize) -> &str {
     &s[..i]
 }
 
+/// Each message of a Claude stream: its model and last usage, by id.
+type ClaudeMsgs = std::collections::BTreeMap<String, (String, Usage)>;
+
 /// Tokens of a Claude stream that never reached its result: each message's
 /// last usage, by message id.
 fn claude_partial(stdout: &str) -> Usage {
-    let mut msgs: std::collections::BTreeMap<String, (String, Usage)> = Default::default();
+    let mut msgs = ClaudeMsgs::new();
     for l in stdout.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(l) else {
-            continue;
-        };
-        if v.get("type").and_then(Value::as_str) != Some("assistant") {
-            continue;
+        if let Ok(v) = serde_json::from_str::<Value>(l) {
+            claude_note(&mut msgs, &v);
         }
-        let m = &v["message"];
-        let us = &m["usage"];
-        let id = m["id"].as_str().unwrap_or("").to_string();
-        msgs.insert(
-            id,
-            (
-                m["model"].as_str().unwrap_or("").to_string(),
-                Usage {
-                    input: u(us, "input_tokens"),
-                    output: u(us, "output_tokens"),
-                    cache_read: u(us, "cache_read_input_tokens"),
-                    cache_write: u(us, "cache_creation_input_tokens"),
-                    ..Default::default()
-                },
-            ),
-        );
     }
+    claude_sum(&msgs)
+}
+
+/// Keep the usage of one Claude stream event, if it is an assistant message.
+fn claude_note(msgs: &mut ClaudeMsgs, v: &Value) {
+    if v.get("type").and_then(Value::as_str) != Some("assistant") {
+        return;
+    }
+    let m = &v["message"];
+    let us = &m["usage"];
+    let id = m["id"].as_str().unwrap_or("").to_string();
+    msgs.insert(
+        id,
+        (
+            m["model"].as_str().unwrap_or("").to_string(),
+            Usage {
+                input: u(us, "input_tokens"),
+                output: u(us, "output_tokens"),
+                cache_read: u(us, "cache_read_input_tokens"),
+                cache_write: u(us, "cache_creation_input_tokens"),
+                ..Default::default()
+            },
+        ),
+    );
+}
+
+/// The messages' tokens summed; the model is the one with most output.
+fn claude_sum(msgs: &ClaudeMsgs) -> Usage {
     let mut out = Usage::default();
-    let mut by_model: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut by_model: std::collections::BTreeMap<&str, u64> = Default::default();
     for (model, x) in msgs.values() {
         out.input += x.input;
         out.output += x.output;
         out.cache_read += x.cache_read;
         out.cache_write += x.cache_write;
-        *by_model.entry(model.clone()).or_default() += x.output;
+        *by_model.entry(model).or_default() += x.output;
     }
     out.model = by_model
         .into_iter()
         .filter(|(m, _)| !m.is_empty())
         .max_by_key(|(_, n)| *n)
-        .map(|(m, _)| m)
+        .map(|(m, _)| m.to_string())
         .unwrap_or_default();
     out
+}
+
+/// Usage so far of a running call, read one output line at a time as the
+/// line arrives, so a [`Watcher`]'s read costs the same however much the
+/// call has printed. Only hosts that report usage as they go have one; a
+/// line counts once its newline arrives.
+enum Tally {
+    /// Claude's stream: each message's last usage ([`claude_partial`]).
+    Claude(ClaudeMsgs),
+    /// A custom runner's last `ktesio-usage:` line ([`cmd_usage`]).
+    Cmd(Usage),
+}
+
+impl Tally {
+    fn new(runner: &Runner) -> Option<Self> {
+        match runner {
+            Runner::Claude => Some(Tally::Claude(ClaudeMsgs::new())),
+            Runner::Cmd(_) => Some(Tally::Cmd(Usage::default())),
+            _ => None,
+        }
+    }
+
+    /// Take in one line, its newline included.
+    fn feed(&mut self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line);
+        let line = line.strip_suffix('\n').unwrap_or(&line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        match self {
+            // Only an assistant message counts: a line without the word is
+            // not parsed, which skips the tool output that makes up most of
+            // a stream.
+            Tally::Claude(msgs) => {
+                if line.contains("\"assistant\"")
+                    && let Ok(v) = serde_json::from_str::<Value>(line)
+                {
+                    claude_note(msgs, &v);
+                }
+            }
+            Tally::Cmd(last) => {
+                if let Some(x) = usage_line(line) {
+                    *last = x;
+                }
+            }
+        }
+    }
+
+    fn usage(&self) -> Usage {
+        match self {
+            Tally::Claude(msgs) => claude_sum(msgs),
+            Tally::Cmd(last) => last.clone(),
+        }
+    }
 }
 
 /// Copilot CLI `--output-format json` events: the last `result` event's
@@ -814,6 +906,20 @@ const NEST_GRACE: Duration = Duration::from_secs(15);
 /// process that left the host's group can hold its pipes open for ever.
 const JOIN_GRACE: Duration = Duration::from_secs(5);
 
+/// The longest output line a [`Tally`] reads: no usage line comes near it,
+/// and a longer one kept whole would hold the output twice.
+const LINE_CAP: usize = 16 << 20;
+
+/// Add `part` to the line being read; past [`LINE_CAP`], unless the line
+/// may be Claude's result event (`all`), it is left out and `cut` set.
+fn keep(line: &mut Vec<u8>, cut: &mut bool, part: &[u8], all: bool) {
+    if all || (!*cut && line.len() + part.len() <= LINE_CAP) {
+        line.extend_from_slice(part);
+    } else {
+        *cut = true;
+    }
+}
+
 /// Whether a line of Claude's stream is its result event.
 fn result_event(line: &[u8]) -> bool {
     let line = String::from_utf8_lossy(line);
@@ -889,18 +995,11 @@ pub fn exec_watched(
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
-    #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
-        // Under a goal run: list this process group so the session's
-        // limit can end it even if this process is killed first.
-        use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(f)
-        {
-            let _ = writeln!(f, "{}", child.id());
-        }
+        // Under a goal run: list this process group (on Windows, this
+        // process and its tree) so the session's limit can end it even if
+        // this process is killed first.
+        ktesio_model::signal::list(Path::new(&f), child.id());
     }
     let mut stdin = child.stdin.take().expect("piped");
     let p = if by_arg {
@@ -921,15 +1020,24 @@ pub fn exec_watched(
     let result_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = result_seen.clone();
     let watch_result = matches!(runner, Runner::Claude);
-    // Output so far, shared with a watcher's usage reads. Bytes go in as
-    // they arrive, so a last line without its newline is kept even when a
-    // leftover holds the pipe past the grace below.
+    // Output so far. Bytes go in as they arrive, so a last line without its
+    // newline is kept even when a leftover holds the pipe past the grace
+    // below.
     let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let out_w = out.clone();
+    // Usage so far for the watcher, taken in line by line by the reader.
+    let tally = watch
+        .is_some()
+        .then(|| Tally::new(runner))
+        .flatten()
+        .map(|t| std::sync::Arc::new(std::sync::Mutex::new(t)));
+    let tally_w = tally.clone();
     let ro = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
-        // The line being read, kept only while looking for the result.
+        // The line being read, kept while looking for the result or
+        // tallying usage, and whether part of it was left out.
         let mut line = Vec::new();
+        let mut cut = false;
         loop {
             let n = match so.read(&mut buf) {
                 Ok(0) => break,
@@ -938,18 +1046,25 @@ pub fn exec_watched(
                 Err(_) => break,
             };
             let mut rest = &buf[..n];
-            while watch_result && !seen.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut tally = tally_w.as_ref().and_then(|t| t.lock().ok());
+            let looking = || watch_result && !seen.load(std::sync::atomic::Ordering::Relaxed);
+            while tally.is_some() || looking() {
                 let Some(i) = rest.iter().position(|&b| b == b'\n') else {
-                    line.extend_from_slice(rest);
+                    keep(&mut line, &mut cut, rest, looking());
                     break;
                 };
-                line.extend_from_slice(&rest[..=i]);
+                keep(&mut line, &mut cut, &rest[..=i], looking());
                 rest = &rest[i + 1..];
-                if result_event(&line) {
+                if looking() && result_event(&line) {
                     seen.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                if let Some(t) = tally.as_mut().filter(|_| !cut) {
+                    t.feed(&line);
+                }
                 line.clear();
+                cut = false;
             }
+            drop(tally);
             if let Ok(mut b) = out_w.lock() {
                 b.extend_from_slice(&buf[..n]);
             }
@@ -1013,11 +1128,10 @@ pub fn exec_watched(
         }
         if let Some(w) = watch.as_mut() {
             if watched_at.elapsed() >= WATCH_EVERY {
-                let so_far = match (runner, out.lock()) {
-                    (Runner::Claude, Ok(b)) => claude_partial(&String::from_utf8_lossy(&b)),
-                    (Runner::Cmd(_), Ok(b)) => cmd_usage(&String::from_utf8_lossy(&b)).1,
-                    _ => Usage::default(),
-                };
+                let so_far = tally
+                    .as_ref()
+                    .and_then(|t| t.lock().ok().map(|t| t.usage()))
+                    .unwrap_or_default();
                 let t = Instant::now();
                 let verdict = w(&so_far, child.id());
                 let spent = t.elapsed();
@@ -1096,24 +1210,22 @@ pub fn exec_watched(
                         .status();
                 }
             }
+            // No groups on Windows: end the host's whole tree, which
+            // `child.kill` alone leaves running (dec-yc1myj).
+            #[cfg(windows)]
+            ktesio_model::signal::kill(
+                child.id().min(i32::MAX as u32) as i32,
+                ktesio_model::signal::SIGKILL,
+            );
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    #[cfg(unix)]
     if let Some(f) = std::env::var_os(PIDS_ENV) {
         // Reaped: take it off the list, so a reused pid is never killed.
-        let pid = child.id().to_string();
-        if let Ok(t) = std::fs::read_to_string(&f) {
-            let keep: String = t
-                .lines()
-                .filter(|l| l.trim() != pid)
-                .map(|l| format!("{l}\n"))
-                .collect();
-            let _ = std::fs::write(&f, keep);
-        }
+        ktesio_model::signal::unlist(Path::new(&f), child.id());
     }
     // A reader still running past the grace serves a process that left the
     // host's group; it is left to finish on its own.
@@ -1299,19 +1411,27 @@ fn cmd_usage(stdout: &str) -> (String, Usage) {
     let mut u = Usage::default();
     let mut reply = Vec::new();
     for l in stdout.lines() {
-        match l.trim().strip_prefix("ktesio-usage:") {
-            Some(v) => {
-                let mut w = v.split_whitespace();
-                u.input = w.next().and_then(|t| t.parse().ok()).unwrap_or(0);
-                u.usd = w
-                    .next()
-                    .and_then(|t| t.parse::<f64>().ok())
-                    .filter(|v| v.is_finite() && *v >= 0.0);
-            }
+        match usage_line(l) {
+            Some(x) => u = x,
             None => reply.push(l),
         }
     }
     (reply.join("\n").trim().to_string(), u)
+}
+
+/// The usage a `ktesio-usage: TOKENS [USD]` line reports; None for any
+/// other line.
+fn usage_line(l: &str) -> Option<Usage> {
+    let v = l.trim().strip_prefix("ktesio-usage:")?;
+    let mut w = v.split_whitespace();
+    Some(Usage {
+        input: w.next().and_then(|t| t.parse().ok()).unwrap_or(0),
+        usd: w
+            .next()
+            .and_then(|t| t.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -1371,6 +1491,53 @@ mod tests {
         let status = sleeper.wait().unwrap();
         assert_eq!(status.signal(), Some(9), "{status:?}");
         assert!(!file.exists(), "the list is removed");
+    }
+
+    /// int-xnc5a1#ac9: a Windows pids line names its process by pid and
+    /// start time, so `kill_listed` ends a listed tree only while the pid
+    /// still names that process: not one started since (after a crash, a
+    /// reboot or a tree kill), not one gone, not a line with no start time,
+    /// and nothing `listed_groups` refuses.
+    #[test]
+    fn listed_alive_skips_a_pid_that_now_names_another_process() {
+        let me = std::process::id();
+        let (a, b) = others();
+        let text =
+            format!("{a} 7\n{b} 8\n{a}\n{a} 7 1\n1 5\n0 5\n{me} 5\nabc 5\n{a} x\n2147483648 5\n");
+        let started = |p: u32| match p {
+            p if p == a => Some(7),
+            p if p == b => Some(99),
+            _ => Some(5),
+        };
+        assert_eq!(listed_alive(&text, started), [a]);
+        assert!(listed_alive(&text, |_| None).is_empty(), "all gone");
+    }
+
+    /// int-xnc5a1#ac9: a reaped pid comes off a pids file whether its line
+    /// holds a start time (Windows) or not, and no other pid does.
+    #[test]
+    fn unlist_takes_off_that_pid_only() {
+        let dir = std::env::temp_dir().join(format!("ktesio-unlist-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        std::fs::write(&file, "12\n12 345\n123\n123 12\n").unwrap();
+        ktesio_model::signal::unlist(&file, 12);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "123\n123 12\n");
+        let me = std::process::id();
+        ktesio_model::signal::list(&file, me);
+        let t = std::fs::read_to_string(&file).unwrap();
+        let last = t.lines().last().unwrap().to_string();
+        assert_eq!(
+            last.split_whitespace().next(),
+            Some(me.to_string().as_str())
+        );
+        assert_eq!(
+            last.split_whitespace().count(),
+            if cfg!(windows) { 2 } else { 1 }
+        );
+        ktesio_model::signal::unlist(&file, me);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "123\n123 12\n");
     }
 
     /// int-0kt6cz#ac1: hosts that take deny rules get one per DENY entry.
@@ -1460,6 +1627,54 @@ mod tests {
         assert!(ok);
         assert_eq!(reply, "Ok.");
         assert_eq!(u.usd, Some(0.01));
+        // Taken in line by line, as a watched call reads it, the stream
+        // adds up the same.
+        let mut t = Tally::new(&Runner::Claude).unwrap();
+        for l in out.split_inclusive('\n') {
+            t.feed(l.as_bytes());
+        }
+        let u = t.usage();
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_write),
+            (5, 45, 100, 110)
+        );
+        assert_eq!(u.model, "claude-sonnet-5-5");
+    }
+
+    /// A tally line longer than `LINE_CAP` is left out for good until its
+    /// newline, unless it may be Claude's result event, which is kept whole.
+    #[test]
+    fn a_line_past_the_cap_is_left_out_unless_it_may_be_the_result() {
+        let (mut line, mut cut) = (Vec::new(), false);
+        keep(&mut line, &mut cut, &vec![b'x'; LINE_CAP], false);
+        assert!(!cut);
+        keep(&mut line, &mut cut, b"y", false);
+        // Left out for good: a later part that fits doesn't join it.
+        line.truncate(LINE_CAP - 1);
+        keep(&mut line, &mut cut, b"\n", false);
+        assert!(cut);
+        assert_eq!(line.len(), LINE_CAP - 1);
+        let (mut line, mut cut) = (vec![b'x'; LINE_CAP], false);
+        keep(&mut line, &mut cut, b"\n", true);
+        assert!(!cut);
+        assert_eq!(line.len(), LINE_CAP + 1);
+    }
+
+    /// int-xnc5a1#ac8: a custom runner's usage, taken in line by line, is
+    /// what the whole output reads as: the last `ktesio-usage:` line wins,
+    /// CRLF endings included. Hosts that report at the end have no tally.
+    #[test]
+    fn a_tally_reads_usage_lines_as_the_whole_output_does() {
+        let out = "work\r\nktesio-usage: 10 0.5\r\nmore\nktesio-usage: 1200 0.25\nend\n";
+        let mut t = Tally::new(&Runner::Cmd(String::new())).unwrap();
+        for l in out.split_inclusive('\n') {
+            t.feed(l.as_bytes());
+        }
+        let (whole, line) = (cmd_usage(out).1, t.usage());
+        assert_eq!((line.input, line.usd), (whole.input, whole.usd));
+        assert_eq!((line.input, line.usd), (1200, Some(0.25)));
+        assert!(Tally::new(&Runner::Copilot).is_none());
+        assert!(Tally::new(&Runner::Codex { profile: false }).is_none());
     }
 
     #[test]
@@ -1986,6 +2201,72 @@ mod tests {
         held_pipe("tail", "printf done");
     }
 
+    /// CPU time the calling thread has used.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn thread_cpu() -> Duration {
+        #[repr(C)]
+        struct Ts {
+            s: i64,
+            ns: i64,
+        }
+        unsafe extern "C" {
+            // POSIX: a clock id and a timespec to fill; -1 on a bad id.
+            fn clock_gettime(id: i32, ts: *mut Ts) -> i32;
+        }
+        #[cfg(target_os = "macos")]
+        const THREAD_CPU: i32 = 16;
+        #[cfg(target_os = "linux")]
+        const THREAD_CPU: i32 = 3;
+        let mut t = Ts { s: 0, ns: 0 };
+        // SAFETY: `t` is a valid, writable timespec for the call.
+        assert_eq!(unsafe { clock_gettime(THREAD_CPU, &mut t) }, 0);
+        Duration::new(t.s as u64, t.ns as u32)
+    }
+
+    /// int-xnc5a1#ac8: a watched call's usage is read once per output line
+    /// as it arrives, so a watcher tick costs the same after 20 MB of output
+    /// as after none: the calling thread, which runs the watcher, no longer
+    /// re-reads everything printed so far every tick.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_watched_call_reads_its_usage_once_per_line() {
+        let d = std::env::temp_dir().join(format!("kt-watch-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let script = "yes 'a line of agent output, with nothing to count' | head -n 435000; \
+                      echo 'ktesio-usage: 50'; sleep 7";
+        let mut ticks: Vec<(u64, Duration)> = Vec::new();
+        let mut w = |u: &Usage, _: u32| {
+            ticks.push((u.input, thread_cpu()));
+            Watch::Go
+        };
+        let out = exec_watched(
+            &Runner::Cmd(script.into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            Limits {
+                timeout_s: 120,
+                stall_s: 0,
+                nests: false,
+            },
+            &[],
+            Some(&mut w),
+        )
+        .unwrap();
+        assert!(out.ok);
+        assert_eq!(out.usage.input, 50);
+        let counted: Vec<_> = ticks.iter().filter(|(n, _)| *n == 50).collect();
+        assert!(counted.len() >= 2, "ticks: {ticks:?}");
+        let spent = counted[counted.len() - 1].1 - counted[0].1;
+        let per_tick = spent / (counted.len() - 1) as u32;
+        assert!(
+            per_tick < Duration::from_millis(15),
+            "{per_tick:?} of CPU per watcher tick"
+        );
+    }
+
     #[test]
     fn custom_command() {
         let d = std::env::temp_dir();
@@ -2066,5 +2347,112 @@ mod tests {
         let route = r#"{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}"#;
         assert_eq!(api_error(&Runner::Opencode, route), None);
         assert_eq!(api_error(&Runner::Codex { profile: false }, claude), None);
+    }
+
+    /// How many `ping.exe` run now.
+    #[cfg(windows)]
+    fn pings() -> usize {
+        let o = Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq ping.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("\"ping.exe\""))
+            .count()
+    }
+
+    /// Windows tests that count `ping.exe` take this, one at a time.
+    #[cfg(windows)]
+    static PINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Fails unless the `ping.exe` count falls back to `n` within 10 s.
+    #[cfg(windows)]
+    fn pings_back_to(n: usize) {
+        let t = Instant::now();
+        while pings() > n {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "ping outlived its tree"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// int-xnc5a1#ac9: on Windows a host stopped at its timeout is ended
+    /// with its whole tree: the `ping` its shell started dies with it.
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_timed_out_host_takes_its_tree() {
+        let _s = PINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("kt-wintree-{}", std::process::id()));
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let before = pings();
+        let mut seen = false;
+        let mut watch = |_: &Usage, _: u32| {
+            seen = seen || pings() > before;
+            Watch::Go
+        };
+        let out = exec_watched(
+            &Runner::Cmd("ping -n 60 127.0.0.1 >/dev/null; echo done".into()),
+            &d,
+            "fast",
+            &Tier::new("m", "low"),
+            "",
+            // Long enough for the watcher to look several times (every
+            // 2 s) while a cold `sh` starts; ping runs 60 s.
+            Limits {
+                timeout_s: 10,
+                stall_s: 0,
+                nests: false,
+            },
+            &[],
+            Some(&mut watch),
+        )
+        .unwrap();
+        assert!(!out.ok, "{}", out.reply);
+        assert!(seen, "ping never started");
+        pings_back_to(before);
+    }
+
+    /// int-xnc5a1#ac9: on Windows `kill_listed` ends each listed process
+    /// with its tree, and leaves alone a listed pid whose start time is
+    /// not that process's (it names another process).
+    #[cfg(windows)]
+    #[test]
+    fn windows_kill_listed_ends_the_listed_tree() {
+        let _s = PINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let before = pings();
+        let mut c = Command::new("cmd")
+            .args(["/C", "ping -n 60 127.0.0.1 >NUL & echo done"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while pings() <= before {
+            assert!(t.elapsed() < Duration::from_secs(20), "ping never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let dir = std::env::temp_dir().join(format!("kt-winlisted-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        let pid = c.id();
+        std::fs::write(&file, format!("{pid} 1\n{pid}\n")).unwrap();
+        kill_listed(&file);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            c.try_wait().unwrap().is_none(),
+            "another start time: left alone"
+        );
+        assert!(pings() > before, "its tree is left alone too");
+        assert!(!file.exists(), "the list is removed");
+        std::fs::write(&file, "1\n0\n").unwrap();
+        ktesio_model::signal::list(&file, pid);
+        kill_listed(&file);
+        let _ = c.wait();
+        pings_back_to(before);
+        assert!(!file.exists(), "the list is removed");
     }
 }

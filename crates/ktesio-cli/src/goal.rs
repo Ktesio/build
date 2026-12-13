@@ -671,29 +671,13 @@ fn drive(
 
 /// Add the session's group to the pids file.
 fn list(pids: &std::path::Path, pgid: u32) {
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(pids)
-    {
-        let _ = writeln!(f, "{pgid}");
-    }
+    ktesio_model::signal::list(pids, pgid);
 }
 
 /// Take the session's group off the pids file.
 fn unlist(pids: &std::path::Path, pgid: u32) {
-    if pgid == 0 {
-        return;
-    }
-    let pgid = pgid.to_string();
-    if let Ok(t) = std::fs::read_to_string(pids) {
-        let keep: String = t
-            .lines()
-            .filter(|l| l.trim() != pgid)
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let _ = std::fs::write(pids, keep);
+    if pgid != 0 {
+        ktesio_model::signal::unlist(pids, pgid);
     }
 }
 

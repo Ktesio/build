@@ -37,12 +37,13 @@ Sync is incremental. An unchanged file costs a `stat`, and text that was embedde
 
 ## Embeddings
 
-Search uses full text and embeddings together. The embeddings run locally, inside the `ktb` binary: there is no service to call and no network at query time.
+Search uses full text and embeddings together. The embeddings run locally, inside the `ktb` binary: there is no service to call, and no network at query time once the model is on the machine.
 
 - **The model.** `minishlab/potion-base-8M` by default, a static [model2vec](https://github.com/MinishLab/model2vec) model.
-- **The one download.** The first sync fetches the model with `curl` into the user cache folder, once per machine, over https only, at most 1 GiB a file, each try cut off after 10 minutes. Every repo on the machine shares it. When several sessions start at once, one fetches and the others wait for it under a lock (up to 31 minutes), then load its copy. `KTESIO_HOME` moves the folder.
+- **The one download.** `ktb init` fetches the model with `curl` into the user cache folder after it writes its files, once per machine, over https only, at most 1 GiB a file. Every repo on the machine shares it. When init can't fetch it, init still succeeds and its reply says `embeddings: off (model not fetched: <why>; run ktb sync)`.
+- **How long a fetch may take.** `ktb init`, `ktb sync` and the MCP `sync` tool fetch a missing model with the full limits: three tries a file, 10 s to connect, each try cut off after 10 minutes, and when another session is fetching it they wait for it under a lock (up to 31 minutes), then load its copy. They try every time they find the model missing. The sync that `pack`, `recall --text`, `plan`, `verify`, `check` and `import` run first tries at most once an hour, with one try, 3 s to connect and 30 s a file, and doesn't wait for another session's fetch, so a dead network costs those commands about 3 s. `KTESIO_HOME` moves the folder.
 - **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept. The next sync after a change of model embeds everything again.
-- **Without a model.** Search falls back to full text plus graph walks, as it does when the model files are broken. The `embeddings` row of `ktb doctor` says when that is the case, and why.
+- **Without a model.** Search falls back to full text plus graph walks, as it does when the model files are broken. The `embeddings` row of `ktb doctor` says when that is the case, and why: `model not fetched: run ktb sync` when the model was never fetched. Doctor fetches nothing.
 
 [Storage and search](@/docs/search.md) covers the tables, the search pipeline, the measurements, and how the model was chosen.
 
