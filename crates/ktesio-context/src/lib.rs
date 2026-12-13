@@ -186,41 +186,67 @@ fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize, band: f32) -> Result<Ve
         .collect())
 }
 
-/// Hybrid search over records: (rid) ranked.
+/// Hits each of a record search's lists holds when they are fused. Fixed,
+/// so a record's place never depends on the page asked for: a short page
+/// is the top of the default one and the pages of one search never
+/// overlap. 22 is what the default page of 10 fetched before.
+const REC_DEPTH: usize = 22;
+/// List depth for the matches past the fixed-depth ranking: two per match
+/// a search may page to, since superseded hits hold list places too.
+const REC_TAIL_DEPTH: usize = 2_000;
+
+/// Hybrid search over records: the `k` best rids. The lists are fused at
+/// [`REC_DEPTH`]; when a page needs more matches than that gives and a
+/// list was cut there, the rest follow in the order of a fusion at
+/// [`REC_TAIL_DEPTH`], after the fixed-depth ones.
 pub fn search_records(
     store: &Store,
     model: Option<&Model>,
     text: &str,
     k: usize,
 ) -> Result<Vec<i64>> {
-    let mut lists = Vec::new();
-    let mut past = Vec::new();
-    if let Some(q) = fts_query(&without_questions(text), 16) {
-        let hits = fts_records(store, &q, k * 2)?;
-        past.extend(hits.iter().filter(|h| !h.1).map(|h| h.0));
-        lists.push(hits.into_iter().map(|h| h.0).collect());
-    }
+    let q = fts_query(&without_questions(text), 16);
     // The vector query reads the words through the text query's filter: a
     // question or stop word pulls the mean of the query's tokens away from
     // what it asks about.
     let words = content_words(text);
     let qtext = if words.is_empty() { text } else { &words };
-    if let Some(v) = model.and_then(|m| m.embed(qtext)) {
-        let qv = Vector::quantize(&v);
-        lists.push(vsearch(
-            store,
-            "SELECT r.rid, e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.active=1",
-            &qv,
-            k * 2,
-            0.12,
-        )?);
+    let qv = model
+        .and_then(|m| m.embed(qtext))
+        .map(|v| Vector::quantize(&v));
+    let fuse = |depth: usize| -> Result<(Vec<i64>, bool)> {
+        let mut lists: Vec<Vec<i64>> = Vec::new();
+        let mut past = HashSet::new();
+        if let Some(q) = &q {
+            let hits = fts_records(store, q, depth)?;
+            past.extend(hits.iter().filter(|h| !h.1).map(|h| h.0));
+            lists.push(hits.into_iter().map(|h| h.0).collect());
+        }
+        if let Some(qv) = &qv {
+            lists.push(vsearch(
+                store,
+                "SELECT r.rid, e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.active=1",
+                qv,
+                depth,
+                0.12,
+            )?);
+        }
+        let cut = lists.iter().any(|l| l.len() >= depth);
+        let ids = rrf(&lists)
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !past.contains(id))
+            .collect();
+        Ok((ids, cut))
+    };
+    let (mut out, cut) = fuse(REC_DEPTH)?;
+    if out.len() < k && cut {
+        let seen: HashSet<i64> = out.iter().copied().collect();
+        let (tail, _) = fuse(REC_TAIL_DEPTH)?;
+        out.extend(tail.into_iter().filter(|id| !seen.contains(id)));
     }
-    Ok(rrf(&lists)
-        .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| !past.contains(id))
-        .take(k)
-        .collect())
+    out.truncate(k);
+    Ok(out)
 }
 
 /// The words of `text` a record search ranks on: no question or stop
