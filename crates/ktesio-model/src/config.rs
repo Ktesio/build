@@ -164,6 +164,10 @@ pub struct Verify {
     /// (`int-xxxxxx#ac1` in a test file).
     pub require_ac_tests: bool,
     pub timeout_s: u64,
+    /// Seconds `git commit` may take, hooks and signing included, for a
+    /// task's commit and a revert's. Past it git is stopped and the index
+    /// put back.
+    pub commit_timeout_s: u64,
     /// Per-path rules: required test levels and a coverage floor.
     pub rules: Vec<VerifyRule>,
 }
@@ -195,6 +199,7 @@ impl Default for Verify {
             detach: true,
             require_ac_tests: true,
             timeout_s: 900,
+            commit_timeout_s: 300,
             rules: Vec::new(),
         }
     }
