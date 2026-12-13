@@ -422,7 +422,7 @@ pub fn pack_with(
 ) -> Result<PackOut> {
     let t0 = Instant::now();
     let budget = budget(cfg, args.tier.as_deref())?;
-    ktesio_index::sync_with(repo, cfg, store, false, models)?;
+    ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
     // A task's plan lives in run state, which no sync sees change: the

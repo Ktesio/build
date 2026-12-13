@@ -23,12 +23,49 @@ pub const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
 /// The most values a tensor may widen to as f32s (1 GiB of them), so an i8
 /// file under the cap cannot grow to four times its size in memory.
 const MAX_VALUES: usize = (MAX_FILE_BYTES / 4) as usize;
-/// Seconds one try at one file of a model may take (curl retries twice).
-const FETCH_TIMEOUT_S: &str = "600";
-/// How long a ktb waits for another one fetching the same model: one
-/// file's three tries of 600 s, and a minute. A caller with a shorter fetch
-/// budget passes its own wait to [`FetchLock::take`].
+/// How long a ktb waits for another one fetching the same model with the
+/// full limits: one file's three tries of 600 s, and a minute.
 pub(crate) const FETCH_WAIT: Duration = Duration::from_secs(31 * 60);
+
+/// How hard [`crate::open_with`] may try to fetch a hub model it does not
+/// have yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    /// Never fetch: load what is there.
+    No,
+    /// For a sync another command runs first (pack, recall, plan, verify,
+    /// check, import): one try per file, 3 s to connect, 30 s a file, and no
+    /// wait for another ktb's fetch, so a dead network costs about 3 s.
+    Quick,
+    /// For `ktb sync`, MCP sync and `ktb init`: three tries per file, 10 s
+    /// to connect, 600 s a try, and up to 31 minutes for another ktb's fetch.
+    Full,
+}
+
+impl Fetch {
+    /// curl's `--retry`, `--connect-timeout` and `--max-time` for one file.
+    fn curl_limits(self) -> [&'static str; 6] {
+        match self {
+            Fetch::Quick => ["--retry", "0", "--connect-timeout", "3", "--max-time", "30"],
+            Fetch::No | Fetch::Full => [
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "600",
+            ],
+        }
+    }
+
+    /// How long to wait for another ktb fetching the same model.
+    pub(crate) fn wait(self) -> Duration {
+        match self {
+            Fetch::Quick => Duration::ZERO,
+            Fetch::No | Fetch::Full => FETCH_WAIT,
+        }
+    }
+}
 
 /// The OS lock on one hub model's cache folder, held while that folder is
 /// written or removed, so two ktb starting at once never clobber or delete
@@ -82,18 +119,19 @@ impl FetchLock {
 }
 
 /// Download `repo` (e.g. `minishlab/potion-base-8M`) into `dir`, convert it
-/// and remove the downloaded files, under the folder's fetch lock.
+/// and remove the downloaded files, under the folder's fetch lock, with the
+/// full limits.
 pub fn fetch(repo: &str, dir: &Path) -> Result<()> {
     check_name(repo)?;
-    let _lock = FetchLock::take(dir, FETCH_WAIT)?;
-    download(repo, dir)
+    let _lock = FetchLock::take(dir, Fetch::Full.wait())?;
+    download(repo, dir, Fetch::Full)
 }
 
 /// [`fetch`] for a caller that holds the folder's [`FetchLock`]. Each file
 /// is fetched to `<file>.part.<pid>`; a failed one removes only its own.
 /// Temp files another process left are removed first: no live ktb writes
 /// one without the lock, so they are a killed fetch's.
-pub(crate) fn download(repo: &str, dir: &Path) -> Result<()> {
+pub(crate) fn download(repo: &str, dir: &Path, how: Fetch) -> Result<()> {
     fs::create_dir_all(dir)?;
     remove_parts(dir);
     let base =
@@ -112,8 +150,9 @@ pub(crate) fn download(repo: &str, dir: &Path) -> Result<()> {
                 "--max-filesize",
             ])
             .arg(MAX_FILE_BYTES.to_string())
-            .args(["-fsSL", "--retry", "2", "--connect-timeout", "10"])
-            .args(["--max-time", FETCH_TIMEOUT_S, "-o"])
+            .arg("-fsSL")
+            .args(how.curl_limits())
+            .arg("-o")
             .arg(&tmp)
             .arg(&url)
             .stdin(Stdio::null())

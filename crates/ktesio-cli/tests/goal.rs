@@ -59,13 +59,14 @@ impl Repo {
         std::fs::write(r.root().join("README.md"), "# app\n").unwrap();
         r.git(&["add", "-A"]);
         r.git(&["commit", "-qm", "start"]);
-        r.ktb(&["init", "--host", "claude"], &[]);
-        let cfg = r.root().join("ktesio.toml");
-        let mut t = std::fs::read_to_string(&cfg).unwrap();
         // The tests keep the real PATH for the stand-in host, so without this
-        // each repo's first sync would fetch the model with curl.
+        // init, and each repo's first sync, would fetch the model with curl.
+        let cfg = r.root().join("ktesio.toml");
+        std::fs::write(&cfg, "[index]\nmodel = \"off\"\n").unwrap();
+        r.ktb(&["init", "--host", "claude"], &[]);
+        let mut t = std::fs::read_to_string(&cfg).unwrap();
         t.push_str(&format!(
-            "\n[run]\ncmd = \"sh {}\"\nsession_s = {session_s}\n\n[index]\nmodel = \"off\"\n",
+            "\n[run]\ncmd = \"sh {}\"\nsession_s = {session_s}\n",
             r.dir.join("fake.sh").display()
         ));
         std::fs::write(&cfg, t).unwrap();
