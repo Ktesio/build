@@ -401,6 +401,53 @@ fn parsed_records_are_kept_between_calls() {
     }
 }
 
+/// int-ed2rw5#ac3: the server reads `ktesio.toml` again on every tool
+/// call. A `[verify]` command changed between two calls is the one the
+/// second call runs, and a file broken mid-session fails the call, as `ktb`
+/// would, until it is fixed.
+#[test]
+fn ktesio_toml_is_read_again_on_every_call() {
+    let (sb, mut s) = claude("reload-config");
+    let task = |s: &mut Server, goal: &str| {
+        let plan = ok(
+            s,
+            "plan",
+            json!({"tasks": [{"goal": goal, "files": ["src/ledger.rs"], "check": "true"}]}),
+        );
+        plan["tasks"][0]["id"].as_str().unwrap().to_string()
+    };
+    let set = |verify: &str| {
+        fs::write(
+            sb.root().join("ktesio.toml"),
+            format!("[index]\nmodel = \"off\"\n\n[verify]\ncommands = [\"{verify}\"]\n"),
+        )
+        .unwrap();
+    };
+    set("touch first.ran");
+    let one = task(&mut s, "Add a fee to post_transfer");
+    ok(&mut s, "verify", json!({"task": one, "commit": false}));
+    assert!(
+        sb.root().join("first.ran").exists(),
+        "the first command ran"
+    );
+
+    set("touch second.ran");
+    let two = task(&mut s, "Round the fee down");
+    ok(&mut s, "verify", json!({"task": two, "commit": false}));
+    assert!(
+        sb.root().join("second.ran").exists(),
+        "the second call ran the command the edit set"
+    );
+
+    fs::write(sb.root().join("ktesio.toml"), "[verify\n").unwrap();
+    let m = err(&mut s, "status", json!({}));
+    assert!(m.contains("ktesio.toml"), "{m}");
+    let m = err(&mut s, "status", json!({}));
+    assert!(m.contains("ktesio.toml"), "still broken: {m}");
+    set("true");
+    ok(&mut s, "status", json!({}));
+}
+
 #[test]
 fn digest_and_settling_assumptions() {
     let (_sb, mut s) = claude("digest-tool");
