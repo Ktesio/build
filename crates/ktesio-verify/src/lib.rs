@@ -622,6 +622,16 @@ fn cites(text: &str, needle: &str) -> bool {
         })
 }
 
+/// The checks no line of `text` cites, each named by its first needle:
+/// `needles[i]` holds the ways (one per id the intent had) to cite check i.
+fn uncited(text: &str, needles: &[Vec<String>]) -> Vec<String> {
+    needles
+        .iter()
+        .filter(|ns| !text.lines().any(|l| ns.iter().any(|n| cites(l, n))))
+        .filter_map(|ns| ns.first().cloned())
+        .collect()
+}
+
 /// Calls `f` with each path's added text, one at a time: an untracked
 /// file's text (up to 200 files of 1 MiB, none with a NUL byte), a
 /// tracked file's lines added against HEAD.
@@ -2644,21 +2654,25 @@ pub fn verify(
         && !t.intent.is_empty()
         && !t.acs.is_empty()
     {
-        let mut missing = Vec::new();
         // A test written before a status move cites the id the intent had.
         let ids = ktesio_model::status_aliases(&records, &t.intent);
-        for ac in &t.acs {
-            let bare = ktesio_model::ac_bare(ac);
-            let mut args = vec!["grep", "-l", "-F", "--untracked"];
-            let needles: Vec<String> = ids.iter().map(|id| format!("{id}#{bare}")).collect();
-            for n in &needles {
-                args.extend(["-e", n.as_str()]);
-            }
-            let found = git(&repo.root, &args).is_some_and(|o| !o.trim().is_empty());
-            if !found {
-                missing.push(needles[0].clone());
-            }
+        let needles: Vec<Vec<String>> = t
+            .acs
+            .iter()
+            .map(|ac| {
+                let bare = ktesio_model::ac_bare(ac);
+                ids.iter().map(|id| format!("{id}#{bare}")).collect()
+            })
+            .collect();
+        // One grep for every check. `-F` also matches `#ac1` inside
+        // `#ac10`, so the lines it prints are read again with `cites`.
+        // `--no-color`: a colour code after the match hides the digit.
+        let mut args = vec!["grep", "-h", "-I", "-F", "--no-color", "--untracked"];
+        for n in needles.iter().flatten() {
+            args.extend(["-e", n.as_str()]);
         }
+        let lines = git(&repo.root, &args).unwrap_or_default();
+        let missing = uncited(&lines, &needles);
         if !missing.is_empty() {
             failure = format!(
                 "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
@@ -3569,6 +3583,26 @@ mod tests {
         assert!(!unscanned("src/build.rs"));
         assert!(!unscanned("src/out.ts"));
         assert_eq!(c_quote("a \"b\"\\c\td"), "a \\\"b\\\"\\\\c\\td");
+    }
+
+    /// int-7j94kj#ac7: one grep's lines settle every check: `#ac10` alone
+    /// leaves ac1 uncited, and a check cited under the id the intent had
+    /// before a status move counts.
+    #[test]
+    fn uncited_reads_every_check_from_one_grep() {
+        let needles = |acs: &[&str]| -> Vec<Vec<String>> {
+            acs.iter()
+                .map(|ac| vec![format!("int-new000#{ac}"), format!("int-old000#{ac}")])
+                .collect()
+        };
+        let n = needles(&["ac1", "ac10", "ac2"]);
+        assert_eq!(
+            uncited("/// int-new000#ac10: rows load\n", &n),
+            ["int-new000#ac1", "int-new000#ac2"]
+        );
+        let text = "/// int-new000#ac10\n// int-old000#ac2, int-new000#ac1.\n";
+        assert!(uncited(text, &n).is_empty());
+        assert_eq!(uncited("", &needles(&["ac3"])), ["int-new000#ac3"]);
     }
 
     fn subject_cut(s: &str) -> String {

@@ -161,6 +161,7 @@ fn cap(name: &str) -> usize {
 /// int-qfs6ja#ac1: status, pack, `recall --text`, `recall <id>`, sync,
 /// check, digest, plan and verify each start no more git processes than
 /// their cap, and a cap left above the count fails until it is lowered.
+/// int-7j94kj#ac7: verify greps once for a task's two checks.
 #[test]
 fn commands_start_no_more_git_processes_than_their_cap() {
     let r = Repo::new();
@@ -204,19 +205,24 @@ fn commands_start_no_more_git_processes_than_their_cap() {
     count("digest", &["digest", "--peek"], "");
     let plan = json!({"intent": intent, "tasks": [
         {"goal": "Add b", "files": ["src/b.txt", "tests/b.rs"], "check": "test -f src/b.txt",
-         "acs": [format!("{intent}#ac1")]}
+         "acs": [format!("{intent}#ac1"), format!("{intent}#ac2")]}
     ]});
     let p = count("plan", &["plan"], &plan.to_string());
     let task = p["tasks"][0]["id"].as_str().unwrap().to_string();
     r.put("src/b.txt", "b\n");
     r.put(
         "tests/b.rs",
-        &format!("/// {intent}#ac1: b exists.\n#[test]\nfn b() {{}}\n"),
+        &format!("/// {intent}#ac1, {intent}#ac2: b and c exist.\n#[test]\nfn b() {{}}\n"),
     );
     let v = count("verify", &["verify", &task], "");
     assert_eq!(v["pass"], true, "{v}");
     let v = count("verify --commit", &["verify", &task, "--commit"], "");
     assert_eq!(v["next"], "done", "{v}");
+
+    // int-7j94kj#ac7: one grep finds the tests citing both checks.
+    let calls = &seen.iter().find(|(n, _)| *n == "verify").unwrap().1;
+    let greps = calls.iter().filter(|c| c.split(' ').any(|w| w == "grep"));
+    assert_eq!(greps.count(), 1, "{calls:?}");
 
     // Every cap is measured, and the shim sees the git calls: a run that
     // reaches no git proves nothing.
