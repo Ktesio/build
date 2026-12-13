@@ -68,7 +68,7 @@ Ktesio Build computes static [model2vec](https://github.com/MinishLab/model2vec)
 
 One sentence takes a few microseconds. There is no ONNX runtime.
 
-The default model is `minishlab/potion-base-8M`. After the one fetch per machine, it is converted to `model.kte`, which stores `i8` rows and is about a quarter of the original size. A failed fetch is retried at most once an hour.
+The default model is `minishlab/potion-base-8M`. After the one fetch per machine, it is converted to `model.kte`, which stores `i8` rows and is about a quarter of the original size. A failed fetch is retried at most once an hour. A sync loads the model only when it has something to embed, and the MCP server keeps it loaded between calls while the model file stays the same.
 
 [Context packs](@/docs/context.md#embeddings) says where the model is kept, how to pick another one and how to turn embeddings off.
 

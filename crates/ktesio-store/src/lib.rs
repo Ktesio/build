@@ -540,7 +540,10 @@ impl Store {
             "INSERT INTO meta(k, v) VALUES('schema', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             [SCHEMA.to_string()],
         )?;
-        tx.execute("DELETE FROM meta WHERE k IN ('gen', 'synced')", [])?;
+        tx.execute(
+            "DELETE FROM meta WHERE k IN ('gen', 'synced', 'rec_print')",
+            [],
+        )?;
         tx.commit()?;
         Ok(true)
     }
