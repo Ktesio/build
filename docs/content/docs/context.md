@@ -111,4 +111,4 @@ On a terminal the last line reports the size, as in this example:
 -- ~3120 tokens (estimated) of 4000 · 9 records · 6 files · 14 ms
 ```
 
-Packs are cached until the index changes, or for a task id until the task is amended, so asking twice costs nothing. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).
+Packs are cached until the index changes, or for a task id until the task is amended, so asking twice costs nothing. A sync clears the cache in the same transaction as its index writes, so one that fails part way never leaves a stale pack behind. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).

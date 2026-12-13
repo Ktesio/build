@@ -566,7 +566,8 @@ fn send(out: &mut impl Write, v: &Value) -> std::io::Result<()> {
     out.flush()
 }
 
-/// Serve until stdin closes.
+/// Serve until stdin closes. A client that closes stdin while a verify's
+/// check runs is gone: the check's process group is killed and ktb exits.
 pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
     let mut server = Server::new(cwd);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -577,6 +578,7 @@ pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
                 break;
             }
         }
+        ktesio_model::signal::hang_up();
     });
     let mut lines = Lines {
         rx,
