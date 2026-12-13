@@ -2,7 +2,8 @@
 //!
 //! Driven by size and mtime, then content hash, so unchanged files cost a
 //! `stat`. Changed files are parsed in parallel; symbols, module edges,
-//! records and embeddings are updated in one transaction. No model work:
+//! records, embeddings and the generation bump that clears the pack cache
+//! are updated in one transaction. No model work:
 //! summaries come from doc comments and signatures.
 
 use std::collections::{HashMap, HashSet};
@@ -581,10 +582,12 @@ fn sync_once(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result
             [h],
         )?;
     }
-    tx.commit()?;
+    // The pack cache goes with the data it was built from: a crash before
+    // the commit leaves both as they were.
     if out.files + out.removed + out.records + out.embedded > 0 {
-        store.bump_generation()?;
+        ktesio_store::bump_generation(&tx)?;
     }
+    tx.commit()?;
     if let Some(h) = &head {
         let _ = fs::write(root.join(".ktesio/cache/synced"), h);
     }

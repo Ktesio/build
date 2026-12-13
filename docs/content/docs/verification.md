@@ -40,6 +40,8 @@ After the checks pass, a commit held over changes it would leave out also answer
 
 Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout (`[verify] timeout_s`) ends everything it started.
 
+That group never sees the terminal's Ctrl-C, so `ktb` passes it on. Ctrl-C, SIGTERM or SIGHUP while a check runs kills the check's whole group, and `ktb` exits with 128 plus the signal (130 for Ctrl-C). Over MCP, a client that closes stdin while a check runs has the same effect: the server kills the group and exits 129. A check that passed keeps what it left running in the background. With `[verify] detach = false` only the check's shell is killed, so what it started may run on. A signal `ktb` was started ignoring, as under `nohup`, stays ignored.
+
 If a check passes in your shell and fails here, set `[verify] detach = false`. The command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
 
 ## Commit rules
@@ -231,7 +233,7 @@ ktb reject asm-… --note "fees are charged to the receiver" --revert
 With `--revert`, it also undoes the code:
 
 1. It refuses when the working tree has uncommitted changes to tracked files, or while a revert, cherry-pick, merge or rebase is in progress. Commit or stash the changes first, or finish or abort that operation.
-2. It reverts every commit that carries `Ktesio-Assumption: <id>`, newest first, without committing.
+2. It reverts every commit with a `Ktesio-Assumption: <id>` trailer line for exactly that id (however many spaces follow the colon), newest first, without committing. `digest` counts the same commits for each assumption it lists.
 3. It restores `.ktesio/` to exactly `HEAD`, so every record survives, and stages the rejected decision. No other untracked file under `.ktesio/` is committed.
 4. It makes one commit, `Revert work built on rejected assumption <id>`, with `Ktesio-Rejected`, `Ktesio-Decision` and `Ktesio-Reverted` (the short shas it undid) trailers, so `plan --close` stops listing commits the reject already reverted.
 
@@ -239,7 +241,7 @@ The records stay so the memory of what was tried, and why it was rejected, survi
 
 It refuses before writing anything when a commit is a merge (revert it by hand with `-m`) or touches an ignored local file the revert would overwrite. If the revert hits a conflict or a hook refuses the commit, `reject` aborts it, puts tracked files back as they were (edits made meanwhile are kept; if git refuses to reset, the error says the tree may hold part of the revert) and says so, with git's first line. The decision is already written, stays on disk as an untracked file, and the error gives the `git revert` command to run by hand.
 
-Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list the same commits yourself:
+Without `--revert`, nothing in the code changes. Either way, the tokens spent on those commits count as rolled back in `digest`. You can list them yourself (this also finds a message that names the id outside a trailer):
 
 ```sh
 git log --grep "Ktesio-Assumption: asm-…"

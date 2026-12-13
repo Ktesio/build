@@ -95,7 +95,7 @@ pub struct ExecOut {
 
 /// Names a file where [`exec`] lists the process group of each child it
 /// starts; set by a goal run for the session it starts.
-pub const PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
+pub const PIDS_ENV: &str = ktesio_model::signal::GOAL_PIDS_ENV;
 
 /// The process groups a [`PIDS_ENV`] file lists that may be signalled: a
 /// line holding only a pid above 1 that fits a `pid_t`, never this process,
@@ -111,26 +111,8 @@ pub fn listed_groups(text: &str) -> Vec<u32> {
 }
 
 /// This process, its parent and their process groups.
-#[cfg(unix)]
 fn protected() -> [u32; 4] {
-    unsafe extern "C" {
-        // POSIX: takes nothing, always succeeds.
-        safe fn getpgrp() -> i32;
-        // POSIX: any pid; -1 when there is no such process.
-        safe fn getpgid(pid: i32) -> i32;
-    }
-    let parent = std::os::unix::process::parent_id();
-    [
-        std::process::id(),
-        getpgrp() as u32,
-        parent,
-        getpgid(parent as i32) as u32,
-    ]
-}
-
-#[cfg(not(unix))]
-fn protected() -> [u32; 4] {
-    [std::process::id(); 4]
+    ktesio_model::signal::protected()
 }
 
 /// End the process groups listed in a [`PIDS_ENV`] file, then remove the
