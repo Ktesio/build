@@ -77,9 +77,8 @@ fn a_verify_cancelled_after_its_checks_commits_nothing() {
     assert!(out.pass, "{:?}", out.ran);
 
     signal::cancel();
-    let err = verify(&repo, &cfg, &mut store, None, args(true))
-        .err()
-        .expect("a cancelled verify fails");
+    let err =
+        verify(&repo, &cfg, &mut store, None, args(true)).expect_err("a cancelled verify fails");
     // The task's name, not the check's: no check ran, the commit was
     // stopped.
     assert_eq!(err.to_string(), "Change a: cancelled");
