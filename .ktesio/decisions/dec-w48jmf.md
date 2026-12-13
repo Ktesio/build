@@ -14,6 +14,6 @@ Before the write lock, sync now starts `git rev-parse HEAD` beside `ls-files`, a
 
 With no file, record, HEAD or model file changed and no row waiting for a vector, sync returns with no transaction, no model load and no write. It still counts symbols and edges for the reply. HEAD (meta and `.ktesio/cache/synced`) is written only when it moved. `put_pack` is best-effort. `recall --text` and `pack` reuse the model the sync loaded; the MCP server keeps it between calls, keyed by spec and file identity.
 
-Measured with bench-pack on 100k lines and 400 records: a no-op sync went from 45-51 to 30 ms CPU (55 to 25 ms wall). 8 parallel `recall --text` went from 338-737 to 125-147 ms wall, against 60 ms for one call. Off unix the listing is names, sizes and mtimes, as dec-0cr82d leaves open.
+One bench-pack run with BENCH_PACK_RUNS=9, 100k lines and 400 records: a no-op sync took 34 ms CPU (28 ms wall), against 45-51 ms CPU (55 ms wall) in two runs before; 8 parallel `recall --text` took 124 ms wall, against 56 ms for one call and 338-737 ms before. Off unix the listing is names, sizes and mtimes, as dec-0cr82d leaves open.
 
 Not chosen: skipping the two count queries, which would report 0 symbols.
