@@ -64,6 +64,9 @@ pub struct Model {
     rows_at: usize,
     /// Content hash of the model file, so cached vectors know their model.
     pub id: String,
+    /// The identity of the file this model was read from ([`file_id`]), so
+    /// a sync can tell the model is unchanged without loading it.
+    pub file: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -81,6 +84,7 @@ impl Model {
         let f = fs::File::open(&path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
         // SAFETY: the file is only read; Ktesio Build replaces it by rename, never in place.
         let map = unsafe { memmap2::Mmap::map(&f)? };
+        let file = ident(&f.metadata()?);
         let b = &map[..];
         if b.len() < 24 || &b[..4] != MAGIC {
             return Err(Error(format!(
@@ -155,6 +159,7 @@ impl Model {
             scales_at,
             rows_at,
             id,
+            file,
         })
     }
 
@@ -236,6 +241,32 @@ impl Vector {
             acc += (*x as i8 as i32) * (*y as i8 as i32);
         }
         acc as f32 * sa * sb
+    }
+}
+
+/// The identity of the model file `spec` names, from one `stat`: device,
+/// inode, mtime and length on unix, mtime and length elsewhere. The file is
+/// replaced by rename, never in place, so the same identity means the same
+/// model. `None` when there is no such file.
+pub fn file_id(spec: &str) -> Option<String> {
+    let path = model_dir(spec)?.join(MODEL_FILE);
+    fs::metadata(path).ok().map(|m| ident(&m))
+}
+
+fn ident(m: &fs::Metadata) -> String {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}:{mtime}:{}", m.dev(), m.ino(), m.len())
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{mtime}:{}", m.len())
     }
 }
 

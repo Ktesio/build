@@ -44,7 +44,7 @@ A cache file is someone else's when it came with a clone. Every connection runs 
 | File | one summary: path words, doc, up to 24 exported names |
 | Active record | title twice, then the first 600 characters of the body without its `acN` checks |
 
-A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again, and a different model gets different keys. Vectors that nothing refers to are dropped at the end of each sync.
+A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync.
 
 Sync does the embedding. At query time only the query itself is embedded.
 
