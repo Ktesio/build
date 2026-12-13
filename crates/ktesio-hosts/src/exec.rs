@@ -1379,10 +1379,16 @@ mod tests {
         let d = std::env::temp_dir().join(format!("kt-probe-{}", std::process::id()));
         let _rm = Rm(d.clone());
         std::fs::create_dir_all(&d).unwrap();
+        // Setup git ignores the user's config, so a global signing key,
+        // hook path or init template can't fail or slow the commit.
+        // tree_print itself runs as it does in production.
         let g = |a: &[&str]| {
             let o = Command::new("git")
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
                 .args(a)
+                .env("GIT_CONFIG_GLOBAL", d.join(".git/none"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .current_dir(&d)
                 .output()
                 .unwrap();
