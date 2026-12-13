@@ -485,6 +485,12 @@ pub struct RecordArgs {
     /// the superseded records.
     #[serde(default)]
     pub fresh: bool,
+    /// The caller copied `source`, `paths` and `ref` from the one record
+    /// it supersedes (a restatement), so there is nothing to carry and
+    /// `record` reads no records to find that out: a bulk restatement
+    /// parses the kind once, not once per record. Never set from input.
+    #[serde(skip)]
+    pub copied: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -539,7 +545,7 @@ fn norm_title(t: &str) -> String {
 /// given is kept empty. Returns what was taken, for the reply.
 fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<Inherited> {
     let mut got = Inherited::default();
-    if a.fresh || a.supersedes.is_empty() {
+    if a.fresh || a.copied || a.supersedes.is_empty() {
         return Ok(got);
     }
     if !a.source.is_empty() && a.tracker.is_some() && !a.paths.is_empty() {
