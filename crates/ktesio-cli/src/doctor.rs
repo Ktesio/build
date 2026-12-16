@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
 use ktesio_model::{
-    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, in_git, newer, ver,
+    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, git_find_stdin,
+    in_git, newer, ver,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -973,27 +974,29 @@ impl Ignored {
 /// Whether git ignores a new record of any kind. One git call, for `init`
 /// and `doctor` only; `None` when git can't say.
 pub fn ignored_records(root: &Path) -> Option<Ignored> {
-    let paths: Vec<String> = Kind::ALL
-        .iter()
-        .map(|k| format!("{}/{}/x.md", ktesio_model::KTESIO_DIR, k.dir()))
-        .collect();
-    let mut args = vec!["check-ignore", "-v", "--"];
-    args.extend(paths.iter().map(String::as_str));
-    let out = git_find(root, &args).ok()??;
-    // `<file>:<line>:<rule>\t<path>`, and the file may be `C:\...`. A `!` rule
-    // that lets a path in is listed too.
-    out.lines().find_map(|l| {
-        let (at, _) = l.rsplit_once('\t')?;
-        let parts: Vec<&str> = at.split(':').collect();
-        let n = (1..parts.len()).find(|&i| parts[i].parse::<usize>().is_ok())?;
-        let (file, rule) = (parts[..n].join(":"), parts[n + 1..].join(":"));
-        (!rule.starts_with('!')).then(|| Ignored {
-            private: file.replace('\\', "/").ends_with("info/exclude"),
-            line: parts[n].into(),
-            file,
-            rule,
-        })
-    })
+    let mut input = Vec::new();
+    for k in Kind::ALL {
+        input.extend_from_slice(
+            format!("{}/{}/x.md\0", ktesio_model::KTESIO_DIR, k.dir()).as_bytes(),
+        );
+    }
+    let out = git_find_stdin(root, &["check-ignore", "-v", "-z", "--stdin"], &input).ok()??;
+    // Four NUL-delimited fields per match: `<file>\0<line>\0<rule>\0<path>\0`.
+    // A `!` rule that lets a path in is listed too.
+    let mut fields = out.split('\0');
+    while let (Some(file), Some(line), Some(rule), Some(_path)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    {
+        if !rule.is_empty() && !rule.starts_with('!') {
+            return Some(Ignored {
+                private: file.replace('\\', "/").ends_with("info/exclude"),
+                line: line.into(),
+                file: file.into(),
+                rule: rule.into(),
+            });
+        }
+    }
+    None
 }
 
 /// Git as ktb's reads find it: its version, why it can't read this

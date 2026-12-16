@@ -43,6 +43,12 @@ impl Repo {
         let o = Command::new("git")
             .args(args)
             .current_dir(cwd)
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("HOME", self.dir.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .stdin(Stdio::null())
             .output()
             .unwrap();
         assert!(o.status.success(), "git {args:?}: {o:?}");
@@ -58,7 +64,8 @@ impl Repo {
             .env("KTESIO_HOME", self.dir.join("home/ktesio"))
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
             .env("KTESIO_NO_UPDATE_CHECK", "1")
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::null())
             .output()
             .unwrap();
