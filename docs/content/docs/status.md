@@ -52,6 +52,10 @@ A slice whose intent was rewritten with another body is stranded: its checks wer
 
 [Change direction mid-build](@/docs/planning.md#change-direction-mid-build) has the steps. The `ktb-pivot` skill walks them.
 
+Build order walks each goal's `depends_on` links in order, parts before the goal.
+
+A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`.
+
 ### A stopped slice
 
 A run that ends without finishing its slice marks it stopped: you pressed Ctrl-C, it got SIGTERM, a task gave up or waits on an assumption. `next` does not offer such a slice, since you may have meant to stop it. While it still has a task to run, `status` names it in `stopped`, with the commands that go on with it and drop it:
@@ -61,10 +65,6 @@ stopped   slc-… stopped with 2 task(s) left for int-…; `ktb run slc-…` goe
 ```
 
 Only the slice a run in this checkout stopped last is named, for a week. A slice whose run ended on a host failure or a SIGHUP stays open, so `next` resumes it.
-
-Build order walks each goal's `depends_on` links in order, parts before the goal.
-
-A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`.
 
 ## Intent states
 

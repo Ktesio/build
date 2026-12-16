@@ -487,3 +487,60 @@ fn status_names_the_slice_stopped_last() {
     assert!(o.status.success(), "{o:?}");
     assert!(r.status().get("stopped").is_none(), "{}", r.status());
 }
+
+/// int-7kc2k6#ac9: planning a new slice for the same intent drops the note
+/// pointing at the stopped slice, so `status` stops suggesting the old one.
+#[test]
+fn a_newer_slice_for_the_same_intent_drops_the_stopped_note() {
+    let r = Repo::new("replaced");
+    let intent = r.intent("Change a");
+    let plan_for = |int_id: &str| -> String {
+        let p = r.stdin(
+            &["plan"],
+            &serde_json::json!({
+                "intent": int_id,
+                "tasks": [{"goal": "change a", "files": ["src/a.txt"], "check": "true"}]
+            })
+            .to_string(),
+        );
+        p["slice"].as_str().unwrap().to_string()
+    };
+    let slice_a = plan_for(&intent);
+    r.run_until(&slice_a, &[], "INT");
+    assert_eq!(r.state(&slice_a), "stopped");
+    assert!(
+        r.status()["stopped"]
+            .as_str()
+            .is_some_and(|s| s.contains(&slice_a)),
+        "{}",
+        r.status()
+    );
+
+    // Re-planning the same intent replaces the stopped-slice note, even after
+    // the intent is restated and the newer slice finishes.
+    let restated = r.stdin(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            &intent,
+            "--state",
+            "in-progress",
+        ],
+        "",
+    );
+    let intent2 = restated["id"].as_str().unwrap().to_string();
+    let slice_b = plan_for(&intent2);
+    assert!(
+        r.status().get("stopped").is_none(),
+        "replaced stopped slice still named: {}",
+        r.status()
+    );
+    let o = r.cmd(&["plan", "--close", &slice_b]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        r.status().get("stopped").is_none(),
+        "old stopped slice returned after closing replacement: {}",
+        r.status()
+    );
+}

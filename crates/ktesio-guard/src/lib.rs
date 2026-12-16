@@ -1030,6 +1030,41 @@ pub fn plan(
         params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
+    // A newer slice for the same intent replaces the stopped-slice note so
+    // `status` does not keep pointing at the superseded slice.
+    if !a.intent.is_empty()
+        && let Ok(note) = tx.query_row("SELECT v FROM meta WHERE k=?1", [STOPPED], |r| {
+            r.get::<_, String>(0)
+        })
+        && let Some((stopped_id, _)) = note.split_once(' ')
+        && let Ok(stopped_intent) =
+            tx.query_row("SELECT intent FROM slices WHERE id=?1", [stopped_id], |r| {
+                r.get::<_, String>(0)
+            })
+        && !stopped_intent.is_empty()
+    {
+        let follow = |id: &str| -> String {
+            let mut cur = id;
+            let mut seen = BTreeSet::new();
+            while seen.insert(cur) {
+                let next = records.iter().find(|r| {
+                    r.meta.kind == Kind::Intent && r.meta.supersedes.iter().any(|s| s == cur)
+                });
+                match next {
+                    Some(n) => cur = &n.meta.id,
+                    None => break,
+                }
+            }
+            cur.to_string()
+        };
+        if stopped_id == slice
+            || stopped_intent == a.intent
+            || follow(&stopped_intent) == follow(&a.intent)
+        {
+            tx.execute("DELETE FROM meta WHERE k=?1", [STOPPED])
+                .map_err(st)?;
+        }
+    }
     // Before any task is routed: a kept task whose goal, files or check
     // changed is not the one that was triaged, so its verdict goes; and
     // verdicts given now for tasks that already have ids go in, so every
@@ -2021,15 +2056,31 @@ fn stopped_slice_conn(
     if now() - at.parse::<i64>().ok()? > STOPPED_S {
         return None;
     }
-    slices_conn(conn, "s.id=?1 AND s.status='stopped'", [slice])
+    let s = slices_conn(conn, "s.id=?1 AND s.status='stopped'", [slice])
         .ok()?
-        .pop()
+        .pop()?;
+    if !s.intent.is_empty() {
+        let newer: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM slices n
+                 JOIN slices o ON o.id=?1
+                 WHERE n.intent=?2 AND n.id!=?1
+                   AND (n.at > o.at OR (n.at = o.at AND n.rowid > o.rowid)))",
+                params![s.id, s.intent],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if newer {
+            return None;
+        }
+    }
+    Some(s)
 }
 
 /// The OS lock a goal run holds from before its row is written until its
 /// row says how it ended, beside its pids file in the cache folder. A
 /// `running` row whose lock is free belongs to a run that died
-/// (dec-a67bmb).
+/// (dec-mf02m6).
 pub fn goal_lock(cache: &std::path::Path, run: &str) -> std::path::PathBuf {
     cache.join(format!("{run}.lock"))
 }
