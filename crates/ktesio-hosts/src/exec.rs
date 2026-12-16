@@ -1467,10 +1467,29 @@ fn refused_flag(stdout: &str, stderr: &str) -> Option<String> {
     Some(clip(l, 300))
 }
 
-/// An error the host says its model API returned with a status, which no
-/// later step recovered from: a Claude Code result with `is_error` that
-/// has an `api_error_status` or whose text starts with "API Error", or an
-/// OpenCode `error` event named `APIError` or carrying a `statusCode`.
+/// How Codex's `turn.failed` message starts when its model API refused or
+/// failed the request: `exec --json` carries no status or code of its own.
+/// Printed by Codex 0.177.4 for a 429, a spent plan, quota, credit or cap,
+/// and a 5xx (dec-y6gddb). Not here: a request that is itself at fault,
+/// such as one with a full context window.
+const CODEX_API_ERRORS: [&str; 9] = [
+    "exceeded retry limit, last status: ",
+    "rate limit exceeded: ",
+    "unexpected status ",
+    "You\u{2019}ve hit your usage limit",
+    "Quota exceeded.",
+    "Your workspace is out of credits.",
+    "You hit your spend cap ",
+    "Selected model is at capacity.",
+    "We\u{2019}re currently experiencing high demand",
+];
+
+/// An error the host says its model API returned, which no later step
+/// recovered from: a Claude Code result with `is_error` that has an
+/// `api_error_status` or whose text starts with "API Error", an OpenCode
+/// `error` event named `APIError` or carrying a `statusCode`, a Codex
+/// `turn.failed` with one of [`CODEX_API_ERRORS`], or a Copilot
+/// `session.error` about a rate limit or a quota or with a `statusCode`.
 fn api_error(runner: &Runner, stdout: &str) -> Option<String> {
     let events = stdout
         .lines()
@@ -1513,7 +1532,44 @@ fn api_error(runner: &Runner, stdout: &str) -> Option<String> {
             }
             last
         }
-        _ => None,
+        Runner::Codex { .. } => {
+            // An `error` event alone may be a retry ("Reconnecting...").
+            let mut last = None;
+            for v in events {
+                match v["type"].as_str().unwrap_or("") {
+                    "turn.failed" => last = v["error"]["message"].as_str().map(str::to_string),
+                    "turn.completed" => last = None,
+                    _ => {}
+                }
+            }
+            last.filter(|m| CODEX_API_ERRORS.iter().any(|s| m.starts_with(s)))
+        }
+        Runner::Copilot => {
+            let mut last = None;
+            // A sub-agent's events carry its id: its parent may go on.
+            for v in events.filter(|v| v["agentId"].is_null()) {
+                match v["type"].as_str().unwrap_or("") {
+                    "session.error" => {
+                        let e = &v["data"];
+                        let kind = e["errorType"].as_str().unwrap_or("");
+                        let status = e["statusCode"].as_u64();
+                        let msg = e["message"].as_str().unwrap_or(kind);
+                        last = (kind != "context_limit"
+                            && (status.is_some() || matches!(kind, "rate_limit" | "quota")))
+                        .then(|| match status {
+                            Some(s) if !msg.contains(&s.to_string()) => {
+                                format!("API error {s}: {msg}")
+                            }
+                            _ => msg.to_string(),
+                        });
+                    }
+                    "assistant.message" => last = None,
+                    _ => {}
+                }
+            }
+            last
+        }
+        Runner::Zcode(_) | Runner::Cmd(_) => None,
     }
 }
 
