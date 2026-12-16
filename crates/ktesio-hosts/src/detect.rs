@@ -1,6 +1,7 @@
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use ktesio_model::{Tier, Tiers};
@@ -316,14 +317,46 @@ pub fn version(cli: &Path, timeout: Duration) -> Option<String> {
 
 /// [`version`] with extra variables set for the child.
 pub fn version_with(cli: &Path, timeout: Duration, vars: &[(&str, &str)]) -> Option<String> {
-    let mut child = Command::new(cli)
-        .arg("--version")
-        .envs(vars.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let (_, line) = ask_version(cli, timeout, vars).ok()?;
+    Some(line).filter(|l| !l.is_empty())
+}
+
+/// Why a program gave no answer to `--version`.
+pub enum NoAnswer {
+    /// It did not start.
+    Start(std::io::Error),
+    /// It ran past the timeout and was killed, or its answer was lost.
+    Slow,
+}
+
+/// How long a file that is being written is tried again.
+const BUSY: Duration = Duration::from_secs(1);
+
+/// Run `<bin> --version`: how it ended and its first line, maybe empty. A
+/// file that can't start because someone still writes it (an install under
+/// way) is tried again for up to [`BUSY`].
+pub fn ask_version(
+    cli: &Path,
+    timeout: Duration,
+    vars: &[(&str, &str)],
+) -> Result<(ExitStatus, String), NoAnswer> {
+    let begun = Instant::now();
+    let mut child = loop {
+        let child = Command::new(cli)
+            .arg("--version")
+            .envs(vars.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(c) => break c,
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && begun.elapsed() < BUSY => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(NoAnswer::Start(e)),
+        }
+    };
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -332,16 +365,14 @@ pub fn version_with(cli: &Path, timeout: Duration, vars: &[(&str, &str)]) -> Opt
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(NoAnswer::Slow);
             }
         }
     }
-    let out = child.wait_with_output().ok()?;
+    let out = child.wait_with_output().map_err(|_| NoAnswer::Slow)?;
     let s = String::from_utf8_lossy(&out.stdout);
-    s.lines()
-        .next()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
+    let line = s.lines().next().unwrap_or("").trim().to_string();
+    Ok((out.status, line))
 }
 
 /// Whether Codex trusts `root` (or a parent), which it requires before it

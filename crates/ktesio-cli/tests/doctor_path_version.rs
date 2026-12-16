@@ -249,3 +249,67 @@ fn a_relative_path_entry_is_not_asked() {
     assert_eq!(state, "yes", "{how}");
     assert!(!ran.exists(), "doctor ran ./ktb");
 }
+
+/// int-6215cs#ac4: a first `ktb` that can't be started, or that fails
+/// without giving a version, is `no` with the reason, and doctor fails:
+/// every host that starts `ktb mcp` runs into the same.
+#[test]
+fn a_ktb_that_cannot_run_is_no() {
+    let r = Repo::new("broken");
+    let fine = r.fake("fine", "0.0.1");
+    // Not a program, though some systems hand such a file to a shell.
+    let garbage = r.dir.join("garbage");
+    std::fs::create_dir_all(&garbage).unwrap();
+    exe::write_exe(garbage.join("ktb"), b"\x7fELF\x02garbage\x00\xff");
+    // A `#!` line that names nothing fails to start on every unix.
+    let lost = r.dir.join("lost");
+    std::fs::create_dir_all(&lost).unwrap();
+    exe::write_exe(lost.join("ktb"), "#!/nonexistent/interpreter\n");
+    let failing = r.script("failing", "echo 'GLIBC_2.99 not found' >&2\nexit 1");
+    for dir in [&garbage, &lost, &failing] {
+        let v = r.doctor(&[dir, &fine]);
+        let (state, how, fallback) = on_path(&v);
+        let at = dir.join("ktb").display().to_string();
+        assert_eq!(state, "no", "{how}");
+        assert!(how.starts_with(&format!("{at} ")), "{how}");
+        assert!(how.len() > at.len() + 10, "no reason: {how}");
+        assert!(fallback.contains("reinstall"), "{fallback}");
+        assert_eq!(v["ok"], false, "{v}");
+    }
+}
+
+/// int-6215cs#ac5: no answer that leaves room for doubt is called broken: a
+/// `ktb` that prints something else, and a mise shim asked with auto-install
+/// off, which fails while mise would install the pinned version for a host.
+#[test]
+fn a_ktb_that_answers_oddly_is_not_called_broken() {
+    let r = Repo::new("odd");
+    let other = r.script("other", "echo hello");
+    let shims = r.script("mise/shims", "exit 1");
+    for dir in [&other, &shims] {
+        let (state, how, _) = on_path(&r.doctor(&[dir]));
+        assert_eq!(state, "yes", "{how}");
+        assert_eq!(how, dir.join("ktb").display().to_string());
+    }
+}
+
+/// int-6215cs#ac5: while another process still writes the file (an install
+/// under way), Linux refuses to start it; doctor tries again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ktb_still_being_written_is_asked_again() {
+    let r = Repo::new("busy");
+    let dir = r.fake("bin", "0.0.1");
+    // A child holds the file open for writing for a moment.
+    let mut writer = Command::new("sh")
+        .args(["-c", "exec 3>>\"$1\"; echo open; sleep 0.4", "sh"])
+        .arg(dir.join("ktb"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut open = [0u8; 5];
+    std::io::Read::read_exact(writer.stdout.as_mut().unwrap(), &mut open).unwrap();
+    let (_, how, _) = on_path(&r.doctor(&[&dir]));
+    writer.wait().unwrap();
+    assert_eq!(how, format!("{}, ktb 0.0.1", dir.join("ktb").display()));
+}

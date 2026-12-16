@@ -711,27 +711,48 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
 
 /// The `on PATH` row for the `ktb` hosts start (`first`): its version, the
 /// latest release the update check last saw (its cache; no network here),
-/// and a newer `ktb` it shadows, later on PATH or installed by mise.
+/// and a newer `ktb` it shadows, later on PATH or installed by mise. `no`
+/// when it can't run: the hosts that start it can't either.
 fn path_row(first: &Path, env: &Env) -> Cap {
     let me = std::env::current_exe()
         .ok()
         .and_then(|e| e.canonicalize().ok());
+    let data = mise_data();
+    let in_data = |p: &Path| data.as_ref().is_some_and(|d| p.starts_with(d));
     // Only absolute paths are asked: a relative PATH entry names whatever
-    // folder doctor runs in. A mise shim must not install a missing version.
-    let version_of = |p: &Path, secs: u64| -> Option<String> {
+    // folder doctor runs in. A mise shim must not install a missing version,
+    // so its failure says nothing about a run that may. `Err` says why a
+    // `ktb` can't run; `Ok(None)`, that it gave no version.
+    let version_of = |p: &Path, secs: u64| -> std::result::Result<Option<String>, String> {
         if me.is_some() && p.canonicalize().ok() == me {
-            return Some(VERSION.to_string());
+            return Ok(Some(VERSION.to_string()));
         }
         if !p.is_absolute() {
-            return None;
+            return Ok(None);
         }
         let quiet = [("MISE_NOT_FOUND_AUTO_INSTALL", "0")];
-        let line = hosts::version_with(p, Duration::from_secs(secs), &quiet)?;
-        let v = line.strip_prefix("ktb ")?.trim();
-        ver(v).is_some().then(|| v.to_string())
+        let line = match hosts::ask_version(p, Duration::from_secs(secs), &quiet) {
+            Ok((_, line)) if !line.is_empty() => line,
+            Ok((st, _)) if !st.success() && !in_data(p) => {
+                return Err(format!("fails: `ktb --version` ended with {st}"));
+            }
+            Err(hosts::NoAnswer::Start(e)) => return Err(format!("can't be started: {e}")),
+            Ok(_) | Err(hosts::NoAnswer::Slow) => return Ok(None),
+        };
+        let v = line.strip_prefix("ktb ").map(str::trim);
+        Ok(v.filter(|v| ver(v).is_some()).map(str::to_string))
     };
-    let Some(v) = version_of(first, 5) else {
-        return row("on PATH", State::Yes, first.display().to_string(), "");
+    let v = match version_of(first, 5) {
+        Ok(Some(v)) => v,
+        Ok(None) => return row("on PATH", State::Yes, first.display().to_string(), ""),
+        Err(why) => {
+            return row(
+                "on PATH",
+                State::No,
+                format!("{} {why}", first.display()),
+                "reinstall ktb there, or remove that file: hosts start the first `ktb` on PATH",
+            );
+        }
     };
     let mut how = format!("{}, ktb {v}", first.display());
     // The newest copy that loses to `first`: later on PATH, or in mise's
@@ -739,11 +760,10 @@ fn path_row(first: &Path, env: &Env) -> Cap {
     // A `first` from mise (a shim, an install) that runs a version mise
     // holds runs the one mise is set to, maybe an older one pinned on
     // purpose. A shim with no version set runs the next `ktb` on PATH.
-    let data = mise_data();
     let installs = data.as_deref().map(mise_installs).unwrap_or_default();
     // Under mise's folder (a shim), or a link to one of its installs, as
     // `ktb update` tells them apart.
-    let in_mise = data.as_ref().is_some_and(|d| first.starts_with(d))
+    let in_mise = in_data(first)
         || first
             .canonicalize()
             .is_ok_and(|c| crate::update::from_mise(&c));
@@ -755,7 +775,7 @@ fn path_row(first: &Path, env: &Env) -> Cap {
         .filter(|p| p != first)
         .take(3);
     let found = later
-        .filter_map(|p| Some((version_of(&p, 2)?, p, false)))
+        .filter_map(|p| Some((version_of(&p, 2).ok()??, p, false)))
         .chain(
             installs
                 .into_iter()
