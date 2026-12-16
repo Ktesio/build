@@ -336,7 +336,7 @@ mod tests {
         let g = |args: &[&str]| {
             let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
             a.extend(args);
-            assert!(git(&d, &a).is_some(), "{args:?}");
+            assert!(git(&d, &a).is_ok(), "{args:?}");
         };
         let app = "src/App.tsx".to_string();
         let tags = BTreeSet::new();

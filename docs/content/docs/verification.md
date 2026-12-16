@@ -27,11 +27,16 @@ Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the 
 
 With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`, with no digit after it: `#ac10` does not cite `ac1`. One `git grep` finds the citations for all of a task's checks. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
 
-Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice. The hash comes from HEAD, `git diff --raw` against it and each changed file's bytes, with external diff tools and textconv off, so a repo's `diff.external` never runs and a large change costs no patch text. A changed submodule adds the commit checked out in it; a changed file verify can't read runs its checks uncached.
+Passing commands are cached by the tree's content hash, so an unchanged tree isn't tested twice. The hash comes from HEAD, `git diff --raw` against it and each changed file's bytes, with external diff tools and textconv off, so a repo's `diff.external` never runs and a large change costs no patch text. A changed submodule, an untracked repo inside this one, a changed file verify can't read and a diff git can't give run the checks uncached. In a folder with no git repo every check runs each time, and `--commit` flags that nothing was committed.
 
-Before anything runs, verify stops in two cases:
+When git can't answer at all (a checkout it calls unsafe, no git on `PATH`, a worktree whose repo is gone), verify stops with exit 3 and git's own words, with or without `--commit`. Nothing passes from the cache, nothing is committed and no attempt is counted: fix git and verify again. For another user's checkout, a missing git and a broken macOS developer path, the error ends with the command that fixes it. `check`, `digest`, `plan`, `accept` and `reject` stop the same way. So does a git read that hangs, in a `core.fsmonitor` hook or on a network mount: it is stopped after 45 s (`KTESIO_GIT_TIMEOUT_S`), hooks included, and the MCP server answers the next call. A single git read that fails part way, such as the staged paths, stops it the same way.
+
+An inherited `GIT_DIR` or `GIT_WORK_TREE` that points at another repo or worktree is refused with exit 3, by the reverts of `reject` and `plan --close` too: the commit would land there. The ones git sets for a hook of this checkout work, with one exception: in a linked worktree git sets `GIT_DIR` alone, so when `ktesio.toml` sits in a subfolder of the repo, set `GIT_WORK_TREE` to the top of the worktree in the hook, as the error says.
+
+Before anything runs, verify stops in three cases:
 
 - A task that builds on an assumption whose leash is spent answers `pause`. Settle the assumption first. See [The leash](@/docs/planning.md#the-leash).
+- A rebase, cherry-pick, revert or stash pop that stopped half way answers `pause`. See [Rebases, cherry-picks and stash pops](#rebases-cherry-picks-and-stash-pops).
 - A task that removed the Ktesio Build block from `AGENTS.md` fails.
 
 After the checks pass, a commit held over changes it would leave out also answers `pause`. See [What a commit holds](#what-a-commit-holds).
@@ -138,6 +143,15 @@ While a merge is in progress, verify checks the merged tree like any change.
 - **Fast-forward:** if git fast-forwards, there is no merge to conclude.
 
 Give verify free text or a done task. A task that isn't done is refused until the merge is concluded or dropped with `git merge --abort`.
+
+### Rebases, cherry-picks and stash pops
+
+Only a merge is concluded by verify. A rebase, cherry-pick, revert or `git am` that stopped has a commit of its own to make, under its own message, so verify makes none inside it. It answers `pause`, runs nothing and counts no attempt:
+
+- **With a path still unmerged**, with or without `--commit`. `failure` names the operation and the paths. A conflict a `git stash pop` left is refused the same way. `git add` or `git rm` settles a path.
+- **With every conflict added**, for `--commit` only. `ktb verify` without it checks the resolved tree.
+
+Go on with the command `failure` names first. For a planned task over a cherry-pick or revert that is `git cherry-pick --quit` or `git revert --quit`: it ends the operation and keeps the changes, and the next verify commits them as the task's. `--continue` makes a commit that is not the task's, so the task would have no work left to verify. A rebase or `git am` has no such way out: finish it with `--continue`, and make the task's change after it. `git revert -n` leaves a revert open too, with nothing in conflict. A rebase stopped between commits, by `edit`, `break` or a failed `exec`, takes verify's commits as usual.
 
 ## When a check fails
 

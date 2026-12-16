@@ -14,26 +14,20 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use crate::git;
+use crate::{GitError, git_find};
+
 /// More files to grep than this: one full grep is cheaper than a long
 /// pathspec list.
 const PICK_MAX: usize = 256;
 const CACHE: &str = ".ktesio/cache/scan";
 
 /// `git grep` that tells "no matches" (exit 1) from a failure.
-fn grep(root: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotepath=off"])
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    match out.status.code() {
-        Some(0) | Some(1) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
-        _ => None,
-    }
+fn grep(root: &Path, args: &[&str]) -> Result<String, GitError> {
+    let mut a = vec!["-c", "core.quotepath=off"];
+    a.extend(args);
+    Ok(git_find(root, &a)?.unwrap_or_default())
 }
 
 /// The grep command up to its pathspecs: `target` (a revision or
@@ -51,14 +45,14 @@ fn grep_args<'a>(patterns: &[&'a str], target: Option<&'a str>) -> Vec<&'a str> 
 
 /// Matched lines (`path NUL line NUL text`) of tracked files under
 /// `root`, leaving out `skip` (paths and everything under them).
-pub(crate) fn tracked(root: &Path, patterns: &[&str], skip: &[&str]) -> Option<String> {
-    if let Some(out) = cached(root, patterns, skip) {
-        return Some(out);
+pub(crate) fn tracked(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<String, GitError> {
+    match cached(root, patterns, skip)? {
+        Some(out) => Ok(out),
+        None => full(root, patterns, skip),
     }
-    full(root, patterns, skip)
 }
 
-fn full(root: &Path, patterns: &[&str], skip: &[&str]) -> Option<String> {
+fn full(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<String, GitError> {
     let ex: Vec<String> = skip.iter().map(|s| format!(":(exclude){s}")).collect();
     let mut a = grep_args(patterns, None);
     a.push(".");
@@ -316,8 +310,11 @@ fn parse(text: &str, fp: u64) -> HashMap<&str, Vec<&str>> {
     m
 }
 
-fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Option<String> {
-    let Index { entries, at, .. } = index(root)?;
+/// The answer with the cache's help; `None` for an index it can't read.
+fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<Option<String>, GitError> {
+    let Some(Index { entries, at, .. }) = index(root) else {
+        return Ok(None);
+    };
     let fp = fingerprint(patterns);
     let file = root.join(CACHE);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -372,7 +369,7 @@ fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Option<String> {
     if added || keep.len() != old.len() {
         store(root, fp, &keep);
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 /// Write the cache: lines per blob id, sorted by id.
@@ -432,10 +429,10 @@ pub(crate) fn blobs(
     target: Blobs,
     patterns: &[&str],
     skip: &[&str],
-) -> Option<String> {
+) -> Result<String, GitError> {
     #[cfg(unix)]
-    if let Some(out) = blobs_cached(root, target, patterns, skip) {
-        return Some(out);
+    if let Some(out) = blobs_cached(root, target, patterns, skip)? {
+        return Ok(out);
     }
     let ex: Vec<String> = skip.iter().map(|s| format!(":(exclude){s}")).collect();
     let mut spec = vec!["."];
@@ -444,12 +441,17 @@ pub(crate) fn blobs(
 }
 
 /// `git grep` of `target`, each path without the `<rev>:` git puts first.
-fn grep_at(root: &Path, target: Blobs, patterns: &[&str], spec: &[&str]) -> Option<String> {
+fn grep_at(
+    root: &Path,
+    target: Blobs,
+    patterns: &[&str],
+    spec: &[&str],
+) -> Result<String, GitError> {
     let mut a = grep_args(patterns, Some(target.arg()));
     a.extend(spec);
     let out = grep(root, &a)?;
     let Blobs::Rev(r) = target else {
-        return Some(out);
+        return Ok(out);
     };
     let pre = format!("{r}:");
     let mut s = String::with_capacity(out.len());
@@ -457,26 +459,23 @@ fn grep_at(root: &Path, target: Blobs, patterns: &[&str], spec: &[&str]) -> Opti
         s.push_str(l.strip_prefix(pre.as_str()).unwrap_or(l));
         s.push('\n');
     }
-    Some(s)
+    Ok(s)
 }
 
 /// Paths and blob ids (hex) of the regular files in commit `rev`, in tree
 /// order: the files `git grep <rev>` reads, in its order. It reads no
-/// symlink or submodule.
+/// symlink or submodule. `None` for a path that isn't UTF-8.
 #[cfg(unix)]
-fn ls_tree(root: &Path, rev: &str) -> Option<Vec<(String, String)>> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-tree", "-r", "-z", "--full-tree", rev, "--"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
+fn ls_tree(root: &Path, rev: &str) -> Result<Option<Vec<(String, String)>>, GitError> {
+    let text = git(root, &["ls-tree", "-r", "-z", "--full-tree", rev, "--"])?;
+    Ok(tree_files(&text))
+}
+
+#[cfg(unix)]
+fn tree_files(text: &str) -> Option<Vec<(String, String)>> {
+    if text.contains('\u{FFFD}') {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
     let mut v = Vec::new();
     for rec in text.split('\0').filter(|r| !r.is_empty()) {
         // mode SP type SP id TAB path
@@ -556,20 +555,31 @@ thread_local! {
 }
 
 #[cfg(unix)]
-fn blobs_cached(root: &Path, target: Blobs, patterns: &[&str], skip: &[&str]) -> Option<String> {
-    let Index {
+fn blobs_cached(
+    root: &Path,
+    target: Blobs,
+    patterns: &[&str],
+    skip: &[&str],
+) -> Result<Option<String>, GitError> {
+    let Some(Index {
         entries,
         gitdir,
         common,
         ..
-    } = index(root)?;
+    }) = index(root)
+    else {
+        return Ok(None);
+    };
     if !plain(root, &gitdir, &common, &entries) {
-        return None;
+        return Ok(None);
     }
     // The files git grep reads, with their blob ids: regular files, and
     // in the index neither conflicted nor intent-to-add.
     let list: Vec<(String, String)> = match target {
-        Blobs::Rev(r) => ls_tree(root, r)?,
+        Blobs::Rev(r) => match ls_tree(root, r)? {
+            Some(v) => v,
+            None => return Ok(None),
+        },
         Blobs::Index => entries
             .iter()
             .filter(|e| !e.unread && e.mode & 0o170000 == 0o100000)
@@ -645,7 +655,7 @@ fn blobs_cached(root: &Path, target: Blobs, patterns: &[&str], skip: &[&str]) ->
         keep.dedup_by_key(|k| k.0);
         store(root, fp, &keep);
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 #[cfg(all(test, unix))]

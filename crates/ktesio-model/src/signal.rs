@@ -238,6 +238,70 @@ pub fn kill(target: i32, sig: i32) -> bool {
     raw_kill(target, sig)
 }
 
+/// `pid` and every process under it, parents first, so a process that
+/// shares ktb's group can be ended with all it started. A process whose
+/// parent has ended is not found. On Windows `pid` alone: [`kill`] ends
+/// its tree there.
+pub fn family(pid: i32) -> Vec<i32> {
+    under(pid, &parents())
+}
+
+/// `pid` and what descends from it in `pairs` of (process, its parent).
+fn under(pid: i32, pairs: &[(i32, i32)]) -> Vec<i32> {
+    let mut out = vec![pid];
+    let mut at = 0;
+    while let Some(&p) = out.get(at) {
+        for (c, parent) in pairs {
+            if *parent == p && !out.contains(c) {
+                out.push(*c);
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// Every process with its parent, from `/proc`, as a small container has
+/// no `ps`.
+#[cfg(target_os = "linux")]
+fn parents() -> Vec<(i32, i32)> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            // `pid (name) state ppid ...`; the name may hold anything.
+            let rest = stat.rsplit_once(')')?.1;
+            Some((pid, rest.split_whitespace().nth(1)?.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parents() -> Vec<(i32, i32)> {
+    let Ok(o) = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (pid, parent) = l.trim().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, parent.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn parents() -> Vec<(i32, i32)> {
+    Vec::new()
+}
+
 /// This process, its parent and their process groups: never signalled.
 #[cfg(unix)]
 pub fn protected() -> [u32; 4] {
@@ -437,6 +501,29 @@ mod tests {
             assert!(!kill(p, 0), "{p}");
             assert!(!kill(-p, 0), "-{p}");
         }
+    }
+
+    /// int-t08761#ac12: a git is ended with what it started, at any depth,
+    /// and nothing else.
+    #[test]
+    fn a_family_is_a_process_and_all_under_it() {
+        let pairs = [(5, 1), (7, 5), (6, 5), (9, 7), (8, 1), (1, 0), (0, 0)];
+        assert_eq!(under(5, &pairs), [5, 7, 6, 9]);
+        assert_eq!(under(9, &pairs), [9]);
+    }
+
+    /// int-t08761#ac12: this machine's processes are read.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_is_in_its_parents_family() {
+        let mut c = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let found = family(std::process::id() as i32).contains(&(c.id() as i32));
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(found);
     }
 
     /// How many `ping.exe` run now.

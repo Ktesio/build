@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::util::git;
+use crate::{GitError, git, git_history};
 
 /// Every lens verify gives, in its order. A verify test holds its own
 /// list to this one.
@@ -69,7 +69,8 @@ pub fn on_branch(root: &Path) -> Option<BranchSlice> {
     }
     let mut args = vec!["HEAD", "--grep=Ktesio-Slice:", "--not"];
     args.extend(BASES);
-    parse(&log(root, &args)?, None)
+    // `status` says when git failed, from its own reads.
+    parse(&log(root, &args).ok()?, None)
 }
 
 /// Whether the checkout's git dir (a worktree's `.git` file points to its
@@ -110,13 +111,14 @@ fn skip(root: &Path) -> bool {
 }
 
 /// Slice `id` as HEAD's history has it, for a checkout whose run state
-/// lacks it. `None` when no commit names it.
+/// lacks it. `None` when no commit names it, or git can't say: it only
+/// adds to an error.
 pub fn named(root: &Path, id: &str) -> Option<BranchSlice> {
     if !is_slice(id) {
         return None;
     }
     let grep = format!("--grep=Ktesio-Slice: {id}");
-    let out = log(root, &["HEAD", "-F", &grep])?;
+    let out = log(root, &["HEAD", "-F", &grep]).ok()?;
     parse(&out, Some(id))
 }
 
@@ -151,12 +153,12 @@ pub struct SliceHistory {
 /// slice work (it carries `Ktesio-Reverted:`) is not one of the slice's own,
 /// and neither is a commit a `Ktesio-Reverted:` trailer on HEAD names: see
 /// [`slice_history`] for those.
-pub fn slice_commits(root: &Path, slice: &str) -> Vec<SliceCommit> {
-    slice_history(root, slice).commits
+pub fn slice_commits(root: &Path, slice: &str) -> Result<Vec<SliceCommit>, GitError> {
+    Ok(slice_history(root, slice)?.commits)
 }
 
 /// [`slice_commits`], with the slice's commits already reverted told apart.
-pub fn slice_history(root: &Path, slice: &str) -> SliceHistory {
+pub fn slice_history(root: &Path, slice: &str) -> Result<SliceHistory, GitError> {
     // `-z` ends each record with a NUL, which no message holds; `--topo-order`
     // keeps a branch's commits together, and a configured
     // `log.showSignature` would print signatures into the output. The two
@@ -173,9 +175,7 @@ pub fn slice_history(root: &Path, slice: &str) -> SliceHistory {
         "--grep=Ktesio-Reverted:",
         "HEAD",
     ];
-    git(root, &args).map_or_else(SliceHistory::default, |out| {
-        parse_slice_commits(&out, slice)
-    })
+    Ok(parse_slice_commits(&git_history(root, &args)?, slice))
 }
 
 /// [`slice_history`] over `git log -z`'s output: sha, subject and message of
@@ -228,10 +228,10 @@ fn parse_slice_commits(out: &str, slice: &str) -> SliceHistory {
 /// not a revert commit, not a follow-up to the task, and that no
 /// `Ktesio-Reverted:` trailer or plain `git revert` (`This reverts commit
 /// <sha>.`) on HEAD names. Verify heals a task whose commit landed
-/// without its run state from it. One `git log`.
-pub fn task_commit(root: &Path, id: &str) -> Option<String> {
+/// without its run state from it. One `git log`; an error when it fails.
+pub fn task_commit(root: &Path, id: &str) -> crate::Result<Option<String>> {
     if !is_id(id, "tsk-") {
-        return None;
+        return Ok(None);
     }
     // The fixed-string `--grep`s (git ORs them) leave out every commit
     // that names neither the task nor a revert; the parse below decides.
@@ -247,7 +247,7 @@ pub fn task_commit(root: &Path, id: &str) -> Option<String> {
         "--grep=This reverts commit ",
         "HEAD",
     ];
-    parse_task_commit(&git(root, &args)?, id)
+    Ok(parse_task_commit(&git(root, &args)?, id))
 }
 
 /// [`task_commit`] over `git log -z`'s output: sha and message of each
@@ -311,9 +311,9 @@ pub struct BranchTask {
 /// Task `id` as this branch's own commits have it (those `status` reads
 /// for `review`): `None` on `main` or `master`, when no default-branch
 /// ref exists, or when no commit past them names it.
-pub fn task(root: &Path, id: &str) -> Option<BranchTask> {
+pub fn task(root: &Path, id: &str) -> Result<Option<BranchTask>, GitError> {
     if !is_id(id, "tsk-") || skip(root) {
-        return None;
+        return Ok(None);
     }
     let mut a = vec![
         "-c",
@@ -327,7 +327,7 @@ pub fn task(root: &Path, id: &str) -> Option<BranchTask> {
         "--not",
     ];
     a.extend(BASES);
-    parse_task(&git(root, &a)?, id)
+    Ok(parse_task(&git_history(root, &a)?, id))
 }
 
 /// Conventional commit types: a subject's `type: ` prefix is one of these.
@@ -435,7 +435,7 @@ fn parse_task(out: &str, id: &str) -> Option<BranchTask> {
 /// Each commit's whole message after a `\x01`. Git's own trailer parser
 /// is not used: a tracker line such as `Refs ABC-12` has no `:`, and git
 /// then reads none of the paragraph as trailers.
-fn log(root: &Path, args: &[&str]) -> Option<String> {
+fn log(root: &Path, args: &[&str]) -> Result<String, GitError> {
     let mut a = vec!["log", "--format=%x01%B"];
     a.extend(args);
     git(root, &a)
@@ -571,7 +571,7 @@ mod tests {
         assert!(parse_task(only, "tsk-bbbbbb").is_none());
         let empty = "\u{1}fix: b\n\nKtesio-Task: tsk-bbbbbb\nKtesio-Slice: slc-aaaaaa\n\u{2}\0\n";
         assert!(parse_task(empty, "tsk-bbbbbb").is_none());
-        assert!(task(Path::new("."), "tsk-../x").is_none());
+        assert!(task(Path::new("."), "tsk-../x").unwrap().is_none());
     }
 
     /// int-7j94kj#ac4: the commit a task's run state heals from is its
@@ -621,7 +621,7 @@ mod tests {
             parse_task_commit(&format!("{part}{}", own(&a)), "tsk-aaaaaa"),
             Some(a)
         );
-        assert!(task_commit(Path::new("."), "tsk-../x").is_none());
+        assert!(task_commit(Path::new("."), "tsk-../x").unwrap().is_none());
     }
 
     #[test]

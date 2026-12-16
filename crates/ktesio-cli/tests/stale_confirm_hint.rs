@@ -123,3 +123,18 @@ fn a_stale_finding_names_the_confirm_command() {
         "{msg}"
     );
 }
+
+/// int-t08761#ac11: a file whose name git would quote is seen in history as
+/// any other: `check --all` calls its decision stale, and `check --confirm`
+/// finds the change to confirm.
+#[test]
+fn a_decision_over_a_non_ascii_path_goes_stale_and_is_confirmed() {
+    let r = Repo::new("stale-non-ascii");
+    r.put("src/café.rs", "fn brew() {}\n");
+    r.record("decision", "dec-caf3aa", "2026-01-05", "src/café.rs");
+    r.commit("start");
+    let ids = |v: Vec<(String, String)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    assert_eq!(ids(r.stale(&["--all"])), ["dec-caf3aa"]);
+    r.json(&["check", "--confirm", "dec-caf3aa", "--json"]);
+    assert!(r.stale(&["--all"]).is_empty());
+}

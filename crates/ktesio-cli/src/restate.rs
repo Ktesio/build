@@ -39,6 +39,10 @@ pub struct Restated {
     /// (`deps-done`), written to the tree.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deps_moved: Vec<ktesio_model::Move>,
+    /// A dependent not moved, as a newer ktb wrote what this one does not
+    /// know in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -65,8 +69,12 @@ impl Restated {
             .iter()
             .map(|m| format!("moved     {} {} -> {} on {}\n", m.id, m.from, m.to, m.event))
             .collect();
+        let warning = match &self.warning {
+            Some(w) => format!("warning: {w}\n"),
+            None => String::new(),
+        };
         format!(
-            "{}  {}\n{from}body kept{lines}; {}\n{moved}",
+            "{}  {}\n{from}body kept{lines}; {}\n{moved}{warning}",
             self.out.id, self.out.path, self.hint
         )
     }
@@ -126,8 +134,7 @@ fn restate_live(
         .list
         .iter()
         .any(|s| s.on.iter().any(|(e, _)| e == "deps-done"));
-    let before = deps_moves
-        .then(|| ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }));
+    let before = deps_moves.then(|| facts(repo, &all)).transpose()?;
     let mut out = restate(repo, find(&all, live)?, state, title, true)?;
     if live != old {
         out.resolved_from = old.to_string();
@@ -135,15 +142,32 @@ fn restate_live(
     if let Some(before) = before {
         let (all, _) = repo.load(&Kind::ALL)?;
         let seen = ktesio_model::Seen {
-            after: ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }),
+            after: facts(repo, &all)?,
             before,
             only: Some(&["deps-done"]),
             ..Default::default()
         };
         let due = ktesio_model::due(statuses, &all, &seen);
-        out.deps_moved = ktesio_model::write_moves_held(repo, &lock, &due, &out.out.id)?;
+        let wrote = ktesio_model::write_moves_held(repo, &lock, &due, &out.out.id)?;
+        out.deps_moved = wrote.moved;
+        out.warning = ktesio_model::keep_moves(repo, &wrote.kept, Some(&lock));
     }
     Ok(out)
+}
+
+/// What the intents' statuses move on, as the work tree has it. With no git
+/// repo nothing is committed or cited.
+fn facts(
+    repo: &Repo,
+    all: &[Record],
+) -> Result<std::collections::HashMap<String, ktesio_model::Facts>> {
+    let view = ktesio_model::View::Work { msg: "" };
+    match ktesio_model::try_facts(&repo.root, all, view) {
+        Err(_) if !ktesio_model::in_git(&repo.root) => {
+            Ok(ktesio_model::facts(&repo.root, all, view))
+        }
+        f => f,
+    }
 }
 
 fn find<'a>(all: &'a [Record], id: &str) -> Result<&'a Record> {
@@ -241,6 +265,7 @@ pub fn restate(
         resolved_from: String::new(),
         hint,
         deps_moved: Vec::new(),
+        warning: None,
     })
 }
 
@@ -472,6 +497,9 @@ fn map_in(repo: &Repo, pairs: &[String], write: bool) -> Result<Mapped> {
     let mut restated = Vec::new();
     let mut written = 0;
     if write {
+        // All or none: the first one refused would leave the rest half done.
+        let old: Vec<String> = todo.iter().map(|(r, _)| r.meta.id.clone()).collect();
+        repo.refuse_rewrite(&old)?;
         for (r, to) in &todo {
             let out = restate(repo, r, to, None, false).map_err(|e| {
                 Error::env(format!(

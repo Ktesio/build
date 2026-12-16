@@ -23,17 +23,18 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::git;
 use crate::lock::{FileLock, lock_file, lock_holder};
-use crate::progress::{Facts, View, facts};
+use crate::progress::{Facts, View, try_facts};
 use crate::record::{Kind, Record, Repo, valid_id};
 use crate::status::{EVENTS, Status, Statuses};
-use crate::util::git;
 
 /// The tag of a record a move wrote.
 pub const MOVED_BY_KTB: &str = "moved-by-ktb";
 
 /// Where `sync` remembers the last HEAD it moved intents for (first line),
-/// then the moves it wrote that are not committed yet, one per line.
+/// then the moves it wrote that are not committed yet, and those still to
+/// write ([`keep`]), one per line.
 const MARK: &str = ".ktesio/cache/moved";
 /// Held while moves are written: one writer at a time in a work tree.
 const LOCK: &str = ".ktesio/cache/moves.lock";
@@ -57,6 +58,15 @@ pub struct Move {
     pub commit: String,
     /// The record file written.
     pub path: String,
+}
+
+/// What a writer of moves did.
+#[derive(Debug, Default)]
+pub struct Written {
+    pub moved: Vec<Move>,
+    /// Moves due on intents that hold what a newer `ktb` wrote: not made
+    /// here, for [`keep`].
+    pub kept: Vec<Pending>,
 }
 
 /// A `Moved:` line ktb writes at the end of a body.
@@ -278,8 +288,8 @@ impl MovesLock {
 }
 
 /// [`write`] for a caller that holds the lock.
-pub fn write_held(repo: &Repo, _held: &MovesLock, due: &[Due], commit: &str) -> Result<Vec<Move>> {
-    let mut out = Vec::new();
+pub fn write_held(repo: &Repo, _held: &MovesLock, due: &[Due], commit: &str) -> Result<Written> {
+    let mut out = Written::default();
     write_locked(repo, due, commit, &mut out)?;
     Ok(out)
 }
@@ -287,8 +297,8 @@ pub fn write_held(repo: &Repo, _held: &MovesLock, due: &[Due], commit: &str) -> 
 /// Write each move as a restatement of its intent: the status tag, the
 /// body's status lines, the mark and the `Moved:` line. `commit` names the
 /// commit or slice the event came from, when known.
-pub fn write(repo: &Repo, due: &[Due], commit: &str) -> Result<Vec<Move>> {
-    let mut out = Vec::new();
+pub fn write(repo: &Repo, due: &[Due], commit: &str) -> Result<Written> {
+    let mut out = Written::default();
     write_into(repo, due, commit, &mut out)?;
     Ok(out)
 }
@@ -300,7 +310,7 @@ pub fn write(repo: &Repo, due: &[Due], commit: &str) -> Result<Vec<Move>> {
 /// is no longer live, or no longer in the status it moves from, is
 /// dropped. Another writer got there first (a `sync` and a `verify
 /// --commit`, two `sync`s), or this move was written once already.
-pub fn write_into(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> Result<()> {
+pub fn write_into(repo: &Repo, due: &[Due], commit: &str, out: &mut Written) -> Result<()> {
     if due.is_empty() {
         return Ok(());
     }
@@ -309,7 +319,7 @@ pub fn write_into(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -
 }
 
 /// [`write_into`] for a caller that holds the lock.
-fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> Result<()> {
+fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Written) -> Result<()> {
     if due.is_empty() {
         return Ok(());
     }
@@ -325,6 +335,19 @@ fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> 
             continue;
         };
         if gone.contains(id) || !r.meta.tags.contains(&from_tag) {
+            continue;
+        }
+        // Restating it here would lose what a newer ktb wrote in it: one
+        // such intent must not stop the commit or the other moves.
+        if !r.newer.is_empty() {
+            out.kept.push(Pending {
+                id: UNWRITTEN.into(),
+                from_id: id.clone(),
+                from: d.from.clone(),
+                to: d.to.clone(),
+                event: d.event.clone(),
+                commit: commit.to_string(),
+            });
             continue;
         }
         let mut tags: Vec<String> = r
@@ -367,7 +390,7 @@ fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> 
             },
         )?;
         gone.insert(id.clone());
-        out.push(Move {
+        out.moved.push(Move {
             from_id: id.clone(),
             id: w.id,
             from: d.from.clone(),
@@ -385,9 +408,13 @@ fn is_sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A move `sync` wrote that was not committed when it last ran.
+/// The id in a [`Pending`] of a move no record was written for.
+const UNWRITTEN: &str = "-";
+
+/// A move `sync` wrote that was not committed when it last ran, or one
+/// still to write.
 #[derive(Clone, Debug, PartialEq)]
-struct Pending {
+pub struct Pending {
     id: String,
     from_id: String,
     from: String,
@@ -407,6 +434,44 @@ impl From<&Move> for Pending {
             commit: m.commit.clone(),
         }
     }
+}
+
+/// Says which moves in `pending` were not made and how they will be.
+fn kept_note(pending: &[Pending]) -> Option<String> {
+    let names: Vec<String> = pending
+        .iter()
+        .filter(|p| p.id == UNWRITTEN)
+        .map(|p| format!("{} ({} -> {})", p.from_id, p.from, p.to))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "not moved, as a newer ktb wrote what this one does not know in them: {}. Run `ktb update`: its next `ktb sync` moves them",
+            names.join(", ")
+        )
+    })
+}
+
+/// Note the moves in `kept` in `sync`'s mark: every later `sync` names them
+/// until a ktb that knows the whole record makes them, or the intent leaves
+/// that status. Returns what to say of them, `None` without any. `held` is
+/// the lock of a caller that has it.
+pub fn keep(repo: &Repo, kept: &[Pending], held: Option<&MovesLock>) -> Option<String> {
+    let note = kept_note(kept)?;
+    let save = || -> Result<()> {
+        let _lock = match held {
+            Some(_) => None,
+            None => Some(Lock::take(&repo.root)?),
+        };
+        let mut mark = Mark::read(&repo.root);
+        for p in kept {
+            mark.keep(p.clone());
+        }
+        mark.save(&repo.root).map_err(|e| Error::env(e.to_string()))
+    };
+    Some(match save() {
+        Ok(()) => note,
+        Err(e) => format!("{note}. Not kept for that sync ({e})"),
+    })
 }
 
 /// The `sync` mark: the last HEAD it moved for, and its pending moves.
@@ -435,7 +500,7 @@ impl Mark {
         let pending = lines
             .filter_map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
                 [id, from_id, from, to, event, commit]
-                    if valid_id(id)
+                    if (valid_id(id) || id == UNWRITTEN)
                         && valid_id(from_id)
                         && word(from)
                         && word(to)
@@ -467,6 +532,14 @@ impl Mark {
             ));
         }
         s
+    }
+
+    /// Add a move still to write, one per intent: moves never chain.
+    fn keep(&mut self, p: Pending) {
+        let same = |o: &Pending| o.id == UNWRITTEN && o.from_id == p.from_id;
+        if !self.pending.iter().any(same) {
+            self.pending.push(p);
+        }
     }
 
     /// A mark behind a link reads as none: see [`Mark::linked`].
@@ -587,7 +660,9 @@ impl Tree<'_> {
             }
             if self.tracked.contains(&cur.path) {
                 let at_head = if self.changed.contains(&cur.path) {
+                    // Not in HEAD when only staged.
                     git(self.root, &["show", &format!("HEAD:{}", cur.path)])
+                        .ok()
                         .and_then(|t| crate::record::parse(&t).ok())
                         .map(|(m, _)| names(self.statuses, &m.tags))
                 } else {
@@ -615,9 +690,8 @@ impl Tree<'_> {
     }
 }
 
-fn path_set(out: Option<String>) -> HashSet<String> {
-    out.unwrap_or_default()
-        .split('\0')
+fn path_set(out: &str) -> HashSet<String> {
+    out.split('\0')
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
@@ -634,7 +708,9 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         return Ok(Synced::default());
     }
     let root = &repo.root;
+    // No git or no commit: no event to read, and the mark stays.
     let Some(head) = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
+        .ok()
         .map(|h| h.trim().to_string())
         .filter(|h| is_sha(h))
     else {
@@ -642,17 +718,18 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     };
     let _lock = Lock::take(root)?;
     let mark = Mark::read(root);
-    let tracked = path_set(git(root, &["ls-files", "-z", "--", ".ktesio/intents"]));
-    let changed = path_set(git(
+    let tracked = path_set(&git(root, &["ls-files", "-z", "--", ".ktesio/intents"])?);
+    let changed = path_set(&git(
         root,
         &["diff", "--name-only", "-z", "HEAD", "--", ".ktesio/intents"],
-    ));
+    )?);
     let (mut records, _) = repo.load(&Kind::ALL)?;
-    let mut moved = Vec::new();
+    let mut out = Written::default();
     // An earlier run's moves: committed ones are settled once this window
     // is read (they entered their status at the mark, not at the commit
     // that added them); ones gone from the tree are written again, for the
-    // same event and commit.
+    // same event and commit, and so are ones an older ktb could not write,
+    // when their status still has that move.
     let mut pending = Vec::new();
     let mut settled = Vec::new();
     let mut lost = Vec::new();
@@ -662,7 +739,8 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
                 settled.push(p.id)
             }
             Some(_) => pending.push(p),
-            None => lost.push(p),
+            None if p.id != UNWRITTEN || has_move(&statuses, &p) => lost.push(p),
+            None => {}
         }
     }
     if !lost.is_empty() {
@@ -674,42 +752,54 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
                     to: p.to.clone(),
                     event: p.event.clone(),
                 };
-                write_locked(repo, std::slice::from_ref(&d), &p.commit, &mut moved)?;
+                write_locked(repo, std::slice::from_ref(&d), &p.commit, &mut out)?;
             }
         }
         records = repo.load(&Kind::ALL)?.0;
     }
     // The moves are written either way; a mark that was not saved is
     // reported, since the next sync then reads this window again.
-    let finish = |pending: Vec<Pending>, moved: Vec<Move>| {
-        let mut pending = pending;
-        pending.extend(moved.iter().map(Pending::from));
-        let warning = Mark {
+    let finish = |pending: Vec<Pending>, out: Written| {
+        let mut mark = Mark {
             rev: head.clone(),
             pending,
+        };
+        mark.pending.extend(out.moved.iter().map(Pending::from));
+        for p in out.kept {
+            mark.keep(p);
         }
-        .save(root)
-        .err()
-        .map(|e| format!("moves mark not saved ({e}); the next sync reads these commits again"));
-        Synced { moved, warning }
+        let saved = mark.save(root).err().map(|e| {
+            format!("moves mark not saved ({e}); the next sync reads these commits again")
+        });
+        let says: Vec<String> = saved.into_iter().chain(kept_note(&mark.pending)).collect();
+        Synced {
+            moved: out.moved,
+            warning: (!says.is_empty()).then(|| says.join("; ")),
+        }
     };
     if mark.rev == head {
-        return Ok(finish(pending, moved));
+        return Ok(finish(pending, out));
     }
     // A first run, or a mark git no longer knows: start from HEAD.
-    let base = (!mark.rev.is_empty())
-        .then(|| git(root, &["merge-base", &mark.rev, &head]))
-        .flatten()
+    let base = if mark.rev.is_empty() {
+        None
+    } else {
+        match git(root, &["merge-base", &mark.rev, &head]) {
+            Err(e) if !e.said_no() => return Err(e.into()),
+            b => b.ok(),
+        }
+    };
+    let base = base
         .and_then(|b| b.lines().next().map(|l| l.trim().to_string()))
         .filter(|b| is_sha(b));
     let Some(base) = base else {
-        return Ok(finish(pending, moved));
+        return Ok(finish(pending, out));
     };
     // When each record came in: one added in this window entered its
     // status at that commit, so only later events move it.
     let range = format!("{base}..{head}");
     let mut entered: HashMap<String, String> = HashMap::new();
-    if let Some(log) = git(
+    let log = git(
         root,
         &[
             "log",
@@ -721,15 +811,14 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
             "--",
             ".ktesio/intents",
         ],
-    ) {
-        let mut at = String::new();
-        for l in log.lines() {
-            if let Some(c) = l.strip_prefix('\u{1}') {
-                at = c.to_string();
-            } else if !l.is_empty() {
-                // Newest first: the first commit seen is the latest add.
-                entered.entry(l.to_string()).or_insert_with(|| at.clone());
-            }
+    )?;
+    let mut at = String::new();
+    for l in log.lines() {
+        if let Some(c) = l.strip_prefix('\u{1}') {
+            at = c.to_string();
+        } else if !l.is_empty() {
+            // Newest first: the first commit seen is the latest add.
+            entered.entry(l.to_string()).or_insert_with(|| at.clone());
         }
     }
     let tree = Tree {
@@ -742,7 +831,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         pending: pending
             .iter()
             .map(|p| p.id.clone())
-            .chain(moved.iter().map(|m| m.id.clone()))
+            .chain(out.moved.iter().map(|m| m.id.clone()))
             .chain(settled)
             .collect(),
     };
@@ -751,8 +840,8 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
     let mut seen = Seen {
-        before: facts(root, &records, View::Rev(&base)),
-        after: facts(root, &records, View::Rev(&head)),
+        before: try_facts(root, &records, View::Rev(&base))?,
+        after: try_facts(root, &records, View::Rev(&head))?,
         ..Default::default()
     };
     // Facts at a commit inside the window, only for intents whose status
@@ -773,7 +862,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     }
     let (revs, over) = cap_revs(at_rev, MAX_REVS);
     for (rev, ids) in revs {
-        let f = facts(root, &records, View::Rev(&rev));
+        let f = try_facts(root, &records, View::Rev(&rev))?;
         for id in ids {
             let v = f.get(&id).copied().unwrap_or_default();
             seen.own_before.insert(id, v);
@@ -784,15 +873,23 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         seen.own_before.insert(id, v);
     }
     let due = due(&statuses, &records, &seen);
-    write_locked(repo, &due, &head[..7], &mut moved)?;
-    pending.extend(unlisted(&tree, &gone, &range));
-    Ok(finish(pending, moved))
+    write_locked(repo, &due, &head[..7], &mut out)?;
+    pending.extend(unlisted(&tree, &gone, &range)?);
+    Ok(finish(pending, out))
+}
+
+/// Whether the status `p` leaves still has the move it names.
+fn has_move(statuses: &Statuses, p: &Pending) -> bool {
+    statuses
+        .list
+        .iter()
+        .any(|s| s.name == p.from && s.on.iter().any(|(e, to)| *e == p.event && *to == p.to))
 }
 
 /// Moves an earlier `sync` wrote for a commit of this window that its mark
 /// does not list, because that run could not save it: still uncommitted,
 /// they are listed now, so one discarded later is written again.
-fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
+fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Result<Vec<Pending>> {
     let found: Vec<(&Record, (String, String, String))> = tree
         .records
         .iter()
@@ -808,10 +905,10 @@ fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
         })
         .collect();
     if found.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let revs = git(tree.root, &["rev-list", range]).unwrap_or_default();
-    found
+    let revs = git(tree.root, &["rev-list", range])?;
+    Ok(found
         .into_iter()
         .filter(|(_, m)| revs.lines().any(|c| c.starts_with(&m.2)))
         .filter_map(|(r, (from, event, commit))| {
@@ -831,7 +928,7 @@ fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
                 commit,
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -885,6 +982,7 @@ mod tests {
             meta,
             body,
             path: format!(".ktesio/intents/{id}.md"),
+            newer: Vec::new(),
         }
     }
 
@@ -1058,7 +1156,7 @@ mod tests {
         )
         .unwrap();
         let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
-        let m = write(&repo, &d, "abc1234").unwrap();
+        let m = write(&repo, &d, "abc1234").unwrap().moved;
         assert_eq!(m.len(), 1);
         let text = std::fs::read_to_string(dir.join(&m[0].path)).unwrap();
         let (meta, body) = parse(&text).unwrap();
@@ -1102,8 +1200,8 @@ mod tests {
         let recs = vec![intent("int-aaaaaa", "status-work")];
         put(&dir, &recs[0]);
         let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
-        assert_eq!(write(&repo, &d, "abc1234").unwrap().len(), 1);
-        assert!(write(&repo, &d, "abc1234").unwrap().is_empty());
+        assert_eq!(write(&repo, &d, "abc1234").unwrap().moved.len(), 1);
+        assert!(write(&repo, &d, "abc1234").unwrap().moved.is_empty());
         assert_eq!(superseding(&repo, "int-aaaaaa"), 1);
         assert!(
             Lock::take_within(&dir, Duration::from_secs(2)).is_ok(),
@@ -1124,7 +1222,7 @@ mod tests {
                     sc.spawn(|| {
                         let repo = Repo::new(&dir);
                         let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
-                        write(&repo, &d, "abc1234").unwrap().len()
+                        write(&repo, &d, "abc1234").unwrap().moved.len()
                     })
                 })
                 .collect();
@@ -1147,7 +1245,7 @@ mod tests {
         put(&dir, &now);
         let d = due(&st, &recs, &seen(Facts::default(), facts(true, false)));
         assert_eq!(d.len(), 1);
-        assert!(write(&repo, &d, "").unwrap().is_empty());
+        assert!(write(&repo, &d, "").unwrap().moved.is_empty());
     }
 
     #[test]

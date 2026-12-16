@@ -5,12 +5,12 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
 use crate::error::Result;
 use crate::record::{Kind, Record, Repo};
+use crate::{GitError, git, git_find};
 
 /// Commits listed across all superseded decisions of one reply; what is cut
 /// is counted in each decision's `more`.
@@ -144,52 +144,12 @@ fn task_of(msg: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What git printed, or why it did not run.
-struct Run {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-fn run(root: &Path, args: &[&str]) -> std::result::Result<Run, String> {
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("git did not run: {e}"))?;
-    Ok(Run {
-        code: o.status.code(),
-        out: String::from_utf8_lossy(&o.stdout).into_owned(),
-        err: String::from_utf8_lossy(&o.stderr).into_owned(),
-    })
-}
-
-/// `run`, with a failing exit turned into a note.
-fn run_ok(root: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let r = run(root, args)?;
-    if r.code == Some(0) {
-        return Ok(r.out);
-    }
-    let why = r.err.lines().next().unwrap_or("").trim();
-    Err(format!(
-        "git {} failed ({}){}{}",
-        args.first().unwrap_or(&""),
-        r.code.map_or("signal".to_string(), |c| c.to_string()),
-        if why.is_empty() { "" } else { ": " },
-        why.chars().take(120).collect::<String>()
-    ))
-}
-
 /// The commits the git dir's `shallow` file lists: grafted roots, which
 /// touch every path.
 fn shallow(root: &Path) -> HashSet<String> {
-    let Ok(r) = run(root, &["rev-parse", "--git-path", "shallow"]) else {
-        return HashSet::new();
-    };
-    let p = r.out.trim();
-    if r.code != Some(0) || p.is_empty() {
+    let p = git(root, &["rev-parse", "--git-path", "shallow"]).unwrap_or_default();
+    let p = p.trim();
+    if p.is_empty() {
         return HashSet::new();
     }
     std::fs::read_to_string(root.join(p))
@@ -315,7 +275,7 @@ fn commits(repo: &Repo, d: &Record, paths: &[String], c: &Cites, limit: usize) -
     match walk(repo, d, &specs, c, limit) {
         Ok(w) => w,
         Err(note) => Walk {
-            note: Some(note),
+            note: Some(note.to_string()),
             ..Walk::default()
         },
     }
@@ -327,18 +287,15 @@ fn walk(
     specs: &[String],
     c: &Cites,
     limit: usize,
-) -> std::result::Result<Walk, String> {
+) -> std::result::Result<Walk, GitError> {
     let root = repo.root.as_path();
     // No commit yet is no history, not a failure; a missing git or a
     // folder that is no repo is.
-    let head = run(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    match head.code {
-        Some(0) => {}
-        Some(1) => return Ok(Walk::default()),
-        _ => return run_ok(root, &["rev-parse", "--verify", "HEAD"]).map(|_| Walk::default()),
+    if git_find(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?.is_none() {
+        return Ok(Walk::default());
     }
     let own = format!(":(literal){}", d.path);
-    let added = run_ok(
+    let added = git(
         root,
         &[
             "log",
@@ -358,7 +315,7 @@ fn walk(
     }
     args.push("--");
     args.extend(specs.iter().map(String::as_str));
-    let listing = run_ok(root, &args)?;
+    let listing = git(root, &args)?;
     let skip = shallow(root);
     let by_date = added.is_empty() && !d.meta.created.is_empty();
     let shas: Vec<&str> = listing
@@ -389,7 +346,7 @@ fn walk(
             }
             args.push("--");
             args.extend(files.iter().map(String::as_str));
-            citing.extend(run_ok(root, &args)?.lines().map(str::to_string));
+            citing.extend(git(root, &args)?.lines().map(str::to_string));
         }
         // One walk with the messages: a fixed string can sit inside a
         // longer word, so each message is read for the whole id.
@@ -403,7 +360,7 @@ fn walk(
         args.push("--");
         args.extend(specs.iter().map(String::as_str));
         let listed: HashSet<&str> = shas.iter().copied().collect();
-        for m in run_ok(root, &args)?.split('\0') {
+        for m in git(root, &args)?.split('\0') {
             if let Some((sha, msg)) = m.trim_start_matches('\n').split_once('\x1f')
                 && listed.contains(sha)
                 && c.ids.iter().any(|i| names(msg, i))
@@ -427,7 +384,7 @@ fn walk(
         ];
         args.extend(shown.iter().chain(newest).copied());
         args.push("--");
-        let out = run_ok(root, &args)?;
+        let out = git(root, &args)?;
         for c in out.split('\0') {
             let mut f = c.trim_start_matches('\n').splitn(3, '\x1f');
             if let (Some(sha), Some(subject), Some(msg)) = (f.next(), f.next(), f.next()) {

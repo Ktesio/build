@@ -68,6 +68,10 @@ pub struct PackOut {
     pub budget: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub cached: bool,
+    /// Git did not list the files, so this comes from the index as last
+    /// synced; with git's words.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub warning: Option<String>,
     pub ms: u64,
 }
 
@@ -430,32 +434,47 @@ pub fn pack_with(
 ) -> Result<PackOut> {
     let t0 = Instant::now();
     let budget = budget(cfg, args.tier.as_deref())?;
-    ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?;
+    let warning =
+        ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?
+            .usable()?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
-    // A task's plan lives in run state, which no sync sees change: the
-    // task itself is part of the key, so an amended task gets a new pack.
-    let key = xxh3_64(
-        format!(
-            "{generation}\0{}\0{budget}\0{}",
-            serde_json::to_string(&args).unwrap_or_default(),
-            serde_json::to_string(&task).unwrap_or_default()
-        )
-        .as_bytes(),
-    ) as i64;
+    let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);
     if let Some(hit) = store.cached_pack(key)? {
         if let Ok(mut out) = serde_json::from_str::<PackOut>(&hit) {
-            out.cached = true;
+            (out.cached, out.warning) = (true, warning);
             out.ms = t0.elapsed().as_millis() as u64;
             return Ok(out);
         }
     }
     let model = models.get(store, cfg);
-    let out = build(store, model, &args, task.as_ref(), budget, t0)?;
+    let mut out = build(store, model, &args, task.as_ref(), budget, t0)?;
     // Only a speed-up: a pack that could not be kept (another ktb holding
     // the write lock past the busy wait) is still the answer.
     let _ = store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default());
+    out.warning = warning;
     Ok(out)
+}
+
+/// What a cached pack is kept under. A task's plan lives in run state,
+/// which no sync sees change, so the task itself is part of it: an amended
+/// task gets a new pack. So is the version: another `ktb` may rank or
+/// render the same pack otherwise.
+fn pack_key(
+    version: &str,
+    generation: u64,
+    args: &PackArgs,
+    budget: usize,
+    task: &Option<Task>,
+) -> i64 {
+    xxh3_64(
+        format!(
+            "{version}\0{generation}\0{}\0{budget}\0{}",
+            serde_json::to_string(args).unwrap_or_default(),
+            serde_json::to_string(task).unwrap_or_default()
+        )
+        .as_bytes(),
+    ) as i64
 }
 
 /// The planned task `text` names (`tsk-` and six characters, as verify
@@ -1077,6 +1096,7 @@ fn build(
         estimated: true,
         budget,
         cached: false,
+        warning: None,
         ms: t0.elapsed().as_millis() as u64,
     })
 }
@@ -1176,6 +1196,18 @@ mod tests {
             [[50, 30, 60], [200, 120, 240]],
             "lower a cap that is too high; raise none without a measured reason"
         );
+    }
+
+    /// int-755psf#ac10: a pack one `ktb` version cached is not another's.
+    #[test]
+    fn a_pack_is_kept_under_the_version_that_made_it() {
+        let args = PackArgs {
+            task: "change a".into(),
+            ..Default::default()
+        };
+        let key = |v: &str| pack_key(v, 7, &args, 1000, &None);
+        assert_eq!(key("0.0.35"), key("0.0.35"));
+        assert_ne!(key("0.0.35"), key("0.0.36"));
     }
 
     #[test]

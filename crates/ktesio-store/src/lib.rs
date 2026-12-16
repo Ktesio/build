@@ -9,11 +9,15 @@
 
 use std::path::{Path, PathBuf};
 
+use ktesio_model::{VERSION, newer};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use rusqlite;
 
 pub const DB_FILE: &str = "index.db";
+/// The `meta` key that holds the version of the newest `ktb` that wrote
+/// the cache.
+pub const META_KTB: &str = "ktb";
 /// How long a `ktb` waits for another one's lock on the cache.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -35,8 +39,9 @@ fn wal(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
 }
-/// Bump when the schema changes; the index of a cache that holds any other
-/// schema, older or newer, is dropped and rebuilt (see [`Store::rebuild_stale`]).
+/// Bump when the schema changes: the index of a cache with an older one is
+/// dropped and rebuilt, one with a newer is left alone (see
+/// [`Store::rebuild_stale`] and [`refuse_newer`]).
 const SCHEMA: i64 = 5;
 
 #[derive(Debug)]
@@ -130,7 +135,7 @@ pub struct Store {
 }
 
 /// The index: derived from git and the working tree, dropped and rebuilt
-/// whenever its schema changes.
+/// when this build's schema is newer.
 const INDEX_DDL: &str = r#"
 CREATE TABLE files(
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, hash INTEGER NOT NULL,
@@ -282,9 +287,9 @@ fn tracked(root: &Path) -> Git {
     let mut args = vec!["ls-files", "-z", "--"];
     args.extend(names.iter().map(String::as_str));
     match ktesio_model::git(root, &args) {
-        None => Git::Unknown,
-        Some(o) if o.is_empty() => Git::Untracked,
-        Some(_) => Git::Tracked,
+        Err(_) => Git::Unknown,
+        Ok(o) if o.is_empty() => Git::Untracked,
+        Ok(_) => Git::Tracked,
     }
 }
 
@@ -385,6 +390,14 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
         )
         .and_then(|c| harden(&c).map(|_| c)),
     )
+}
+
+/// The newest `ktb` that wrote the cache behind `conn`, as its
+/// [`META_KTB`] names it; `None` without one, or when it can't be read.
+pub fn written_by(conn: &Connection) -> Option<String> {
+    conn.prepare_cached("SELECT v FROM meta WHERE k=?1")
+        .and_then(|mut q| q.query_row([META_KTB], |r| r.get(0)))
+        .ok()
 }
 
 /// What a cache file may make SQLite do: no SQL functions with side
@@ -509,18 +522,22 @@ impl Store {
             }
         }
         self.tidy_slices()?;
-        self.rebuild_stale()?;
+        self.rebuild_stale(false)?;
         Ok(())
     }
 
-    /// Drop and rebuild the index tables when the cache holds another
-    /// schema than this build's, older or newer. State stays. Returns
-    /// whether it rebuilt. Open does this, and so does every sync: a `ktb`
-    /// of another version may rebuild the index for its own schema while
-    /// this one has the cache open (an MCP server and a CLI of different
-    /// versions on one checkout).
-    pub fn rebuild_stale(&mut self) -> Result<bool> {
-        if current(&self.conn)? {
+    /// Drop and rebuild the index tables when the cache holds an older
+    /// schema than this build's. A newer one is kept, for [`refuse_newer`]
+    /// to report, unless `force`: `ktb sync --full`, the deliberate way
+    /// back to an older `ktb`. State stays. Returns whether it rebuilt.
+    /// Open does this, and so does every sync: a `ktb` of another version
+    /// may have rebuilt the index while this one has the cache open.
+    pub fn rebuild_stale(&mut self, force: bool) -> Result<bool> {
+        let keep = |conn: &Connection| -> Result<bool> {
+            let v = schema(conn)?;
+            Ok(v == Some(SCHEMA) || (!force && v > Some(SCHEMA)))
+        };
+        if keep(&self.conn)? {
             return Ok(false);
         }
         // The index is rebuildable: drop it and start over. State stays.
@@ -529,7 +546,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if current(&tx)? {
+        if keep(&tx)? {
             return Ok(false);
         }
         for t in INDEX_TABLES {
@@ -544,6 +561,7 @@ impl Store {
             "DELETE FROM meta WHERE k IN ('gen', 'synced', 'rec_print')",
             [],
         )?;
+        stamp(&tx, force)?;
         tx.commit()?;
         Ok(true)
     }
@@ -663,13 +681,52 @@ pub fn bump_generation(conn: &Connection) -> Result<u64> {
     Ok(g as u64)
 }
 
-/// Whether the index tables on `conn` are this build's schema. Run it
-/// inside a write transaction to know they stay so until it ends.
-pub fn current(conn: &Connection) -> Result<bool> {
+/// The schema of the index tables on `conn`: `None` when it is not named,
+/// or not as a number.
+fn schema(conn: &Connection) -> Result<Option<i64>> {
     let v: Option<String> = conn
         .query_row("SELECT v FROM meta WHERE k='schema'", [], |r| r.get(0))
         .optional()?;
-    Ok(v.and_then(|s| s.parse().ok()) == Some(SCHEMA))
+    Ok(v.and_then(|s| s.parse().ok()))
+}
+
+/// Whether the index tables on `conn` are this build's schema. Run it
+/// inside a write transaction to know they stay so until it ends.
+pub fn current(conn: &Connection) -> Result<bool> {
+    Ok(schema(conn)? == Some(SCHEMA))
+}
+
+/// An error when the index on `conn` has a newer schema than this build's:
+/// a newer `ktb` made it, and rebuilding it here would have the two take
+/// turns at it. Names both versions and the ways out. Run state reads and
+/// writes do not need it: those tables only ever gain columns (dec-c01ssz).
+pub fn refuse_newer(conn: &Connection) -> Result<()> {
+    let Some(theirs) = schema(conn)?.filter(|v| *v > SCHEMA) else {
+        return Ok(());
+    };
+    let by = written_by(conn)
+        .filter(|v| newer(v, VERSION))
+        .map_or("a newer ktb".into(), |v| format!("ktb {v}"));
+    Err(Error(format!(
+        "index: {by} made .ktesio/cache/{DB_FILE} (schema {theirs}) and this is ktb {VERSION} (schema {SCHEMA}), so it was left alone. \
+         Run `ktb update` (or move the mise pin), then restart any session whose `ktb mcp` is older. \
+         To stay on ktb {VERSION}, run its `ktb sync --full`: it rebuilds the index and keeps the run state"
+    )))
+}
+
+/// Name this `ktb` as the writer of the cache in [`META_KTB`], inside the
+/// transaction that writes: when the stored version is older, missing or
+/// no version, or whatever it is when `force` takes a newer one's place.
+pub fn stamp(conn: &Connection, force: bool) -> Result<()> {
+    let by = written_by(conn);
+    let keep = |v: &str| v == VERSION || (!force && newer(v, VERSION));
+    if !by.as_deref().is_some_and(keep) {
+        conn.execute(
+            "INSERT INTO meta(k, v) VALUES(?1, ?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            [META_KTB, VERSION],
+        )?;
+    }
+    Ok(())
 }
 
 /// Build an FTS5 MATCH expression from free text: distinct words of 2+

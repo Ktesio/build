@@ -26,7 +26,7 @@ const CAPS: &[(&str, usize)] = &[
     ("digest", 4),
     ("plan", 5),
     ("verify", 6),
-    ("verify --commit", 16),
+    ("verify --commit", 14),
 ];
 
 struct Repo {
