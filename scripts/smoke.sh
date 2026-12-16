@@ -15,7 +15,7 @@ group=
 # shellcheck disable=SC2329 # called by the trap
 clean() {
   if [ -n "$pid" ]; then kill -9 "$pid" 2>/dev/null || true; fi
-  if [ -n "$group" ]; then kill -9 -- "-$group" 2>/dev/null || true; fi
+  if [ -n "$group" ]; then kill -9 "-$group" 2>/dev/null || true; fi
   rm -rf "$work"
 }
 trap clean EXIT
@@ -102,7 +102,7 @@ wait "$pid" || got=$?
 pid=
 [ "$got" = 143 ] || die "SIGTERM: exit $got, wanted 143"
 i=0
-while kill -0 -- "-$group" 2>/dev/null; do
+while kill -0 "-$group" 2>/dev/null; do
   i=$((i + 1))
   [ "$i" -le 10 ] || die "the check outlived its verify"
   sleep 1
