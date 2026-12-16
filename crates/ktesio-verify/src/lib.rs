@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use ktesio_guard::{Task, tier_up};
-use ktesio_model::{Config, Error, Kind, Repo, Result, git, path_matches};
+use ktesio_model::{Config, Error, GitFault, Kind, Repo, Result, git, path_matches};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -146,9 +146,11 @@ pub struct VerifyOut {
 /// written and staged so that commit carries them; with the moves `plan`
 /// left in the tree for this task's intent.
 ///
-/// Each move is pushed to `written` as it lands, so the caller can remove
+/// Each move is pushed to `out.moved` as it lands, so the caller can remove
 /// the files when a later step fails. `kept` gets the ones an intent a newer
-/// ktb wrote does not take. `changed` is the tree's changes the verify
+/// ktb wrote does not take. In a partial clone that can't fetch what the
+/// events are read from, the commit is made without the moves they cause and
+/// `out.flags` says so. `changed` is the tree's changes the verify
 /// started from, with whether HEAD names a commit. Returns the paths it
 /// staged.
 fn commit_moves(
@@ -157,7 +159,7 @@ fn commit_moves(
     t: &Task,
     msg: &str,
     (changed, born): (&[String], bool),
-    written: &mut Vec<ktesio_model::Move>,
+    out: &mut VerifyOut,
     kept: &mut Vec<ktesio_model::PendingMove>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
@@ -191,21 +193,37 @@ fn commit_moves(
         Err(_) if !born => Ok(ktesio_model::facts(root, &records, view)),
         f => f,
     };
+    let seen = facts(ktesio_model::View::Rev("HEAD"))
+        .and_then(|before| Ok((before, facts(ktesio_model::View::Staged { msg })?)));
+    let (before, after) = match seen {
+        Ok(seen) => seen,
+        Err(e)
+            if matches!(e.fault, GitFault::Other | GitFault::TimedOut)
+                && ktesio_model::partial_clone(root) =>
+        {
+            out.flags.push(format!(
+                "no status move was made for this commit: it takes files this partial clone lacks, and git could not fetch them ({}). `ktb sync` reads the commit again once the remote answers",
+                e.line
+            ));
+            Default::default()
+        }
+        Err(e) => return Err(e.into()),
+    };
     let seen = ktesio_model::Seen {
-        before: facts(ktesio_model::View::Rev("HEAD"))?,
-        after: facts(ktesio_model::View::Staged { msg })?,
+        before,
+        after,
         local,
         ..Default::default()
     };
     let due = ktesio_model::due(&statuses, &records, &seen);
-    let mut out = ktesio_model::MovesWritten::default();
-    let wrote = ktesio_model::write_moves_into(repo, &due, "", &mut out);
-    written.append(&mut out.moved);
-    kept.append(&mut out.kept);
-    wrote?;
+    let mut wrote = ktesio_model::MovesWritten::default();
+    let done = ktesio_model::write_moves_into(repo, &due, "", &mut wrote);
+    out.moved.append(&mut wrote.moved);
+    kept.append(&mut wrote.kept);
+    done?;
     // Stage what this wrote, and the moves still in the tree on this
     // task's intent (plan's), down its chain.
-    let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
+    let mut paths: Vec<String> = out.moved.iter().map(|m| m.path.clone()).collect();
     if !t.intent.is_empty() && ktesio_model::stranded(&records, &t.intent).is_none() {
         let (records, _) = repo.load(&Kind::ALL)?;
         let loose: BTreeSet<&String> = changed
@@ -3114,7 +3132,7 @@ pub fn verify(
                     &t,
                     &msg,
                     (&all, head.is_some()),
-                    &mut out.moved,
+                    &mut out,
                     &mut kept,
                 )
                 .inspect(|moved| staged_moves.clone_from(moved))

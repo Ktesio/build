@@ -577,10 +577,10 @@ pub fn try_facts(
     root: &Path,
     records: &[Record],
     view: View,
-) -> crate::Result<HashMap<String, Facts>> {
+) -> Result<HashMap<String, Facts>, GitError> {
     let g = graph_at(root, records, false, &[], view);
     match g.git {
-        Some(e) => Err(e.into()),
+        Some(e) => Err(e),
         None => Ok(facts_of(&g)),
     }
 }

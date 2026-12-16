@@ -531,6 +531,24 @@ fn a_newer_index_is_kept_by_a_server_that_had_it_open() {
     m.call("recall", json!({"ids": ["dec-abc234"]}));
 }
 
+/// int-755psf#ac9, int-t08761#ac9: a git that can't list the files can't
+/// fill the index again, so `sync --full` leaves the newer one as it is.
+#[test]
+fn a_full_sync_git_refuses_keeps_a_newer_index() {
+    let r = Repo::new("back-refused");
+    r.newer();
+    let o = r
+        .cmd(&["sync", "--full", "--json"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("safe.directory"), "{err}");
+    r.is_newer("a refused full sync");
+}
+
 /// int-755psf#ac9: the deliberate way back to an older ktb.
 #[test]
 fn a_full_sync_takes_a_newer_index_back_and_keeps_run_state() {

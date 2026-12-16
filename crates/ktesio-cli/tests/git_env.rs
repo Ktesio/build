@@ -301,3 +301,75 @@ fn a_root_in_a_subfolder_is_told_to_set_the_work_tree() {
     assert_eq!(v["sha"], s.git("linked", &["rev-parse", "HEAD"]), "{v}");
     assert_eq!(s.git("linked", &["show", "HEAD:pkg/src/a.txt"]), "again");
 }
+
+/// int-t08761#ac7: `git commit -a` gives its hooks the index of its own
+/// checkout by full path. Verify run from one in another repo takes nothing
+/// from it, and the hook's own commit is whole.
+#[cfg(unix)]
+#[test]
+fn a_hooks_index_is_not_another_repos() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new("index");
+    let hook = s.dir.join("other/.git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ncd '{0}' && HOME='{1}' KTESIO_NO_UPDATE_CHECK=1 '{2}' verify 'fix a' --commit --tracked --json > '{3}' 2>&1\nexit 0\n",
+            s.path("mine"),
+            s.path("home"),
+            env!("CARGO_BIN_EXE_ktb"),
+            s.path("said")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = s.state(&["mine"]);
+    s.git("other", &["commit", "-qam", "by hand"]);
+    let said = std::fs::read_to_string(s.dir.join("said")).unwrap();
+    assert!(said.contains("GIT_INDEX_FILE"), "{said}");
+    assert_eq!(s.state(&["mine"]), before, "{said}");
+    s.git("other", &["fsck"]);
+}
+
+/// int-t08761#ac7: `sync` and `ktb run` read nothing from another checkout
+/// either: no agent starts, and the index and the moves mark stay.
+#[cfg(unix)]
+#[test]
+fn a_run_or_sync_is_not_pointed_elsewhere() {
+    let s = Sandbox::new("run");
+    let started = s.dir.join("started");
+    s.put(
+        "mine",
+        "ktesio.toml",
+        &format!(
+            "[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\n\n[run]\ncmd = \"cat >/dev/null; echo x >>'{}'\"\n\n[[status]]\nname = \"todo\"\non = {{ committed = \"done\" }}\n[[status]]\nname = \"done\"\ndone = true\n",
+            started.display()
+        ),
+    );
+    s.git("mine", &["commit", "-qam", "statuses"]);
+    s.ok("mine", &["sync", "--json"], "", &[]);
+    s.ok(
+        "mine",
+        &["plan", "--json"],
+        &json!({"tasks": [{"goal": "Change a", "files": ["src/a.txt"]}]}).to_string(),
+        &[],
+    );
+    let mark = || std::fs::read_to_string(s.dir.join("mine/.ktesio/cache/moved")).unwrap();
+    let before = mark();
+    let dir = s.path("other/.git");
+    for args in [&["sync", "--json"][..], &["run", "--json"]] {
+        let o = s.run("mine", args, "", &[("GIT_DIR", &dir)]);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stderr),
+            String::from_utf8_lossy(&o.stdout)
+        );
+        assert!(
+            !o.status.success() && said.contains("GIT_DIR"),
+            "{args:?}: {said}"
+        );
+        assert!(!started.exists(), "{args:?}: {said}");
+        assert_eq!(mark(), before, "{args:?}: {said}");
+    }
+}

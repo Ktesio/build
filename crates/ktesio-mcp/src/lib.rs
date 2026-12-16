@@ -437,14 +437,13 @@ impl Server {
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
                 let store = open_store(&mut self.store, repo)?;
-                if !full {
-                    ktesio_store::refuse_newer(&store.conn)?;
-                }
-                let moves = ktesio_model::sync_moves(repo)?;
-                let mut out =
-                    ktesio_index::sync_with(repo, cfg, store, full, &mut self.models, Fetch::Full)?;
-                (out.moved, out.warning) = (moves.moved, out.warning.or(moves.warning));
-                serde_json::to_value(out)
+                serde_json::to_value(ktesio_index::sync_moved(
+                    repo,
+                    cfg,
+                    store,
+                    full,
+                    &mut self.models,
+                )?)
             }
             "pack" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
