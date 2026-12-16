@@ -838,18 +838,34 @@ fn planned(base: &Repo) {
 }
 
 /// int-15zrzw#ac4: the checks and other sessions write while verify runs. A
-/// file the checks made is nobody's: it stays untracked. What another session staged is its
-/// own, left staged and named, unless the task has no `files` to tell by:
-/// such a commit takes the index as it is (dec-sra1ef).
+/// file the checks made is nobody's: it stays untracked. One they removed is
+/// gone. What another session staged is its own, left staged and named,
+/// unless the task has no `files` to tell by: such a commit takes the index
+/// as it is (dec-sra1ef).
 fn meanwhile(base: &Repo, flag: Flag) {
-    let run = Run::new(base, flag, "meanwhile", &[]);
+    // New ones a commit takes: a record, and without `files` any other.
+    let whole = base.task == Task::Whole;
+    let given = cells(|o, n| o == Own && (n == "record" || (whole && n == "new")));
+    let run = Run::new(base, flag, "meanwhile", &given);
     let what = &run.what;
-    run.r.checks(
+    let gone: Vec<&str> = run
+        .fates
+        .keys()
+        .map(String::as_str)
+        .filter(|p| p.starts_with(".ktesio/") || p.ends_with("/new.txt"))
+        .collect();
+    assert_eq!(gone.len(), given.len(), "{what}");
+    // A folder in the place of one: what is in it is the checks' too.
+    let folder = if whole { "src/own/new.txt" } else { "" };
+    run.r.checks(&format!(
         "for d in own beside nobody; do echo late > src/$d/late.txt; done
          git add src/*/late.txt
-         echo made > src/nobody/made.txt",
-    );
-    let v = run.r.verify(flag).unwrap();
+         echo made > src/nobody/made.txt
+         rm {}
+         for d in {folder}; do mkdir $d; echo made > $d/made.txt; done",
+        gone.join(" ")
+    ));
+    let v = run.r.verify(flag).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert_eq!(v["next"], "done", "{what}: {v}");
     let after = run.r.state();
     let commit = run.r.committed();
@@ -864,6 +880,10 @@ fn meanwhile(base: &Repo, flag: Flag) {
     }
     let made = after.status.get("src/nobody/made.txt");
     assert_eq!(made.map(String::as_str), Some("??"), "{what}: {v}");
+    for p in gone {
+        let taken = commit.iter().any(|c| c.starts_with(p));
+        assert!(!taken, "{what}: {p} was gone\n{commit:?}");
+    }
 }
 
 /// Everything that goes in or stays out, for a verify that then fails.

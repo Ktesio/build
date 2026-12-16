@@ -1922,7 +1922,15 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
         Staging::Except { new, tracked, .. } => {
             // `git add -u` fails on an index with no path to match.
             let all = tracked.then(|| staged_spec(how, &[])).unwrap_or_default();
-            let new: Vec<&String> = new.iter().collect();
+            // The checks may have removed one (a lock file), and git refuses
+            // a path that matches nothing. `add -u` took one staged since.
+            // A folder in its place holds files they made; a name with a
+            // slash is a repo inside this one.
+            let there = |p: &&String| {
+                std::fs::symlink_metadata(repo.root.join(p))
+                    .is_ok_and(|m| !m.is_dir() || p.ends_with('/'))
+            };
+            let new: Vec<&String> = new.iter().filter(there).collect();
             [(&["add", "-u"], all), (&["add", "-A"], spec(&new))]
         }
         Staging::Only { own, removed } => {
