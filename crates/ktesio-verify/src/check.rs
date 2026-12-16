@@ -6,7 +6,8 @@
 //! records whose supersedes chain forks into more than one live record.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use ktesio_model::{Config, Kind, Record, Repo, Result, git, git_history, path_matches};
@@ -311,6 +312,44 @@ fn doc_unchanged(
         }
     }
     Some(true)
+}
+
+/// The names in each folder asked about, read once however many records
+/// name a file there.
+#[derive(Default)]
+struct Names(HashMap<PathBuf, HashSet<String>>);
+
+impl Names {
+    /// Whether `p` is on disk under the name it gives. macOS and Windows open
+    /// `src/a.rs` when the file is `src/A.rs`; git and Linux do not. Only
+    /// another case counts as another name: a folder that can't be listed, and
+    /// a name the disk keeps in another Unicode form, are taken as they open.
+    fn exists(&mut self, root: &Path, p: &str) -> bool {
+        if !root.join(p).exists() {
+            return false;
+        }
+        let mut at = root.to_path_buf();
+        for c in Path::new(p).components() {
+            if let Component::Normal(n) = c
+                && let Some(n) = n.to_str()
+            {
+                let names = self.0.entry(at.clone()).or_insert_with(|| {
+                    std::fs::read_dir(&at)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|e| e.file_name().into_string().ok())
+                        .collect()
+                });
+                let low = n.to_lowercase();
+                if !names.contains(n) && names.iter().any(|x| x.to_lowercase() == low) {
+                    return false;
+                }
+            }
+            at.push(c);
+        }
+        true
+    }
 }
 
 /// (used, leash) for each active assumption.
@@ -883,6 +922,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         BTreeMap::new()
     };
     let mut adds = Adds::default();
+    let mut names = Names::default();
     for r in with_paths {
         let covers_changed: Vec<&String> = changed
             .iter()
@@ -893,7 +933,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         }
         for p in &r.meta.paths {
             let live = indexed.iter().any(|x| path_matches(p, x))
-                || (!p.contains('*') && repo.root.join(p).exists());
+                || (!p.contains('*') && names.exists(&repo.root, p));
             if !live {
                 out.findings.push(f(
                     "gone",
@@ -1142,4 +1182,33 @@ fn added_in(repo: &Repo, paths: &[&str]) -> Result<BTreeMap<String, String>> {
         }
     }
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// int-t3qgk5#ac14: a folder is listed once, whatever number of records
+    /// name a file there.
+    #[test]
+    fn a_folder_is_listed_once() {
+        let d = Dir(std::env::temp_dir().join(format!("ktesio-names-{}", std::process::id())));
+        let sub = d.0.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a"), "").unwrap();
+        let mut names = Names::default();
+        assert!(names.exists(&d.0, "sub/a"));
+        std::fs::write(sub.join("b"), "").unwrap();
+        assert!(names.exists(&d.0, "sub/b"));
+        assert!(!names.exists(&d.0, "sub/c"));
+        assert_eq!(names.0.len(), 2, "the repo and sub");
+        assert_eq!(names.0[&sub].len(), 1, "not listed again for b");
+    }
 }
