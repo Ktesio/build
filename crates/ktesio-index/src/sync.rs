@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -92,7 +93,8 @@ pub struct SyncOut {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
     /// What this sync could not do. Git did not list the files, so the
-    /// index was kept as it is; or `.ktesio/cache/moved` could not be
+    /// index was kept as it is; or files could not be read, so it keeps
+    /// what it held of them; or `.ktesio/cache/moved` could not be
     /// saved: the moves stand, and the next sync reads the same commits
     /// again. Names the moves not made too, when a newer ktb wrote what this
     /// one can't read in them.
@@ -135,6 +137,16 @@ fn indexable(path: &str) -> bool {
 /// them. Only a folder outside git is walked: in a checkout a walk would
 /// take in the files git ignores, so a git that fails is an error.
 pub fn list_files(root: &Path, extra: &[String]) -> std::result::Result<Vec<String>, GitError> {
+    Ok(listed(root, extra)?.0)
+}
+
+/// [`list_files`], with the folders of a walk that could not be listed: what
+/// is in them is unknown, not gone.
+fn listed(
+    root: &Path,
+    extra: &[String],
+) -> std::result::Result<(Vec<String>, Vec<String>), GitError> {
+    let mut blind = Vec::new();
     let mut out: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]) {
         Ok(s) => s
             .split('\0')
@@ -144,31 +156,45 @@ pub fn list_files(root: &Path, extra: &[String]) -> std::result::Result<Vec<Stri
         Err(e) if in_git(root) => return Err(e),
         Err(_) => {
             let mut v = Vec::new();
-            walk(root, root, &mut v);
+            walk(root, root, &mut v, &mut blind);
             v
         }
     };
     out.retain(|p| indexable(p) && !skipped(p, extra));
     out.sort_unstable();
     out.dedup();
-    Ok(out)
+    Ok((out, blind))
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
+fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, blind: &mut Vec<String>) {
+    let rel = |p: &Path| {
+        p.strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+    };
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            if e.kind() != ErrorKind::NotFound || dir == root {
+                blind.extend(rel(dir));
+            }
+            return;
+        }
+    };
+    for e in rd {
+        let Ok(e) = e else {
+            blind.extend(rel(dir));
+            return;
+        };
         let p = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
             if !SKIP_DIRS.contains(&name.as_ref()) && !name.starts_with('.') {
-                walk(root, &p, out);
+                walk(root, &p, out, blind);
             }
         } else if ft.is_file() {
-            if let Ok(rel) = p.strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
+            out.extend(rel(&p));
         }
     }
 }
@@ -330,6 +356,35 @@ impl Models {
     }
 }
 
+/// What a sync's read of one listed file came to, when it is not as indexed.
+enum Seen<'a> {
+    Parsed(Parsed),
+    /// Not for the index: a link out of the repo or to nothing, no regular
+    /// file, or over `max_file_kb`. Its row goes.
+    Refused(&'a str),
+    /// Not there, or not for this user to read. Its row goes, unless every
+    /// file went at once.
+    Lost(&'a str),
+    /// The read failed, which says nothing of the file: its row stays.
+    Failed(&'a str, std::io::Error),
+}
+
+impl<'a> Seen<'a> {
+    fn error(root: &Path, path: &'a str, e: std::io::Error) -> Seen<'a> {
+        let link =
+            || fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.file_type().is_symlink());
+        match e.kind() {
+            ErrorKind::InvalidInput => Seen::Refused(path),
+            // A link that no longer resolves.
+            _ if link() => Seen::Refused(path),
+            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied => {
+                Seen::Lost(path)
+            }
+            _ => Seen::Failed(path, e),
+        }
+    }
+}
+
 struct Parsed {
     path: String,
     hash: i64,
@@ -405,6 +460,21 @@ pub fn sync_with(
     ))
 }
 
+// Syncs of this root fail to read this file, as on a disk that stopped
+// answering. A static, since the files are read on other threads.
+#[cfg(test)]
+static BAD_DISK: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// The metadata of a listed file (see [`ktesio_model::repo_file`]).
+fn stat(root: &Path, path: &str) -> std::io::Result<fs::Metadata> {
+    let path = root.join(path);
+    #[cfg(test)]
+    if BAD_DISK.lock().unwrap().as_ref() == Some(&path) {
+        return Err(std::io::Error::other("Input/output error"));
+    }
+    ktesio_model::repo_file(root, &path)
+}
+
 // Runs once, between the read of the index and the write lock, so a test
 // can sync from a second store in that gap.
 #[cfg(test)]
@@ -455,7 +525,7 @@ fn sync_once(
 
     // 1. What is on disk, and HEAD alongside.
     let head = git_start(root, &["rev-parse", "HEAD"]);
-    let paths = match list_files(root, &cfg.index.skip) {
+    let (paths, blind) = match listed(root, &cfg.index.skip) {
         Ok(p) => p,
         Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
         Err(e) => return kept(store, cfg, &e, t0).map(Some),
@@ -470,23 +540,17 @@ fn sync_once(
             .collect::<std::result::Result<_, _>>()?
     };
 
-    // 2. Stat, then hash, then parse only what changed (in parallel). A
-    // link out of the repo, or to what is no regular file, is refused.
-    let seen: Vec<std::result::Result<Parsed, &str>> = paths
+    // 2. Stat, then hash, then parse only what changed (in parallel).
+    let seen: Vec<Seen> = paths
         .par_iter()
         .filter_map(|p| {
-            let meta = match ktesio_model::repo_file(root, &root.join(p)) {
+            let meta = match stat(root, p) {
                 Ok(m) => m,
-                // A link that leaves the repo, or no longer resolves.
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::InvalidInput
-                        || fs::symlink_metadata(root.join(p))
-                            .is_ok_and(|m| m.file_type().is_symlink()) =>
-                {
-                    return Some(Err(p.as_str()));
-                }
-                Err(_) => return None,
+                Err(e) => return Some(Seen::error(root, p, e)),
             };
+            if meta.len() > max {
+                return Some(Seen::Refused(p));
+            }
             let (size, mt) = (meta.len() as i64, mtime(&meta));
             let prev = known.get(p);
             if !full && prev.is_some_and(|k| k.0 == size && k.1 == mt) {
@@ -495,16 +559,22 @@ fn sync_once(
             // A racy mtime is stored smudged, so the next sync hashes the
             // file again rather than trust it.
             let mt = if racy(mt, start) { SMUDGED } else { mt };
-            if meta.len() > max {
-                return None;
-            }
-            let bytes = ktesio_model::read_repo_file(root, &root.join(p), max).ok()?;
+            let read = || ktesio_model::read_repo_file(root, &root.join(p), max);
+            // An editor may replace the file between its check and its open,
+            // which is an `InvalidInput` too: look again once.
+            let bytes = match read().or_else(|e| match e.kind() {
+                ErrorKind::InvalidInput => read(),
+                _ => Err(e),
+            }) {
+                Ok(b) => b,
+                Err(e) => return Some(Seen::error(root, p, e)),
+            };
             let hash = xxh3_64(&bytes) as i64;
             if !full && prev.is_some_and(|k| k.2 == hash) {
                 if prev.is_some_and(|k| (k.0, k.1) == (size, mt)) {
                     return None;
                 }
-                return Some(Ok(Parsed {
+                return Some(Seen::Parsed(Parsed {
                     path: p.clone(),
                     hash,
                     size,
@@ -521,7 +591,7 @@ fn sync_once(
             } else {
                 extract::extract(p, &src)
             };
-            Some(Ok(Parsed {
+            Some(Seen::Parsed(Parsed {
                 path: p.clone(),
                 hash,
                 size,
@@ -531,21 +601,64 @@ fn sync_once(
         })
         .collect();
     let mut on_disk: HashSet<&str> = paths.iter().map(String::as_str).collect();
-    let mut parsed: Vec<Parsed> = Vec::with_capacity(seen.len());
+    let mut parsed: Vec<Parsed> = Vec::new();
+    let mut lost: Vec<&str> = Vec::new();
+    let mut failed: Vec<(&str, std::io::Error)> = Vec::new();
     for s in seen {
         match s {
-            Ok(p) => parsed.push(p),
-            // Refused now, so whatever an earlier sync read through it goes.
-            Err(p) => {
+            Seen::Parsed(p) => parsed.push(p),
+            // Whatever an earlier sync read there goes.
+            Seen::Refused(p) => {
                 on_disk.remove(p);
             }
+            Seen::Lost(p) => lost.push(p),
+            Seen::Failed(p, e) => failed.push((p, e)),
         }
     }
+    // A disk that stops answering must not empty the index. Deleted files
+    // go, but not when not one of the listed files is left: `full` is then
+    // the way to say they are gone.
+    let all_lost = !full && lost.len() > 1 && lost.len() + failed.len() == paths.len();
+    if !all_lost {
+        for p in &lost {
+            on_disk.remove(p);
+        }
+    }
+    let unlisted = |p: &str| {
+        blind.iter().find(|d| {
+            d.is_empty()
+                || p.strip_prefix(d.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
+    };
     let removed: Vec<&str> = known
         .keys()
         .map(String::as_str)
-        .filter(|p| !on_disk.contains(p))
+        .filter(|p| !on_disk.contains(p) && unlisted(p).is_none())
         .collect();
+    out.warning = if all_lost && lost.iter().any(|p| known.contains_key(*p)) {
+        Some(format!(
+            "none of the {} files listed here could be read, so the index keeps what it held of them; \
+             if they are deleted, `ktb sync --full` drops them",
+            paths.len()
+        ))
+    } else if let Some(d) = known.keys().find_map(|p| unlisted(p)) {
+        Some(format!(
+            "{} could not be listed, so the index keeps what it held of the files in it",
+            if d.is_empty() {
+                "the repo's root"
+            } else {
+                d.as_str()
+            }
+        ))
+    } else {
+        failed.first().map(|(p, e)| {
+            format!(
+                "{} file(s) could not be read, so the index keeps what it held of them: {p}: {e}",
+                failed.len()
+            )
+        })
+    };
 
     let changed: Vec<&Parsed> = parsed.iter().filter(|p| p.info.is_some()).collect();
     out.files = changed.len();
@@ -1828,5 +1941,31 @@ mod tests {
         );
         let long = "x".repeat(700);
         assert_eq!(rec_text("T", &long).len(), "T T ".len() + 600);
+    }
+
+    /// int-t3qgk5#ac2: a file the disk fails to read keeps its row and
+    /// symbols, `full` or not, and the reply names it and why.
+    #[test]
+    fn a_failed_read_keeps_the_row() {
+        let t = Tmp::new("baddisk");
+        for n in ["a", "b"] {
+            let src = format!("pub fn {n}_thing() {{}}\n");
+            fs::write(t.0.join(format!("src/{n}.rs")), src).unwrap();
+        }
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut s = Store::open(&t.0).unwrap();
+        assert_eq!(sync(&repo, &cfg, &mut s, false).unwrap().symbols, 2);
+        *BAD_DISK.lock().unwrap() = Some(t.0.join("src/a.rs"));
+        for full in [false, true] {
+            let out = sync(&repo, &cfg, &mut s, full).unwrap();
+            assert_eq!((out.removed, out.symbols), (0, 2));
+            let w = out.warning.unwrap();
+            assert!(
+                w.contains("1 file(s)") && w.ends_with("src/a.rs: Input/output error"),
+                "{w}"
+            );
+        }
+        *BAD_DISK.lock().unwrap() = None;
+        assert_eq!(sync(&repo, &cfg, &mut s, false).unwrap().warning, None);
     }
 }
