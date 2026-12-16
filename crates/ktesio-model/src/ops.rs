@@ -339,7 +339,9 @@ fn first_line(body: &str) -> Option<String> {
 }
 
 fn item(r: Record, full: bool, superseded: bool, heads: &HashMap<String, String>) -> RecallItem {
-    let Record { meta, body, path } = r;
+    let Record {
+        meta, body, path, ..
+    } = r;
     // A superseded record's links are history: nothing reads them.
     let followed = meta
         .links
@@ -617,6 +619,19 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
             "the title is {} bytes, over the {max} allowed: shorten it and put the detail in the body",
             title.len()
         )));
+    }
+    // A record of the same kind takes what it supersedes further: fields,
+    // and a restatement the text. One of another kind (a decision that drops
+    // an intent), or a fresh one, takes nothing that could be cut short.
+    if !a.fresh {
+        let same = |id: &&String| Kind::from_id(id) == Some(a.kind);
+        let old: Vec<String> = a.supersedes.iter().filter(same).cloned().collect();
+        repo.refuse_rewrite(&old).map_err(|e| match (a.copied, e) {
+            (false, Error::Env(m)) => Error::env(format!(
+                "{m}, or record it fresh (`--fresh`, MCP `fresh: true`) to take nothing from it"
+            )),
+            (_, e) => e,
+        })?;
     }
     let inherited = carry(repo, &mut a)?;
     let body = a.body;

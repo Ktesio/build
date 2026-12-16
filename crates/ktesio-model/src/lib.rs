@@ -12,6 +12,7 @@ mod error;
 mod impact;
 mod lock;
 mod moves;
+mod newer;
 mod ops;
 mod progress;
 mod record;

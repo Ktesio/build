@@ -327,6 +327,11 @@ fn write_locked(repo: &Repo, due: &[Due], commit: &str, out: &mut Vec<Move>) -> 
         if gone.contains(id) || !r.meta.tags.contains(&from_tag) {
             continue;
         }
+        // Restating it here would lose what a newer ktb wrote in it: one
+        // such intent must not stop the commit or the other moves.
+        if !r.newer.is_empty() {
+            continue;
+        }
         let mut tags: Vec<String> = r
             .meta
             .tags
@@ -681,7 +686,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     }
     // The moves are written either way; a mark that was not saved is
     // reported, since the next sync then reads this window again.
-    let finish = |pending: Vec<Pending>, moved: Vec<Move>| {
+    let finish = |pending: Vec<Pending>, moved: Vec<Move>, kept: Vec<String>| {
         let mut pending = pending;
         pending.extend(moved.iter().map(Pending::from));
         let warning = Mark {
@@ -691,10 +696,20 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         .save(root)
         .err()
         .map(|e| format!("moves mark not saved ({e}); the next sync reads these commits again"));
+        let kept = (!kept.is_empty()).then(|| {
+            format!(
+                "not moved, as a newer ktb wrote what this one does not know in them: {}. Run `ktb update`, then move each with `ktb record intent --supersedes ID --state S`",
+                kept.join(", ")
+            )
+        });
+        let warning = match (warning, kept) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
         Synced { moved, warning }
     };
     if mark.rev == head {
-        return Ok(finish(pending, moved));
+        return Ok(finish(pending, moved, Vec::new()));
     }
     // A first run, or a mark git no longer knows: start from HEAD.
     let base = (!mark.rev.is_empty())
@@ -703,7 +718,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         .and_then(|b| b.lines().next().map(|l| l.trim().to_string()))
         .filter(|b| is_sha(b));
     let Some(base) = base else {
-        return Ok(finish(pending, moved));
+        return Ok(finish(pending, moved, Vec::new()));
     };
     // When each record came in: one added in this window entered its
     // status at that commit, so only later events move it.
@@ -785,8 +800,13 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     }
     let due = due(&statuses, &records, &seen);
     write_locked(repo, &due, &head[..7], &mut moved)?;
+    let kept = due
+        .iter()
+        .filter(|d| !d.rec.newer.is_empty())
+        .map(|d| format!("{} ({} -> {})", d.rec.meta.id, d.from, d.to))
+        .collect();
     pending.extend(unlisted(&tree, &gone, &range));
-    Ok(finish(pending, moved))
+    Ok(finish(pending, moved, kept))
 }
 
 /// Moves an earlier `sync` wrote for a commit of this window that its mark
@@ -885,6 +905,7 @@ mod tests {
             meta,
             body,
             path: format!(".ktesio/intents/{id}.md"),
+            newer: Vec::new(),
         }
     }
 

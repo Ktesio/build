@@ -75,7 +75,7 @@ What can still clash is the meaning. If two branches each record a decision with
 
 The default tiers for Codex, Copilot CLI, ZCode and OpenCode use `model = "default"`, the host's own model, so no machine-specific model name is committed. Pin a model per tier when the team wants the same one everywhere.
 
-An unknown key in `ktesio.toml` is an error. A key that a newer `ktb` understands stops an older one, which is one more reason to pin the version.
+An unknown key in `ktesio.toml` is an error. A key that a newer `ktb` understands stops an older one, which is one more reason to pin the version. Records are read more loosely: once `.ktesio/installed` names the newer `ktb`, an older one reads its records without the parts it does not know, and does not restate them (see [Records a newer ktb wrote](@/docs/records.md#records-a-newer-ktb-wrote)).
 
 ## Keep everyone on the same ktb
 

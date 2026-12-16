@@ -472,6 +472,9 @@ fn map_in(repo: &Repo, pairs: &[String], write: bool) -> Result<Mapped> {
     let mut restated = Vec::new();
     let mut written = 0;
     if write {
+        // All or none: the first one refused would leave the rest half done.
+        let old: Vec<String> = todo.iter().map(|(r, _)| r.meta.id.clone()).collect();
+        repo.refuse_rewrite(&old)?;
         for (r, to) in &todo {
             let out = restate(repo, r, to, None, false).map_err(|e| {
                 Error::env(format!(

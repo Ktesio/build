@@ -577,6 +577,32 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         out.findings
             .push(f("invalid", "error", path, format!("{path}: {why}")));
     }
+    let part: Vec<&Record> = records.iter().filter(|r| !r.newer.is_empty()).collect();
+    if let (Some(first), Some(v)) = (part.first(), ktesio_model::stamp_newer(&repo.root)) {
+        let say: Vec<String> = part
+            .iter()
+            .take(5)
+            .map(|r| format!("{} ({})", r.meta.id, r.unknown()))
+            .collect();
+        let more = match part.len() {
+            0..=5 => String::new(),
+            n => format!(" and {} more", n - 5),
+        };
+        out.findings.push(
+            f(
+                "newer-ktb",
+                "warn",
+                &first.meta.id,
+                format!(
+                    "{} record(s) hold what this ktb ({}) does not know: {}{more}. ktb {v} last set this repo up and may have written it: run `ktb update` (or move the mise pin). The rest of each is read, and this ktb does not restate them",
+                    part.len(),
+                    ktesio_model::VERSION,
+                    say.join(", "),
+                ),
+            )
+            .of(part.iter().take(3).copied()),
+        );
+    }
     let ids: BTreeSet<&str> = records.iter().map(|r| r.meta.id.as_str()).collect();
     for r in &records {
         let refs = r
