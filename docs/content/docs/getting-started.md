@@ -77,7 +77,7 @@ ktb doctor    # what each host can do here, and the fallback when it can't
 
 `ktb init` writes inside the repo: `ktesio.toml`, `.ktesio/`, the skills in `.agents/skills/`, each host's agent files and MCP entry, and a marked block in `AGENTS.md`. Review the files and commit them. The one exception is Codex: its tier profiles go in `~/.codex/`, and `init` writes them only after you confirm, or with `--yes`. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. After writing its files, `init` fetches the embedding model once per machine (about 30 MB); when it can't, it says so in an `embeddings` note and still succeeds, and `ktb sync` fetches it later. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
 
-`ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH`, `mcp server` or `git` row is `no`, or the `index` row says the cache is damaged: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
+`ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH`, `mcp server` or `git` row is `no`, or the `index` row says the cache is damaged or a newer `ktb` made it: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
 
 Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 

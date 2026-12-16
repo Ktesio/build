@@ -438,6 +438,8 @@ fn a_newer_index_is_kept_and_named() {
     assert_eq!(rec["records"][0]["id"], "dec-abc234", "{rec}");
     let o = r.run(&["doctor", "--json"], "");
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    // What fails every command that reads the index fails doctor.
+    assert_eq!((o.status.code(), &v["ok"]), (Some(3), &json!(false)));
     let row = v["ktesio"]
         .as_array()
         .unwrap()
@@ -462,6 +464,14 @@ fn a_newer_index_is_kept_and_named() {
         "{v}"
     );
     assert_eq!(r.task_status(&id), "done");
+    // For a person: no way out is named that gets the same refusal.
+    r.put("src/a.txt", "three\n");
+    let o = r.run(&["verify", "change a", "--commit", "--tracked"], "");
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        said.contains("ktb sync --full") && !said.contains("retries the index"),
+        "{said}"
+    );
 
     // Closing a slice syncs too: refused before its revert commit is made.
     r.git(&["checkout", "-q", "--", "."]);

@@ -1181,8 +1181,14 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
         s.push_str(&c.human());
     }
     if !v.index_error.is_empty() {
+        // A newer ktb's index names its own ways out: a plain sync is none.
+        let retry = if v.index_error.contains("`ktb sync --full`") {
+            ""
+        } else {
+            "; `ktb sync` retries the index"
+        };
         s.push_str(&format!(
-            "  committed, but the cache was not updated after it: {}; `ktb sync` retries the index\n",
+            "  committed, but the cache was not updated after it: {}{retry}\n",
             v.index_error
         ));
     }
