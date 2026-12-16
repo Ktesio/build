@@ -56,6 +56,8 @@ Build order walks each goal's `depends_on` links in order, parts before the goal
 
 A repo with no intents, such as a brownfield repo right after `ktb init`, gets `ktb import` when it has a BMAD or SpecKit source, and otherwise `ktb-shape "what's left"`.
 
+In a sparse checkout that leaves `.ktesio` out, the records are in git but not on disk, so no command sees them. `next` is then the command that adds them, with the hosts' folders that are left out too, such as `git sparse-checkout add .ktesio .agents .claude`. Run it in the folder that holds `ktesio.toml`. The first command after it indexes the repo again, since git removes the cache with the folder.
+
 ## Intent states
 
 An intent's state comes from two things: its `acN` checks, with the tracked tests that cite them as `<intent-id>#acN`, and its own status tag, which says what its source tracker or a person said of it. The tag is read through its status's flags: the built-in `done`, `on-hold` and `in-progress` below, or the flags of the statuses your repo defines in [Status rules](@/docs/statuses.md).

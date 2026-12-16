@@ -1156,6 +1156,8 @@ pub struct Progress {
     pub table: Option<StatusTable>,
     /// Why git could not say what is cited or built.
     pub git: Option<GitError>,
+    /// A sparse checkout leaves `.ktesio` out, with what init installed.
+    pub hidden: bool,
 }
 
 pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
@@ -1206,6 +1208,12 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
         st.iter()
             .filter(|g| g.deps.contains(&id) && !g.done)
             .max_by_key(|g| g.deps.len())
+    };
+    // With no intent here, they may be in git but not in this checkout.
+    let hidden = if empty {
+        crate::scan::sparse_out(root)
+    } else {
+        Vec::new()
     };
     // Suggest an import only while nothing has been recorded yet.
     let import = import_source(root).filter(|_| records.is_empty());
@@ -1414,6 +1422,12 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
             cmd: skill("ktb-shape"),
             why: format!("{settled}; give ktb-shape the next goal"),
         }
+    } else if !hidden.is_empty() {
+        Next {
+            action: "add the records to this sparse checkout".into(),
+            cmd: format!("git sparse-checkout add {}", hidden.join(" ")),
+            why: "git has this repo's records, but the sparse checkout leaves .ktesio out, so no command sees them; shape and record nothing before they are back".into(),
+        }
     } else if let Some(src) = import {
         Next {
             action: format!("import the {src} specs as intents"),
@@ -1538,6 +1552,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
         left,
         table,
         git: g.git,
+        hidden: !hidden.is_empty(),
     }
 }
 

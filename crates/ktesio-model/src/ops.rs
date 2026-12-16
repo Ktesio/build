@@ -140,7 +140,8 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         next: p.next,
         left: p.left,
         statuses: p.table,
-        skills: a.skills,
+        // Installed, but not checked out: the next step brings them back.
+        skills: a.skills.filter(|_| !p.hidden),
         review,
         git: p
             .git
