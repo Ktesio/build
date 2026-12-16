@@ -59,6 +59,9 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | The MCP instructions, in both forms | < 80 tokens | same |
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 | Retrieval quality, on the records of one pinned commit | recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
+| Record files one command parses | exactly its cap: every record for status, recall, check, digest and plan; none for pack and a sync with nothing to do | `crates/ktesio-cli/tests/ops_counts.rs` |
+| Work of a sync after one edit, and of a search | exactly its cap: files whose module edges are computed, rows the vector sweep reads, vectors scored | unit tests in `ktesio-index` and `ktesio-context` |
+| File system calls per record | exactly its cap: 1 open, 3 stats and 2 reads for `status` and `recall <id>`, 1 stat for a sync with nothing to do | `scripts/syscalls.py` (Linux) |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
 | Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 16 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
@@ -71,6 +74,8 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 `bench-scale.py` shows how CPU time and memory grow with the repo (Unix). It runs the main commands on generated repos of 400 and 2,000 records, and of 500 and 5,000 source files with a fresh `git worktree` of each, and prints the median CPU and the peak memory at each size, then each ratio: a command's CPU over its CPU at the smallest size, and a new worktree's first sync over the repo's own. All of it is measured only; a change that stops a command growing adds its ratio to `LIMITS` in the script (`dec-tbrb4j`). `--tier full` goes up to 10,000 records and 50,000 files. The `scale` workflow runs that weekly on `main` with the model off and on, and for a branch with `gh workflow run scale.yml --ref <branch>`: take Linux figures from its log, since the same work costs several times the CPU on macOS.
 
 `spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap, listing the calls. It also fails when a command starts fewer than its cap, so a change that cuts a count must lower the cap in the same PR.
+
+The counts of work are held the same way, so a change that does less must lower the cap in the same PR (`dec-n9t51z`). `syscalls.py` runs each command under `strace` on 400 and 4,000 records and compares the calls each record adds. To run it away from Linux, give a container a Linux build of `ktb` with `git`, `python3` and `strace`.
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
 

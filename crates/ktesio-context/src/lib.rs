@@ -161,6 +161,12 @@ fn fts_records(store: &Store, q: &str, k: usize) -> Result<Vec<(i64, bool)>> {
     rows.collect::<std::result::Result<_, _>>().map_err(st_err)
 }
 
+// Vectors scored on this thread, for the test that holds the count.
+#[cfg(test)]
+thread_local! {
+    static SCORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Brute-force cosine over quantized vectors. `sql` selects (id, vector).
 /// Hits more than `band` below the best one are dropped, so a query that
 /// matches one record well does not drag in every other one.
@@ -172,6 +178,8 @@ fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize, band: f32) -> Result<Ve
         let id: i64 = r.get(0).map_err(st_err)?;
         let v = r.get_ref(1).map_err(st_err)?.as_blob().unwrap_or(&[]);
         let s = Vector::dot(q, v);
+        #[cfg(test)]
+        SCORED.set(SCORED.get() + 1);
         if best.len() < k || s > best[best.len() - 1].0 {
             let pos = best.partition_point(|(x, _)| *x >= s);
             best.insert(pos, (s, id));
@@ -1085,8 +1093,90 @@ pub fn index_summary(store: &Store) -> Result<BTreeMap<&'static str, u64>> {
 }
 
 #[cfg(test)]
+#[path = "../tests/tiny_model/mod.rs"]
+mod tiny_model;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder removed when the test ends, failing or not.
+    struct Tmp(std::path::PathBuf);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Vectors scored in a repo of `files` files with one exported symbol
+    /// each and `records` records, all with a vector: by a pack for task
+    /// text, a record search for ten matches and one for a hundred.
+    fn scored(files: usize, records: usize) -> [usize; 3] {
+        let t =
+            Tmp(std::env::temp_dir().join(format!("ktesio-scored-{files}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&t.0);
+        let put = |rel: &str, text: String| {
+            let p = t.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let model = t.0.join(".models/a");
+        tiny_model::tiny_model(&model);
+        put(
+            "ktesio.toml",
+            format!("[index]\nmodel = {:?}\n", model.display().to_string()),
+        );
+        for i in 0..files {
+            put(
+                &format!("src/f{i}.rs"),
+                format!("//! Config {i}.\n\npub fn parse_{i}() {{}}\n"),
+            );
+        }
+        for i in 0..records {
+            put(
+                &format!(".ktesio/decisions/dec-{i:06}.md"),
+                format!(
+                    "+++\nid = \"dec-{i:06}\"\nkind = \"decision\"\ntitle = \"Config {i}\"\n\
+                     created = \"2026-12-01\"\n+++\n\nParse the config once.\n"
+                ),
+            );
+        }
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut store = Store::open(&t.0).unwrap();
+        let count = |f: &mut dyn FnMut()| {
+            SCORED.set(0);
+            f();
+            SCORED.get()
+        };
+        let pack = count(&mut || {
+            let args = PackArgs {
+                task: "parse config files".into(),
+                ..PackArgs::default()
+            };
+            pack(&repo, &cfg, &mut store, args).unwrap();
+        });
+        let m = ktesio_index::model(&store, &cfg, ktesio_index::Fetch::No).unwrap();
+        let recall = |k: usize| {
+            count(&mut || {
+                recall_text(&store, Some(&m), "parse config", k).unwrap();
+            })
+        };
+        [pack, recall(10), recall(100)]
+    }
+
+    /// int-asf52b#ac7: how many vectors a search scores, at two repo sizes:
+    /// a pack every symbol, module and record once, a record search every
+    /// record once, and once more for a page past the fixed depth. A count
+    /// over its cap is a regression; one under it lowers the cap here.
+    #[test]
+    fn vectors_scored_per_search() {
+        assert_eq!(
+            [scored(10, 30), scored(40, 120)],
+            [[50, 30, 60], [200, 120, 240]],
+            "lower a cap that is too high; raise none without a measured reason"
+        );
+    }
 
     #[test]
     fn terms() {
