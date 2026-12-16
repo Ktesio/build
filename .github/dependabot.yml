@@ -1,7 +1,9 @@
 version: 2
 updates:
   # Minor and patch bumps arrive as one grouped PR a month; majors come one by
-  # one. Security updates are not batched: they open as soon as an advisory lands.
+  # one. Security updates are not batched: they open as soon as GitHub's
+  # advisory database has one. It lacks some RustSec advisories, so the deny
+  # workflow reads those.
   - package-ecosystem: cargo
     directory: /
     schedule:

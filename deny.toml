@@ -1,0 +1,17 @@
+# What `cargo deny --locked check advisories sources licenses` fails on, in
+# .github/workflows/deny.yml. Dependabot reads GitHub's advisory database only,
+# which lacks some RustSec advisories (dec-cr807j).
+
+[advisories]
+yanked = "deny"
+# An advisory that does not reach ktb goes here with the reason, until a fixed
+# version is out: { id = "RUSTSEC-0000-0000", reason = "..." }
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+# The licences of everything linked into the released binary.
+[licenses]
+allow = ["Apache-2.0", "MIT", "BSL-1.0", "Unicode-3.0", "Zlib"]
