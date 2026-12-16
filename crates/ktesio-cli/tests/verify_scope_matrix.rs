@@ -971,6 +971,22 @@ fn a_planned_task() {
         "{e}"
     );
     run.before.unchanged(&run.r.state(), &run.what);
+
+    // int-15zrzw#ac6: a task file removed from the index with `--cached` but
+    // still in the tree and not ignored stays tracked in the planned commit.
+    let r = base.copy("untrack-kept");
+    r.put(WORK, &(r.read(WORK) + "done\n"));
+    let kept = "src/own/edit.txt";
+    r.git(&["rm", "-q", "--cached", kept]);
+    let v = r.verify(Flag::Commit).unwrap();
+    assert_eq!(v["next"], "done", "{v}");
+    assert!(!r.committed().contains(kept), "{kept} was committed: {v}");
+    assert!(
+        r.git(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .lines()
+            .any(|l| l == kept),
+        "{kept} was deleted from HEAD: {v}"
+    );
 }
 
 #[test]
@@ -1019,6 +1035,23 @@ fn free_text() {
     let paths = r.git(&["ls-tree", "-r", "--name-only", "HEAD"]);
     let records = ".ktesio/.gitignore\n.ktesio/intents/int-aaaaaa.md\n";
     assert_eq!(paths, records, "{v}");
+
+    // int-15zrzw#ac6: `--tracked` leaves untracked files out, so a staged
+    // `--cached` removal of an unignored file commits the deletion.
+    let r = base.copy("untrack-kept-tracked");
+    r.put(WORK, &(r.read(WORK) + "done\n"));
+    let kept = "src/own/edit.txt";
+    r.git(&["rm", "-q", "--cached", kept]);
+    let v = r.verify(Flag::Tracked).unwrap();
+    assert_eq!(v["next"], "done", "{v}");
+    assert!(r.committed().contains(kept), "{kept} not committed: {v}");
+    assert!(
+        !r.git(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .lines()
+            .any(|l| l == kept),
+        "{kept} stayed in HEAD: {v}"
+    );
+    assert!(r.root().join(kept).is_file());
 }
 
 #[test]
