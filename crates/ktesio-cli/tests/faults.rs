@@ -32,6 +32,12 @@ enum Fault {
     Xcrun,
     /// Every call takes this many seconds (2 at most).
     Slow(&'static str),
+    /// The real git, whose `core.fsmonitor` hook never answers, with 2 s
+    /// to a call.
+    Hook,
+    /// `git status` takes the index lock and ends on SIGKILL only, with
+    /// 2 s to a call.
+    Stuck,
 }
 use Fault::*;
 
@@ -81,6 +87,7 @@ use Want::*;
 const OWNER: &str = "detected dubious ownership";
 const SAFE: &str = "git config --global --add safe.directory";
 const NO_GIT: &str = "git is not on PATH";
+const HANGS: &str = "no answer in 2 s, so it was stopped; a `core.fsmonitor` hook";
 const VERIFY: &[&str] = &["verify", "TASK"];
 const COMMIT: &[&str] = &["verify", "TASK", "--commit", "--tracked"];
 const TASK_COMMIT: &[&str] = &["verify", "TASK", "--commit"];
@@ -120,6 +127,12 @@ const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     (SYNC, Planned, Owner, Says(SAFE)),
     (SYNC, Planned, Missing, Says(NO_GIT)),
     (SYNC, Planned, FailOn(" ls-files "), Says(OWNER)),
+    // Git hangs.
+    (STATUS, Planned, Hook, Env(HANGS)),
+    (SYNC, Planned, Hook, Env(HANGS)),
+    (CHECK, Planned, Hook, Env(HANGS)),
+    (VERIFY, Planned, Hook, Env(HANGS)),
+    (VERIFY, Planned, Stuck, Env(HANGS)),
     // One read fails.
     (VERIFY, Free, FailOn(" status "), Env(OWNER)),
     (VERIFY, Free, FailOn(" diff --raw "), Uncached),
@@ -309,6 +322,15 @@ impl Repo {
                 r#"#!/bin/sh
 all=" $* "
 case "$FAULT" in
+stuck)
+    case "$all" in *" status "*)
+        trap '' TERM
+        : >"$2/.git/index.lock"
+        echo $$ >>"$0.pids"
+        while :; do sleep 1; done
+        ;;
+    esac
+    ;;
 slow) sleep "$FAULT_ON" ;;
 xcrun)
     echo "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun" >&2
@@ -333,6 +355,24 @@ exec '{}' "$@"
         )
         .unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A file monitor that hangs in a child of its own.
+        let hook = self.dir.join("shim/hook");
+        let text = "#!/bin/sh\necho $$ >>\"$(dirname \"$0\")/git.pids\"\nsleep 300\necho late\n";
+        std::fs::write(&hook, text).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Those of the hanging gits and hooks still there.
+    fn hung(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("shim/git.pids"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|pid| {
+                let o = Command::new("kill").args(["-0", pid]).output().unwrap();
+                o.status.success()
+            })
+            .map(str::to_string)
+            .collect()
     }
 
     fn root(&self) -> PathBuf {
@@ -371,9 +411,8 @@ exec '{}' "$@"
         )
     }
 
-    /// Run `ktb`, with git faulty when `fault` says so.
-    fn run(&self, args: &[&str], stdin: &str, fault: Option<Fault>) -> Output {
-        use std::io::Write;
+    /// `ktb` with git faulty when `fault` says so.
+    fn cmd(&self, args: &[&str], fault: Option<Fault>) -> Command {
         let bin = env!("CARGO_BIN_EXE_ktb");
         let path = match fault {
             Some(Missing) => self.dir.join("bare").display().to_string(),
@@ -384,6 +423,7 @@ exec '{}' "$@"
                 std::env::var("PATH").unwrap_or_default()
             ),
         };
+        let hook = self.dir.join("shim/hook").display().to_string();
         let env: Vec<(&str, &str)> = match fault {
             None | Some(Missing) => vec![],
             Some(Fail) => vec![("FAULT", "fail")],
@@ -395,9 +435,16 @@ exec '{}' "$@"
             }
             Some(Owner) => vec![("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")],
             Some(Slow(s)) => vec![("FAULT", "slow"), ("FAULT_ON", s)],
+            Some(Hook) => vec![
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+                ("GIT_CONFIG_VALUE_0", &hook),
+                ("KTESIO_GIT_TIMEOUT_S", "2"),
+            ],
+            Some(Stuck) => vec![("FAULT", "stuck"), ("KTESIO_GIT_TIMEOUT_S", "2")],
         };
-        let mut child = Command::new(bin)
-            .args(args)
+        let mut c = Command::new(bin);
+        c.args(args)
             .current_dir(self.root())
             .env_clear()
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
@@ -410,9 +457,14 @@ exec '{}' "$@"
             .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        c
+    }
+
+    /// Run `ktb`, with git faulty when `fault` says so.
+    fn run(&self, args: &[&str], stdin: &str, fault: Option<Fault>) -> Output {
+        use std::io::Write;
+        let mut child = self.cmd(args, fault).spawn().unwrap();
         child
             .stdin
             .take()
@@ -481,6 +533,16 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
     if t0.elapsed() > LIMIT {
         bad.push(format!("answered after {:?}", t0.elapsed()));
     }
+    if matches!(fault, Hook | Stuck) && !r.dir.join("shim/git.pids").exists() {
+        bad.push("nothing hung".into());
+    }
+    let hung = r.hung();
+    if !hung.is_empty() {
+        bad.push(format!("still running: {hung:?}"));
+    }
+    if r.root().join(".git/index.lock").exists() {
+        bad.push("index.lock was left".into());
+    }
     let (code, v) = (o.status.code(), reply(&o));
     let said = format!("exit {code:?}: {v}{}", String::from_utf8_lossy(&o.stderr));
     let commit = args.contains(&"--commit");
@@ -528,7 +590,7 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
         .collect()
 }
 
-/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8: every row of the table
+/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8, int-t08761#ac12: every row of the table
 /// holds, four at a time.
 #[test]
 fn every_command_holds_under_its_fault() {
@@ -692,4 +754,46 @@ fn doctor_says_what_git_runs_with() {
         assert!(how.contains(part), "{part}: {how}");
     }
     assert!(fallback.contains("git fetch --unshallow"), "{fallback}");
+}
+
+/// int-t08761#ac12: a git that hangs costs an MCP server one call, whose
+/// error names it: the next one is answered.
+#[test]
+fn an_mcp_server_outlives_a_git_that_hangs() {
+    use std::io::Write;
+    let r = Repo::scene("mcp", Planned);
+    let call = |id: u32, name: &str, args: Value| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": name, "arguments": args}})
+    };
+    let lines = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        call(2, "status", json!({})),
+        call(3, "recall", json!({"ids": ["int-aaaaaa"]})),
+    ];
+    let t0 = Instant::now();
+    let mut child = r.cmd(&["mcp"], Some(Hook)).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for l in &lines {
+        writeln!(stdin, "{l}").unwrap();
+    }
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    assert!(t0.elapsed() < LIMIT, "{:?}", t0.elapsed());
+    let text = String::from_utf8_lossy(&o.stdout);
+    let reply = |id: u32| -> Value {
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("no reply to {id}: {text}"))
+    };
+    let hung = reply(2).to_string();
+    assert!(hung.contains(HANGS), "{hung}");
+    let next = reply(3);
+    assert_ne!(next["result"]["isError"], true, "{next}");
+    assert!(next.to_string().contains("Change a"), "{next}");
+    assert!(r.hung().is_empty(), "the hook is gone");
 }

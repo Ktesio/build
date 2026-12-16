@@ -33,7 +33,7 @@ pub(crate) fn own_checkout(root: &Path) -> Result<()> {
     );
     let root = real(root);
     let own = match root.ancestors().find(|d| d.join(".git").exists()) {
-        Some(at) => crate::bounded::git_dir(at).is_some_and(|d| real(&d) == dir) && at == top,
+        Some(at) => ktesio_model::git_dir(at).is_some_and(|d| real(&d) == dir) && at == top,
         None => root.starts_with(&top),
     };
     if own {

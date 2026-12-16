@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use ktesio_hosts::{Runner, Usage};
-use ktesio_model::{Config, Error, Repo, Result, Tier, git, signal};
+use ktesio_model::{Config, Error, Repo, Result, Tier, git, git_write, signal};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::Serialize;
@@ -719,7 +719,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
 /// the stash commit's sha, or None when nothing was stashed. The sha keeps
 /// naming this stash after later stashes shift `stash@{0}`.
 pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
-    let push = git(
+    let push = git_write(
         root,
         &[
             "stash",

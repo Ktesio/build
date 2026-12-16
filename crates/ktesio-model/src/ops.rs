@@ -111,6 +111,13 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
         (p, review.and_then(|h| h.join().ok().flatten()))
     });
+    // Git said nothing: no state of the repo to report, and the next call
+    // would hang as long.
+    if let Some(e) = &p.git
+        && e.fault == crate::GitFault::TimedOut
+    {
+        return Err(e.clone().into());
+    }
     Ok(StatusOut {
         host: host.map(str::to_string),
         tiers,

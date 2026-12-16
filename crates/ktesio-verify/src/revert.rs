@@ -3,15 +3,15 @@
 
 use std::path::Path;
 
-use ktesio_model::{Error, Repo, Result, git};
+use ktesio_model::{Error, Repo, Result, git, git_write};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 
 use crate::st;
 
-/// [`git`], with git's own first line for an error.
+/// [`git_write`], with git's own first line for an error.
 fn run(root: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    git(root, args).map_err(|e| e.line)
+    git_write(root, args).map_err(|e| e.line)
 }
 
 /// The first line git wrote to stderr (empty when it said nothing),
@@ -197,9 +197,9 @@ pub(crate) fn revert_keep_records(
         if !add.is_empty() {
             let mut a = vec!["reset", "-q", "--"];
             a.extend(add);
-            let _ = git(root, &a);
+            let _ = git_write(root, &a);
         }
-        let _ = git(root, &["revert", "--abort"]);
+        let _ = git_write(root, &["revert", "--abort"]);
         match run(root, &["reset", "-q", "--merge", head]) {
             Ok(_) => f,
             Err(w) => Fail::Stuck(Box::new(f), w),

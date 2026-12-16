@@ -3,11 +3,13 @@
 //! (an MCP server answers one call at a time).
 
 use std::fs::File;
-use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+
+use ktesio_model::{drop_own_lock, git_dir, own_group};
 
 /// Between SIGTERM, on which git removes its `index.lock`, and SIGKILL.
 #[cfg(unix)]
@@ -75,15 +77,14 @@ pub(crate) fn run(
         .stdin(stdin)
         .stdout(out.try_clone()?)
         .stderr(err.try_clone()?);
-    let group = !(std::io::stdin().is_terminal() || std::io::stderr().is_terminal());
+    let group = own_group();
     #[cfg(unix)]
     if group {
         use std::os::unix::process::CommandExt;
         c.process_group(0);
     }
     let before = head_or_ask(root);
-    // Coarse file times (a whole second on some file systems) round down.
-    let started = SystemTime::now() - Duration::from_secs(2);
+    let started = SystemTime::now();
     let t0 = Instant::now();
     let mut child = c.spawn()?;
     let mut pause = Duration::from_millis(2);
@@ -171,19 +172,6 @@ fn stop(child: &mut std::process::Child, group: bool) -> bool {
     }
 }
 
-/// Remove the `index.lock` a git killed outright left, when it is new
-/// enough to be that git's (or a hook's), not one made before it started.
-fn drop_own_lock(root: &Path, started: SystemTime) {
-    let Some(dir) = git_dir(root) else { return };
-    let lock = dir.join("index.lock");
-    let ours = std::fs::metadata(&lock)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t >= started);
-    if ours {
-        let _ = std::fs::remove_file(lock);
-    }
-}
-
 /// What HEAD names.
 #[derive(PartialEq)]
 enum Head {
@@ -225,16 +213,6 @@ pub(crate) fn head_commit(root: &Path) -> Option<String> {
         Head::At(sha) => Some(sha),
         _ => None,
     }
-}
-
-/// The git dir of the worktree at `root`, from its `.git` dir or file.
-pub(crate) fn git_dir(root: &Path) -> Option<PathBuf> {
-    let dot = root.join(".git");
-    if dot.is_dir() {
-        return Some(dot);
-    }
-    let d = std::fs::read_to_string(&dot).ok()?;
-    Some(root.join(d.strip_prefix("gitdir:")?.trim()))
 }
 
 /// The commit HEAD names, read from the git dir's files: no git process.

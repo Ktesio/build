@@ -13,7 +13,9 @@ use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ktesio_embed::{Fetch, Model, Vector, split_ident};
-use ktesio_model::{Config, GitError, Kind, Repo, git, in_git, path_matches};
+use ktesio_model::{
+    Config, GitError, GitFault, GitRead, Kind, Repo, git, git_start, in_git, path_matches,
+};
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
 use rayon::prelude::*;
@@ -312,41 +314,6 @@ impl Models {
     }
 }
 
-/// `git rev-parse HEAD`, started before the files are listed and read after,
-/// so the two run at once. Waited on when dropped unread.
-struct Head(Option<std::process::Child>);
-
-impl Head {
-    fn start(root: &Path) -> Head {
-        Head(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(["rev-parse", "HEAD"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok(),
-        )
-    }
-
-    fn read(mut self) -> Option<String> {
-        let out = self.0.take()?.wait_with_output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-}
-
-impl Drop for Head {
-    fn drop(&mut self) {
-        if let Some(mut c) = self.0.take() {
-            let _ = c.wait();
-        }
-    }
-}
-
 struct Parsed {
     path: String,
     hash: i64,
@@ -446,9 +413,10 @@ fn sync_once(
     let max = cfg.index.max_file_kb as u64 * 1024;
 
     // 1. What is on disk, and HEAD alongside.
-    let head = Head::start(root);
+    let head = git_start(root, &["rev-parse", "HEAD"]);
     let paths = match list_files(root, &cfg.index.skip) {
         Ok(p) => p,
+        Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
         Err(e) => return kept(store, cfg, &e, t0).map(Some),
     };
     // Read before the write lock: only to choose what to parse, never for
@@ -587,7 +555,11 @@ fn sync_once(
 
     // 2d. Nothing to do: no write lock, no write. HEAD counts only when
     // git names one, as nothing is written without it.
-    let head = head.read();
+    let head = match head.and_then(GitRead::output) {
+        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
+        _ => None,
+    };
     let marker = root.join(".ktesio/cache/synced");
     let head_same = match &head {
         None => true,
