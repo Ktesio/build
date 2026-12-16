@@ -25,6 +25,12 @@ python3 scripts/bench-recall.py target/release/ktb    # recall hit@1 >= 62%, hit
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 
+When you change how records, plans or the index are written, and before a release, run the kill test as well (not in CI; about 15 s, up to a minute on a loaded machine):
+
+```sh
+python3 scripts/chaos.py target/release/ktb           # kill -9 during sync, record and plan, 120 times; nothing may break
+```
+
 When you change embeddings, ranking or the model, compare with `--model <spec>` and update `scripts/bench-recall.json` when a target moves. The floors apply to the commit it pins (`corpus`), so a new record cannot fail them; HEAD's figures are only reported.
 
 ## Rules

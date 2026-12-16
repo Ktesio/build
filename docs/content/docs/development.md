@@ -86,6 +86,10 @@ The counts of work are held the same way, so a change that does less must lower 
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
 
+### Kill test
+
+`python3 scripts/chaos.py target/release/ktb` (Unix) runs `sync --full`, `record` and `plan` in a generated repo of 400 records, 120 times in all, and kills each with `kill -9` at a random moment. After every kill `ktb status` and `ktb sync` have to exit 0, every record has to load and the index has to pass SQLite's integrity check; at the end no temp file may be left under `.ktesio/`. A failure prints the command, the delay and the seed: `--seed` repeats the delays, `--runs` sets the count. It takes about 15 seconds, up to a minute on a loaded machine. CI does not run it, since it depends on chance; `crates/ktesio-cli/tests/chaos.rs` runs six rounds of it and checks that it sees damage. Run it when you change how records, plans or the index are written, and before a release.
+
 ### Measure coverage locally
 
 Coverage counts the `ktb` binaries the CLI tests spawn as well as the tests themselves. Install [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), then run it:

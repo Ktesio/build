@@ -41,6 +41,8 @@ python3 scripts/bench-recall.py target/release/ktb
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 
+If you change how records, plans or the index are written, also run `python3 scripts/chaos.py target/release/ktb`, which kills `ktb` 120 times while it writes and checks that nothing broke. CI does not run it. It takes about 15 seconds.
+
 A separate CI job holds line coverage of the workspace at 90% or more. [Development](docs/content/docs/development.md) says how to measure it locally.
 
 A change that makes Ktesio Build slower or its replies bigger needs a reason in the pull request.
