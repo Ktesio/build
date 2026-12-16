@@ -40,7 +40,7 @@
       "why": "stories in another order",
       "file": "_bmad-output/planning-artifacts/epics.md",
       "above": ["### Story 1.2:", "### Story 1.3:", "### Story 1.1:"],
-      "expect": ["changed 1: Members"]
+      "expect": []
     },
     {
       "edit": "moved",

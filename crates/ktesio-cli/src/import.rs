@@ -2785,6 +2785,8 @@ struct Ctx<'a> {
     hand: Vec<Hand>,
     /// Source locations (`path@key`) of live imported records.
     live_locs: std::collections::BTreeSet<String>,
+    /// The section digest of each, when its `source` has one.
+    live_digests: BTreeMap<String, String>,
     /// Stories a hand-written intent stands for.
     matched: Vec<Matched>,
     /// The checks of each live imported intent (its parts' with them), by
@@ -2935,6 +2937,7 @@ impl<'a> Ctx<'a> {
             epics: Vec::new(),
             hand: Vec::new(),
             live_locs: Default::default(),
+            live_digests: BTreeMap::new(),
             matched: Vec::new(),
             priors: Default::default(),
             ledger: Vec::new(),
@@ -3038,6 +3041,10 @@ impl<'a> Ctx<'a> {
             let tags = &r.meta.tags;
             if !r.meta.source.is_empty() {
                 self.live_locs.insert(loc(&r.meta.source).to_string());
+                if let Some(d) = section_digest(&r.meta.source).1 {
+                    self.live_digests
+                        .insert(loc(&r.meta.source).to_string(), d.to_string());
+                }
                 if r.meta.kind == Kind::Intent && !tags.iter().any(|t| t == "part") {
                     let mut p = Prior::default();
                     p.add(&r.body);
@@ -4423,19 +4430,26 @@ impl<'a> Ctx<'a> {
                 !(digests.is_empty() && hand_digests.is_empty())
                     && i.tags.iter().any(|t| t == "epic")
             }) {
-                let join =
-                    |ds: &[String]| format!("{:08x}", xxh3_64(ds.join(" ").as_bytes()) as u32);
-                let files = if digests.is_empty() {
-                    String::new()
-                } else {
-                    join(&digests)
+                let join = |files: &[String], hand: &[String]| -> String {
+                    let one = |ds: &[String]| match ds {
+                        [] => String::new(),
+                        _ => format!("{:08x}", xxh3_64(ds.join(" ").as_bytes()) as u32),
+                    };
+                    match hand {
+                        [] => one(files),
+                        _ => format!("{}h{}", one(files), one(hand)),
+                    }
                 };
-                let hand = if hand_digests.is_empty() {
-                    String::new()
-                } else {
-                    format!("h{}", join(&hand_digests))
-                };
-                it.source = format!("{}.{files}{hand}", it.source);
+                // Sorted, so stories in another order are no change. A
+                // record from before that keeps the order it was read in.
+                let mut d = join(&digests, &hand_digests);
+                let was = self.live_digests.get(loc(&it.source));
+                if !was.is_some_and(|w| digests_agree(w, &d)) {
+                    digests.sort();
+                    hand_digests.sort();
+                    d = join(&digests, &hand_digests);
+                }
+                it.source = format!("{}.{d}", it.source);
                 it.section = format!("{}@{}", e.src, clip(&e.key, 60));
             }
         }
@@ -8479,6 +8493,44 @@ mod tests {
             b.contains("ac7: seven\nac2: first\nac1: one\nac5: five\nac3: five again\nac4: last\n"),
             "{b}"
         );
+    }
+
+    /// int-15zrzw#ac7: an epic whose section digest an older ktb joined in
+    /// the stories' order, not sorted, stays `same`.
+    #[test]
+    fn an_epic_digest_in_story_order_stays_same() {
+        let digest = |source: &str| section_digest(source).1.unwrap().to_string();
+        let mut unsorted = 0;
+        for order in [["1.1: Join", "1.2: Leave"], ["1.2: Leave", "1.1: Join"]] {
+            let root = tmp("digest-order");
+            let _rm = Rm(root.clone());
+            std::fs::create_dir_all(root.join(".ktesio")).unwrap();
+            let mut epics = String::from("# Shed\n\n## Epic 1: Members\n\nPeople join.\n");
+            for s in order {
+                epics.push_str(&format!("\n### Story {s}\n\n- as {s} says\n"));
+                let file = format!("{}.md", s.replace(['.', ' '], "-").replace(':', ""));
+                write(
+                    &root,
+                    &format!("_bmad-output/implementation-artifacts/{file}"),
+                    &format!("# Story {s}\n\n## Acceptance Criteria\n\n- it works\n"),
+                );
+            }
+            write(&root, "_bmad-output/planning-artifacts/epics.md", &epics);
+            let repo = Repo::new(root.clone());
+            let out = import(&repo, "bmad", false, false, &[], &[]).unwrap();
+            let of = |t: &str| out.items.iter().find(|i| i.title == t).unwrap();
+            let joined = order.map(|s| digest(&of(s).source)).join(" ");
+            let old = format!("{:08x}", xxh3_64(joined.as_bytes()) as u32);
+            let epic = of("1: Members");
+            let new = digest(&epic.source);
+            unsorted += usize::from(old != new);
+            let p = root.join(format!(".ktesio/intents/{}.md", epic.id));
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, text.replace(&new, &old)).unwrap();
+            let again = import(&repo, "bmad", true, false, &[], &[]).unwrap();
+            assert!(again.items.iter().all(|i| i.state == "same"), "{order:?}");
+        }
+        assert_eq!(unsorted, 1);
     }
 
     /// int-0sv1ab#ac2: checks that do not fit one record become part
