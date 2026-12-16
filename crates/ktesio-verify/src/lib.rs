@@ -17,6 +17,7 @@ mod quiet;
 mod revert;
 mod rules;
 mod run;
+mod stopped;
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -124,7 +125,8 @@ pub struct VerifyOut {
     pub review: Review,
     /// What to do next: `done`, `retry` (same tier, failure in context),
     /// `escalate` (one tier up), `stop` (only this branch stops), or
-    /// `pause` (an assumption must be settled first, and nothing was run;
+    /// `pause` (an assumption must be settled first, or a stopped rebase,
+    /// cherry-pick or the like finished, and nothing was run;
     /// or the checks passed and the commit is held over tracked changes it
     /// would leave out).
     pub next: String,
@@ -270,6 +272,8 @@ pub struct Changes {
     pub files: Vec<String>,
     /// Untracked, unignored paths, each file on its own, unfiltered.
     pub untracked: Vec<String>,
+    /// Paths a merge of any kind left unresolved in the index.
+    pub unmerged: Vec<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -306,6 +310,9 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         if xy == "??" {
             c.untracked.push(path.to_string());
+        }
+        if matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU") {
+            c.unmerged.push(path.to_string());
         }
         c.files.push(path.to_string());
     }
@@ -844,13 +851,6 @@ fn split_staged(
     } else {
         Ok(Some((mine, theirs)))
     }
-}
-
-/// A cherry-pick or revert stopped in this checkout, for its commit.
-fn picking(repo: &Repo) -> bool {
-    ["CHERRY_PICK_HEAD", "REVERT_HEAD"]
-        .iter()
-        .any(|h| git(&repo.root, &["rev-parse", "-q", "--verify", h]).is_some())
 }
 
 /// A file under the git dir holding `msg`, for `git commit -F`: named by
@@ -2278,6 +2278,7 @@ pub fn verify(
     let Changes {
         files: all,
         untracked,
+        unmerged,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -2347,8 +2348,12 @@ pub fn verify(
     // A merge in progress is concluded here as a merge and as nobody's
     // work: checked like any change, then committed under the message git
     // prepared, with no trailers and no attempt counted.
-    let merging = in_git
-        && gitread::find(&repo.root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?.is_some();
+    let op = if in_git {
+        stopped::operation(&repo.root)?
+    } else {
+        None
+    };
+    let merging = op == Some(stopped::Op::Merge);
     if merging {
         if planned.is_some() && t.status != "done" {
             return Err(Error::usage(format!(
@@ -2364,6 +2369,15 @@ pub fn verify(
         return Err(Error::usage(
             "a message is for the commit: pass `--commit` (`commit: true`) with it",
         ));
+    }
+    // Another operation's commit is that operation's: a verify commit inside
+    // a stopped rebase would take it over, markers and all. Like a spent
+    // leash this is a pause: nothing runs and no attempt is counted.
+    if let Some(why) = stopped::refusal(op, &unmerged, a.commit) {
+        out.failure = why;
+        out.next = "pause".into();
+        out.ms = t0.elapsed().as_millis() as u64;
+        return Ok(out);
     }
     // None before the first commit, and with no git repo.
     let head = if in_git {
@@ -2990,12 +3004,7 @@ pub fn verify(
             let index = if merging {
                 None
             } else {
-                // An index git can't write as a tree (a stopped
-                // cherry-pick's conflicts) has nothing to restore.
-                let o = git_waiting(repo, &["write-tree"], "", LOCK_WAIT)?;
-                o.status
-                    .success()
-                    .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+                Some(git_checked(repo, &["write-tree"], "", LOCK_WAIT)?)
             };
             let intent_ref = if t.intent.is_empty() {
                 String::new()
@@ -3044,9 +3053,6 @@ pub fn verify(
                 )
                 .inspect(|moved| staged_moves.clone_from(moved))
                 .and_then(|moved| match &stray {
-                    // git refuses a partial commit while a cherry-pick
-                    // or revert stops: that one takes the index whole.
-                    Staging::Only(_) if picking(repo) => Ok(None),
                     Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
                     Staging::Except(_) => Ok(None),
                 })

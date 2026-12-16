@@ -70,7 +70,7 @@ Each task in the reply has a `status`:
 | --- | --- |
 | `done` | verified and committed |
 | `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash`, at the sha in `stash` |
-| `paused` | an assumption must be settled first, or its commit is held over changes it would leave out |
+| `paused` | an assumption must be settled first, a stopped rebase, cherry-pick or the like finished first, or its commit is held over changes it would leave out |
 | `skipped` | a task it depends on stopped or paused |
 | `capped` | a goal run's cap was reached before it started |
 | `interrupted` | Ctrl-C, SIGTERM or SIGHUP stopped it. Its work is in the tree |

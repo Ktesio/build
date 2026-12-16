@@ -141,6 +141,15 @@ While a merge is in progress, verify checks the merged tree like any change.
 
 Give verify free text or a done task. A task that isn't done is refused until the merge is concluded or dropped with `git merge --abort`.
 
+### Rebases, cherry-picks and stash pops
+
+Only a merge is concluded by verify. A rebase, cherry-pick, revert or `git am` that stopped has a commit of its own to make, under its own message, so verify makes none inside it. It answers `pause`, runs nothing and counts no attempt:
+
+- **With a path still unmerged**, with or without `--commit`. `failure` names the operation and the paths. A conflict a `git stash pop` left is refused the same way. `git add` or `git rm` settles a path.
+- **With every conflict added**, for `--commit` only. `ktb verify` without it checks the resolved tree.
+
+Finish the operation with the command `failure` names, such as `git rebase --continue`, then verify again. To make a stopped cherry-pick or revert the task's own commit instead, `git cherry-pick --quit` or `git revert --quit` ends it and keeps the changes. A rebase stopped between commits, by `edit`, `break` or a failed `exec`, takes verify's commits as usual.
+
 ## When a check fails
 
 `failure` holds the failed command and its output. Output over 40 lines is cut to the lines that say what failed:

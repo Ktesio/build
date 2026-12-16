@@ -265,11 +265,11 @@ fn the_tasks_own_paths_staged_late_go_in() {
     assert_eq!(staged(&r), ["src/other.txt"], "{v}");
 }
 
-/// int-r3v78c#ac3: a cherry-pick stopped on a conflict is concluded as
-/// before, every picked file with it, the sibling's too: git takes no
-/// partial commit then.
+/// int-t08761#ac6: a stopped cherry-pick's commit is its own, so a task
+/// gets none inside it. Ended with `--quit`, the changes it left are the
+/// task's to commit like any other, and what it staged stays staged.
 #[test]
-fn a_stopped_cherry_pick_commits_as_before() {
+fn a_stopped_cherry_pick_is_not_the_tasks_to_commit() {
     let r = Repo::new("pick", "true");
     let (a, _) = side_by_side(&r);
     r.git(&["checkout", "-qb", "side"]);
@@ -288,7 +288,14 @@ fn a_stopped_cherry_pick_commits_as_before() {
         .unwrap();
     assert!(!o.status.success(), "the pick stops on a.txt");
     r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    let o = r.run(&["verify", &a, "--commit", "--json"], "");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((&v["pass"], &v["next"]), (&json!(false), &json!("pause")));
+    assert_eq!(r.git(&["log", "-1", "--format=%s"]).trim(), "main", "{v}");
+    r.git(&["cherry-pick", "--quit"]);
     let v = r.ok(&["verify", &a, "--commit", "--json"], "");
     assert_eq!(v["next"], "done", "{v}");
-    assert_eq!(r.committed(), ["src/a.txt", "src/new.txt"], "{v}");
+    assert_eq!(r.committed(), ["src/a.txt"], "{v}");
+    assert_eq!(staged(&r), ["src/new.txt"], "{v}");
 }
