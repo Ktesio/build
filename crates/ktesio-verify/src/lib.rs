@@ -2269,17 +2269,26 @@ fn timed_out(r: &Ran, secs: u64) -> String {
 
 /// Why no planned task can be committed in this checkout now: a git
 /// operation stopped half way, a merge in progress or unmerged paths. It
-/// holds up every task alike, so `ktb run` asks before it pays for a host.
-pub fn unfinished(repo: &Repo) -> Result<Option<String>> {
+/// holds up every task alike, so `ktb run` asks before it pays for a host,
+/// and again when a task paused: `by_task` says its agent left it, so its
+/// changes are that task's. An error when git answers for another checkout,
+/// or not at all.
+pub fn unfinished(repo: &Repo, by_task: bool) -> Result<Option<String>> {
+    ktesio_model::own_checkout(&repo.root)?;
     let c = changes(repo)?;
     if !c.git {
         return Ok(None);
     }
     let op = stopped::operation(&repo.root)?;
-    Ok(if op == Some(stopped::Op::Merge) {
+    let to = if by_task {
+        stopped::To::Task
+    } else {
+        stopped::To::Run
+    };
+    Ok(if op.as_ref().is_some_and(|s| s.op == stopped::Op::Merge) {
         Some(format!("a merge is in progress: {}", stopped::MERGE_FIRST))
     } else {
-        stopped::refusal(op, &c.unmerged, true, true)
+        stopped::refusal(op.as_ref(), &c.unmerged, true, to)
     })
 }
 
@@ -2374,7 +2383,7 @@ pub fn verify(
     } else {
         None
     };
-    let merging = op == Some(stopped::Op::Merge);
+    let merging = op.as_ref().is_some_and(|s| s.op == stopped::Op::Merge);
     if merging {
         if planned.is_some() && t.status != "done" {
             return Err(Error::usage(format!(
@@ -2395,7 +2404,12 @@ pub fn verify(
     // Another operation's commit is that operation's: a verify commit inside
     // a stopped rebase would take it over, markers and all. Like a spent
     // leash this is a pause: nothing runs and no attempt is counted.
-    if let Some(why) = stopped::refusal(op, &unmerged, a.commit, planned.is_some()) {
+    let to = if planned.is_some() {
+        stopped::To::Task
+    } else {
+        stopped::To::Free
+    };
+    if let Some(why) = stopped::refusal(op.as_ref(), &unmerged, a.commit, to) {
         out.failure = why;
         out.next = "pause".into();
         out.ms = t0.elapsed().as_millis() as u64;
