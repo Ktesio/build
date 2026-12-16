@@ -279,6 +279,9 @@ pub struct Changes {
     pub untracked: Vec<String>,
     /// Paths a merge of any kind left unresolved in the index.
     pub unmerged: Vec<String>,
+    /// Staged paths with no file on disk that git does not call deleted:
+    /// outside what a sparse checkout holds.
+    pub sparse: Vec<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -318,6 +321,11 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         if matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU") {
             c.unmerged.push(path.to_string());
+        }
+        if matches!(xy, "M " | "A " | "T " | "R " | "C ")
+            && std::fs::symlink_metadata(repo.root.join(path)).is_err()
+        {
+            c.sparse.push(path.to_string());
         }
         c.files.push(path.to_string());
     }
@@ -927,8 +935,10 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
 /// id: the key follows the content, staged or not, as the patch did. None
 /// when what changed can't be read as a file, so its checks run uncached: no
 /// access, a name that isn't UTF-8, or a folder, which is a submodule or a
-/// nested repo whose own changes this repo's git doesn't list. None too when
-/// git can't give the diff.
+/// nested repo whose own changes this repo's git doesn't list. A linked
+/// worktree of this repo kept inside it is another checkout, no part of the
+/// tree under test, and is passed over. None too when git can't give the
+/// diff.
 /// `head` is None before the first commit: every file is in `files` then.
 fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
     let raw = match head {
@@ -979,6 +989,8 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
             // in its place, whose files are listed on their own.
             Err(_)
                 if gone.contains(f) && (p.is_dir() || std::fs::symlink_metadata(&p).is_err()) => {}
+            // Git status lists an untracked one as a folder, with its `/`.
+            Err(_) if f.ends_with('/') && ktesio_model::linked_worktree(&repo.root, &p) => {}
             Err(_) => return None,
         }
     }
@@ -1887,8 +1899,9 @@ fn read_failure(ran: &mut [Ran], text: &str) {
 /// For a planned task, only its own paths instead ([`Staging::Only`]).
 /// `wrote` turns true once a git call of it has written the index: a git
 /// that fails writes nothing, so a first call failing leaves nothing to
-/// restore.
-fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
+/// restore. A `sparse` path is staged as it should be: an older git would
+/// take `git rm --cached` of it for its deletion.
+fn stage(repo: &Repo, how: &Staging, sparse: &[String], wrote: &mut bool) -> Result<()> {
     let stray = match how {
         Staging::Except(s) => s,
         Staging::Only(own) => {
@@ -1896,6 +1909,7 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
             // already staged, `git rm --cached` takes both.
             let (here, gone): (Vec<&String>, Vec<&String>) = own
                 .iter()
+                .filter(|p| !sparse.contains(p))
                 .partition(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok());
             let spec = |ps: Vec<&String>| -> String {
                 ps.iter().map(|p| format!(":(literal){p}\0")).collect()
@@ -2309,6 +2323,7 @@ pub fn verify(
         files: all,
         untracked,
         unmerged,
+        sparse,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -3076,7 +3091,7 @@ pub fn verify(
             // A staging step that fails after another wrote the index
             // restores too.
             let mut wrote = false;
-            if let Err(e) = stage(repo, &stray, &mut wrote) {
+            if let Err(e) = stage(repo, &stray, &sparse, &mut wrote) {
                 return Err(if wrote {
                     restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), e)
                 } else {
@@ -3647,6 +3662,23 @@ mod tests {
         std::fs::rename(&sub, d.join("nest")).unwrap();
         std::fs::create_dir(&sub).unwrap();
         assert!(!keyed(&["nest/"]), "a nested repo");
+    }
+
+    /// int-t08761#ac2: a diff git can't give leaves no key, whatever the
+    /// files git status named.
+    #[test]
+    fn tree_key_needs_the_diff() {
+        let d = std::env::temp_dir().join(format!("kt-tree-nodiff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        assert!(git(&d, &["init", "-q"]).is_ok());
+        let files = ["a.txt".to_string()];
+        assert!(tree_key(&repo, None, &files).is_some());
+        // No commit for `git diff HEAD` to read.
+        assert_eq!(tree_key(&repo, Some("gone"), &files), None);
     }
 
     /// int-7j94kj#ac6: a changed file the key can't read (no access, or a
