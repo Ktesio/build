@@ -57,6 +57,8 @@ impl Repo {
         let o = Command::new("git")
             .args(args)
             .current_dir(self.root())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap();
         assert!(

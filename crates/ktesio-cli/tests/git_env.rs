@@ -49,6 +49,9 @@ impl Sandbox {
         let o = Command::new("git")
             .args(args)
             .current_dir(self.dir.join(at))
+            // Not the machine's git settings: signing, hooks, rerere.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap();
         assert!(
@@ -238,6 +241,8 @@ fn verify_runs_in_a_hook() {
         let o = Command::new("git")
             .args(["commit", "-qam", "by hand"])
             .current_dir(s.dir.join(at))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", s.dir.join("no-config"))
             .output()
             .unwrap();
         let said = std::fs::read_to_string(s.dir.join("said")).unwrap();

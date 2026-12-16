@@ -377,6 +377,19 @@ exec '{}' "$@"
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// [`Repo::hung`] once what was killed had 10 s to be reaped: until
+    /// then a busy machine still lists it.
+    fn still_hung(&self) -> Vec<String> {
+        let t0 = Instant::now();
+        loop {
+            let left = self.hung();
+            if left.is_empty() || t0.elapsed() > Duration::from_secs(10) {
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Those of the hanging gits and hooks still there.
     fn hung(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("shim/git.pids"))
@@ -402,6 +415,9 @@ exec '{}' "$@"
         Command::new("git")
             .args(args)
             .current_dir(self.root())
+            // Nor the machine's settings here: signing, hooks, rerere.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap()
     }
@@ -869,7 +885,7 @@ fn an_mcp_server_outlives_a_git_that_hangs() {
     let next = reply(3);
     assert_ne!(next["result"]["isError"], true, "{next}");
     assert!(next.to_string().contains("Change a"), "{next}");
-    assert!(r.hung().is_empty(), "the hook is gone");
+    assert!(r.still_hung().is_empty(), "the hook is gone");
 }
 
 /// int-t08761#ac12: git is waited for, not what its hook left running with
@@ -917,11 +933,7 @@ fn a_cancelled_ktb_leaves_no_git_behind() {
         .status()
         .unwrap();
     child.wait().unwrap();
-    let t0 = Instant::now();
-    while !r.hung().is_empty() && t0.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let left = r.hung();
+    let left = r.still_hung();
     for pid in &left {
         let _ = Command::new("kill").args(["-KILL", pid]).status();
     }

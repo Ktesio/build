@@ -61,6 +61,9 @@ impl Repo {
             .args(args)
             .current_dir(&self.at)
             .env("GIT_EDITOR", "true")
+            // Not the machine's git settings: signing, hooks, rerere.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap()
     }
