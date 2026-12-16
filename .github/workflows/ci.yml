@@ -67,7 +67,8 @@ jobs:
 
   msrv:
     # The minimum Rust that Cargo.toml declares (rust-version) still builds
-    # every target: `cargo install` users may run it. Keep the two in step.
+    # every target: `cargo install` users may run it.
+    # crates/ktesio-cli/tests/release.rs fails when the two differ.
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
