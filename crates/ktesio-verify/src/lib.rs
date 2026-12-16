@@ -282,6 +282,8 @@ pub struct Changes {
     pub unmerged: Vec<String>,
     /// Paths whose deletion is staged, the file gone or kept and ignored.
     pub removed: Vec<String>,
+    /// New paths marked with `git add -N`: tracked, with nothing staged.
+    pub noted: Vec<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -327,6 +329,9 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         if xy == "D " {
             c.removed.push(path.to_string());
+        }
+        if matches!(xy, " A" | " R" | " C") {
+            c.noted.push(path.to_string());
         }
         c.files.push(path.to_string());
     }
@@ -1907,9 +1912,9 @@ fn read_failure(ran: &mut [Ran], text: &str) {
 /// Stage the task's change: every tracked change but tool droppings and
 /// what it leaves out, and its new files, or for a planned task only its
 /// own paths ([`Staging`]). A file the checks made is in neither.
-/// `wrote` turns true once a git call of it has written the index: a git
-/// that fails writes nothing, so a first call failing leaves nothing to
-/// restore.
+/// `wrote` turns true once a git call of it may have written the index: a
+/// `git add` that refuses one path has staged the others. One that only
+/// waited for another git's lock has written nothing.
 fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
     let spec =
         |ps: &[&String]| -> String { ps.iter().map(|p| format!(":(literal){p}\0")).collect() };
@@ -1936,8 +1941,9 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
         }
     };
     for (args, spec) in calls.iter().filter(|(_, s)| !s.is_empty()) {
-        git_paths(repo, args, spec)?;
-        *wrote = true;
+        let ran = git_paths(repo, args, spec);
+        *wrote |= !matches!(&ran, Err(e) if e.msg().contains(HELD));
+        ran?;
     }
     Ok(())
 }
@@ -2183,7 +2189,8 @@ fn lock_named(err: &str) -> Option<&str> {
 /// dropped. After a lock that outlasted its wait the restore tries once:
 /// a sibling's commit may land meanwhile, and resetting the index to the
 /// old tree then would stage its reversal.
-fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error {
+/// A tree holds no `git add -N` mark, so those in `noted` are made again.
+fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, noted: &[String], e: Error) -> Error {
     let Some(tree) = tree else { return e };
     let wait = if e.msg().contains(HELD) {
         std::time::Duration::ZERO
@@ -2197,8 +2204,17 @@ fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ];
-    match git_checked(repo, &args, spec, wait) {
-        Ok(_) => e,
+    let mut done = git_checked(repo, &args, spec, wait).map(drop);
+    let noted: String = noted
+        .iter()
+        .filter(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok())
+        .map(|p| format!(":(literal){p}\0"))
+        .collect();
+    if done.is_ok() && !noted.is_empty() {
+        done = git_paths(repo, &["add", "-N"], &noted);
+    }
+    match done {
+        Ok(()) => e,
         Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
     }
 }
@@ -2330,6 +2346,7 @@ pub fn verify(
         untracked,
         unmerged,
         removed,
+        noted,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -2458,6 +2475,10 @@ pub fn verify(
         .iter()
         .filter(|f| !out.left_out.contains(f))
         .cloned()
+        .collect();
+    let noted: Vec<String> = noted
+        .into_iter()
+        .filter(|p| files.binary_search(p).is_ok())
         .collect();
     // The untracked files from before the slice, flagged on their own.
     let before = stray;
@@ -3107,7 +3128,7 @@ pub fn verify(
             let mut wrote = false;
             if let Err(e) = stage(repo, &stray, &mut wrote) {
                 return Err(if wrote {
-                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), e)
+                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), &noted, e)
                 } else {
                     e
                 });
@@ -3156,7 +3177,7 @@ pub fn verify(
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
                     let spec = staged_spec(&stray, &staged_moves);
-                    return Err(restore_index(repo, index.as_deref(), &spec, e));
+                    return Err(restore_index(repo, index.as_deref(), &spec, &noted, e));
                 }
             };
             let (only, msg_file) = match only {
@@ -3225,7 +3246,7 @@ pub fn verify(
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
                     let spec = staged_spec(&stray, &staged_moves);
-                    return Err(restore_index(repo, index.as_deref(), &spec, e));
+                    return Err(restore_index(repo, index.as_deref(), &spec, &noted, e));
                 }
             }
             // Only now: the commit is what they were due for.

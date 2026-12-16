@@ -477,12 +477,13 @@ impl Repo {
     fn copy(&self, n: &str) -> Repo {
         let dir = PathBuf::from(format!("{}-{n}", self.dir.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        copy_dir(&self.dir, &dir);
-        Repo {
+        let r = Repo {
             dir,
             id: self.id.clone(),
             task: self.task,
-        }
+        };
+        copy_dir(&self.dir, &r.dir);
+        r
     }
     fn root(&self) -> PathBuf {
         self.dir.join("repo")
@@ -870,7 +871,6 @@ fn doomed(base: &Repo, flag: Flag, name: &str) -> Run {
     let planless = matches!(base.task, Task::Free | Task::Merge);
     let mut given = cells(|_, n| !(planless && n == "old"));
     given.retain(|c| !holds(base.task, flag, c) && beside_others(c));
-    given.retain(|c| !c.1.ends_with("-noted"));
     Run::new(base, flag, name, &given)
 }
 
@@ -891,12 +891,26 @@ fn refused_commit(base: &Repo, flag: Flag) {
     run.before.unchanged(&run.r.state(), &run.what);
 }
 
+/// A path git will not stage, once it has staged others: the checks have it
+/// ignored.
+fn refused_path(base: &Repo) {
+    let run = doomed(base, Flag::Commit, "path");
+    run.r
+        .checks("mkdir -p .git/info; echo new.txt > .git/info/exclude");
+    let e = run.r.verify(run.flag).unwrap_err();
+    assert!(e.contains("ignored"), "{}: {e}", run.what);
+    assert!(!e.contains("not restored"), "{}: {e}", run.what);
+    run.r.rm(".git/info/exclude");
+    run.before.unchanged(&run.r.state(), &run.what);
+}
+
 #[test]
 fn a_planned_task() {
     let base = Repo::base(Task::Planned);
     planned(&base);
     meanwhile(&base, Flag::Commit);
     failing_check(&base);
+    refused_path(&base);
     refused_commit(&base, Flag::Commit);
 
     // What a sibling stages once the commit has begun outlives its failure.
@@ -937,6 +951,7 @@ fn a_task_with_no_files() {
     let base = Repo::base(Task::Whole);
     planned(&base);
     meanwhile(&base, Flag::Commit);
+    refused_path(&base);
     refused_commit(&base, Flag::Commit);
 }
 
