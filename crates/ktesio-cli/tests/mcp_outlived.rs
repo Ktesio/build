@@ -98,6 +98,33 @@ impl Repo {
     fn stamp(&self, text: &str) {
         std::fs::write(self.root().join(".ktesio/installed"), text).unwrap();
     }
+    fn folder(&self, name: &str) -> PathBuf {
+        let d = self.dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    /// `exe` with `args`, the environment of a host whose PATH is `dirs`
+    /// before the system's: no ktb of this machine.
+    fn cmd(&self, exe: &Path, dirs: &[&str], args: &[&str]) -> Command {
+        let mut path: Vec<PathBuf> = dirs.iter().map(|d| self.dir.join(d)).collect();
+        path.extend(["/usr/bin".into(), "/bin".into()]);
+        let mut c = Command::new(exe);
+        c.args(args)
+            .current_dir(self.root())
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("HOME", self.dir.join("home"))
+            .env("KTESIO_HOME", self.dir.join("home"))
+            .env("KTESIO_APPS_DIR", &self.dir)
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
+            .env("PATH", std::env::join_paths(path).unwrap());
+        c
+    }
+    /// The way back to this version, as the refusal names it.
+    fn full_sync(&self, exe: &Path) {
+        let o = self.cmd(exe, &[], &["sync", "--full"]).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+    }
     fn decisions(&self) -> usize {
         std::fs::read_dir(self.root().join(".ktesio/decisions")).map_or(0, Iterator::count)
     }
@@ -118,20 +145,13 @@ struct Mcp {
 }
 
 impl Mcp {
-    /// The server `exe`, started as a host whose PATH begins with `bin`.
+    /// The server `exe`, started by a host whose PATH begins with `bin`.
     fn start(r: &Repo, exe: &Path) -> Mcp {
-        // Only system folders after `bin`: no ktb of this machine.
-        let path = format!("{}:/usr/bin:/bin", r.dir.join("bin").display());
-        let mut child = Command::new(exe)
-            .arg("mcp")
-            .current_dir(r.root())
-            .env_clear()
-            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
-            .env("HOME", r.dir.join("home"))
-            .env("KTESIO_HOME", r.dir.join("home"))
-            .env("KTESIO_APPS_DIR", &r.dir)
-            .env("KTESIO_NO_UPDATE_CHECK", "1")
-            .env("PATH", path)
+        Mcp::start_in(r, exe, &["bin"])
+    }
+    fn start_in(r: &Repo, exe: &Path, dirs: &[&str]) -> Mcp {
+        let mut child = r
+            .cmd(exe, dirs, &["mcp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -369,20 +389,124 @@ fn a_newer_stamp_alone_is_noted_and_stops_nothing() {
     assert_eq!(r.decisions(), 1);
 }
 
-/// int-755psf#ac5: the ktb that wrote the stamp was on PATH before this
-/// server started: the stamp has it asked, and the note names it.
+/// int-755psf#ac5: a newer ktb that a restart does not start, as a pinned
+/// one comes first on PATH, stops nothing: not when it is updated, nor with
+/// a newer stamp, in this session or the next.
 #[test]
-fn a_stamp_finds_a_newer_ktb_that_was_there_before() {
-    let r = Repo::new("before");
-    let new = r.script("ktb-99", "echo 'ktb 99.0.0'");
-    r.link(&new);
-    let mut m = Mcp::start(&r, Path::new(env!("CARGO_BIN_EXE_ktb")));
+fn a_newer_ktb_a_restart_does_not_start_stops_nothing() {
+    let r = Repo::new("later");
+    r.folder("later");
+    r.script("later/ktb", "echo 'ktb 0.0.1'");
+    let dirs = ["bin", "later"];
+    let mut m = Mcp::start_in(&r, &r.on_path(), &dirs);
+    m.call("status", "{}").plain("status");
+    let new = r.script("new", "echo 'ktb 99.0.0'");
+    std::fs::rename(new, r.dir.join("later/ktb")).unwrap();
+    m.call(REFUSED[0].0, REFUSED[0].1).plain("record");
+    r.stamp("99.0.0 00000000\n");
+    for _session in 0..2 {
+        for (tool, args) in [READS[0], REFUSED[0], REFUSED[3]] {
+            let c = m.call(tool, args);
+            let note = c.noted(tool);
+            assert!(note.starts_with("ktb 99.0.0 last set"), "{note}");
+        }
+        m = Mcp::start_in(&r, &r.on_path(), &dirs);
+    }
+    // First on PATH, yet the host started this server: it does so again.
+    m = Mcp::start_in(&r, &r.on_path(), &["later", "bin"]);
+    m.call("sync", "{}").noted("sync");
+    assert_eq!(r.asked(), 0);
+    // int-755psf#ac9: the index it wrote stops writes, and the way back
+    // frees the session that runs.
+    std::fs::remove_file(r.root().join(".ktesio/installed")).unwrap();
+    let cache = Store::open(&r.root()).unwrap();
+    cache.set_meta(ktesio_store::META_KTB, "99.0.0").unwrap();
+    let c = m.call("sync", "{}");
+    assert!(c.refused("sync").contains("`ktb sync --full`"));
+    r.full_sync(&r.on_path());
+    m.call("sync", "{}").plain("sync");
+}
+
+/// int-755psf#ac4, int-755psf#ac5: a server a mise shim started. Only the
+/// shim says what a restart starts, and its file never changes: it is asked
+/// when the repo names a newer ktb, past the folders mise puts before it,
+/// and counts only while the repo does.
+#[test]
+fn a_shim_is_asked_when_the_repo_names_a_newer_ktb() {
+    let r = Repo::new("shim");
+    let installs = r.folder("mise/installs/ktb/ours");
+    let own = installs.join("ktb");
+    std::fs::copy(env!("CARGO_BIN_EXE_ktb"), &own).unwrap();
+    r.folder("mise/shims");
+    r.folder("tools");
+    let pin = r.dir.join("pin");
+    std::fs::write(&pin, "echo 'ktb 99.0.0'\n").unwrap();
+    let shim = r.script("mise/shims/ktb", &format!(". '{}'", pin.display()));
+    let tool = r.script("tools/ktb", "echo 'ktb 98.0.0'");
+    let dirs = ["tools", "mise/installs/ktb/ours", "mise/shims"];
+    let mut m = Mcp::start_in(&r, &own, &dirs);
     m.call("status", "{}").plain("status");
     assert_eq!(r.asked(), 0, "nothing changed, so nothing was asked");
     r.stamp("99.0.0 00000000\n");
-    m.call("sync", "{}").refused("sync");
-    m.call("sync", "{}").refused("sync");
+    for _ in 0..2 {
+        let c = m.call("sync", "{}");
+        let t = c.refused("sync");
+        assert!(t.contains(&format!("({})", shim.display())), "{t}");
+        assert!(!t.contains("sync --full"), "{t}");
+    }
     assert_eq!(r.asked(), 1);
+    // A branch switch takes the newer stamp away, and the cause with it.
+    r.stamp(&format!("{OURS} 00000000\n"));
+    m.call("sync", "{}").plain("sync");
+    // int-755psf#ac9: so does a full sync when the index was the cause.
+    let cache = Store::open(&r.root()).unwrap();
+    cache.set_meta(ktesio_store::META_KTB, "99.0.0").unwrap();
+    let c = m.call("sync", "{}");
+    let t = c.refused("sync");
+    assert!(
+        t.contains("is installed now") && t.contains("/ktb/ours/ktb sync --full`"),
+        "{t}"
+    );
+    r.full_sync(&own);
+    m.call("sync", "{}").plain("sync");
+    assert_eq!(r.asked(), 1);
+    // Pinned to this version: a restart brings it back, newer stamp or not.
+    std::fs::write(&pin, format!("echo 'ktb {OURS}'\n")).unwrap();
+    r.stamp("99.0.0 00000000\n");
+    let mut m = Mcp::start_in(&r, &own, &dirs);
+    m.call("sync", "{}").noted("sync");
+    m.call("sync", "{}").noted("sync");
+    assert_eq!(r.asked(), 2);
+    assert!(tool.exists());
+}
+
+/// int-755psf#ac3: an update whose first runs say nothing, one too slow and
+/// one that fails, is asked again on the next calls; one that never says
+/// anything is left alone after three.
+#[test]
+fn a_ktb_that_says_nothing_is_asked_again() {
+    let r = Repo::new("slow");
+    let mut m = Mcp::start(&r, &r.on_path());
+    let log = r.dir.join("asked");
+    let late = r.script(
+        "late",
+        &format!(
+            "case $(wc -l < '{}') in *1) exec sleep 60;; *2) exit 1;; esac\necho 'ktb 99.0.0'",
+            log.display()
+        ),
+    );
+    r.link(&late);
+    m.call("recall", r#"{"kind":"decision"}"#).plain("recall");
+    m.call("recall", r#"{"kind":"decision"}"#).plain("recall");
+    m.call("sync", "{}").refused("sync");
+    m.call("sync", "{}").refused("sync");
+    assert_eq!(r.asked(), 3);
+    let broken = r.script("broken", "exit 1");
+    r.link(&broken);
+    for _ in 0..5 {
+        m.call("sync", "{}").plain("sync");
+    }
+    assert_eq!(r.asked(), 6);
 }
 
 /// int-755psf#ac6: only a newer version counts.
@@ -411,7 +535,6 @@ fn other_changes_say_nothing() {
         "echo 'ktb 0.0.1'".into(),
         "echo 'other 99.0.0'".into(),
         "echo 'ktb 99'".into(),
-        "exit 1".into(),
     ];
     for (i, sh) in says.iter().enumerate() {
         let other = r.script(&format!("ktb-{i}"), sh);

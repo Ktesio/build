@@ -13,9 +13,9 @@ Out of scope: an overlap rule for lock formats, a tool schema change, fixing ser
 
 ac1: a line on `ktb mcp`'s stdin that is not valid UTF-8 is answered with -32700, the next request is answered, and the check of a verify in progress runs on; only the end of stdin hangs up.
 ac2: a stdin line over 8 MiB is answered with -32600, the rest of it is skipped without being kept in memory, and the next request is answered.
-ac3: once a newer `ktb` than the server has written the repo's index (`meta.ktb`), or the server's binary or a `ktb` on PATH was replaced by a newer one, every tool reply carries a note naming both versions and the restart, as a content item of its own after the tool's JSON.
+ac3: once a newer `ktb` than the server has written the repo's index (`meta.ktb`), or the server's binary or the `ktb` a restart starts was replaced by a newer one, every tool reply carries a note naming both versions and the restart, as a content item of its own after the tool's JSON.
 ac4: from then on record, plan, verify, sync and a digest that writes return isError naming the restart and write nothing; status, recall, pack, check and a digest with `peek` still answer.
-ac5: a newer `.ktesio/installed` with no newer `ktb` on this machine gives the note, which says to run `ktb update` and then restart, and blocks no tool.
+ac5: a newer `.ktesio/installed` when a restart would start no newer `ktb` gives the note, which says to run `ktb update` and then restart, and blocks no tool.
 ac6: an equal or older version, a build between releases, and a missing or junk stamp or `meta.ktb` give no note and block nothing.
 ac7: an index whose schema is newer than this `ktb`'s is kept: sync, pack and text recall fail naming both versions and the ways out, while `status` still answers; an older schema is still rebuilt.
 ac8: a `ktb` that writes the cache stamps `meta.ktb` with its version when the stored one is older, missing or junk, and a sync with nothing to do writes nothing.
