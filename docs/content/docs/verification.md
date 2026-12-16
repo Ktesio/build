@@ -23,7 +23,7 @@ The reply's fields are listed in [Verify output](@/docs/agents.md#verify-output)
 3. per-path rules from `[[verify.rules]]`: required test levels and coverage floors;
 4. `control` records in scope.
 
-Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the repo configures or imports it (else unittest for `tests/test*.py`), ruff, Go, Gradle and Maven. Cargo tests are scoped to the touched crates and their dependents. `[verify] detect = false` runs none of them, for a repo whose task checks already cover them.
+Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the repo configures or imports it (else unittest for `tests/test*.py`), ruff, Go, Gradle and Maven. Cargo tests are scoped to the touched crates and their dependents. `[verify] detect = false` runs none of them, for a repo whose task checks already cover them. A configured command can name the paths it covers, so it runs only for a change under them: see [What a command's paths leave out](#what-a-command-s-paths-leave-out).
 
 With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`, with no digit after it: `#ac10` does not cite `ac1`. One `git grep` finds the citations for all of a task's checks. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
 
@@ -40,6 +40,20 @@ Before anything runs, verify stops in three cases:
 - A task that removed the Ktesio Build block from `AGENTS.md` fails.
 
 After the checks pass, a commit held over changes it would leave out also answers `pause`. See [What a commit holds](#what-a-commit-holds).
+
+## What a command's paths leave out
+
+A `[verify]` command written as `{ run = "…", paths = […] }` ([Commands with paths](@/docs/configuration.md#commands-with-paths)) runs when a file that differs from HEAD is under one of its paths. Every change in the tree counts, not only the task's own: new and deleted files, the old place of a renamed one, and another session's edits.
+
+All commands run, whatever their paths, when:
+
+- the task has no changes, such as a `check` task after a merge;
+- verify can't tell what changed: no git repo, a changed submodule or nested repo, a file it can't read, or a `ktesio.toml` that isn't at the top of its checkout;
+- a change can reach every command: a file at the top of the repo that isn't a document (`ktesio.toml`, `package.json`, `Cargo.toml`, a toolchain pin), anything in `.cargo/` or `.config/`, or a lockfile in any folder.
+
+A command left out is named in `flags` (`not run, as no change is under their paths …`, with the first five and how many more) and is not cached as passed. One that the task's `check`, a `[[verify.rules]]` level or a control also asks for still runs.
+
+Verify looks at the change on top of HEAD. A commit made by hand without its checks is not looked at again by the next verify, so keep CI running every command.
 
 ## How commands run
 
@@ -197,7 +211,7 @@ Some tests fail until a step outside the repo happens, such as a build guard tha
 
 ### Chained lanes
 
-A test script that chains its suites with `&&` stops at the first failure, and verify sees only that one. List the lanes as separate `[verify] commands` entries instead. Verify still stops at the first lane that fails, but `ran` names it, and the lanes that passed are cached on the next run.
+A test script that chains its suites with `&&` stops at the first failure, and verify sees only that one. List the lanes as separate `[verify] commands` entries instead, each with the [paths](#what-a-command-s-paths-leave-out) it covers when a lane is slow. Verify still stops at the first lane that fails, but `ran` names it, and the lanes that passed are cached on the next run.
 
 ## Review lenses
 

@@ -23,9 +23,13 @@ pub const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
 /// The most values a tensor may widen to as f32s (1 GiB of them), so an i8
 /// file under the cap cannot grow to four times its size in memory.
 const MAX_VALUES: usize = (MAX_FILE_BYTES / 4) as usize;
+/// The full limits' `--max-time` and `--retry-max-time`, in seconds: how long
+/// one try may take, and how long after the first one a retry may start.
+const TRY_S: u64 = 600;
 /// How long a ktb waits for another one fetching the same model with the
-/// full limits: one file's three tries of 600 s, and a minute.
-pub(crate) const FETCH_WAIT: Duration = Duration::from_secs(31 * 60);
+/// full limits: longer than the fetch can take. A last try that starts just
+/// in time makes a file two tries long; and a minute to convert them.
+pub(crate) const FETCH_WAIT: Duration = Duration::from_secs(2 * TRY_S * FILES.len() as u64 + 60);
 
 /// How hard [`crate::open_with`] may try to fetch a hub model it does not
 /// have yet.
@@ -38,24 +42,22 @@ pub enum Fetch {
     /// wait for another ktb's fetch, so a dead network costs about 3 s.
     Quick,
     /// For `ktb sync`, MCP sync and `ktb init`: three tries per file, 10 s
-    /// to connect, 600 s a try, and up to 31 minutes for another ktb's fetch.
+    /// to connect, 600 s a try and no retry after that, a try given up once
+    /// it stalls for 30 s, and up to [`FETCH_WAIT`] for another ktb's fetch.
     Full,
 }
 
 impl Fetch {
-    /// curl's `--retry`, `--connect-timeout` and `--max-time` for one file.
-    fn curl_limits(self) -> [&'static str; 6] {
-        match self {
-            Fetch::Quick => ["--retry", "0", "--connect-timeout", "3", "--max-time", "30"],
-            Fetch::No | Fetch::Full => [
-                "--retry",
-                "2",
-                "--connect-timeout",
-                "10",
-                "--max-time",
-                "600",
-            ],
-        }
+    /// curl's limits for one file. Its `--max-time` is one try's: only
+    /// `--retry-max-time` keeps three tries from taking three times that.
+    fn curl_limits(self) -> Vec<String> {
+        let all = match self {
+            Fetch::Quick => "--retry 0 --connect-timeout 3 --max-time 30".into(),
+            Fetch::No | Fetch::Full => format!(
+                "--retry 2 --connect-timeout 10 --max-time {TRY_S} --retry-max-time {TRY_S} --speed-limit 1024 --speed-time 30"
+            ),
+        };
+        all.split(' ').map(str::to_string).collect()
     }
 
     /// How long to wait for another ktb fetching the same model.
@@ -517,13 +519,26 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::{FetchLock, f16_to_f32, part_of};
+    use super::{FETCH_WAIT, FILES, Fetch, FetchLock, f16_to_f32, part_of};
 
     struct Tmp(PathBuf);
     impl Drop for Tmp {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// int-6215cs#ac2: a waiter outlasts the longest fetch. curl starts a
+    /// retry until `--retry-max-time`, and each try may run `--max-time`.
+    #[test]
+    fn a_waiter_outlasts_a_full_fetch() {
+        let limits = Fetch::Full.curl_limits();
+        let secs = |flag: &str| -> u64 {
+            let at = limits.iter().position(|a| a == flag).unwrap();
+            limits[at + 1].parse().unwrap()
+        };
+        let file = secs("--retry-max-time") + secs("--max-time");
+        assert!(Duration::from_secs(file * FILES.len() as u64) < FETCH_WAIT);
     }
 
     /// int-gr9eha#ac6: a second ktb waits for the holder's lock, gives up

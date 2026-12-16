@@ -286,12 +286,12 @@ Writes this clone's routing outcomes to `.ktesio/learned/<member>.toml`. Commit 
 ktb update [--dry-run] [--init]
 ```
 
-Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. Run inside a repo, it writes nothing there: when the repo's skills and agents are behind, it lists the files `ktb init` would change and says to run it (`repo.next`).
+Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. When the running version was withdrawn, that may be an older one. Run inside a repo, it writes nothing there: when the repo's skills and agents are behind, it lists the files `ktb init` would change and says to run it (`repo.next`).
 
 - `--dry-run` says what is newer and what `update` would run, and writes nothing.
-- `--init` also runs the new `ktb`'s `init` in the repo, on whatever branch is checked out, and lists what it changed.
+- `--init` also runs the new `ktb`'s `init` in the repo, on whatever branch is checked out, and lists what it changed. It also replaces files that a withdrawn version installed, which `ktb init` alone refuses.
 
-It exits 3 when `ktb` was installed by mise or built in a cargo `target/` folder, and says what to run. See [Updating](@/docs/getting-started.md#updating).
+It exits 3 when `ktb` was installed by mise or built in a cargo `target/` folder, or when Homebrew would have to go back to an older version, and says what to run. See [Updating](@/docs/getting-started.md#updating).
 
 ### mcp
 

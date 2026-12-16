@@ -19,7 +19,7 @@ pub const DB_FILE: &str = "index.db";
 /// the cache.
 pub const META_KTB: &str = "ktb";
 /// How long a `ktb` waits for another one's lock on the cache.
-const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
+pub const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The write-ahead log is cut back to this many bytes after a checkpoint:
 /// what SQLite lets it grow to between two.
@@ -223,6 +223,12 @@ impl Error {
     /// folder or a failed write. What is in it may still be read.
     pub fn is_unwritable(&self) -> bool {
         self.0.contains(UNWRITABLE)
+    }
+
+    /// Another connection held the write lock for longer than this one
+    /// waits for it (see [`Store::patience`]).
+    pub fn is_busy(&self) -> bool {
+        self.0.ends_with("database is locked")
     }
 }
 
@@ -703,6 +709,11 @@ impl Store {
     /// Whether this is no cache file but an index kept in memory.
     pub fn in_memory(&self) -> bool {
         self.opened.is_none() && self.path.as_os_str() == MEMORY
+    }
+
+    /// How long to wait for another connection's lock, in place of [`BUSY`].
+    pub fn patience(&self, wait: std::time::Duration) -> Result<()> {
+        Ok(self.conn.busy_timeout(wait)?)
     }
 
     /// Whether the file this store opened is no longer at its path:

@@ -185,7 +185,7 @@ python3 scripts/bench-recall.py target/release/ktb [--model SPEC]
 
 The script runs the real `ktb recall` and `ktb pack` on two clones of this repo and reports hit@1, hit@3, hit@5, MRR and median ms for each:
 
-- **The pinned corpus**, the commit named by `corpus` in `bench-recall.json`, with HEAD's `ktesio.toml`. The floors below apply here, so only a change to ktb can move them, not a new record (`dec-6stnxt`). A clone that lacks the commit, like CI's, fetches it from `origin` with depth 1. The script fails when the corpus lacks a record or file the questions expect.
+- **The pinned corpus**, the commit named by `corpus` in `bench-recall.json`, with HEAD's `ktesio.toml`. The floors below apply here, so only a change to ktb can move them, not a new record (`dec-6stnxt`). A clone that lacks the commit, like CI's, fetches it from `origin` with depth 1. The script fails when the corpus lacks every record a question accepts, or the file a task expects. When a decision is replaced, add the new id to its questions and keep the old one.
 - **HEAD**, reported only: each figure as hits out of questions, the questions newer records pushed out of the top five, the room over each floor, and a warning at one question or less.
 
 CI floors for the repo's own model, set in `FLOORS` in the script:

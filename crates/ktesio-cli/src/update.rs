@@ -3,6 +3,10 @@
 //! cargo, or by replacing a release binary in place. A `ktb` that mise
 //! installed is left to mise: its version is a pin in a config file.
 //!
+//! When the running version was yanked, the newest one that was not takes
+//! its place, also when it is older. Homebrew and mise have no way back that
+//! `ktb` could run, so they get the steps.
+//!
 //! The automatic check costs agents nothing: it runs only when stdout and
 //! stderr are both terminals and no host is driving `ktb`, at most once a
 //! day, in a detached child, so no command waits on the network. The
@@ -19,13 +23,21 @@ use std::fs;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ktesio_hosts::NoAnswer;
 use ktesio_model::{Config, Error, Repo, Result, VERSION, newer, ver};
 use serde::Serialize;
 
 const DAY: u64 = 86_400;
 const INDEX_PATH: &str = "kt/es/ktesio-build";
+/// How long a newly installed ktb may take to say its version: the first run
+/// of a new file may be scanned first.
+const PROBE: Duration = Duration::from_secs(10);
+/// How old a folder `.ktb-update-<pid>` is before it counts as a killed
+/// update's. A live one changes its folder at each download, and the longest
+/// of those takes under 20 minutes.
+const LEFT: Duration = Duration::from_secs(3600);
 /// Hidden command the background check runs as.
 pub const BG: &str = "__update-check";
 
@@ -67,12 +79,13 @@ fn cache_file() -> Option<PathBuf> {
 }
 
 /// What the cache remembers: when the index was last asked, its answer,
-/// and when the user was last told.
+/// when the user was last told, and the version that asked if it was yanked.
 #[derive(Default, Debug, PartialEq)]
 struct Cache {
     checked: u64,
     latest: String,
     noted: u64,
+    yanked: String,
 }
 
 impl Cache {
@@ -83,6 +96,7 @@ impl Cache {
                 Some(("checked", v)) => c.checked = v.parse().unwrap_or(0),
                 Some(("latest", v)) => c.latest = v.to_string(),
                 Some(("noted", v)) => c.noted = v.parse().unwrap_or(0),
+                Some(("yanked", v)) => c.yanked = v.to_string(),
                 _ => {}
             }
         }
@@ -94,10 +108,13 @@ impl Cache {
             .unwrap_or_default()
     }
     fn save(&self, p: &Path) -> bool {
-        let body = format!(
+        let mut body = format!(
             "checked {}\nlatest {}\nnoted {}\n",
             self.checked, self.latest, self.noted
         );
+        if !self.yanked.is_empty() {
+            body.push_str(&format!("yanked {}\n", self.yanked));
+        }
         let tmp = p.with_extension(format!("{}", std::process::id()));
         let ok = p.parent().is_some_and(|d| fs::create_dir_all(d).is_ok())
             && fs::write(&tmp, body).is_ok()
@@ -122,7 +139,20 @@ fn latest_in(index: &str, current: &str) -> Option<String> {
         .max_by(|a, b| ver(a).cmp(&ver(b)))
 }
 
+/// The versions the sparse index file says were yanked.
+fn yanked_in(index: &str) -> Vec<String> {
+    index
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|e| e["yanked"] == true)
+        .filter_map(|e| e["vers"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Fetch `url`. A try may take `timeout_s`, ends early once it stalls, and is
+/// not repeated when that time is up.
 fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
+    let secs = timeout_s.to_string();
     let mut c = Command::new("curl");
     // https only (file:// for local mirrors and tests), on redirects too.
     c.args([
@@ -138,8 +168,14 @@ fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
         "--connect-timeout",
         "10",
         "--max-time",
+        &secs,
+        "--retry-max-time",
+        &secs,
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "30",
     ])
-    .arg(timeout_s.to_string())
     .stdin(Stdio::null())
     .stderr(Stdio::piped());
     if let Some(p) = out {
@@ -156,18 +192,26 @@ fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
-/// Ask the index now. Records the answer in the cache.
-fn fetch_latest() -> Result<String> {
+/// Ask the index now: the latest version, and the yanked ones. Records the
+/// answer in the cache.
+fn fetch_latest() -> Result<(String, Vec<String>)> {
     let body = curl(&index_url(), None, 20)?;
-    let latest = latest_in(&String::from_utf8_lossy(&body), VERSION)
+    let index = String::from_utf8_lossy(&body);
+    let latest = latest_in(&index, VERSION)
         .ok_or_else(|| Error::env("the crates.io index lists no ktesio-build version"))?;
+    let yanked = yanked_in(&index);
     if let Some(p) = cache_file() {
         let mut c = Cache::load(&p);
         c.checked = now();
         c.latest = latest.clone();
+        c.yanked = if yanked.iter().any(|v| v == VERSION) {
+            VERSION.into()
+        } else {
+            String::new()
+        };
         c.save(&p);
     }
-    Ok(latest)
+    Ok((latest, yanked))
 }
 
 /// The latest version the last check found, from the cache only: no
@@ -200,9 +244,19 @@ fn out_line(latest: &str, m: Option<Method>) -> Option<String> {
         .then(|| format!("ktb {latest} is out (you have {VERSION}). Run `ktb update`."))
 }
 
+/// The once-a-day line of a withdrawn version, whichever way `latest` is.
+fn withdrawn_line(latest: &str, m: Option<Method>) -> String {
+    let how = match m {
+        _ if newer(latest, VERSION) => "to go to",
+        Some(m) if !m.goes_back() => "for the steps back to",
+        _ => "to go back to",
+    };
+    format!("ktb {VERSION} was withdrawn. Run `ktb update` {how} {latest}.")
+}
+
 /// Called after every command. For a person at a terminal: tell them, once
-/// a day, that a newer `ktb` is out, and refresh a stale cache in the
-/// background. Never waits, never fails the command.
+/// a day, that a newer `ktb` is out or that theirs was withdrawn, and refresh
+/// a stale cache in the background. Never waits, never fails the command.
 pub fn notice(cmd: &str) {
     if !interactive(cmd) {
         return;
@@ -211,12 +265,19 @@ pub fn notice(cmd: &str) {
     let mut c = Cache::load(&p);
     let t = now();
     let mut dirty = false;
-    if newer(&c.latest, VERSION) && t.saturating_sub(c.noted) >= DAY {
+    let withdrawn = c.yanked == VERSION && ver(&c.latest).is_some() && c.latest != VERSION;
+    if (withdrawn || newer(&c.latest, VERSION)) && t.saturating_sub(c.noted) >= DAY {
         let m = std::env::current_exe().ok().map(|e| {
             let e = e.canonicalize().unwrap_or(e);
             method(&e, cargo_bin().as_deref(), mise_installs().as_deref())
         });
-        if let Some(line) = out_line(&c.latest, m) {
+        let line = if withdrawn {
+            // A pin someone chose is told too: it is the version that is bad.
+            Some(withdrawn_line(&c.latest, m))
+        } else {
+            out_line(&c.latest, m)
+        };
+        if let Some(line) = line {
             let _ = writeln!(std::io::stderr(), "{line}");
         }
         c.noted = t;
@@ -269,6 +330,14 @@ pub enum Method {
     Mise,
     Source,
     Binary,
+}
+
+impl Method {
+    /// Whether `ktb update` can install an older version itself. For the
+    /// others it prints the steps.
+    fn goes_back(self) -> bool {
+        matches!(self, Method::Binary | Method::Cargo)
+    }
 }
 
 fn file_name(p: Option<&Path>) -> Option<&str> {
@@ -348,15 +417,23 @@ fn releases_url() -> String {
 #[derive(Serialize)]
 pub struct UpdateOut {
     pub current: &'static str,
+    /// The newest version that was not yanked.
     pub latest: String,
-    /// A newer version exists.
+    /// `latest` should take this one's place: it is newer, or this one was
+    /// yanked.
     pub update: bool,
+    /// This version was yanked: `latest` may be older.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
     pub method: Method,
     pub exe: String,
     /// What `ktb update` runs, or did.
     pub command: String,
     /// This run installed it.
     pub updated: bool,
+    /// What going back to an older version may need next.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoOut>,
 }
@@ -426,9 +503,9 @@ fn is_revision(s: &str) -> bool {
 /// Run `<exe> init --host <hosts> --json` in `root` and count its steps;
 /// with `dry`, as `init --dry-run`, which writes nothing. Without `init`
 /// (no `--init`), name the command that writes them.
-fn refresh(exe: &Path, latest: &str, r: &mut RepoOut, dry: bool, init: bool) {
+fn refresh(exe: &Path, latest: &str, yanked: &[String], r: &mut RepoOut, dry: bool, init: bool) {
     let root = PathBuf::from(&r.root);
-    if let Err(e) = try_refresh(&root, exe, latest, r, dry) {
+    if let Err(e) = try_refresh(&root, exe, latest, yanked, r, dry) {
         r.error = one_line(&e);
     }
     r.stale |= r.changed > 0;
@@ -447,10 +524,15 @@ fn one_line(s: &str) -> String {
         .collect()
 }
 
+/// [`run_init`], and what to do when the files are from a ktb newer than
+/// `latest`, whose `init` then refuses them. From a withdrawn one they go
+/// with it: `ktb update --init` sets its stamp aside, which is what `init`
+/// tells a person to do.
 fn try_refresh(
     root: &Path,
     exe: &Path,
     latest: &str,
+    yanked: &[String],
     r: &mut RepoOut,
     dry: bool,
 ) -> std::result::Result<(), String> {
@@ -459,14 +541,54 @@ fn try_refresh(
     if !dry && set("SUDO_UID") {
         return Err("ktb is running under sudo; run `ktb init` as yourself".into());
     }
-    // No release to move to: init would only refuse and name `ktb update`.
-    if let Some(ktesio_hosts::Stale::Newer(v)) = ktesio_hosts::stale(root)
-        && newer(&v, latest)
-    {
+    let text = ktesio_model::stamp_text(root);
+    let by = text.split_whitespace().next().unwrap_or("");
+    if !newer(by, latest) {
+        return run_init(root, exe, r, dry);
+    }
+    let gone = yanked.iter().any(|v| v == by);
+    // Another version's files: this ktb's `init` would only refuse them and
+    // name `ktb update`. One just installed is asked, as its files may be
+    // the same ones.
+    if !matches!(
+        ktesio_hosts::stale(root),
+        Some(ktesio_hosts::Stale::Newer(_))
+    ) {
+        match run_init(root, exe, r, dry) {
+            Err(e) if e.contains(ktesio_hosts::STAMP_FILE) => {}
+            out => return out,
+        }
+    }
+    if !gone || dry {
+        let why = if gone {
+            "which was withdrawn".to_string()
+        } else {
+            format!("newer than the latest release ({latest})")
+        };
         return Err(format!(
-            "they are from ktb {v}, newer than the latest release ({latest})"
+            "they are from ktb {by}, {why}; to install this ktb's, delete {} and run `ktb init`",
+            ktesio_hosts::STAMP_FILE
         ));
     }
+    let stamp = root.join(ktesio_hosts::STAMP_FILE);
+    let aside = stamp.with_extension("old");
+    fs::rename(&stamp, &aside).map_err(|e| format!("{}: {e}", stamp.display()))?;
+    let out = run_init(root, exe, r, dry);
+    let _ = if out.is_ok() {
+        fs::remove_file(&aside)
+    } else {
+        fs::rename(&aside, &stamp)
+    };
+    out
+}
+
+/// Run `exe`'s `init` for the hosts of `root`'s config, and count its steps.
+fn run_init(
+    root: &Path,
+    exe: &Path,
+    r: &mut RepoOut,
+    dry: bool,
+) -> std::result::Result<(), String> {
     let cfg = Config::load(root).map_err(|e| e.to_string())?;
     let hosts: Vec<&str> = cfg
         .tiers
@@ -527,9 +649,18 @@ fn argv(m: Method, latest: &str) -> Vec<String> {
     v
 }
 
-fn command_for(m: Method, latest: &str, exe: &Path) -> String {
+/// The way to `latest`, for a person; `back` when it is older.
+fn command_for(m: Method, latest: &str, exe: &Path, back: bool) -> String {
     match m {
+        // `brew upgrade` leaves an install newer than the formula alone.
+        Method::Brew if back => format!(
+            "`brew update`, and once `brew info ktesio/tap/ktb` names {latest}, `brew uninstall --force ktb && brew install ktesio/tap/ktb`"
+        ),
         Method::Brew | Method::Cargo => argv(m, latest).join(" "),
+        // `git pull` would build main, which may be the withdrawn version.
+        Method::Source if back => format!(
+            "`git fetch --tags && git checkout v{latest}` in the checkout it was built from, then `cargo install --locked --path crates/ktesio-cli`"
+        ),
         Method::Source => "git pull && cargo install --path crates/ktesio-cli".into(),
         // The tool's key depends on the mise backend that installed it.
         Method::Mise => format!(
@@ -542,6 +673,29 @@ fn command_for(m: Method, latest: &str, exe: &Path) -> String {
     }
 }
 
+/// Remove what earlier updates left beside the binary: the folder of one
+/// that was killed, and on Windows the replaced binaries, as far as no
+/// session still runs them.
+fn sweep(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if cfg!(windows) && is_old_exe(name) {
+            let _ = fs::remove_file(e.path());
+        } else if let Some(pid) = name.strip_prefix(TMP)
+            && !pid.is_empty()
+            && pid.bytes().all(|b| b.is_ascii_digit())
+            // Not through a link: this is its own metadata.
+            && let Ok(m) = e.metadata()
+            && m.is_dir()
+            && m.modified()
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LEFT))
+        {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// `ktb update [--dry-run] [--init]`. Never prompts: typing it is the
 /// consent to replace the binary. The repo's files are tracked, so only
 /// `--init` writes them; otherwise their state is reported.
@@ -549,18 +703,31 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let m = method(&exe, cargo_bin().as_deref(), mise_installs().as_deref());
-    #[cfg(windows)]
-    if !dry && m == Method::Binary {
-        // Left behind by the last update, which can't delete a running exe.
-        let _ = fs::remove_file(old_exe(&exe));
+    if !dry
+        && m == Method::Binary
+        && let Some(dir) = exe.parent()
+    {
+        sweep(dir);
     }
-    let latest = fetch_latest()?;
+    let (latest, yanked) = fetch_latest()?;
+    let withdrawn = yanked.iter().any(|v| v == VERSION);
+    let back = withdrawn && newer(VERSION, &latest);
     let mut out = UpdateOut {
         current: VERSION,
-        update: newer(&latest, VERSION),
+        update: withdrawn || newer(&latest, VERSION),
+        withdrawn,
         method: m,
         exe: exe.display().to_string(),
-        command: command_for(m, &latest, &exe),
+        command: command_for(m, &latest, &exe, back),
+        note: if back {
+            format!(
+                "ktb {latest} may refuse an index that ktb {VERSION} wrote: where it does, run `ktb sync --full`. \
+                 It also refuses to replace skills and agents that ktb {VERSION} installed: in a repo where {} names that version, delete the file, run `ktb init` and commit",
+                ktesio_hosts::STAMP_FILE
+            )
+        } else {
+            String::new()
+        },
         latest,
         updated: false,
         repo: None,
@@ -592,12 +759,25 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
                 )
         };
         if let Some(r) = repo.as_mut().filter(|r| r.stale && !theirs(r)) {
-            refresh(&exe, &out.latest, r, look, init);
+            refresh(&exe, &out.latest, &yanked, r, look, init);
         }
         out.repo = repo;
         return Ok(out);
     }
     match m {
+        _ if back && !m.goes_back() => {
+            return Err(Error::env(format!(
+                "ktb {VERSION} was withdrawn, and {}. To go back to ktb {}: {}. {}",
+                match m {
+                    Method::Brew => "Homebrew has no way back that ktb could run",
+                    Method::Mise => "mise pins its version",
+                    _ => "this one was built from source",
+                },
+                out.latest,
+                out.command,
+                out.note
+            )));
+        }
         Method::Brew | Method::Cargo => {
             let argv = argv(m, &out.latest);
             // Their progress goes to stderr, so stdout stays our JSON.
@@ -616,17 +796,16 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
             // is there; a keg that failed to link stays in the Cellar.
             let linked = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
             let listed = m == Method::Brew && linked.is_none();
-            let (cmd, args): (&Path, &[&str]) = if listed {
-                (Path::new("brew"), &["list", "--versions", "ktb"])
+            let said = if listed {
+                Command::new("brew")
+                    .args(["list", "--versions", "ktb"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default()
             } else {
-                (linked.as_deref().unwrap_or(&exe), &["--version"])
+                ktesio_hosts::version(linked.as_deref().unwrap_or(&exe), PROBE).unwrap_or_default()
             };
-            let said = Command::new(cmd)
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_default();
             if !has_latest(&said, &out.latest, listed) {
                 return Err(Error::env(format!(
                     "`{}` left {said:?}, not ktb {}; the {} package may lag the release by a few minutes, so try again later",
@@ -642,7 +821,12 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
         }
         Method::Source => {
             return Err(Error::env(format!(
-                "this ktb was built from source; update with `{}`",
+                "this ktb {}was built from source; update with `{}`",
+                if withdrawn {
+                    format!("({VERSION}) was withdrawn. It ")
+                } else {
+                    String::new()
+                },
                 out.command
             )));
         }
@@ -651,8 +835,10 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
         // is another.
         Method::Mise => {
             return Err(Error::env(format!(
-                "this ktb ({VERSION}) is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to {}: {}",
-                out.latest, out.command
+                "this ktb ({VERSION}) {}is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to {}: {}",
+                if withdrawn { "was withdrawn. It " } else { "" },
+                out.latest,
+                out.command
             )));
         }
         Method::Binary => replace(&exe, &out.latest)?,
@@ -661,11 +847,15 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
     if let Some(r) = repo.as_mut() {
         // The new binary answers: its packaged files are the ones to match.
         let new = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
-        refresh(new.as_deref().unwrap_or(&exe), &out.latest, r, look, init);
+        let new = new.as_deref().unwrap_or(&exe);
+        refresh(new, &out.latest, &yanked, r, look, init);
     }
     out.repo = repo;
     Ok(out)
 }
+
+/// What the folder an update works in is called, before its pid.
+const TMP: &str = ".ktb-update-";
 
 /// Download the release archive for `v`, check it against SHA256SUMS, make
 /// sure it runs, and move it over `exe` in one rename.
@@ -682,7 +872,7 @@ fn replace(exe: &Path, v: &str) -> Result<()> {
         .ok_or_else(|| Error::env("ktb has no parent folder"))?;
     // Next to exe, so the final rename stays on one filesystem. A leftover
     // from a killed run with the same pid is ours to clear.
-    let tmp = dir.join(format!(".ktb-update-{}", std::process::id()));
+    let tmp = dir.join(format!("{TMP}{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir(&tmp).map_err(|e| {
         Error::env(format!(
@@ -739,16 +929,18 @@ fn fetch_and_swap(exe: &Path, v: &str, target: &str, tmp: &Path) -> Result<()> {
     if !fs::symlink_metadata(&new).is_ok_and(|m| m.is_file()) {
         return Err(Error::env(format!("{archive} has no ktb file")));
     }
-    let o = Command::new(&new)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| Error::env(format!("the new ktb doesn't run: {e}")))?;
-    let said = String::from_utf8_lossy(&o.stdout);
-    if !o.status.success() || said.trim() != format!("ktb {v}") {
+    let (st, said) = ktesio_hosts::ask_version(&new, PROBE, &[]).map_err(|e| {
+        Error::env(match e {
+            NoAnswer::Start(e) => format!("the new ktb doesn't run: {e}"),
+            NoAnswer::Slow => format!(
+                "the new ktb did not say its version in {} s",
+                PROBE.as_secs()
+            ),
+        })
+    })?;
+    if !st.success() || said != format!("ktb {v}") {
         return Err(Error::env(format!(
-            "the new ktb reports {:?}, expected \"ktb {v}\"",
-            said.trim()
+            "the new ktb reports {said:?}, expected \"ktb {v}\""
         )));
     }
     swap(&new, exe)
@@ -764,16 +956,25 @@ fn swap(new: &Path, exe: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn old_exe(exe: &Path) -> PathBuf {
-    exe.with_file_name(".ktb-old.exe")
+/// Whether `name` is one [`old_exe`] gives, or `.ktb-old.exe`, which every
+/// replaced binary was called before.
+fn is_old_exe(name: &str) -> bool {
+    name.strip_prefix(".ktb-old")
+        .and_then(|n| n.strip_suffix(".exe"))
+        .is_some_and(|n| n.is_empty() || n.starts_with('-'))
+}
+
+/// Where Windows moves the binary that update `pid` replaces at `secs`. The
+/// name is its own: a session that still runs an older one locks that file.
+#[cfg(any(windows, test))]
+fn old_exe(exe: &Path, pid: u32, secs: u64) -> PathBuf {
+    exe.with_file_name(format!(".ktb-old-{pid}-{secs}.exe"))
 }
 
 #[cfg(windows)]
 fn swap(new: &Path, exe: &Path) -> Result<()> {
     // Windows can't overwrite a running exe, but it can rename it.
-    let old = old_exe(exe);
-    let _ = fs::remove_file(&old);
+    let old = old_exe(exe, std::process::id(), now());
     fs::rename(exe, &old)?;
     if let Err(e) = fs::rename(new, exe) {
         let _ = fs::rename(&old, exe);
@@ -783,23 +984,54 @@ fn swap(new: &Path, exe: &Path) -> Result<()> {
 }
 
 pub fn human(o: &UpdateOut, dry: bool, init: bool) -> String {
+    let back = o.withdrawn && newer(o.current, &o.latest);
     let mut s = if o.updated {
-        format!("ktb {} -> {} ({})\n", o.current, o.latest, o.method_name())
+        format!(
+            "{}ktb {} -> {} ({})\n",
+            if o.withdrawn {
+                format!("ktb {} was withdrawn\n", o.current)
+            } else {
+                String::new()
+            },
+            o.current,
+            o.latest,
+            o.method_name()
+        )
     } else if !o.update {
         format!("ktb {} is the latest\n", o.current)
-    } else if dry && o.method == Method::Mise {
+    } else if dry && back && !o.method.goes_back() {
         format!(
-            "ktb {} is out (you have {}, pinned by mise). To move the pin: {}\n",
-            o.latest, o.current, o.command
+            "ktb {} was withdrawn. To go back to ktb {}: {}\n",
+            o.current, o.latest, o.command
+        )
+    } else if dry && back {
+        format!(
+            "ktb {} was withdrawn. `ktb update` would go back to ktb {}: {}\n",
+            o.current, o.latest, o.command
         )
     } else if dry {
-        format!(
-            "ktb {} is out (you have {}). `ktb update` would run: {}\n",
-            o.latest, o.current, o.command
-        )
+        let gone = if o.withdrawn {
+            ", which was withdrawn"
+        } else {
+            ""
+        };
+        if o.method == Method::Mise {
+            format!(
+                "ktb {} is out (you have {}{gone}, pinned by mise). To move the pin: {}\n",
+                o.latest, o.current, o.command
+            )
+        } else {
+            format!(
+                "ktb {} is out (you have {}{gone}). `ktb update` would run: {}\n",
+                o.latest, o.current, o.command
+            )
+        }
     } else {
         String::new()
     };
+    if !o.note.is_empty() {
+        s.push_str(&format!("{}\n", o.note));
+    }
     if let Some(r) = &o.repo {
         if dry && (r.stale || (init && o.update)) {
             s.push_str(&if init {
@@ -996,6 +1228,8 @@ mod tests {
             method: Method::Binary,
             exe: "/x/ktb".into(),
             command: String::new(),
+            withdrawn: false,
+            note: String::new(),
             updated: false,
             repo: Some(RepoOut {
                 root: "/r".into(),
@@ -1058,6 +1292,8 @@ mod tests {
             method: Method::Binary,
             exe: "/x/ktb".into(),
             command: String::new(),
+            withdrawn: false,
+            note: String::new(),
             updated: true,
             repo: Some(RepoOut {
                 root: "/r".into(),
@@ -1079,6 +1315,23 @@ mod tests {
         assert!(!text.contains("refreshed"), "{text}");
     }
 
+    /// int-6215cs#ac8: two updates on Windows never move the old binary to
+    /// the same name, and the sweep knows every name one was given.
+    #[test]
+    fn replaced_windows_binaries_get_their_own_name() {
+        let exe = Path::new("/x/ktb.exe");
+        let (a, b, c) = (old_exe(exe, 7, 1), old_exe(exe, 7, 2), old_exe(exe, 8, 1));
+        assert!(a != b && a != c && b != c);
+        assert_eq!(a.parent(), exe.parent());
+        for p in [&a, &b, &c] {
+            assert!(is_old_exe(file_name(Some(p)).unwrap()), "{p:?}");
+        }
+        assert!(is_old_exe(".ktb-old.exe"));
+        for other in ["ktb.exe", ".ktb-older.exe", ".ktb-old-1", "x.ktb-old.exe"] {
+            assert!(!is_old_exe(other), "{other}");
+        }
+    }
+
     #[test]
     fn latest_skips_yanked_and_prereleases() {
         let idx = r#"{"name":"ktesio-build","vers":"0.0.1","yanked":false}
@@ -1098,10 +1351,11 @@ not json
             checked: 5,
             latest: "0.2.0".into(),
             noted: 7,
+            yanked: "0.1.0".into(),
         };
         let s = format!(
-            "checked {}\nlatest {}\nnoted {}\n",
-            c.checked, c.latest, c.noted
+            "checked {}\nlatest {}\nnoted {}\nyanked {}\n",
+            c.checked, c.latest, c.noted, c.yanked
         );
         assert_eq!(Cache::parse(&s), c);
         assert_eq!(Cache::parse("garbage"), Cache::default());

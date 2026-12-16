@@ -1,6 +1,7 @@
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use ktesio_model::{Tier, Tiers};
@@ -316,14 +317,52 @@ pub fn version(cli: &Path, timeout: Duration) -> Option<String> {
 
 /// [`version`] with extra variables set for the child.
 pub fn version_with(cli: &Path, timeout: Duration, vars: &[(&str, &str)]) -> Option<String> {
-    let mut child = Command::new(cli)
-        .arg("--version")
+    let (_, line) = ask_version(cli, timeout, vars).ok()?;
+    Some(line).filter(|l| !l.is_empty())
+}
+
+/// Why a program gave no answer to `--version`.
+pub enum NoAnswer {
+    /// It did not start.
+    Start(std::io::Error),
+    /// It ran past the timeout and was killed, or its answer was lost.
+    Slow,
+}
+
+/// How long a file that is being written is tried again.
+const BUSY: Duration = Duration::from_secs(1);
+
+/// `start`, again for up to `wait` while the file it starts is being written.
+fn while_busy<T>(
+    wait: Duration,
+    mut start: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let begun = Instant::now();
+    loop {
+        match start() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && begun.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Run `<bin> --version`: how it ended and its first line, maybe empty. A
+/// file that can't start because someone still writes it (an install under
+/// way) is tried again for up to [`BUSY`].
+pub fn ask_version(
+    cli: &Path,
+    timeout: Duration,
+    vars: &[(&str, &str)],
+) -> Result<(ExitStatus, String), NoAnswer> {
+    let mut ask = Command::new(cli);
+    ask.arg("--version")
         .envs(vars.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = while_busy(BUSY, || ask.spawn()).map_err(NoAnswer::Start)?;
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -332,16 +371,14 @@ pub fn version_with(cli: &Path, timeout: Duration, vars: &[(&str, &str)]) -> Opt
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(NoAnswer::Slow);
             }
         }
     }
-    let out = child.wait_with_output().ok()?;
+    let out = child.wait_with_output().map_err(|_| NoAnswer::Slow)?;
     let s = String::from_utf8_lossy(&out.stdout);
-    s.lines()
-        .next()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
+    let line = s.lines().next().unwrap_or("").trim().to_string();
+    Ok((out.status, line))
 }
 
 /// Whether Codex trusts `root` (or a parent), which it requires before it
@@ -381,6 +418,60 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// int-6215cs#ac5: a file someone still writes is tried again until it
+    /// starts or the time is up; any other failure is final.
+    #[test]
+    fn a_busy_file_is_tried_again() {
+        let long = Duration::from_secs(60);
+        let mut tries = 0;
+        let r = while_busy(long, || {
+            tries += 1;
+            if tries < 3 {
+                return Err(ErrorKind::ExecutableFileBusy.into());
+            }
+            Ok("started")
+        });
+        assert_eq!((r.unwrap(), tries), ("started", 3));
+
+        for (wait, kind) in [
+            (Duration::ZERO, ErrorKind::ExecutableFileBusy),
+            (long, ErrorKind::NotFound),
+        ] {
+            let mut tries = 0;
+            let r: std::io::Result<()> = while_busy(wait, || {
+                tries += 1;
+                Err(kind.into())
+            });
+            assert_eq!((r.unwrap_err().kind(), tries), (kind, 1));
+        }
+    }
+
+    /// int-6215cs#ac5: and Linux says so of a program held open for writing,
+    /// which starts once the writer is done.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_being_written_starts_once_it_is_written() {
+        let d = std::env::temp_dir().join(format!("ktesio-busy-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let _rm = Rm(d.clone());
+        let p = d.join("ktb");
+        fs::copy("/bin/true", &p).unwrap();
+        let mut writer = Some(fs::OpenOptions::new().append(true).open(&p).unwrap());
+        let mut busy = 0;
+        let mut child = while_busy(Duration::from_secs(60), || {
+            let r = Command::new(&p).spawn();
+            if r.is_err() {
+                busy += 1;
+                // Seen busy: the writer is done now.
+                writer = None;
+            }
+            r
+        })
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(busy > 0 && writer.is_none());
     }
 
     #[test]

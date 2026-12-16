@@ -63,7 +63,7 @@ pub struct CheckOut {
     /// can't be written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
-    /// What the sync before the check could not do.
+    /// Why the index these were checked against may be behind the tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     pub ms: u64,

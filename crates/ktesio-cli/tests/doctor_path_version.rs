@@ -249,3 +249,49 @@ fn a_relative_path_entry_is_not_asked() {
     assert_eq!(state, "yes", "{how}");
     assert!(!ran.exists(), "doctor ran ./ktb");
 }
+
+/// int-6215cs#ac4: a first `ktb` that can't be started, or that fails
+/// without giving a version, is `no` with the reason, and doctor fails:
+/// every host that starts `ktb mcp` runs into the same.
+#[test]
+fn a_ktb_that_cannot_run_is_no() {
+    let r = Repo::new("broken");
+    let fine = r.fake("fine", "0.0.1");
+    // Not a program, though some systems hand such a file to a shell.
+    let garbage = r.dir.join("garbage");
+    std::fs::create_dir_all(&garbage).unwrap();
+    exe::write_exe(garbage.join("ktb"), b"\x7fELF\x02garbage\x00\xff");
+    // A `#!` line that names nothing fails to start on every unix.
+    let lost = r.dir.join("lost");
+    std::fs::create_dir_all(&lost).unwrap();
+    exe::write_exe(lost.join("ktb"), "#!/nonexistent/interpreter\n");
+    let old_libc = "echo 'GLIBC_2.99 not found' >&2\nexit 1";
+    let failing = r.script("failing", old_libc);
+    // `mise activate` puts this folder on PATH: the binary, not a shim.
+    let installed = r.script("mise/installs/github-ktesio-build/0.0.5", old_libc);
+    for dir in [&garbage, &lost, &failing, &installed] {
+        let v = r.doctor(&[dir, &fine]);
+        let (state, how, fallback) = on_path(&v);
+        let at = dir.join("ktb").display().to_string();
+        assert_eq!(state, "no", "{how}");
+        assert!(how.starts_with(&format!("{at} ")), "{how}");
+        assert!(how.len() > at.len() + 10, "no reason: {how}");
+        assert!(fallback.contains("reinstall"), "{fallback}");
+        assert_eq!(v["ok"], false, "{v}");
+    }
+}
+
+/// int-6215cs#ac5: no answer that leaves room for doubt is called broken: a
+/// `ktb` that prints something else, and a mise shim asked with auto-install
+/// off, which fails while mise would install the pinned version for a host.
+#[test]
+fn a_ktb_that_answers_oddly_is_not_called_broken() {
+    let r = Repo::new("odd");
+    let other = r.script("other", "echo hello");
+    let shims = r.script("mise/shims", "exit 1");
+    for dir in [&other, &shims] {
+        let (state, how, _) = on_path(&r.doctor(&[dir]));
+        assert_eq!(state, "yes", "{how}");
+        assert_eq!(how, dir.join("ktb").display().to_string());
+    }
+}

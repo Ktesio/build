@@ -92,22 +92,23 @@ pub struct SyncOut {
     /// Status moves `sync` wrote for commits ktb didn't make.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
-    /// What this sync could not do. Git did not list the files, so the
-    /// index was kept as it is; or files could not be read, so it keeps
-    /// what it held of them; or `.ktesio/cache/moved` could not be
+    /// What this sync could not do. Git did not list the files, or another
+    /// sync held the index (see [`sync_to_read`]), so the index was kept as
+    /// it is; or files could not be read, so it keeps what it held of them;
+    /// or `.ktesio/cache/moved` could not be
     /// saved: the moves stand, and the next sync reads the same commits
     /// again. Names the moves not made too, when a newer ktb wrote what this
     /// one can't read in them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
-    /// Git did not list the files and nothing is indexed.
+    /// Nothing was synced and nothing is indexed.
     #[serde(skip)]
     pub empty: bool,
 }
 
 impl SyncOut {
     /// For a command that answers from the index: what to say of an answer
-    /// from an index git kept from being brought up to date. An error when
+    /// from an index that was not brought up to date. An error when
     /// there is nothing in it, as "no match" would be no answer.
     pub fn usable(self) -> Result<Option<String>> {
         match self.warning {
@@ -142,6 +143,12 @@ pub fn sync_to_read(
         Some(why) => why.clone(),
         None => match sync_with(repo, cfg, store, false, models, Fetch::Quick) {
             Err(e) if e.is_unwritable() => e.0,
+            Err(e) if e.is_busy() && ktesio_store::current(&store.conn)? => {
+                return Ok(Said {
+                    stale: None,
+                    warning: kept(store, cfg, HELD, None, Instant::now())?.usable()?,
+                });
+            }
             r => {
                 return Ok(Said {
                     stale: None,
@@ -393,9 +400,12 @@ pub struct Models {
 
 impl Models {
     /// The model `cfg` names, as [`model`] loads it without fetching, or the
-    /// one kept when it is still that file.
+    /// one kept when it is still that file. `None` when the vectors in the
+    /// index are another file's: a sync that changes the model has not
+    /// landed, and the two share no space.
     pub fn get(&mut self, store: &Store, cfg: &Config) -> Option<&Model> {
-        self.load(cfg, || model(store, cfg, Fetch::No)).ok()
+        let m = self.load(cfg, || model(store, cfg, Fetch::No)).ok()?;
+        (store.meta("embed_file").ok()?? == m.file).then_some(m)
     }
 
     /// The kept model when it is still the one `cfg` names, else `open`'s.
@@ -571,6 +581,15 @@ fn stat(root: &Path, path: &str) -> std::io::Result<fs::Metadata> {
     ktesio_model::repo_file(root, &path)
 }
 
+/// How [`sync_to_read`] says that another sync held the index.
+const HELD: &str = "another sync is writing the index";
+
+/// Whether `e` is [`sync_to_read`]'s for an index with nothing in it that
+/// another sync is writing: that sync's end is worth waiting for.
+pub fn unbuilt(e: &str) -> bool {
+    e.starts_with(HELD)
+}
+
 // Runs once, between the read of the index and the write lock, so a test
 // can sync from a second store in that gap.
 #[cfg(test)]
@@ -624,7 +643,7 @@ fn sync_once(
     let (paths, blind) = match listed(root, &cfg.index.skip) {
         Ok(p) => p,
         Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
-        Err(e) => return kept(store, cfg, &e, t0).map(Some),
+        Err(e) => return kept(store, cfg, "git did not list the files", Some(&e), t0).map(Some),
     };
     // Read before the write lock: only to choose what to parse, never for
     // the ids the writes use.
@@ -1120,9 +1139,16 @@ fn sync_once(
     Ok(Some(out))
 }
 
-/// The reply of a sync git gave no files for: the index as it is, nothing
-/// written, and why.
-fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOut> {
+/// The reply of a sync that could not run, for the reason `why`: the index
+/// as it is, nothing written. It is empty before the first sync, and after the open
+/// that rebuilt it for this ktb's schema.
+fn kept(
+    store: &Store,
+    cfg: &Config,
+    why: &str,
+    git: Option<&GitError>,
+    t0: Instant,
+) -> Result<SyncOut> {
     let spec = cfg.index.model.trim();
     let (symbols, edges) = counts(store)?;
     let empty = bare(store)?;
@@ -1141,7 +1167,10 @@ fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOu
         } else {
             "as last synced".into()
         },
-        warning: Some(format!("git did not list the files, {what}: {e}")),
+        warning: Some(match git {
+            Some(e) => format!("{why}, {what}: {e}"),
+            None => format!("{why}, {what}"),
+        }),
         ms: t0.elapsed().as_millis() as u64,
         ..Default::default()
     })
@@ -1961,6 +1990,9 @@ mod tests {
         assert!(out.embeddings.starts_with("on"), "{}", out.embeddings);
         let kept = models.held().map(|m| m.file.clone()).expect("model kept");
         assert_eq!(models.get(&s, &cfg).map(|m| m.file.clone()), Some(kept));
+        // Vectors of another model's file: nothing to compare with.
+        s.set_meta("embed_file", "another model's").unwrap();
+        assert!(models.get(&s, &cfg).is_none());
     }
 
     /// The record print is good for one generation: a sync that only

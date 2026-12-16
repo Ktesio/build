@@ -1463,7 +1463,7 @@ fn human_status(s: &model::StatusOut) -> String {
     o
 }
 
-/// The line for an answer read from an index git kept from its sync.
+/// The line for an answer read from an index that could not be synced.
 fn warned(warning: &Option<String>, stale: &Option<String>) -> String {
     let line = |k: &str, v: &Option<String>| v.iter().map(|v| format!("{k}: {v}\n")).collect();
     let s: String = line("stale", stale);
