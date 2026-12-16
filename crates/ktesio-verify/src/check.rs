@@ -58,6 +58,9 @@ pub struct CheckOut {
     pub scope: String,
     pub records: usize,
     pub findings: Vec<Finding>,
+    /// Why the index these were checked against may be behind the tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub ms: u64,
 }
 
@@ -558,11 +561,13 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     let t0 = Instant::now();
     let all = a.scope == "all";
     // Keep the cache in step first; it is incremental and usually a no-op.
-    ktesio_index::sync(repo, cfg, store, false)?;
+    let warning =
+        ktesio_index::sync_to_read(repo, cfg, store, &mut ktesio_index::Models::default())?;
     let (records, bad) = repo.load(&Kind::ALL)?;
     let mut out = CheckOut {
         scope: if all { "all".into() } else { "touched".into() },
         records: records.len(),
+        warning,
         ..Default::default()
     };
     for (path, why) in &bad {

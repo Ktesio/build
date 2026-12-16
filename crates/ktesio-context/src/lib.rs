@@ -434,9 +434,7 @@ pub fn pack_with(
 ) -> Result<PackOut> {
     let t0 = Instant::now();
     let budget = budget(cfg, args.tier.as_deref())?;
-    let warning =
-        ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?
-            .usable()?;
+    let warning = ktesio_index::sync_to_read(repo, cfg, store, models)?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
     let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);

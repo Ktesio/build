@@ -9,7 +9,7 @@
 //!
 //! `verify` and `sync` run on one worker thread with its own `Server`, so
 //! the reader thread answers other requests while checks run or the model
-//! downloads; plan, record and digest queue behind them, and
+//! downloads or the index is written; plan, record and digest queue behind them, and
 //! `notifications/cancelled` for a verify's id kills its check (dec-azbncm).
 //! No async runtime: std threads, one channel and one mutex.
 //!
@@ -82,6 +82,16 @@ pub const TOOLS: &str = r#"[
 /// How long a tool call waits for the client's `roots/list` answer.
 const ROOTS_WAIT: Duration = Duration::from_secs(3);
 
+/// How long a read tool waits for the index while the worker holds a `sync`:
+/// that one can write for longer than any wait worth blocking the session
+/// for, so the tool answers from the index as it is.
+const HURRY: Duration = Duration::from_millis(250);
+
+/// How long a `sync` waits for the index: a read tool's own sync may be
+/// writing the whole repo to it on the reader thread, and no request but
+/// those sent after this one waits with it.
+const SYNC_WAIT: Duration = Duration::from_secs(600);
+
 /// Session state: the repo is found on first use, its config read each call.
 pub struct Server {
     cwd: PathBuf,
@@ -109,6 +119,8 @@ pub struct Server {
     switched: bool,
     /// Looks for a newer ktb; [`serve`] has it watch the binaries too.
     watch: outlived::Watch,
+    /// How long a call waits for the index's write lock.
+    patience: Duration,
 }
 
 impl Server {
@@ -128,6 +140,7 @@ impl Server {
             deferred: None,
             switched: false,
             watch: outlived::Watch::default(),
+            patience: ktesio_store::BUSY,
         }
     }
 
@@ -406,16 +419,8 @@ impl Server {
                 if let Some(t) = a.text.take() {
                     let (page, fetch) = model::search_window(a.limit, a.skip);
                     (a.limit, a.searched) = (Some(page), true);
-                    let store = open_store(&mut self.store, repo)?;
-                    warning = ktesio_index::sync_with(
-                        repo,
-                        cfg,
-                        store,
-                        false,
-                        &mut self.models,
-                        Fetch::Quick,
-                    )?
-                    .usable()?;
+                    let store = open_store(&mut self.store, repo, self.patience)?;
+                    warning = ktesio_index::sync_to_read(repo, cfg, store, &mut self.models)?;
                     let m = self.models.get(store, cfg);
                     let found = ktesio_context::recall_text(store, m, &t, fetch)?;
                     a.ids.extend(found);
@@ -436,7 +441,7 @@ impl Server {
             }
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                let store = open_store(&mut self.store, repo)?;
+                let store = open_store(&mut self.store, repo, SYNC_WAIT)?;
                 if !full {
                     ktesio_store::refuse_newer(&store.conn)?;
                 }
@@ -448,7 +453,7 @@ impl Server {
             }
             "pack" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = open_store(&mut self.store, repo, self.patience)?;
                 serde_json::to_value(ktesio_context::pack_with(
                     repo,
                     cfg,
@@ -459,23 +464,23 @@ impl Server {
             }
             "plan" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = open_store(&mut self.store, repo, self.patience)?;
                 ktesio_index::sync_with(repo, cfg, store, false, &mut self.models, Fetch::Quick)?;
                 serde_json::to_value(ktesio_guard::plan(repo, cfg, store, host.as_deref(), a)?)
             }
             "verify" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = open_store(&mut self.store, repo, self.patience)?;
                 serde_json::to_value(ktesio_verify::verify(repo, cfg, store, host.as_deref(), a)?)
             }
             "check" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = open_store(&mut self.store, repo, self.patience)?;
                 serde_json::to_value(ktesio_verify::check(repo, cfg, store, a)?)
             }
             "digest" => {
                 let a: DigestIn = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = open_store(&mut self.store, repo, self.patience)?;
                 return digest_or_settle(repo, cfg, store, a);
             }
             _ => return Err(Error::usage(format!("unknown tool: {name}"))),
@@ -565,11 +570,19 @@ pub fn digest_or_settle(
     v.map_err(|e| Error::env(e.to_string()))
 }
 
-fn open_store<'a>(slot: &'a mut Option<Store>, repo: &Repo) -> model::Result<&'a mut Store> {
+/// The repo's store, opened at the first call; it waits up to `patience`
+/// for another connection's lock.
+fn open_store<'a>(
+    slot: &'a mut Option<Store>,
+    repo: &Repo,
+    patience: Duration,
+) -> model::Result<&'a mut Store> {
     if slot.is_none() {
         *slot = Some(Store::open(&repo.root)?);
     }
-    Ok(slot.as_mut().expect("set above"))
+    let store = slot.as_mut().expect("set above");
+    store.patience(patience)?;
+    Ok(store)
 }
 
 fn ktesio_hosts_active() -> Option<String> {
@@ -716,6 +729,8 @@ fn respond(id: Value, result: Value) -> Value {
 struct Pending {
     /// Jobs handed to the worker and not yet answered.
     queued: usize,
+    /// The `sync` calls among them.
+    syncs: usize,
     /// The request id of the verify queued or in progress, unless the
     /// client cancelled it: a new verify is refused while one is set.
     verify: Option<Value>,
@@ -782,6 +797,11 @@ impl Worker {
         }
     }
 
+    /// Whether the worker holds a `sync`.
+    fn syncing(&self) -> bool {
+        hold(&self.pending).syncs > 0
+    }
+
     /// Whether the worker holds a job, and the id of the verify pending
     /// on it that was not cancelled.
     fn state(&self) -> (bool, Option<Value>) {
@@ -797,6 +817,7 @@ impl Worker {
                 Job::Call(c) => std::slice::from_ref(&**c),
                 Job::Batch(calls, _) => calls.as_slice(),
             };
+            p.syncs += calls.iter().filter(|c| c.name == "sync").count();
             if let Some(v) = calls.iter().find(|c| c.name == "verify") {
                 p.verify = Some(v.id.clone());
             }
@@ -891,6 +912,9 @@ fn run_call(server: &mut Server, call: Call, pending: &Mutex<Pending>) -> Value 
     } else {
         server.answer(&name, args)
     };
+    if name == "sync" {
+        hold(pending).syncs -= 1;
+    }
     if verify && !skip {
         let mut p = hold(pending);
         p.running = None;
@@ -961,6 +985,37 @@ fn hand_over(server: &mut Server, msg: &Value) -> Result<Call, Value> {
         client: server.client.clone(),
         notes,
     })
+}
+
+/// What the reader thread makes of a request routed to it.
+enum Here {
+    Reply(Option<Value>),
+    /// The index has nothing to answer from before the worker's sync ends:
+    /// the call runs after it, on the worker.
+    After(Call),
+}
+
+/// Answer `msg` on the reader thread. While the worker holds a `sync`, a
+/// read tool waits only [`HURRY`] for the index and then answers from what
+/// is in it.
+fn answer_here(server: &mut Server, msg: &Value, syncing: bool) -> Here {
+    let tool =
+        msg.get("id").is_some() && msg.get("method").and_then(Value::as_str) == Some("tools/call");
+    if !(syncing && tool) {
+        return Here::Reply(server.handle(msg));
+    }
+    let call = match hand_over(server, msg) {
+        Ok(c) => c,
+        Err(refused) => return Here::Reply(Some(refused)),
+    };
+    server.patience = HURRY;
+    let reply = server.answer(&call.name, call.args.clone());
+    server.patience = ktesio_store::BUSY;
+    let text = reply.pointer("/content/0/text").and_then(Value::as_str);
+    if reply["isError"] == true && text.is_some_and(ktesio_index::unbuilt) {
+        return Here::After(call);
+    }
+    Here::Reply(Some(respond(call.id, with_notes(reply, call.notes))))
 }
 
 fn is_cancel(m: &Value) -> bool {
@@ -1060,7 +1115,14 @@ fn read_loop(
                         Err(refused) => here.push(refused),
                     }
                 } else {
-                    here.extend(server.handle(m));
+                    let syncing = worker.as_ref().is_some_and(Worker::syncing);
+                    match answer_here(server, m, syncing) {
+                        Here::Reply(r) => here.extend(r),
+                        Here::After(call) => {
+                            busy = true;
+                            calls.push(call);
+                        }
+                    }
                 }
             }
             if !calls.is_empty() {
@@ -1096,8 +1158,14 @@ fn read_loop(
                 Err(refused) => send(&refused)?,
             },
             _ => {
-                if let Some(r) = server.handle(&msg) {
-                    send(&r)?;
+                let syncing = worker.as_ref().is_some_and(Worker::syncing);
+                match answer_here(server, &msg, syncing) {
+                    Here::Reply(Some(r)) => send(&r)?,
+                    Here::Reply(None) => {}
+                    Here::After(call) => {
+                        let w = worker.get_or_insert_with(|| Worker::start(server.cwd.clone()));
+                        w.push(Job::Call(Box::new(call)));
+                    }
                 }
             }
         }

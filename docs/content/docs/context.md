@@ -33,7 +33,7 @@ Git says which files there are. When it can't read the checkout (another user's,
 
 ### When to run it
 
-`pack`, `plan`, `check` and `recall --text` sync before they answer, so a pack matches the tree; when git can't list the files, the reply's `warning` says it may not. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
+`pack`, `plan`, `check` and `recall --text` sync before they answer, so a pack matches the tree; when git can't list the files, or another sync writes the index for longer than 10 s, the `warning` of a `pack`, `check` or `recall` reply says it may not. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
 
 `ktb sync --full` parses every file again. Use it only when the index looks wrong, or to take back an index a newer `ktb` made (see [Search](@/docs/search.md#two-versions-on-one-cache)).
 

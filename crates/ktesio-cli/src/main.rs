@@ -137,15 +137,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 limit = Some(page);
                 let mut store = ktesio_store::Store::open(&repo.root)?;
                 let mut models = ktesio_index::Models::default();
-                warning = ktesio_index::sync_with(
-                    &repo,
-                    &cfg,
-                    &mut store,
-                    false,
-                    &mut models,
-                    ktesio_index::Fetch::Quick,
-                )?
-                .usable()?;
+                warning = ktesio_index::sync_to_read(&repo, &cfg, &mut store, &mut models)?;
                 let m = models.get(&store, &cfg);
                 ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
@@ -1022,7 +1014,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let out =
                 ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
             emit(json, &out, || {
-                let mut s = String::new();
+                let mut s = warned(&out.warning);
                 for f in &out.findings {
                     s.push_str(&format!("{:<5} {:<13} {}\n", f.severity, f.kind, f.msg));
                 }
@@ -1448,7 +1440,7 @@ fn human_status(s: &model::StatusOut) -> String {
     o
 }
 
-/// The line for an answer read from an index git kept from its sync.
+/// The line for an answer read from an index that could not be synced.
 fn warned(w: &Option<String>) -> String {
     w.iter().map(|w| format!("warning: {w}\n")).collect()
 }

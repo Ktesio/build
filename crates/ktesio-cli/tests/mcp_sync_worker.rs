@@ -1,6 +1,7 @@
 //! `ktb mcp` runs `sync` on the worker thread: the reader thread answers
-//! other requests while a sync waits on a slow model download. A fake `curl`
-//! first on PATH is that download. Driven over stdio as a host does.
+//! other requests while a sync waits on a slow model download or writes the
+//! index. A fake `curl` first on PATH is that download, and a transaction
+//! this test holds is that write. Driven over stdio as a host does.
 #![cfg(unix)]
 
 #[path = "support/exe.rs"]
@@ -12,6 +13,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use ktesio_store::rusqlite::Connection;
 use serde_json::{Value, json};
 
 /// How long a reply that should come may take on a loaded CI runner.
@@ -48,6 +50,26 @@ impl Repo {
             .unwrap();
         assert!(o.status.success(), "{o:?}");
         r
+    }
+
+    /// Take the index's write lock, as a sync does for as long as it writes.
+    fn write_lock(&self) -> Connection {
+        let c = Connection::open(self.dir.join("repo/.ktesio/cache/index.db")).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c
+    }
+
+    /// Wait until the fake curl or a check made the file `name`.
+    fn started(&self, name: &str) {
+        let t0 = Instant::now();
+        while !self.dir.join(name).exists() {
+            assert!(t0.elapsed() < PATIENCE, "no {name}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        std::fs::write(self.dir.join(rel), text).unwrap();
     }
 
     fn mcp(&self) -> Mcp {
@@ -140,17 +162,14 @@ impl Drop for Mcp {
 }
 
 /// int-6215cs#ac3: a ping and the read tools sent while a sync waits on a
-/// download are answered before it; a write sent meanwhile runs after it.
+/// download are answered before it; a write and a verify sent meanwhile run
+/// after it, in the order sent.
 #[test]
 fn other_requests_are_answered_while_a_sync_downloads() {
     let r = Repo::new("slow");
     let mut m = r.mcp();
     m.tool(1, "sync", json!({}));
-    let t0 = Instant::now();
-    while !r.dir.join("fetching").exists() {
-        assert!(t0.elapsed() < PATIENCE, "the sync fetched nothing");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    r.started("fetching");
     m.tool(
         2,
         "record",
@@ -160,13 +179,108 @@ fn other_requests_are_answered_while_a_sync_downloads() {
     m.tool(4, "status", json!({}));
     m.tool(5, "pack", json!({"task":"alpha"}));
     m.tool(6, "recall", json!({"text":"alpha"}));
-    m.reply(6);
-    assert_eq!(m.ids(), [3, 4, 5, 6], "only these while it downloads");
+    m.tool(7, "verify", json!({"task":"alpha"}));
+    m.send(json!({"jsonrpc":"2.0","id":8,"method":"ping"}));
+    m.reply(8);
+    assert_eq!(m.ids(), [3, 4, 5, 6, 8], "only these while it downloads");
 
     std::fs::write(r.dir.join("go"), "").unwrap();
     let sync: Value = serde_json::from_str(&m.reply(1)).unwrap();
     let e = sync["embeddings"].as_str().unwrap();
     assert!(e.starts_with("off (fetch https://ktesio.invalid/"), "{e}");
-    m.reply(2);
-    assert_eq!(m.ids(), [3, 4, 5, 6, 1, 2]);
+    m.reply(7);
+    assert_eq!(m.ids(), [3, 4, 5, 6, 8, 1, 2, 7]);
+}
+
+/// int-6215cs#ac3: a sync sent while a verify runs its checks is taken, waits
+/// for that verify, and holds up no other request.
+#[test]
+fn a_sync_sent_during_a_verify_runs_after_it() {
+    let r = Repo::new("verify");
+    let at = r.dir.display();
+    r.write(
+        "repo/wait.sh",
+        &format!(
+            "touch '{at}/checking'\nwhile [ -d '{at}' ] && [ ! -f '{at}/go' ]; do sleep 0.1; done\n"
+        ),
+    );
+    r.write(
+        "repo/ktesio.toml",
+        "[index]\nmodel = \"off\"\n\n[verify]\ncommands = [\"sh wait.sh\"]\n",
+    );
+    let mut m = r.mcp();
+    m.tool(1, "verify", json!({"task":"alpha"}));
+    r.started("checking");
+    m.tool(2, "sync", json!({}));
+    m.tool(3, "pack", json!({"task":"alpha"}));
+    m.send(json!({"jsonrpc":"2.0","id":4,"method":"ping"}));
+    m.reply(4);
+    assert_eq!(m.ids(), [3, 4], "only these while the check runs");
+    r.write("go", "");
+    let sync: Value = serde_json::from_str(&m.reply(2)).unwrap();
+    assert_eq!(sync["embeddings"], "off (off in ktesio.toml)");
+    assert_eq!(m.ids(), [3, 4, 1, 2]);
+}
+
+/// int-6215cs#ac3: while a sync writes for longer than a ktb waits for the
+/// index, the read tools answer from the index as it is and say so, and the
+/// sync itself waits its turn.
+#[test]
+fn read_tools_answer_while_a_sync_writes() {
+    let r = Repo::new("write");
+    r.write("repo/ktesio.toml", "[index]\nmodel = \"off\"\n");
+    let mut m = r.mcp();
+    m.tool(1, "sync", json!({}));
+    m.reply(1);
+
+    r.write("repo/src/b.rs", "pub fn beta_two() {}\n");
+    let lock = r.write_lock();
+    let t0 = Instant::now();
+    m.tool(2, "sync", json!({}));
+    m.tool(3, "pack", json!({"task":"alpha"}));
+    m.tool(4, "recall", json!({"text":"alpha"}));
+    m.tool(5, "status", json!({}));
+    m.tool(6, "check", json!({}));
+    m.send(json!({"jsonrpc":"2.0","id":7,"method":"ping"}));
+    m.reply(7);
+    assert_eq!(m.ids(), [1, 3, 4, 5, 6, 7], "only these while it writes");
+    for id in [3, 4, 6] {
+        let v: Value = serde_json::from_str(&m.reply(id)).unwrap();
+        let w = v["warning"].as_str().unwrap_or_default();
+        assert_eq!(
+            w, "another sync is writing the index, so the index was kept as it was",
+            "{v}"
+        );
+    }
+    assert!(m.reply(3).contains("alpha_one"));
+
+    // Longer than the 10 s any other command waits.
+    std::thread::sleep(Duration::from_secs(11).saturating_sub(t0.elapsed()));
+    drop(lock);
+    let sync: Value = serde_json::from_str(&m.reply(2)).unwrap();
+    assert_eq!(sync["files"], 1, "{sync}");
+    m.tool(8, "pack", json!({"task":"beta two"}));
+    let fresh = m.reply(8);
+    assert!(fresh.contains("beta_two"), "{fresh}");
+    assert!(!fresh.contains("another sync"), "{fresh}");
+}
+
+/// int-6215cs#ac3: a read tool that has no index to answer from yet runs once
+/// the first sync is done, and holds up no other request until then.
+#[test]
+fn a_read_with_nothing_indexed_waits_for_the_first_sync() {
+    let r = Repo::new("first");
+    r.write("repo/ktesio.toml", "[index]\nmodel = \"off\"\n");
+    drop(ktesio_store::Store::open(&r.dir.join("repo")).unwrap());
+    let lock = r.write_lock();
+    let mut m = r.mcp();
+    m.tool(1, "sync", json!({}));
+    m.tool(2, "pack", json!({"task":"alpha"}));
+    m.tool(3, "status", json!({}));
+    m.reply(3);
+    assert_eq!(m.ids(), [3], "only status while the first sync writes");
+    drop(lock);
+    let pack = m.reply(2);
+    assert!(pack.contains("alpha_one"), "{pack}");
+    assert_eq!(m.ids(), [3, 1, 2]);
 }

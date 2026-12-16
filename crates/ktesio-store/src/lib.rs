@@ -19,7 +19,7 @@ pub const DB_FILE: &str = "index.db";
 /// the cache.
 pub const META_KTB: &str = "ktb";
 /// How long a `ktb` waits for another one's lock on the cache.
-const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
+pub const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Put the cache in WAL mode. Switching a new file to WAL needs every
 /// other connection gone, and SQLite answers busy at once instead of
@@ -104,6 +104,12 @@ impl Error {
     /// This error says the cache file is damaged (see [`damaged`]).
     pub fn is_damaged(&self) -> bool {
         self.0.ends_with(DAMAGED_REMEDY)
+    }
+
+    /// Another connection held the write lock for longer than this one
+    /// waits for it (see [`Store::patience`]).
+    pub fn is_busy(&self) -> bool {
+        self.0.ends_with("database is locked")
     }
 }
 
@@ -464,6 +470,11 @@ impl Store {
         let mut s = Store { conn, path, opened };
         s.migrate()?;
         Ok(s)
+    }
+
+    /// How long to wait for another connection's lock, in place of [`BUSY`].
+    pub fn patience(&self, wait: std::time::Duration) -> Result<()> {
+        Ok(self.conn.busy_timeout(wait)?)
     }
 
     /// Whether the file this store opened is no longer at its path:
