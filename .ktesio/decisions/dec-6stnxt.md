@@ -21,6 +21,8 @@ Rules that stay:
 - The pin is a commit on main, so it stays fetchable (a branch commit goes once squash-merged). It moves when a question needs a record or file the pin lacks, or a ranking change is to be held on newer records; measure with and without the model on both pins in that change, and record the move.
 - The whole tree is pinned, not only `.ktesio/`: pack ranks source files, and new ones would move it as records move recall.
 
+Tried 2026-12-08 for more room and dropped (dec-08m392; recall hit@5 with the model, 88% before): record vector text without repeated body words, 79%, since repetition carries meaning in these vectors; moving a fused hit below the rest when its vector is near one already ranked, 84% to 88% at thresholds from 0.95 to 0.6, never above. dec-knhkz7 lists the earlier knobs.
+
 CI's checkout has depth 1, so the script fetches the pin with depth 1 into its own temporary repo, from this clone when it has the commit (offline) and else from origin. It never fetches into the checkout: depth 1 there would cut a full clone's history.
 
 Not chosen: comparing with the base commit's figures in each run, which needs a second build of ktb.
