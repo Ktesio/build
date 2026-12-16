@@ -421,7 +421,8 @@ fn edited(w: &mut Wrong, what: &str, base: &Repo, e: &Value) -> Repo {
     for (id, o) in &old {
         w.eq(&format!("{what}: {id}"), new.get(id), Some(o));
     }
-    // `check` names the documents whose live records are rewritten in place.
+    // int-15zrzw#ac8: import and drift share one sameness rule, so `check`
+    // names exactly the documents whose live records are rewritten in place.
     let was = live(&old);
     let place = |i: &Value| {
         i["source"]
@@ -617,6 +618,48 @@ fn a_hand_state_moves_with_its_file_until_the_file_says_more() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].1.state(), ["status-done"]);
     assert!(!said[0].1.by_hand());
+}
+
+/// int-15zrzw#ac7: swapping two stories that hand-written intents stand for
+/// leaves their epic `same` (the `h` part of the epic's digest is sorted).
+#[test]
+fn hand_matched_stories_keep_their_epic_same_when_reordered() {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/import_corpus/bmad-epics/tree");
+    let r = Repo::new("bmad", &tree);
+    r.ktb(
+        &["record", "intent", "--title", "Story 1.1: Join"],
+        "A neighbour joins the shed.\n",
+    );
+    r.ktb(
+        &["record", "intent", "--title", "Story 1.2: Leave"],
+        "A member leaves the shed.\n",
+    );
+    let first = r.import();
+    assert_eq!(
+        first["matched"].as_array().map(Vec::len),
+        Some(2),
+        "both stories must match hand-written intents: {first}"
+    );
+    let epic = items(&first)
+        .iter()
+        .find(|i| i["title"] == "1: Members" && i["state"] == "new")
+        .unwrap_or_else(|| panic!("{first}"));
+    assert!(
+        epic["source"].as_str().unwrap_or("").contains('h'),
+        "epic digest must include hand-matched stories: {epic}"
+    );
+    let mut w = Wrong::default();
+    settled(&mut w, "hand-matched before swap", &r);
+    assert!(w.0.is_empty(), "{:?}", w.0);
+
+    r.edit(&serde_json::json!({
+        "file": "_bmad-output/planning-artifacts/epics.md",
+        "above": ["### Story 1.2:", "### Story 1.3:", "### Story 1.1:"]
+    }));
+    let dry = r.dry();
+    assert_eq!(not_same(&dry), Vec::<String>::new(), "{dry}");
+    settled(&mut w, "hand-matched after swap", &r);
+    assert!(w.0.is_empty(), "{:?}", w.0);
 }
 
 /// int-15zrzw#ac7: every case of the corpus, and every invariant above.
