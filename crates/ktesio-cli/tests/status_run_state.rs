@@ -127,6 +127,20 @@ fn status_says_when_run_state_cannot_be_read() {
     assert_eq!(v["run_state"], Value::Null, "{v}");
     assert!(v["next"].to_string().contains("slc-aaaaaa"), "{v}");
 
+    // Error inside `open_slices_conn` (after `tasks` check) carries no double prefix.
+    {
+        let c = Connection::open(r.cache("index.db")).unwrap();
+        c.execute_batch("DROP TABLE slices").unwrap();
+    }
+    let (_, _, unread) = ktesio_guard::local_at(&r.root());
+    let why = unread.expect("missing slices table should report run_state");
+    assert!(why.starts_with("run state unreadable: "), "{why}");
+    assert!(
+        !why.contains("run state unreadable: state:")
+            && !why.contains("run state unreadable: index:"),
+        "double prefix in {why}"
+    );
+
     std::fs::write(
         r.cache("index.db"),
         "not a database, by any means\n".repeat(9),
@@ -136,6 +150,11 @@ fn status_says_when_run_state_cannot_be_read() {
     let why = v["run_state"].as_str().unwrap();
     assert!(why.contains("run state unreadable"), "{why}");
     assert!(why.contains("is damaged"), "{why}");
+    assert!(
+        !why.contains("run state unreadable: state:")
+            && !why.contains("run state unreadable: index:"),
+        "double prefix in {why}"
+    );
     let next = v["next"]["why"].as_str().unwrap();
     assert!(next.contains("an open slice may be missing"), "{next}");
 
@@ -145,6 +164,43 @@ fn status_says_when_run_state_cannot_be_read() {
     std::fs::create_dir_all(r.cache("")).unwrap();
     std::fs::write(r.cache("index.db"), "").unwrap();
     assert_eq!(r.ktb(&["status"])["run_state"], Value::Null);
+}
+
+/// int-t3qgk5#ac4: a long-lived MCP server that already opened the cache
+/// still answers `status` with `run_state` (not an error) if the cache
+/// becomes unreadable in place, and without a double prefix.
+#[test]
+fn mcp_status_reports_unreadable_run_state_on_open_store() {
+    use std::io::Write;
+    let r = Repo::new("mcpunread");
+    let mut srv = ktesio_mcp::Server::new(r.root());
+    // Open `self.store` on the server via `sync`.
+    srv.run("sync", serde_json::json!({})).unwrap();
+    // Corrupt `index.db` in place (same inode, so `Store::moved()` stays false).
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(r.cache("index.db"))
+            .unwrap();
+        let len = f.metadata().unwrap().len() as usize;
+        f.write_all(&vec![b'X'; len.max(8192)]).unwrap();
+        f.sync_all().unwrap();
+    }
+    let _ = std::fs::remove_file(r.cache("index.db-wal"));
+    let _ = std::fs::remove_file(r.cache("index.db-shm"));
+
+    let v = srv
+        .run("status", serde_json::json!({}))
+        .expect("MCP status must answer with run_state instead of failing");
+    let why = v["run_state"].as_str().expect("run_state should be set");
+    assert!(why.contains("run state unreadable"), "{why}");
+    assert!(
+        !why.contains("run state unreadable: state:")
+            && !why.contains("run state unreadable: index:"),
+        "double prefix in {why}"
+    );
+    let next = v["next"]["why"].as_str().unwrap();
+    assert!(next.contains("an open slice may be missing"), "{next}");
 }
 
 /// int-t3qgk5#ac4: in a read-only cache folder SQLite can't make the files

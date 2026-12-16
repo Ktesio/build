@@ -387,11 +387,7 @@ impl Server {
             "status" => {
                 let mut a: model::StatusArgs = serde_json::from_value(args).map_err(bad)?;
                 (a.slices, a.ask, a.run_state) = match &self.store {
-                    Some(s) if s.unwritable.is_none() => (
-                        ktesio_guard::open_slices(s)?,
-                        ktesio_guard::cap_ask(s),
-                        None,
-                    ),
+                    Some(s) if s.unwritable.is_none() => ktesio_guard::local_in(s),
                     _ => ktesio_guard::local_at(&repo.root),
                 };
                 a.skills = match ktesio_hosts::stale(&repo.root) {
