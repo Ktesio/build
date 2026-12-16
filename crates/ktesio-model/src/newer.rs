@@ -132,8 +132,8 @@ mod tests {
         assert_eq!(
             unknown,
             [
-                "field `owner`",
                 "field `review_by`",
+                "field `owner`",
                 "link `blocks:pln-aaaaaa`",
                 "superseded record `pln-cccccc`"
             ]
