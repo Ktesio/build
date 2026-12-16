@@ -2,7 +2,8 @@
 """Retrieval quality: how often `ktb recall` and `ktb pack` put the right answer near the top.
 
 scripts/bench-recall.json holds "recall" entries [question, [accepted record ids]],
-"pack" entries [task, expected file] and "corpus", the commit they are gated on. Two
+"pack" entries [task, expected file], "corpus", the commit they are gated on, and "measured",
+the hits on that commit with the repo's own model and with none. Two
 clones are indexed and every query runs against both:
 - the corpus: this repo at the pinned commit, with HEAD's ktesio.toml. The floors apply
   here, so only ktb itself can move them, never a new record (dec-6stnxt). A checkout
@@ -23,11 +24,8 @@ without --model.
 import argparse, glob, json, math, os, shutil, statistics, subprocess, sys, tempfile, time
 
 # Floors for the repo's own model on the pinned corpus, as {k: min hit@k}. Each sits above
-# the no-model result, so broken embeddings fail. Measured 2026-12-16 at 37a6724c, hits of
-# 58 (recall) and 44 (pack):
-#                     recall hit@1  hit@3     hit@5     MRR    pack hit@5
-#   potion-base-8M    36 (62%)      44 (76%)  49 (84%)  0.709  37 (84%)
-#   no model          31 (53%)      39 (67%)  41 (71%)  0.597  32 (73%)
+# the no-model result, so broken embeddings fail. "measured" in bench-recall.json holds the
+# hits both ways ("on" the repo's own model, "off" none), the same on Linux and macOS.
 # Room above a floor comes from better ranking (int-mga244), not from a lower floor or a
 # kinder pin. Re-measure both ways when the pin moves. Earlier figures, on the records of
 # their day: docs/content/docs/search.md.
@@ -122,6 +120,24 @@ def gate(name, rows, floors):
             ok = False
     return ok
 
+def side(room):
+    return f"{abs(room)} {'under' if room < 0 else 'above'}"
+
+def margin(name, rows, floors, measured, mode):
+    """The room over each floor on the corpus, next to the recorded hits with no model, and
+    each figure that is not the recorded one of this mode ("on", "off" or another model)."""
+    n, off = len(rows), measured.get("off", {}).get(name, {})
+    for k, f in floors.items():
+        need = math.ceil(f * n - 1e-9)
+        room = hits(rows, k) - need
+        none = f"; with no model {off[str(k)]}/{n}, {side(off[str(k)] - need)}" if str(k) in off else ""
+        print(f"  margin {name} hit@{k}: {abs(room)} question{'' if abs(room) == 1 else 's'} "
+              f"{'under' if room < 0 else 'above'} its {f:.0%} floor{none}")
+    for k, was in measured.get(mode, {}).get(name, {}).items():
+        if hits(rows, int(k)) != was:
+            print(f"  {name} hit@{k} is {hits(rows, int(k))}/{n}, recorded {was} on {measured['date']}: "
+                  'update "measured" in scripts/bench-recall.json')
+
 def live(name, rows, pinned, floors):
     """HEAD's figures, the answers newer records pushed out, and the headroom."""
     summary(f"live {name}", rows)
@@ -180,7 +196,10 @@ def main():
                     return 1
         print(f"records of {data['corpus'][:8]} (pinned, the floors apply):")
         got = measure(ktb, corpus, data)
-        ok = all([gate(name, got[name], floors[name]) for name in ("recall", "pack")])
+        ok = True
+        for name in ("recall", "pack"):
+            ok = gate(name, got[name], floors[name]) and ok
+            margin(name, got[name], floors[name], data.get("measured", {}), a.model or "on")
         print("records of HEAD (reported only):")
         # A record or file HEAD no longer has is a question to update, not a miss.
         gone = missing(head, data)

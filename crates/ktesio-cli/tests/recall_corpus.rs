@@ -213,6 +213,80 @@ fn a_shallow_checkout_fetches_the_pinned_commit() {
     );
 }
 
+/// int-asf52b#ac8: the script prints the room over each floor on the pinned
+/// records, with the recorded figure for no model beside it, and says when
+/// a figure is not the recorded one.
+#[test]
+fn the_margin_is_printed_and_a_stale_record_is_named() {
+    let r = Repo::new("margin");
+    let set = r.path().join("scripts/bench-recall.json");
+    let mut data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&set).unwrap()).unwrap();
+    let all =
+        serde_json::json!({"recall": {"1": 2, "3": 2, "5": 2}, "pack": {"1": 1, "3": 1, "5": 1}});
+    data["measured"] = serde_json::json!({"date": "2026-12-01", "on": all, "off": all});
+    r.write("scripts/bench-recall.json", &data.to_string());
+    r.commit();
+    let (code, out, err) = r.bench(&r.path(), "0.5");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let margin =
+        "  margin recall hit@1: 1 question above its 50% floor; with no model 2/2, 1 above\n";
+    assert!(out.contains(margin), "{out}");
+    assert!(!out.contains("recorded"), "{out}");
+
+    data["measured"]["off"]["recall"]["1"] = 1.into();
+    r.write("scripts/bench-recall.json", &data.to_string());
+    r.commit();
+    let (code, out, err) = r.bench(&r.path(), "0.5");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let stale = "  recall hit@1 is 2/2, recorded 1 on 2026-12-01: update \"measured\" in scripts/bench-recall.json\n";
+    assert!(out.contains(stale), "{out}");
+}
+
+/// int-asf52b#ac8: the recorded figures pass every floor with the model on
+/// and miss it with the model off, so broken embeddings fail; the site and
+/// the search page say the same figures.
+#[test]
+fn the_recorded_margins_hold_and_the_docs_agree() {
+    let read = |f: &str| std::fs::read_to_string(root().join(f)).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&read("scripts/bench-recall.json")).unwrap();
+    let hits = |mode: &str, set: &str, k: &str| {
+        data["measured"][mode][set][k]
+            .as_u64()
+            .unwrap_or_else(|| panic!("no measured {mode} {set} hit@{k}"))
+    };
+    let search = read("docs/content/docs/search.md");
+    let facts = read("docs/data/facts.toml");
+    for (set, k, floor) in [("recall", "1", 62), ("recall", "5", 84), ("pack", "5", 80)] {
+        let n = data[set].as_array().unwrap().len() as u64;
+        let (on, off) = (hits("on", set, k), hits("off", set, k));
+        let pct = |h: u64| (h as f64 * 100.0 / n as f64).round() as u64;
+        assert!(
+            on * 100 >= floor * n,
+            "{set} hit@{k}: {on}/{n} under {floor}%"
+        );
+        assert!(
+            off * 100 < floor * n,
+            "{set} hit@{k}: {off}/{n} passes {floor}%"
+        );
+        for h in [on, off] {
+            let said = format!("{}% ({h} of {n})", pct(h));
+            assert!(search.contains(&said), "search.md does not say {said:?}");
+            for said in [format!("{h} of {n}"), format!("{}%", pct(h))] {
+                assert!(facts.contains(&said), "facts.toml does not say {said:?}");
+            }
+        }
+    }
+    // Where the figures at 2,000 and 10,000 records are, and what prints them.
+    let row = facts
+        .split("\n[[")
+        .find(|r| r.starts_with("measured_only]]") && r.contains("10,000 records"))
+        .expect("facts.toml has a row for 10,000 records");
+    for part in ["2,000", "held = \"scripts/bench-scale.py\"", "on Linux"] {
+        assert!(row.contains(part), "{part:?} in {row}");
+    }
+}
+
 /// int-asf52b#ac1: the real set pins a full commit id that HEAD's history
 /// holds (CI's checkout has no history to look in), and the floors read the
 /// same wherever they are stated.
