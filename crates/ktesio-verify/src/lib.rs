@@ -1867,12 +1867,36 @@ fn with_message(message: &str, generated: String) -> String {
 /// `why` for the task's own check.
 const TASK_CHECK: &str = "the task's check";
 
-/// Why verify ran `cmd` for task `t`, for the reply.
-fn why_ran(cmd: &str, t: &Task, cfg: &Config, active: &[&ktesio_model::Record]) -> String {
+/// Commands by name for a flag: the first few, a long one cut, and how many
+/// more there are. The flag is in every reply while they stay out.
+fn briefly(cmds: &[&str]) -> String {
+    const SHOWN: usize = 5;
+    const LONG: usize = 60;
+    let names: Vec<String> = cmds
+        .iter()
+        .take(SHOWN)
+        .map(|c| match c.char_indices().nth(LONG) {
+            Some((i, _)) => format!("`{}…`", c[..i].trim_end()),
+            None => format!("`{c}`"),
+        })
+        .collect();
+    let more = cmds.len().saturating_sub(SHOWN);
+    let more = if more > 0 {
+        format!(" (+{more} more)")
+    } else {
+        String::new()
+    };
+    names.join(", ") + &more
+}
+
+/// Why verify ran `cmd` for task `t`, for the reply; a control's check says
+/// so itself. `chosen` is what it took from `[verify] commands` for this
+/// change: one that its paths left out ran for a rule.
+fn why_ran(cmd: &str, t: &Task, cfg: &Config, chosen: &[String]) -> String {
     if cmd == t.check.trim() {
         return TASK_CHECK.into();
     }
-    if cfg.verify.commands.iter().any(|l| l.run == cmd) {
+    if chosen.iter().any(|c| c == cmd) {
         return "[verify] commands".into();
     }
     for rule in &cfg.verify.rules {
@@ -1882,12 +1906,6 @@ fn why_ran(cmd: &str, t: &Task, cfg: &Config, active: &[&ktesio_model::Record]) 
         if rule.coverage_cmd == cmd {
             return format!("[[verify.rules]] coverage floor for {}", rule.path);
         }
-    }
-    if let Some(c) = active
-        .iter()
-        .find(|r| r.meta.kind == Kind::Control && r.meta.check == cmd)
-    {
-        return format!("control {}", c.meta.id);
     }
     if cmd.starts_with("cargo test --quiet -p ") {
         return "found in the repo's build files, for the crates the change touches and their dependents".into();
@@ -2633,7 +2651,7 @@ pub fn verify(
     if !t.check.trim().is_empty() && !(records_only && follow_up) {
         cmds.push(t.check.trim().to_string());
     }
-    let repo_cmds = if records_only {
+    let repo_cmds: Vec<String> = if records_only {
         Vec::new()
     } else if !cfg.verify.commands.is_empty() {
         cfg.verify
@@ -2668,11 +2686,16 @@ pub fn verify(
         }
         v
     };
-    for c in repo_cmds {
-        if !cmds.contains(&c) {
-            cmds.push(c);
+    for c in &repo_cmds {
+        if !cmds.contains(c) {
+            cmds.push(c.clone());
         }
     }
+    let chosen = if cfg.verify.commands.is_empty() {
+        Vec::new()
+    } else {
+        repo_cmds
+    };
     // Per-path rules: required levels.
     for rule in &cfg.verify.rules {
         if !files
@@ -2847,6 +2870,9 @@ pub fn verify(
                 )
             });
             out.flags.extend(newer.clone());
+            // Said here: the same command may be a `[verify]` one as well,
+            // and a failing control is never one to commit around.
+            let why = format!("control {}", c.meta.id);
             let key = check_key(key_base, &c.meta.check);
             if cache_has(store, key)? {
                 out.ran.push(Ran {
@@ -2854,11 +2880,13 @@ pub fn verify(
                     ok: true,
                     ms: 0,
                     cached: true,
+                    why,
                     ..Default::default()
                 });
                 continue;
             }
-            let (ran, text) = run_cmd(&repo.root, &c.meta.check, &settings)?;
+            let (mut ran, text) = run_cmd(&repo.root, &c.meta.check, &settings)?;
+            ran.why = why;
             let (ok, timeout) = (ran.ok, ran.timeout);
             out.ran.push(ran);
             if ok {
@@ -2888,15 +2916,15 @@ pub fn verify(
             }
         }
     }
-    for r in &mut out.ran {
-        r.why = why_ran(&r.cmd, &t, cfg, &active);
+    for r in out.ran.iter_mut().filter(|r| r.why.is_empty()) {
+        r.why = why_ran(&r.cmd, &t, cfg, &chosen);
     }
     // A control may have run one of them since.
     idle.retain(|c| !out.ran.iter().any(|r| r.cmd == *c));
     if !idle.is_empty() {
         out.flags.push(format!(
-            "not run, as no change is under their paths in [verify] commands: `{}`",
-            idle.join("`, `")
+            "not run, as no change is under their paths in [verify] commands: {}",
+            briefly(&idle)
         ));
     }
     // Flags: contracts and copy touched.
@@ -4043,6 +4071,20 @@ mod tests {
     }
 
     /// int-5y8as8#ac3
+    /// int-6215cs#ac14: many scoped lanes make no long flag.
+    #[test]
+    fn left_out_commands_are_named_briefly() {
+        assert_eq!(briefly(&["echo web", "echo api"]), "`echo web`, `echo api`");
+        let long: Vec<String> = (0..40)
+            .map(|i| format!("npm --workspace app-{i} {}", "é".repeat(150)))
+            .collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        let s = briefly(&long);
+        assert!(s.starts_with("`npm --workspace app-0 é"), "{s}");
+        assert!(s.ends_with("é…` (+35 more)"), "{s}");
+        assert!(s.chars().count() < 400, "{s}");
+    }
+
     #[test]
     fn changed_files_are_named_briefly() {
         let f = |v: &[&str]| what_changed(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());

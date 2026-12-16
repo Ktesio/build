@@ -51,7 +51,7 @@ All commands run, whatever their paths, when:
 - verify can't tell what changed: no git repo, a changed submodule or nested repo, a file it can't read, or a `ktesio.toml` that isn't at the top of its checkout;
 - a change can reach every command: a file at the top of the repo that isn't a document (`ktesio.toml`, `package.json`, `Cargo.toml`, a toolchain pin), anything in `.cargo/` or `.config/`, or a lockfile in any folder.
 
-A command left out is named in `flags` (`not run, as no change is under their paths …`) and is not cached as passed. One that the task's `check`, a `[[verify.rules]]` level or a control also asks for still runs.
+A command left out is named in `flags` (`not run, as no change is under their paths …`, with the first five and how many more) and is not cached as passed. One that the task's `check`, a `[[verify.rules]]` level or a control also asks for still runs.
 
 Verify looks at the change on top of HEAD. A commit made by hand without its checks is not looked at again by the next verify, so keep CI running every command.
 

@@ -119,9 +119,9 @@ commands = [
 ]
 ```
 
-A command with `paths` runs when a changed file is under one of them, and is left out otherwise. A command written as a string always runs. Each path is a file, a folder or a glob (`*` and `**`) from the repo root, and the list must name everything the command reads: a test that checks a runbook in `docs/` needs that file in its paths. [What a command's paths leave out](@/docs/verification.md#what-a-command-s-paths-leave-out) says when all commands run anyway.
+A command with `paths` runs when a changed file is under one of them, and is left out otherwise. A command written as a string always runs. Each path is a file, a folder or a glob from the repo root. `*` stands for any part of one name and `**` for any number of folders, so `*.ts` covers only the top folder and `**/*.ts` every folder. `[` is an ordinary character, as in `app/[id]`. The list must name everything the command reads: a test that checks a runbook in `docs/` needs that file in its paths. [What a command's paths leave out](@/docs/verification.md#what-a-command-s-paths-leave-out) says when all commands run anyway.
 
-Both keys are needed. An unknown key, an empty list, or a path no file can match (a leading `/` or `./`, `..`, `!`, `?`, `{a,b}` or a backslash) is an error with exit 3.
+Both keys are needed. An unknown key, an empty list, or a path no file can match (a leading `/` or `./`, `..`, `//`, `!`, `?`, `{a,b}`, a backslash, `**` inside a name as in `web/**.js`, or `[jt]` next to a `*`) is an error with exit 3.
 
 `ktb` 0.0.35 and older don't know this form. They refuse the whole file (`invalid type: map, expected a string`) with exit 3 in every command that reads it, so nothing is skipped in silence. Move everyone to a newer `ktb` before you use it.
 

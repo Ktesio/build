@@ -15,7 +15,8 @@ subject = "verify-command-paths"
 - All commands run when the task changed nothing, when the tree has no cache key (no git, a submodule, an unreadable file), and when `ktesio.toml` is not at the top of the checkout, where git's paths start elsewhere.
 - All run too for a file at the top of the repo that is no document, for `.cargo/` and `.config/`, and for a lockfile anywhere. A rule by place needs no list of tools to keep up to date.
 - A command left out is named in `flags` and never cached as passed. The task's check, a `[[verify.rules]]` level or a control that asks for it still runs it.
-- A path that no file can match is a config error, as it would leave its command out for good.
+- A path that no file can match is a config error, as it would leave its command out for good. So is one that reads as a glob `path_matches` does not know (`web/**.js`, `*.[jt]s`): it would match only a file of that literal name. `[` with no `*` beside it stays allowed, since `app/[id]` is a real folder.
+- `why` names what asked for a command this time. One left out by its paths and run for a control is the control's, so a failure never offers the steps to commit by hand.
 
 An older ktb refuses the file with exit 3 (`invalid type: map, expected a string`), so it never skips or misreads the form. `paths` next to `run`, not a second table, keeps the order of commands in one list.
 

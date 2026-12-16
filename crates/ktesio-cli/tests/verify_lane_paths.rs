@@ -340,6 +340,13 @@ fn a_command_that_could_never_run_is_refused() {
             r#"{ run = "x", paths = ["web/*.{js,ts}"] }"#,
             "only `*` and `**`",
         ),
+        (r#"{ run = "x", paths = ["web//src"] }"#, "an empty folder"),
+        (
+            r#"{ run = "x", paths = ["web/**.js"] }"#,
+            "`**` inside a name",
+        ),
+        (r#"{ run = "x", paths = ["**.js"] }"#, "`**` inside a name"),
+        (r#"{ run = "x", paths = ["*.[jt]s"] }"#, "uses `[...]`"),
         ("7", "a [verify] command: a string, or { run"),
     ] {
         r.config(&format!("commands = [{entry}]\n"));
@@ -351,4 +358,55 @@ fn a_command_that_could_never_run_is_refused() {
             "{entry}: {err}"
         );
     }
+    // What looks close to those and does match files.
+    r.config(
+        "commands = [{ run = \"echo web\", paths = [\"web/\", \"app/[id]/**/*.js\", \"app/[slug].js\"] }]\n",
+    );
+    r.commit();
+    for f in ["web/a.js", "app/[id]/x/y.js", "app/[slug].js"] {
+        r.put(f, "new\n");
+        assert_eq!(r.verify(f).0, ["echo web"], "{f}");
+        r.reset();
+    }
+}
+
+/// A `[verify]` command its paths left out, run for a control, is that
+/// control's: the reply says so, and when it fails no way to commit by hand
+/// is offered, as for any failing control.
+#[test]
+fn a_failing_control_is_not_a_command_to_commit_around() {
+    let r = Repo::new("guard");
+    r.put("tools/lane.sh", "! test -e api/bad\n");
+    r.config("commands = [{ run = \"sh tools/lane.sh\", paths = [\"web\"] }]\n");
+    std::fs::create_dir(r.root().join(".ktesio")).unwrap();
+    let c = r.ok(
+        &[
+            "record",
+            "control",
+            "--title",
+            "api is never bad",
+            "--check",
+            "sh tools/lane.sh",
+            "--severity",
+            "error",
+            "--json",
+        ],
+        "It must not be.",
+    );
+    r.commit();
+    let p = r.ok(
+        &["plan", "--json"],
+        r#"{"tasks": [{"goal": "Change the api", "files": ["api/bad"], "check": "true"}]}"#,
+    );
+    let task = p["tasks"][0]["id"].as_str().unwrap();
+    r.put("api/bad", "x\n");
+    let o = r.run(&["verify", task, "--commit", "--json"], "");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["pass"], false, "{v}");
+    let ran = v["ran"].as_array().unwrap();
+    let why = format!("control {}", c["id"].as_str().unwrap());
+    assert_eq!(ran.last().unwrap()["why"], *why, "{v}");
+    let failure = v["failure"].as_str().unwrap();
+    assert!(failure.contains("api is never bad"), "{failure}");
+    assert!(!failure.contains("commit the work yourself"), "{failure}");
 }

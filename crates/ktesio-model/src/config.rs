@@ -256,6 +256,13 @@ fn unmatchable(p: &str) -> Option<&'static str> {
         Some(
             "uses what paths don't know: only `*` and `**` are wildcards, and `/` separates folders",
         )
+    } else if p.trim_end_matches('/').split('/').any(str::is_empty) {
+        Some("has an empty folder name: write one `/` between folders")
+    } else if p.split('/').any(|c| c.contains("**") && c != "**") {
+        Some("has `**` inside a name: it stands for whole folders, as in \"web/**/*.js\"")
+    } else if p.split('/').any(|c| c.contains('*') && c.contains('[')) {
+        // Alone, `[` is a name's: `app/[id]` is a real folder.
+        Some("uses `[...]` as a wildcard, which paths don't know: give one path per ending")
     } else {
         None
     }
