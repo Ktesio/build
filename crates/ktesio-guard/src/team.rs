@@ -25,6 +25,20 @@ pub struct Row {
     pub usd: f64,
 }
 
+impl Row {
+    /// As a file that anyone may have edited is counted: nothing below
+    /// zero, and no more first passes than outcomes.
+    fn sane(mut self) -> Row {
+        self.n = self.n.max(0);
+        self.first = self.first.clamp(0, self.n);
+        self.tokens = self.tokens.max(0);
+        if !(self.usd.is_finite() && self.usd > 0.0) {
+            self.usd = 0.0;
+        }
+        self
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File {
     member: String,
@@ -41,24 +55,75 @@ pub struct ShareOut {
     pub changed: bool,
 }
 
-/// This clone's member id: random, kept in the run state, never personal.
-pub fn member(store: &Store) -> Result<String> {
-    let cur: Option<String> = store
-        .conn
-        .query_row("SELECT v FROM meta WHERE k='member'", [], |r| r.get(0))
-        .ok();
-    if let Some(m) = cur {
-        return Ok(m);
+/// Holds the member id in the checkout's git dir, where `git clean -fdx` and
+/// a deleted cache leave it. A linked worktree's git dir is its own.
+const KEPT: &str = "ktesio-member";
+/// The `meta` row with the counts an earlier cache of this checkout shared.
+const BEFORE: &str = "member_before";
+
+/// This checkout's member id: random, never personal, kept in the run state
+/// and in the git dir. The run state's wins, since its outcomes were shared
+/// under it. A new cache takes the id back from the git dir, with the counts
+/// in that member's file: they came from a cache that is gone, and the next
+/// `share` writes the file again.
+pub fn member(root: &Path, store: &Store) -> Result<String> {
+    let kept = root
+        .ancestors()
+        .find_map(ktesio_model::git_dir)
+        .filter(|d| d.join("HEAD").is_file())
+        .map(|d| d.join(KEPT));
+    let was = kept
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|m| m.starts_with("mbr-") && ktesio_model::well_formed(m));
+    let m = match meta(store, "member") {
+        Some(m) => m,
+        None => {
+            let rows = was
+                .as_ref()
+                .and_then(|m| read_file(&root.join(format!("{DIR}/{m}.toml"))).ok())
+                .map(|f| f.row)
+                .unwrap_or_default();
+            let before = toml::to_string(&File {
+                member: String::new(),
+                row: rows,
+            })
+            .map_err(|e| Error::env(e.to_string()))?;
+            let m = was.clone().unwrap_or_else(|| ktesio_model::new_id("mbr"));
+            // One statement, so another ktb sees both or neither.
+            store
+                .conn
+                .execute(
+                    "INSERT OR IGNORE INTO meta(k, v) VALUES('member', ?1), (?2, ?3)",
+                    params![m, BEFORE, before],
+                )
+                .map_err(st)?;
+            meta(store, "member").unwrap_or(m)
+        }
+    };
+    if was.as_ref() != Some(&m)
+        && let Some(p) = kept
+    {
+        // A git dir ktb can't write costs only the id's second copy.
+        let _ = ktesio_model::write_atomic(&p, format!("{m}\n").as_bytes());
     }
-    let m = ktesio_model::new_id("mbr");
+    Ok(m)
+}
+
+fn meta(store: &Store, k: &str) -> Option<String> {
     store
         .conn
-        .execute(
-            "INSERT OR IGNORE INTO meta(k, v) VALUES('member', ?1)",
-            params![m],
-        )
-        .map_err(st)?;
-    Ok(m)
+        .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+        .ok()
+}
+
+/// What this checkout shared before its cache was deleted.
+fn before(store: &Store) -> Vec<Row> {
+    meta(store, BEFORE)
+        .and_then(|t| toml::from_str::<File>(&t).ok())
+        .map(|f| f.row.into_iter().map(Row::sane).collect())
+        .unwrap_or_default()
 }
 
 fn own_rows(store: &Store) -> Result<Vec<Row>> {
@@ -86,8 +151,23 @@ fn own_rows(store: &Store) -> Result<Vec<Row>> {
 
 /// Write this member's outcome counts to `.ktesio/learned/<member>.toml`.
 pub fn share(root: &Path, store: &Store) -> Result<ShareOut> {
-    let m = member(store)?;
-    let rows = own_rows(store)?;
+    let m = member(root, store)?;
+    let mut rows = own_rows(store)?;
+    for b in before(store) {
+        match rows
+            .iter_mut()
+            .find(|r| (&r.kind, &r.tier) == (&b.kind, &b.tier))
+        {
+            Some(r) => {
+                r.n += b.n;
+                r.first += b.first;
+                r.tokens = r.tokens.saturating_add(b.tokens);
+                r.usd += b.usd;
+            }
+            None => rows.push(b),
+        }
+    }
+    rows.sort_by(|a, b| (&a.kind, &a.tier).cmp(&(&b.kind, &b.tier)));
     let rel = format!("{DIR}/{m}.toml");
     let path = root.join(&rel);
     let mut text = String::from(
@@ -181,7 +261,7 @@ fn shown(text: &str) -> String {
 /// range is skipped and named in [`Loaded::skipped`], never fatal. So is
 /// the folder itself when it is a link or not a folder.
 pub fn load(root: &Path, store: &Store) -> Result<Loaded> {
-    let me = member(store)?;
+    let me = member(root, store)?;
     let mut out = Loaded::default();
     let dir = root.join(DIR);
     let mut files: Vec<PathBuf> = match std::fs::symlink_metadata(&dir) {
@@ -216,31 +296,27 @@ pub fn load(root: &Path, store: &Store) -> Result<Loaded> {
             continue;
         }
         out.members += 1;
-        for r in f.row {
-            let n = r.n.max(0);
-            store
-                .conn
-                .execute(
-                    "INSERT OR REPLACE INTO team(member, kind, tier, n, first, tokens, usd)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        f.member,
-                        r.kind,
-                        r.tier,
-                        n,
-                        r.first.clamp(0, n),
-                        r.tokens.max(0),
-                        if r.usd.is_finite() {
-                            r.usd.max(0.0)
-                        } else {
-                            0.0
-                        }
-                    ],
-                )
-                .map_err(st)?;
-        }
+        insert(store, &f.member, f.row)?;
     }
+    // This checkout's outcomes are read from its run state; those of a cache
+    // that is gone only from here.
+    insert(store, &me, before(store))?;
     Ok(out)
+}
+
+fn insert(store: &Store, member: &str, rows: Vec<Row>) -> Result<()> {
+    for r in rows {
+        let r = r.sane();
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO team(member, kind, tier, n, first, tokens, usd)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![member, r.kind, r.tier, r.n, r.first, r.tokens, r.usd],
+            )
+            .map_err(st)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -303,6 +379,45 @@ mod tests {
         assert_eq!(r.tier, "fast", "{:?}", r.why);
         // Their own file never counts twice for them.
         assert_eq!(load(&root, &theirs).unwrap().members, 0);
+    }
+
+    /// int-t3qgk5#ac11: what this checkout shared before its cache was
+    /// deleted still routes its plans, once.
+    #[test]
+    fn counts_of_a_deleted_cache_still_route() {
+        let root = std::env::temp_dir().join(format!("kt-team-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _rm = Rm(root.clone());
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let old = Store::memory().unwrap();
+        for _ in 0..4 {
+            outcome(&old, "feature", "fast", true);
+        }
+        let me = share(&root, &old).unwrap().member;
+
+        let new = Store::memory().unwrap();
+        for _ in 0..2 {
+            assert_eq!(load(&root, &new).unwrap().members, 0);
+            let n: i64 = new
+                .conn
+                .query_row("SELECT sum(n) FROM team WHERE member=?1", [&me], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(n, 4);
+        }
+
+        // Edited by hand, the file adds nothing it can't.
+        let file = root.join(format!("{DIR}/{me}.toml"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("first = 4", &format!("first = {}", i64::MAX));
+        std::fs::write(&file, text).unwrap();
+        let last = Store::memory().unwrap();
+        outcome(&last, "feature", "fast", true);
+        share(&root, &last).unwrap();
+        let f = read_file(&file).unwrap();
+        assert_eq!((f.row[0].n, f.row[0].first), (5, 5));
     }
 
     #[test]

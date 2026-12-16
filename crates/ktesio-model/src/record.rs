@@ -227,7 +227,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Whether `id` has the shape of a record id, its prefix a kind's or not.
-pub(crate) fn well_formed(id: &str) -> bool {
+pub fn well_formed(id: &str) -> bool {
     let b = id.as_bytes();
     b.len() == 10
         && b[..3].iter().all(u8::is_ascii_lowercase)

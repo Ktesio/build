@@ -59,7 +59,7 @@ pub use progress::{
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, link_out, parse, render,
-    set_status, stays_in_repo, valid_id, validate, write_atomic, write_in_repo,
+    set_status, stays_in_repo, valid_id, validate, well_formed, write_atomic, write_in_repo,
 };
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
