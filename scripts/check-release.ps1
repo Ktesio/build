@@ -1,6 +1,7 @@
 # scripts/check-release.sh for Windows: installs a published release with the
 # script build.ktesio.dev serves, and updates to it from the release before.
 #   pwsh scripts/check-release.ps1 VERSION [PREVIOUS]
+# CHECK_RELEASE_TREE: as in check-release.sh, for smoke.ps1.
 # It changes the user's PATH and installs for them: run it on a CI runner.
 param([Parameter(Mandatory)][string]$Version, [string]$Previous)
 $ErrorActionPreference = 'Stop'
@@ -9,6 +10,11 @@ $Version = $Version.TrimStart('v'); $Previous = $Previous.TrimStart('v')
 $env:KTB_INSTALL_METHOD = 'binary'
 $env:KTESIO_NO_UPDATE_CHECK = '1'
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\ktb\ktb.exe'
+$smoke = Join-Path $PSScriptRoot 'smoke.ps1'
+if ($env:CHECK_RELEASE_TREE) {
+  $own = Join-Path $env:CHECK_RELEASE_TREE 'scripts/smoke.ps1'
+  if (Test-Path $own) { $smoke = $own }
+}
 $wait = if ($env:CHECK_RELEASE_WAIT) { [int]$env:CHECK_RELEASE_WAIT } else { 60 }
 
 function Install-Ktb { Invoke-RestMethod https://build.ktesio.dev/install.ps1 | Invoke-Expression }
@@ -46,8 +52,8 @@ try {
   # Only the exact version installs a pre-release.
   $env:KTB_VERSION = if ($Version.Contains('-')) { "v$Version" } else { $null }
   Reach $Version 'install' { Install-Ktb }
-  Write-Host "== smoke test of $exe"
-  & (Join-Path $PSScriptRoot 'smoke.ps1') $exe
+  Write-Host "== smoke test of $exe with $smoke"
+  & $smoke $exe
 } catch {
   # An annotation on the workflow run.
   Write-Host "::error title=Release check: v$Version through install.ps1::$("$_" -replace "`r?`n", ' ')"

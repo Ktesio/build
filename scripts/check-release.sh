@@ -6,6 +6,8 @@
 # checked; mise pins a version, so `ktb update` leaves it alone.
 # It installs for the user who runs it: use a CI runner or a container, or set
 # HOME to an empty folder (not for brew). Windows: scripts/check-release.ps1.
+# CHECK_RELEASE_TREE: a checkout of VERSION's tag, whose smoke.sh tests what was
+# installed. Without one, or for a release older than that script, the one here.
 set -eu
 [ $# -ge 2 ] || {
   echo "usage: sh scripts/check-release.sh binary|cargo|brew|mise VERSION [PREVIOUS]" >&2
@@ -14,10 +16,16 @@ set -eu
 channel=$1 version=${2#v} prev=${3:-}
 prev=${prev#v}
 here=$(cd "$(dirname "$0")" && pwd)
+smoke=${CHECK_RELEASE_TREE:-$here/..}/scripts/smoke.sh
+[ -f "$smoke" ] || smoke=$here/smoke.sh
 script=https://build.ktesio.dev/install.sh
 export PATH="$HOME/.local/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" KTESIO_NO_UPDATE_CHECK=1
 # brew looks at a tap again only this many seconds after the last time.
 export HOMEBREW_AUTO_UPDATE_SECS=1
+# GitHub's runner images set these and a user's machine does not. With the first
+# the tap stays at the version before, whatever the line above says; with the
+# second v0.0.34's `ktb update` fails after it has installed the new version.
+unset HOMEBREW_NO_AUTO_UPDATE HOMEBREW_NO_INSTALL_CLEANUP
 
 fail() {
   # The first line is an annotation on the workflow run.
@@ -112,5 +120,5 @@ case $channel in
 esac
 
 bin=$(installed)
-echo "== smoke test of $bin"
-sh "$here/smoke.sh" "$bin" || fail "the smoke test of the installed ktb fails"
+echo "== smoke test of $bin with $smoke"
+sh "$smoke" "$bin" || fail "the smoke test of the installed ktb fails"

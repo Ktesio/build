@@ -112,11 +112,21 @@ fn a_release_is_installed_through_every_channel() {
     ] {
         assert!(unix.contains(leg), "{leg}: {unix}");
     }
-    let windows = job(&yml, "windows");
+    let windows = job(&yml, "install-ps1");
     assert!(
         windows.contains("run: ./scripts/check-release.ps1 $env:VERSION $env:PREVIOUS"),
         "{windows}"
     );
+    // The smoke scripts come from the release under check.
+    for leg in [&unix, &windows] {
+        for part in [
+            "          ref: ${{ needs.which.outputs.version }}\n          path: release\n",
+            "CHECK_RELEASE_TREE: ${{ github.workspace }}/release",
+        ] {
+            assert!(leg.contains(part), "{part}: {leg}");
+        }
+    }
+    assert!(read("scripts/check-release.ps1").contains("$env:CHECK_RELEASE_TREE"));
     for uses in yml.lines().filter_map(|l| l.split_once("uses: ")) {
         let sha = uses.1.split_once('@').unwrap().1;
         assert!(
@@ -141,8 +151,21 @@ fn runs_on_main_are_not_cancelled() {
     }
 }
 
+/// The names the checks of a workflow go by: each job's id and its `name`.
+fn check_names(yml: &str) -> Vec<&str> {
+    let jobs = yml.split_once("\njobs:\n").unwrap().1;
+    jobs.lines()
+        .filter_map(|l| {
+            let id = l.strip_prefix("  ").and_then(|l| l.strip_suffix(':'));
+            id.filter(|id| !id.starts_with([' ', '#']))
+                .or_else(|| l.strip_prefix("    name: "))
+        })
+        .collect()
+}
+
 /// int-asf52b#ac12: the checks development.md lists as required are jobs that
-/// start on every pull request: one that does not start blocks the merge.
+/// start on every pull request: one that does not start blocks the merge. The
+/// ruleset knows a check by its name alone, so no other job has that name.
 #[test]
 fn required_checks_start_on_every_pull_request() {
     let doc = read("docs/content/docs/development.md");
@@ -173,6 +196,21 @@ fn required_checks_start_on_every_pull_request() {
         assert!(!job.contains("\n    if: "), "{check} can be skipped");
         assert!(!job.contains("\n    name: "), "{check} has another name");
     }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let mut seen = Vec::new();
+    for f in std::fs::read_dir(dir).unwrap().flatten() {
+        let file = f.file_name().into_string().unwrap();
+        let yml = read(&format!(".github/workflows/{file}"));
+        for name in check_names(&yml) {
+            if listed.contains(&name) {
+                seen.push(format!("{name} in {file}"));
+            }
+        }
+    }
+    seen.sort();
+    let mut once = want.map(|(check, file)| format!("{check} in {file}.yml"));
+    once.sort();
+    assert_eq!(seen, once);
 }
 
 /// int-asf52b#ac12: nothing is published before ci is green on the commit.

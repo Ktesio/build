@@ -12,7 +12,9 @@ After a release is published, the `release-check` workflow installs it on clean 
 
 - `install.sh` with the release binary on x86_64 and arm64 Linux (22.04, the oldest glibc it runs on) and on arm64 and Intel macOS, and `install.ps1` on Windows; both scripts as build.ktesio.dev serves them.
 - Homebrew on macOS and Linux, `cargo install ktesio-build` as the README says it, and mise, which checks the attestation.
-- Each leg except mise installs the version before through the same channel, runs `ktb update`, removes it, installs the new one, and runs the smoke script (dec-nqemtp) on it. mise pins versions, so `ktb update` leaves it alone.
+- Each leg except mise installs the version before through the same channel, runs `ktb update`, removes it, installs the new one, and runs the smoke script (dec-nqemtp) on it: the copy in the release's own tag, since a newer one may expect what that release does not do yet. v0.0.35 and older have none and get the current copy. mise pins versions, so `ktb update` leaves it alone.
+
+The Homebrew legs unset `HOMEBREW_NO_AUTO_UPDATE` and `HOMEBREW_NO_INSTALL_CLEANUP`, which GitHub's runner images set and a user's machine does not: with the first the tap never moves to the new version.
 
 A leg tries for five minutes, since the crates.io index and the tap can lag. An install that gives the new version and still exits with an error fails at once. A failure is a red run with one annotation that names the version, the channel and what was left installed.
 

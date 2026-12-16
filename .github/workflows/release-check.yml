@@ -88,6 +88,14 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      # The smoke script of the release itself: the one above may be newer and
+      # expect what that release does not do yet.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+          ref: ${{ needs.which.outputs.version }}
+          path: release
       - if: matrix.channel == 'mise'
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
@@ -98,6 +106,7 @@ jobs:
         run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
       - name: Install, and update from the release before
         env:
+          CHECK_RELEASE_TREE: ${{ github.workspace }}/release
           CHANNEL: ${{ matrix.channel }}
           VERSION: ${{ needs.which.outputs.version }}
           # mise pins a version, so `ktb update` leaves it alone.
@@ -106,7 +115,8 @@ jobs:
           GITHUB_TOKEN: ${{ matrix.channel == 'mise' && github.token || '' }}
         run: sh scripts/check-release.sh "$CHANNEL" "$VERSION" "$PREVIOUS"
 
-  windows:
+  install-ps1:
+    # Not `windows`: that is a required check of ci.yml, known by its name alone.
     needs: which
     if: needs.which.outputs.version != ''
     runs-on: windows-2025
@@ -116,9 +126,16 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+          ref: ${{ needs.which.outputs.version }}
+          path: release
       - name: Install, and update from the release before
         shell: pwsh
         env:
+          CHECK_RELEASE_TREE: ${{ github.workspace }}/release
           VERSION: ${{ needs.which.outputs.version }}
           PREVIOUS: ${{ needs.which.outputs.previous }}
         run: ./scripts/check-release.ps1 $env:VERSION $env:PREVIOUS
