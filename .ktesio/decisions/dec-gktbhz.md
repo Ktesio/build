@@ -12,4 +12,4 @@ The `on PATH` row of doctor is `no`, so doctor exits 3, when the first `ktb` can
 
 A failed start alone is not enough as the test: on macOS the system hands a file that is no program to a shell, so a broken binary "starts" and exits with 126 or 127, and a binary whose libraries are missing starts and fails on Linux. A file someone still writes (ETXTBSY on Linux, an install under way) is tried again for a second.
 
-Left as `yes` with no version: a `ktb` that is slow or prints something else, and a mise shim that fails, since doctor asks it with auto-install off and mise may install the pinned version when a host starts it.
+Left as `yes` with no version: a `ktb` that is slow or prints something else, and a mise shim (a file under `shims/` in mise's data folder, not the binaries under `installs/`) that fails, since doctor asks it with auto-install off and mise may install the pinned version when a host starts it.

@@ -719,6 +719,10 @@ fn path_row(first: &Path, env: &Env) -> Cap {
         .and_then(|e| e.canonicalize().ok());
     let data = mise_data();
     let in_data = |p: &Path| data.as_ref().is_some_and(|d| p.starts_with(d));
+    let is_shim = |p: &Path| {
+        data.as_ref()
+            .is_some_and(|d| p.starts_with(d.join("shims")))
+    };
     // Only absolute paths are asked: a relative PATH entry names whatever
     // folder doctor runs in. A mise shim must not install a missing version,
     // so its failure says nothing about a run that may. `Err` says why a
@@ -733,7 +737,7 @@ fn path_row(first: &Path, env: &Env) -> Cap {
         let quiet = [("MISE_NOT_FOUND_AUTO_INSTALL", "0")];
         let line = match hosts::ask_version(p, Duration::from_secs(secs), &quiet) {
             Ok((_, line)) if !line.is_empty() => line,
-            Ok((st, _)) if !st.success() && !in_data(p) => {
+            Ok((st, _)) if !st.success() && !is_shim(p) => {
                 return Err(format!("fails: `ktb --version` ended with {st}"));
             }
             Err(hosts::NoAnswer::Start(e)) => return Err(format!("can't be started: {e}")),
