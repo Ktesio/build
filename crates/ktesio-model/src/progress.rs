@@ -561,9 +561,27 @@ pub struct Facts {
 /// [`Facts`] per active intent, as `view` shows them. One `git grep` and
 /// one `git log`.
 pub fn facts(root: &Path, records: &[Record], view: View) -> HashMap<String, Facts> {
-    graph_at(root, records, false, &[], view)
-        .st
-        .iter()
+    facts_of(&graph_at(root, records, false, &[], view))
+}
+
+/// [`facts`], or an error when git could not say: an empty answer would
+/// read as "nothing committed or cited".
+pub fn try_facts(
+    root: &Path,
+    records: &[Record],
+    view: View,
+) -> crate::Result<HashMap<String, Facts>> {
+    let g = graph_at(root, records, false, &[], view);
+    if !g.git_ok {
+        return Err(crate::Error::env(
+            "git failed: the commits and citations a status move rests on could not be read",
+        ));
+    }
+    Ok(facts_of(&g))
+}
+
+fn facts_of(g: &Graph) -> HashMap<String, Facts> {
+    g.st.iter()
         .map(|s| {
             (
                 s.rec.meta.id.clone(),

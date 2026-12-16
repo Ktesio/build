@@ -1,0 +1,509 @@
+//! What `ktb` does when git can't answer. A fake `git` first on PATH fails,
+//! stalls or is missing; [`ROWS`] lists command, fault and what must hold.
+//! A new case is one row; a new kind of repo state is one [`Scene`].
+//!
+//! On every row: no check passes from the cache on a broken tree, a reply
+//! that says `done` to a commit names its sha, a refusal leaves HEAD and
+//! the index as they were, and the same command passes once git is back.
+
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// What git does.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// Every call exits 128, as git does in a checkout it calls unsafe.
+    Fail,
+    /// Only the calls whose arguments match this shell pattern.
+    FailOn(&'static str),
+    /// The same, once a call to this subcommand was made.
+    FailAfter(&'static str, &'static str),
+    /// The real git, told the checkout is another user's.
+    Owner,
+    /// No git on PATH.
+    Missing,
+    /// Every call takes this many seconds (2 at most).
+    Slow(&'static str),
+}
+use Fault::*;
+
+/// The state of the repo a command runs in. `src/a.txt` is edited in each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scene {
+    /// Work no plan names.
+    Free,
+    /// A planned task with an acceptance check; `src/b.txt`, a sibling
+    /// task's, is staged.
+    Planned,
+    /// The same task, whose edit names a new file it doesn't own.
+    Import,
+    /// The same task, committed by hand with its trailer.
+    Landed,
+    /// The same task, in a repo whose statuses move on a commit.
+    Moves,
+    /// A merge stopped on a conflict in `src/c.txt`, its markers still in.
+    Merge,
+    /// One intent's decision, new, and nothing else.
+    Records,
+    /// AGENTS.md without its Ktesio Build block.
+    Agents,
+}
+use Scene::*;
+
+/// What must hold.
+#[derive(Clone, Copy, Debug)]
+enum Want {
+    /// Exit 3 with these words on stderr.
+    Env(&'static str),
+    /// It passes, and every check ran.
+    Uncached,
+    /// It passes and names the new HEAD.
+    Sha,
+}
+use Want::*;
+
+const OWNER: &str = "detected dubious ownership";
+const VERIFY: &[&str] = &["verify", "TASK"];
+const COMMIT: &[&str] = &["verify", "TASK", "--commit", "--tracked"];
+const TASK_COMMIT: &[&str] = &["verify", "TASK", "--commit"];
+
+/// `TASK` stands for the scene's task id, or free text.
+const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
+    // Git answers nothing.
+    (VERIFY, Free, Fail, Env(OWNER)),
+    (VERIFY, Free, Owner, Env(OWNER)),
+    (VERIFY, Free, Missing, Env("git")),
+    (VERIFY, Free, Slow("0.2"), Uncached),
+    (COMMIT, Free, Fail, Env(OWNER)),
+    (COMMIT, Free, Owner, Env(OWNER)),
+    (COMMIT, Free, Missing, Env("git")),
+    (COMMIT, Free, Slow("0.2"), Sha),
+    (VERIFY, Planned, Fail, Env(OWNER)),
+    (TASK_COMMIT, Planned, Fail, Env(OWNER)),
+    (TASK_COMMIT, Planned, Missing, Env("git")),
+    // One read fails.
+    (VERIFY, Free, FailOn(" status "), Env(OWNER)),
+    (VERIFY, Free, FailOn(" diff --raw "), Uncached),
+    (COMMIT, Free, FailOn(" diff --raw "), Sha),
+    (VERIFY, Free, FailOn(" rev-parse* HEAD "), Env(OWNER)),
+    (COMMIT, Free, FailAfter("commit", " rev-parse* HEAD "), Sha),
+    (TASK_COMMIT, Planned, FailOn(" --name-only "), Env(OWNER)),
+    (TASK_COMMIT, Planned, FailOn(" --name-status "), Env(OWNER)),
+    (TASK_COMMIT, Planned, FailOn(" grep "), Env(OWNER)),
+    (TASK_COMMIT, Import, FailOn(" diff* -U0 "), Env(OWNER)),
+    (TASK_COMMIT, Landed, FailOn(" log "), Env("git log failed")),
+    (TASK_COMMIT, Moves, FailOn(" log* HEAD "), Env("git failed")),
+    (COMMIT, Merge, FailOn(" MERGE_HEAD "), Env(OWNER)),
+    (COMMIT, Merge, FailOn(" ls-files -u "), Env(OWNER)),
+    (COMMIT, Records, FailOn(" ls-tree "), Env(OWNER)),
+    (VERIFY, Agents, FailOn("AGENTS.md "), Env(OWNER)),
+];
+
+/// A command under a fault answers within this, whatever it answers.
+const LIMIT: Duration = Duration::from_secs(60);
+
+const MOVES: &str = "\n[[status]]\nname = \"todo\"\non = { committed = \"doing\" }\n\
+    [[status]]\nname = \"doing\"\nactive = true\n[[status]]\nname = \"done\"\ndone = true\n";
+
+struct Repo {
+    dir: PathBuf,
+    /// The scene's task id, or free text.
+    task: String,
+}
+
+impl Repo {
+    /// A git repo with one commit, whose one check is that the first line
+    /// of `src/a.txt` is not BROKEN. `statuses` goes into `ktesio.toml`.
+    fn new(name: &str, statuses: &str) -> Repo {
+        let dir = std::env::temp_dir().join(format!("ktesio-faults-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["repo", "home", "shim", "bare"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let r = Repo {
+            dir,
+            task: "tidy a".into(),
+        };
+        r.write_shim();
+        // All a check needs, and no git.
+        std::os::unix::fs::symlink("/bin/sh", r.dir.join("bare/sh")).unwrap();
+        r.git(&["init", "-q"]);
+        r.git(&["config", "user.email", "t@example.com"]);
+        r.git(&["config", "user.name", "T"]);
+        r.ok(&["init", "--host", "claude", "--json"], "");
+        r.put(
+            "ktesio.toml",
+            &format!(
+                "[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\ncommands = [\"read -r l < src/a.txt && test \\\"$l\\\" != BROKEN\"]\n{statuses}"
+            ),
+        );
+        r.put("src/a.txt", "start\n");
+        r.put("src/c.txt", "start\n");
+        r.put("src/d.rs", "start\n");
+        r.commit("start");
+        r
+    }
+
+    fn scene(name: &str, scene: Scene) -> Repo {
+        let mut r = Repo::new(name, if scene == Moves { MOVES } else { "" });
+        match scene {
+            Free => {}
+            Planned | Import | Landed | Moves => {
+                r.put(
+                    ".ktesio/intents/int-aaaaaa.md",
+                    "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Change a\"\ncreated = \"2026-01-01\"\ntags = [\"status-todo\"]\n+++\n\nWhy.\n\nac1: a is changed\n",
+                );
+                r.commit("intent");
+                let p = r.ok(
+                    &["plan", "--json"],
+                    &json!({"intent": "int-aaaaaa", "tasks": [
+                        {"goal": "Set up", "files": ["src/setup.txt"]},
+                        {"goal": "Change a", "files": ["src/a.txt", "src/d.rs", "tests/a.rs"],
+                         "acs": ["int-aaaaaa#ac1"], "depends": [0]},
+                        {"goal": "Change b", "files": ["src/b.txt"], "depends": [0]}
+                    ]})
+                    .to_string(),
+                );
+                r.task = p["tasks"][1]["id"].as_str().unwrap().into();
+                r.put("tests/a.rs", "// int-aaaaaa#ac1\n");
+            }
+            Merge => {
+                r.git(&["checkout", "-qb", "side"]);
+                r.put("src/c.txt", "side\n");
+                r.git(&["commit", "-qam", "side"]);
+                r.git(&["checkout", "-q", "-"]);
+                r.put("src/c.txt", "main\n");
+                r.git(&["commit", "-qam", "main"]);
+            }
+            Records => {
+                r.put(
+                    ".ktesio/intents/int-aaaaaa.md",
+                    "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Change a\"\ncreated = \"2026-01-01\"\n+++\n\nWhy.\n\nac1: a is changed\n",
+                );
+                r.commit("intent");
+            }
+            Agents => {}
+        }
+        r.put("src/a.txt", "edited\n");
+        match scene {
+            Planned | Moves => {
+                r.put("src/b.txt", "the sibling's\n");
+                r.git(&["add", "src/b.txt"]);
+            }
+            Import => {
+                r.put("src/d.rs", "import \"./helper\"\n");
+                r.put("src/helper.rs", "new\n");
+            }
+            Landed => {
+                r.git(&["add", "-A"]);
+                let msg = format!("Change a\n\nKtesio-Task: {}", r.task);
+                r.git(&["commit", "-qm", &msg]);
+            }
+            Merge => {
+                r.git(&["commit", "-qam", "a"]);
+                let o = r.git_out(&["merge", "-q", "--no-commit", "side"]);
+                assert!(!o.status.success(), "the merge stops on c.txt");
+            }
+            Records => {
+                r.put("src/a.txt", "start\n");
+                r.put(
+                    ".ktesio/decisions/dec-aaaaaa.md",
+                    "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Keep a\"\ncreated = \"2026-01-01\"\nlinks = [\"implements:int-aaaaaa\"]\n+++\n\nKeep it.\n",
+                );
+                r.git(&["add", "-A"]);
+            }
+            Agents => r.put("AGENTS.md", "# Mine\n"),
+            Free => {}
+        }
+        r
+    }
+
+    /// `shim/git`: the fault the environment names, or the real git.
+    fn write_shim(&self) {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())
+            .expect("git on PATH");
+        let shim = self.dir.join("shim/git");
+        std::fs::write(
+            &shim,
+            format!(
+                r#"#!/bin/sh
+all=" $* "
+case "$FAULT" in
+slow) sleep "$FAULT_ON" ;;
+fail)
+    if [ -z "$FAULT_AFTER" ] || [ -e "$0.armed" ]; then
+        case "$all" in
+        *$FAULT_ON*)
+            echo "fatal: detected dubious ownership in repository at '/r'" >&2
+            exit 128
+            ;;
+        esac
+    fi
+    case "$all" in *" $FAULT_AFTER "*) : >"$0.armed" ;; esac
+    ;;
+esac
+exec '{}' "$@"
+"#,
+                real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+    fn put(&self, rel: &str, text: &str) {
+        let p = self.root().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    fn git_out(&self, args: &[&str]) -> Output {
+        Command::new("git")
+            .args(args)
+            .current_dir(self.root())
+            .output()
+            .unwrap()
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let o = self.git_out(args);
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+    fn commit(&self, msg: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", msg]);
+    }
+    /// HEAD and what is staged.
+    fn state(&self) -> (String, String) {
+        (
+            self.git(&["rev-parse", "HEAD"]),
+            self.git(&["ls-files", "-s"]),
+        )
+    }
+
+    /// Run `ktb`, with git faulty when `fault` says so.
+    fn run(&self, args: &[&str], stdin: &str, fault: Option<Fault>) -> Output {
+        use std::io::Write;
+        let bin = env!("CARGO_BIN_EXE_ktb");
+        let path = match fault {
+            Some(Missing) => self.dir.join("bare").display().to_string(),
+            _ => format!(
+                "{}:{}:{}",
+                self.dir.join("shim").display(),
+                Path::new(bin).parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        };
+        let env: Vec<(&str, &str)> = match fault {
+            None | Some(Missing) => vec![],
+            Some(Fail) => vec![("FAULT", "fail")],
+            Some(FailOn(on)) => vec![("FAULT", "fail"), ("FAULT_ON", on)],
+            Some(FailAfter(after, on)) => {
+                let _ = std::fs::remove_file(self.dir.join("shim/git.armed"));
+                vec![("FAULT", "fail"), ("FAULT_ON", on), ("FAULT_AFTER", after)]
+            }
+            Some(Owner) => vec![("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")],
+            Some(Slow(s)) => vec![("FAULT", "slow"), ("FAULT_ON", s)],
+        };
+        let mut child = Command::new(bin)
+            .args(args)
+            .current_dir(self.root())
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("HOME", self.dir.join("home"))
+            // Init's model fetch fails at once, so the test stays offline.
+            .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
+            .env("KTESIO_APPS_DIR", &self.dir)
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
+            .env("PATH", path)
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+    fn ok(&self, args: &[&str], stdin: &str) -> Value {
+        let o = self.run(args, stdin, None);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&o.stderr),
+            String::from_utf8_lossy(&o.stdout)
+        );
+        reply(&o)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The JSON reply; null when there is none.
+fn reply(o: &Output) -> Value {
+    serde_json::from_slice(&o.stdout).unwrap_or(Value::Null)
+}
+
+/// Whether a check was answered from the cache.
+fn cached(v: &Value) -> bool {
+    v["ran"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|c| c["cached"] == true))
+}
+
+/// Runs one row and returns what did not hold.
+fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)) -> Vec<String> {
+    let r = Repo::scene(&format!("row{n}"), scene);
+    let mut args: Vec<&str> = args
+        .iter()
+        .map(|a| if *a == "TASK" { r.task.as_str() } else { a })
+        .collect();
+    args.push("--json");
+    let mut bad = Vec::new();
+    if scene == Free {
+        // A pass on a good tree, with and without the fault, then a break:
+        // neither pass may answer for it.
+        let plain = ["verify", r.task.as_str(), "--json"];
+        for f in [None, Some(fault), Some(fault)] {
+            r.run(&plain, "", f);
+        }
+        r.put("src/a.txt", "BROKEN\n");
+        let v = reply(&r.run(&plain, "", Some(fault)));
+        if v["pass"] == true || cached(&v) {
+            bad.push(format!("a broken tree passed: {v}"));
+        }
+        r.put("src/a.txt", "edited again\n");
+    }
+    let before = r.state();
+    let t0 = Instant::now();
+    let o = r.run(&args, "", Some(fault));
+    if t0.elapsed() > LIMIT {
+        bad.push(format!("answered after {:?}", t0.elapsed()));
+    }
+    let (code, v) = (o.status.code(), reply(&o));
+    let said = format!("exit {code:?}: {v}{}", String::from_utf8_lossy(&o.stderr));
+    let commit = args.contains(&"--commit");
+    if commit && v["next"] == "done" && v["sha"].as_str().is_none_or(str::is_empty) {
+        bad.push(format!("done with no sha: {said}"));
+    }
+    match want {
+        Env(words) => {
+            if code != Some(3) || !String::from_utf8_lossy(&o.stderr).contains(words) {
+                bad.push(format!("not exit 3 saying {words:?}: {said}"));
+            }
+            if r.state() != before {
+                bad.push(format!("HEAD or the index moved: {said}"));
+            }
+        }
+        Uncached => {
+            if code != Some(0) || v["pass"] != true || cached(&v) {
+                bad.push(format!("not a pass whose checks all ran: {said}"));
+            }
+        }
+        Sha => {
+            if code != Some(0) || v["sha"] != r.state().0 || r.state().0 == before.0 {
+                bad.push(format!("the commit is not named: {said}"));
+            }
+        }
+    }
+    // Git is back: the refusal cost the work nothing.
+    if matches!(want, Env(_)) && !matches!(scene, Merge | Agents | Import) {
+        let o = r.run(&args, "", None);
+        if !o.status.success() {
+            bad.push(format!(
+                "still refused with git back: {}{}",
+                reply(&o),
+                String::from_utf8_lossy(&o.stderr)
+            ));
+        }
+    }
+    bad.iter()
+        .map(|b| format!("{args:?} on {scene:?} under {fault:?}: {b}"))
+        .collect()
+}
+
+/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4: every row of the table
+/// holds, four at a time.
+#[test]
+fn every_command_holds_under_its_fault() {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let bad = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(row) = ROWS.get(n) else { break };
+                    let b = check_row(n, *row);
+                    bad.lock().unwrap().extend(b);
+                }
+            });
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// int-t08761#ac3: before the first commit there is no HEAD to read, and
+/// that is no failure: a pass is cached, an edit drops it, and the first
+/// commit is made.
+#[test]
+fn a_repo_with_no_commit_verifies_as_before() {
+    let r = Repo::new("unborn", "");
+    r.git(&["update-ref", "-d", "HEAD"]);
+    assert!(!r.git_out(&["rev-parse", "HEAD"]).status.success());
+    let verify = ["verify", "start", "--json"];
+    assert!(!cached(&r.ok(&verify, "")));
+    assert!(cached(&r.ok(&verify, "")), "a pass is still cached");
+    r.put("src/a.txt", "BROKEN\n");
+    let v = reply(&r.run(&verify, "", None));
+    assert_eq!(v["pass"], false, "{v}");
+    r.put("src/a.txt", "good\n");
+    let v = r.ok(&["verify", "start", "--commit", "--tracked", "--json"], "");
+    assert_eq!(v["sha"], r.state().0, "{v}");
+}
+
+/// int-t08761#ac3: with no git repo there is nothing to key a pass by: the
+/// checks run each time, and a commit that can't be made is said.
+#[test]
+fn a_folder_with_no_git_runs_its_checks_every_time() {
+    let r = Repo::new("nogit", "");
+    std::fs::remove_dir_all(r.root().join(".git")).unwrap();
+    let verify = ["verify", "tidy a", "--json"];
+    for _ in 0..2 {
+        let v = r.ok(&verify, "");
+        assert!(v["pass"] == true && !cached(&v), "{v}");
+    }
+    r.put("src/a.txt", "BROKEN\n");
+    let v = reply(&r.run(&verify, "", None));
+    assert_eq!(v["pass"], false, "{v}");
+    r.put("src/a.txt", "good\n");
+    let v = r.ok(&["verify", "tidy a", "--commit", "--json"], "");
+    assert!(
+        v["flags"].to_string().contains("nothing was committed"),
+        "{v}"
+    );
+}

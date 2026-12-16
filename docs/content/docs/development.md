@@ -64,6 +64,8 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 
 `bench-pack.py` then adds the same 400 generated records (`scripts/bench_records.py`) to its 100k-line repo and prints two more lines, measured only: the median wall and CPU time of a `ktb sync` with nothing to do (`BENCH_PACK_RUNS` runs, default 5), and the wall time until 8 `ktb recall --text` calls started at once have all answered, next to one call alone. `BENCH_PACK_MODEL` sets the bench repo's `[index] model`. Without Python's `resource` module (Windows), both lines print `CPU n/a` and the pack budget still holds.
 
+`faults.rs` (Unix) runs commands under a `git` that fails, is missing or is slow, from one table of command, repo state, fault and what must hold: add a row for a new case.
+
 `spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap, listing the calls. It also fails when a command starts fewer than its cap, so a change that cuts a count must lower the cap in the same PR.
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.

@@ -11,6 +11,7 @@ mod citations;
 mod confirm;
 mod digest;
 mod digest_text;
+mod gitread;
 mod log;
 mod quiet;
 mod revert;
@@ -146,13 +147,14 @@ pub struct VerifyOut {
 ///
 /// Each move is pushed to `written` as it lands, so the caller can remove
 /// the files when a later step fails. `changed` is the tree's changes the
-/// verify started from. Returns the paths it staged.
+/// verify started from, with whether HEAD names a commit. Returns the paths
+/// it staged.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
     t: &Task,
     msg: &str,
-    changed: &[String],
+    (changed, born): (&[String], bool),
     written: &mut Vec<ktesio_model::Move>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
@@ -181,9 +183,14 @@ fn commit_moves(
             local.push((live, "slice-closed"));
         }
     }
+    // Before the first commit git has no HEAD to read: nothing is there.
+    let facts = |view| match ktesio_model::try_facts(root, &records, view) {
+        Err(_) if !born => Ok(ktesio_model::facts(root, &records, view)),
+        f => f,
+    };
     let seen = ktesio_model::Seen {
-        before: ktesio_model::facts(root, &records, ktesio_model::View::Rev("HEAD")),
-        after: ktesio_model::facts(root, &records, ktesio_model::View::Staged { msg }),
+        before: facts(ktesio_model::View::Rev("HEAD"))?,
+        after: facts(ktesio_model::View::Staged { msg })?,
         local,
         ..Default::default()
     };
@@ -263,20 +270,28 @@ pub struct Changes {
     pub files: Vec<String>,
     /// Untracked, unignored paths, each file on its own, unfiltered.
     pub untracked: Vec<String>,
+    /// The repo is in a git checkout. Not in one, there is no change to see.
+    pub git: bool,
 }
 
 /// The working tree's changes against HEAD, staged or not, and its
 /// untracked files, from one `git status --porcelain -z`. Unlike `git
 /// diff`, status writes back the index entries it refreshes, so a fresh
 /// clone's racily clean entries are hashed once, not on every call
-/// (dec-rnygjk). Before the first commit everything staged counts.
-pub fn changes(repo: &Repo) -> Changes {
-    let out = git(
+/// (dec-rnygjk). Before the first commit everything staged counts. A git
+/// that can't answer is an error, never "no changes".
+pub fn changes(repo: &Repo) -> Result<Changes> {
+    if !gitread::in_git(&repo.root) {
+        return Ok(Changes::default());
+    }
+    let out = gitread::read(
         &repo.root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    .unwrap_or_default();
-    let mut c = Changes::default();
+    )?;
+    let mut c = Changes {
+        git: true,
+        ..Default::default()
+    };
     // `XY path\0`; a rename or copy adds `orig\0` after the new path.
     let mut it = out.split('\0');
     while let Some(e) = it.next() {
@@ -298,12 +313,12 @@ pub fn changes(repo: &Repo) -> Changes {
         .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
     c.files.sort();
     c.files.dedup();
-    c
+    Ok(c)
 }
 
 /// Files changed in the working tree relative to HEAD, plus untracked ones.
-pub fn changed_files(repo: &Repo) -> Vec<String> {
-    changes(repo).files
+pub fn changed_files(repo: &Repo) -> Result<Vec<String>> {
+    Ok(changes(repo)?.files)
 }
 
 /// Untracked files that are not this task's work, so they stay out of its
@@ -411,7 +426,7 @@ fn not_named(
     if scope.is_empty() || scope.iter().any(|s| *s == "." || *s == "**") {
         return Ok(None);
     }
-    let staged = names(repo, &["diff", "--cached", "--name-only", "-z"]);
+    let staged = names(repo, &["diff", "--cached", "--name-only", "-z"])?;
     // A path a task running beside this one names is that task's, staged
     // or not: staging is how its own verify, or its agent, takes it.
     let mut beside = if staged.is_empty() {
@@ -508,7 +523,7 @@ fn held_back(
                 .iter()
                 .filter(|f| !f.starts_with(".ktesio/") && !unscanned(f))
                 .collect();
-            each_added(repo, &mine, &untracked, |_, text| {
+            each_added(repo, h.born, &mine, &untracked, |_, text| {
                 new.retain(|(f, n)| {
                     let named = names_file(text, n);
                     if named {
@@ -516,7 +531,7 @@ fn held_back(
                     }
                     !named
                 });
-            });
+            })?;
         }
     }
     if !t.intent.is_empty() && !t.acs.is_empty() {
@@ -530,11 +545,11 @@ fn held_back(
             })
             .collect();
         let scan: Vec<&String> = code.into_iter().filter(|f| !unscanned(f)).collect();
-        each_added(repo, &scan, &untracked, |f, text| {
+        each_added(repo, h.born, &scan, &untracked, |f, text| {
             if needles.iter().any(|n| cites(text, n)) {
                 citing.insert(f.to_string());
             }
-        });
+        })?;
     }
     Ok((ran_with, citing))
 }
@@ -549,6 +564,8 @@ struct Held<'a> {
     /// Checks ran on code the commit holds, so a tracked change or a new
     /// file it names may be what they passed on.
     checked: bool,
+    /// HEAD names a commit.
+    born: bool,
 }
 
 /// Prose, images, logs and build output: neither an import nor a test.
@@ -634,13 +651,14 @@ fn uncited(text: &str, needles: &[Vec<String>]) -> Vec<String> {
 
 /// Calls `f` with each path's added text, one at a time: an untracked
 /// file's text (up to 200 files of 1 MiB, none with a NUL byte), a
-/// tracked file's lines added against HEAD.
+/// tracked file's lines added against HEAD, when there is one (`born`).
 fn each_added(
     repo: &Repo,
+    born: bool,
     paths: &[&String],
     untracked: &BTreeSet<&str>,
     mut f: impl FnMut(&str, &str),
-) {
+) -> Result<()> {
     let (new, old): (Vec<&String>, Vec<&String>) =
         paths.iter().partition(|p| untracked.contains(p.as_str()));
     for p in new.into_iter().take(200) {
@@ -654,8 +672,8 @@ fn each_added(
             }
         }
     }
-    if old.is_empty() {
-        return;
+    if old.is_empty() || !born {
+        return Ok(());
     }
     // Header paths come back as git writes them: `b/<path>`, a tab after
     // one with a space, or C-quoted. Prefixes are set, since a config's
@@ -680,8 +698,12 @@ fn each_added(
         "HEAD",
         "--",
     ];
-    args.extend(specs.iter().map(String::as_str));
-    let diff = git(&repo.root, &args).unwrap_or_default();
+    // Past the system's argument limit git would not start: the whole diff
+    // then, of which only the paths asked for are read below.
+    if specs.iter().map(|s| s.len() + 1).sum::<usize>() < 16 << 10 {
+        args.extend(specs.iter().map(String::as_str));
+    }
+    let diff = gitread::read(&repo.root, &args)?;
     let (mut cur, mut header, mut text) = (None::<&String>, false, String::new());
     for l in diff.lines() {
         if l.starts_with("diff --git ") {
@@ -703,6 +725,7 @@ fn each_added(
     if let Some(c) = cur {
         f(c, &text);
     }
+    Ok(())
 }
 
 /// A path as git C-quotes it with `core.quotePath=false`.
@@ -783,7 +806,7 @@ fn split_staged(
     moved: &[String],
 ) -> Result<Option<(Vec<String>, Vec<String>)>> {
     // `R<score>\0old\0new\0`, `C<score>\0from\0to\0` or `<X>\0path\0`.
-    let listed = names(repo, &["diff", "--cached", "--name-status", "-M", "-z"]);
+    let listed = names(repo, &["diff", "--cached", "--name-status", "-M", "-z"])?;
     let mut staged = Vec::new();
     let mut renamed: Vec<(String, String)> = Vec::new();
     let mut it = listed.into_iter();
@@ -897,31 +920,34 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
 /// The check cache key: HEAD, the raw diff against it and the bytes of
 /// each changed file (a link's target). A raw diff with external diff tools
 /// and textconv off never runs a repo's `diff.external` and costs no patch
-/// text on a large change (dec-ypn0gk). Each entry keeps its modes, status
+/// text on a large change (dec-41qs1f). Each entry keeps its modes, status
 /// and path; its blob ids go, since staging a file turns its zeros into an
 /// id: the key follows the content, staged or not, as the patch did. A
 /// submodule adds the commit checked out in it. None when a changed file
 /// can't be read (no access, or a name that isn't UTF-8): its bytes can't
-/// count, so its checks run uncached.
-fn tree_key(repo: &Repo, files: &[String]) -> Option<u64> {
-    let head = git(&repo.root, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let raw = git(
-        &repo.root,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--raw",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "HEAD",
-        ],
-    )
-    .unwrap_or_default();
-    let mut s = head;
+/// count, so its checks run uncached. None too when git can't give the diff.
+/// `head` is None before the first commit: every file is in `files` then.
+fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
+    let raw = match head {
+        None => String::new(),
+        Some(_) => gitread::read(
+            &repo.root,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "HEAD",
+            ],
+        )
+        .ok()?,
+    };
+    let mut s = head.unwrap_or_default().to_string();
     let mut paths: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     // Changed files on disk: their bytes are all the key has of them.
     let mut must: BTreeSet<&str> = BTreeSet::new();
@@ -934,8 +960,8 @@ fn tree_key(repo: &Repo, files: &[String]) -> Option<u64> {
             paths.insert(path);
             if m2 == "160000" {
                 // A submodule's side reads as zeros too: its commit counts.
-                let at = bounded::head_commit(&repo.root.join(path));
-                s.push_str(&format!("\0{}", at.unwrap_or_default()));
+                let at = bounded::head_commit(&repo.root.join(path))?;
+                s.push_str(&format!("\0{at}"));
             } else if m2 != "000000" {
                 must.insert(path);
             }
@@ -1384,11 +1410,15 @@ fn records_in(repo: &Repo, changed: &[String]) -> (Vec<(Kind, String, String)>, 
 /// another one, or the intent is new in this change (recording it builds
 /// nothing). An intent with no checks counts as built by a commit naming
 /// it, so one is never named here either.
-fn records_intent(repo: &Repo, records: &[ktesio_model::Record], changed: &[String]) -> String {
+fn records_intent(
+    repo: &Repo,
+    records: &[ktesio_model::Record],
+    changed: &[String],
+) -> Result<String> {
     let mut one: Option<&str> = None;
     for f in changed {
         let Some(r) = records.iter().find(|r| r.path == *f) else {
-            return String::new();
+            return Ok(String::new());
         };
         let named: BTreeSet<&str> = if r.meta.kind == Kind::Intent {
             [r.meta.id.as_str()].into()
@@ -1403,22 +1433,22 @@ fn records_intent(repo: &Repo, records: &[ktesio_model::Record], changed: &[Stri
                 .collect()
         };
         let [id] = named.into_iter().collect::<Vec<_>>()[..] else {
-            return String::new();
+            return Ok(String::new());
         };
         let id = ktesio_model::live_intent(records, id);
         if one.is_some_and(|o| o != id) {
-            return String::new();
+            return Ok(String::new());
         }
         one = Some(id);
     }
     let Some(id) = one else {
-        return String::new();
+        return Ok(String::new());
     };
     let Some(live) = records.iter().find(|r| r.meta.id == id) else {
-        return String::new();
+        return Ok(String::new());
     };
     if ktesio_model::acs_of(&live.body).is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     // Its chain, down what each version supersedes: one must be in HEAD.
     let committed = names(
@@ -1432,13 +1462,13 @@ fn records_intent(repo: &Repo, records: &[ktesio_model::Record], changed: &[Stri
             "--",
             ".ktesio/intents",
         ],
-    );
+    )?;
     let mut at = vec![live];
     // A bound, not a visited set: a chain is short, a cycle is no chain.
     for _ in 0..64 {
         let Some(r) = at.pop() else { break };
         if committed.contains(&r.path) {
-            return id.to_string();
+            return Ok(id.to_string());
         }
         at.extend(
             records
@@ -1446,7 +1476,7 @@ fn records_intent(repo: &Repo, records: &[ktesio_model::Record], changed: &[Stri
                 .filter(|o| r.meta.supersedes.contains(&o.meta.id) && o.meta.kind == Kind::Intent),
         );
     }
-    String::new()
+    Ok(String::new())
 }
 
 /// `a decision`, `2 decisions` or `3 records`.
@@ -1958,7 +1988,7 @@ fn checked(args: &[&str], out: std::process::Output) -> Result<String> {
         return Err(Error::env(
             format!(
                 "git {} failed: {} {}",
-                args[0],
+                gitread::name(args),
                 String::from_utf8_lossy(&out.stderr).trim(),
                 String::from_utf8_lossy(&out.stdout).trim()
             )
@@ -2150,29 +2180,28 @@ pub fn estimate_tokens(tier: &str) -> u64 {
 }
 
 /// NUL-separated `git` output as a list of names.
-fn names(repo: &Repo, args: &[&str]) -> Vec<String> {
-    git(&repo.root, args)
-        .unwrap_or_default()
+fn names(repo: &Repo, args: &[&str]) -> Result<Vec<String>> {
+    Ok(gitread::read(&repo.root, args)?
         .split('\0')
         .filter(|l| !l.is_empty())
         .map(str::to_string)
-        .collect()
+        .collect())
 }
 
 /// Paths of a merge in progress that are not resolved yet. `git add` or
 /// `git rm` settles any path. Short of that, only a text file both sides
 /// have counts as resolved, once its conflict markers are gone: for a
 /// binary file, or one a side deleted, the tree cannot say which was chosen.
-fn unresolved(repo: &Repo) -> Vec<String> {
+fn unresolved(repo: &Repo) -> Result<Vec<String>> {
     // `<mode> <object> <stage>\t<path>`; stage 2 is ours, 3 is theirs.
     let mut sides: std::collections::BTreeMap<String, u8> = Default::default();
-    for e in names(repo, &["ls-files", "-u", "-z"]) {
+    for e in names(repo, &["ls-files", "-u", "-z"])? {
         if let Some((meta, path)) = e.split_once('\t') {
             let stage = meta.rsplit(' ').next().and_then(|n| n.parse::<u8>().ok());
             *sides.entry(path.to_string()).or_default() |= 1 << stage.unwrap_or(0).min(7);
         }
     }
-    sides
+    Ok(sides
         .into_iter()
         .filter(|(p, s)| {
             let text = std::fs::read(repo.root.join(p))
@@ -2187,7 +2216,7 @@ fn unresolved(repo: &Repo) -> Vec<String> {
             }
         })
         .map(|(p, _)| p)
-        .collect()
+        .collect())
 }
 
 /// Seconds each check may run, for one process (a busy machine, the MCP
@@ -2244,6 +2273,13 @@ pub fn verify(
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
     let settings = this_run(&cfg.verify, a.timeout)?;
+    // First of all that git is asked: one that can't say what changed ends
+    // verify here, before a task is looked up or an attempt counted.
+    let Changes {
+        files: all,
+        untracked,
+        git: in_git,
+    } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
     let mut planned = if is_id {
         ktesio_guard::task(store, &a.task)?
@@ -2311,7 +2347,8 @@ pub fn verify(
     // A merge in progress is concluded here as a merge and as nobody's
     // work: checked like any change, then committed under the message git
     // prepared, with no trailers and no attempt counted.
-    let merging = git(&repo.root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some();
+    let merging = in_git
+        && gitread::find(&repo.root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?.is_some();
     if merging {
         if planned.is_some() && t.status != "done" {
             return Err(Error::usage(format!(
@@ -2328,12 +2365,15 @@ pub fn verify(
             "a message is for the commit: pass `--commit` (`commit: true`) with it",
         ));
     }
+    // None before the first commit, and with no git repo.
+    let head = if in_git {
+        gitread::find(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"])?
+            .map(|h| h.trim().to_string())
+    } else {
+        None
+    };
     // Everything in the tree feeds the cache key; the task's change is
     // that minus the untracked files that are not its own.
-    let Changes {
-        files: all,
-        untracked,
-    } = changes(repo);
     let junk = junk_of(&untracked);
     let stray = strays(store, &t, &a, &untracked)?;
     // A planned task's commit holds only its own work: in a checkout that
@@ -2377,10 +2417,7 @@ pub fn verify(
         if !unnamed.is_empty() {
             out.flags.push(unnamed_flag(&unnamed, false));
         }
-        out.sha = git(&repo.root, &["rev-parse", "HEAD"])
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        out.sha = head.unwrap_or_default();
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
@@ -2395,8 +2432,8 @@ pub fn verify(
     // Free text that changes one intent's records alone names it in its
     // commit, and in the message offered for a hand commit (#270).
     let t = match planned {
-        None if records_only && !merging => Task {
-            intent: records_intent(repo, &records, &files),
+        None if records_only && !merging && head.is_some() => Task {
+            intent: records_intent(repo, &records, &files)?,
             ..t
         },
         _ => t,
@@ -2419,8 +2456,14 @@ pub fn verify(
     // and no attempt counted, instead of failing it as missing work. A
     // check task with nothing of its own changed has its checks as work.
     let check_only_now = t.kind == "check" && unnamed.is_empty();
-    if planned.is_some() && t.status != "done" && !merging && files.is_empty() && !check_only_now {
-        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id) {
+    if planned.is_some()
+        && t.status != "done"
+        && !merging
+        && files.is_empty()
+        && !check_only_now
+        && head.is_some()
+    {
+        if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id)? {
             out.pass = true;
             out.sha = sha;
             // The reply that would have asked for a task review was lost
@@ -2446,7 +2489,7 @@ pub fn verify(
     // What there is to review. In a merge that is what differs from both
     // sides (resolved conflicts, fixes), not all the other branch brought.
     let own: Vec<String> = if merging {
-        let theirs = names(repo, &["diff", "--name-only", "-z", "MERGE_HEAD"]);
+        let theirs = names(repo, &["diff", "--name-only", "-z", "MERGE_HEAD"])?;
         files
             .iter()
             .filter(|f| theirs.contains(f))
@@ -2486,11 +2529,13 @@ pub fn verify(
     let mut stopped: Option<String> = None;
     // A task that cut the managed rules block out of AGENTS.md fails here,
     // before any command runs.
-    if let Some(why) = rules::lost_block(repo, &files) {
-        failure = why;
+    if head.is_some() {
+        if let Some(why) = rules::lost_block(repo, &files)? {
+            failure = why;
+        }
     }
     if merging {
-        let left = unresolved(repo);
+        let left = unresolved(repo)?;
         if !left.is_empty() {
             failure = format!(
                 "unresolved merge conflicts in {}: remove the conflict markers, or `git add` / `git rm` a path to settle it as it is, then verify again",
@@ -2569,7 +2614,12 @@ pub fn verify(
             }
         }
     }
-    let key_base = tree_key(repo, &all);
+    // With no git repo there is nothing to tell two trees apart by.
+    let key_base = if in_git {
+        tree_key(repo, head.as_deref(), &all)
+    } else {
+        None
+    };
     let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
         if cmds.is_empty() && cfg.verify.detect && !records_only {
@@ -2671,7 +2721,11 @@ pub fn verify(
         for n in needles.iter().flatten() {
             args.extend(["-e", n.as_str()]);
         }
-        let lines = git(&repo.root, &args).unwrap_or_default();
+        let lines = if in_git {
+            gitread::find(&repo.root, &args)?.unwrap_or_default()
+        } else {
+            String::new()
+        };
         let missing = uncited(&lines, &needles);
         if !missing.is_empty() {
             failure = format!(
@@ -2790,6 +2844,7 @@ pub fn verify(
             committed: &files,
             records: &records,
             checked: !records_only && !out.ran.is_empty(),
+            born: head.is_some(),
         };
         let (ran_with, citing) = held_back(repo, store, &t, h)?;
         let held: Vec<&String> = ran_with.union(&citing).collect();
@@ -2979,22 +3034,29 @@ pub fn verify(
             let only = if merging {
                 Ok(None)
             } else {
-                commit_moves(repo, store, &t, &msg, &all, &mut out.moved)
-                    .inspect(|moved| staged_moves.clone_from(moved))
-                    .and_then(|moved| match &stray {
-                        // git refuses a partial commit while a cherry-pick
-                        // or revert stops: that one takes the index whole.
-                        Staging::Only(_) if picking(repo) => Ok(None),
-                        Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
-                        Staging::Except(_) => Ok(None),
-                    })
-                    // With others' changes staged, the message goes in a
-                    // file and the task's paths on stdin: `git commit
-                    // --only` takes just them.
-                    .and_then(|only| match only {
-                        Some(o) => msg_file(repo, &msg).map(|f| Some((o, f))),
-                        None => Ok(None),
-                    })
+                commit_moves(
+                    repo,
+                    store,
+                    &t,
+                    &msg,
+                    (&all, head.is_some()),
+                    &mut out.moved,
+                )
+                .inspect(|moved| staged_moves.clone_from(moved))
+                .and_then(|moved| match &stray {
+                    // git refuses a partial commit while a cherry-pick
+                    // or revert stops: that one takes the index whole.
+                    Staging::Only(_) if picking(repo) => Ok(None),
+                    Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
+                    Staging::Except(_) => Ok(None),
+                })
+                // With others' changes staged, the message goes in a
+                // file and the task's paths on stdin: `git commit
+                // --only` takes just them.
+                .and_then(|only| match only {
+                    Some(o) => msg_file(repo, &msg).map(|f| Some((o, f))),
+                    None => Ok(None),
+                })
             };
             let only = match only {
                 Ok(only) => only,
@@ -3078,10 +3140,19 @@ pub fn verify(
                     return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
             }
-            out.sha = git(&repo.root, &["rev-parse", "HEAD"])
-                .unwrap_or_default()
-                .trim()
-                .to_string();
+            // The commit is made: its sha comes from git, else from the git
+            // dir's files. `done` is never said without it.
+            out.sha = match gitread::read(&repo.root, &["rev-parse", "HEAD"]) {
+                Ok(sha) => sha.trim().to_string(),
+                Err(e) => bounded::head_commit(&repo.root).ok_or_else(|| {
+                    Error::env(format!(
+                        "the commit was made, but git could not name it: {e}. Check `git log -1`; verify a planned task again to record it as done"
+                    ))
+                })?,
+            };
+        } else if a.commit && !in_git {
+            out.flags
+                .push("not a git repository: nothing was committed".into());
         }
         if !out.sha.is_empty() {
             match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {
@@ -3397,7 +3468,7 @@ mod tests {
         put("src/keep.txt", "k\n");
         put("src/gone.txt", "g\n");
         g(&["add", "-A"]);
-        let c = changes(&repo);
+        let c = changes(&repo).unwrap();
         assert_eq!(
             c.files,
             ["src/gone.txt", "src/keep.txt", "src/old.txt"],
@@ -3405,7 +3476,7 @@ mod tests {
         );
         assert!(c.untracked.is_empty());
         g(&["commit", "-qm", "start"]);
-        assert!(changes(&repo).files.is_empty());
+        assert!(changes(&repo).unwrap().files.is_empty());
 
         g(&["mv", "src/old.txt", "src/new name.txt"]);
         put("src/keep.txt", "k2\n");
@@ -3413,7 +3484,7 @@ mod tests {
         std::fs::create_dir_all(d.join("src/fresh")).unwrap();
         put("src/fresh/a b.txt", "x\n");
         put(".DS_Store", "junk");
-        let c = changes(&repo);
+        let c = changes(&repo).unwrap();
         assert_eq!(
             c.files,
             [
@@ -3458,7 +3529,10 @@ mod tests {
         g(&["add", ".gitattributes"]);
         g(&["commit", "-qm", "attrs"]);
         let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let key = |f: &[String]| tree_key(&repo, f).expect("a readable tree has a key");
+        let head = || git(&d, &["rev-parse", "HEAD"]);
+        let key = |f: &[String]| {
+            tree_key(&repo, head().as_deref(), f).expect("a readable tree has a key")
+        };
         let k0 = key(&[]);
         for p in ["a.txt", "b.txt", "c.txt"] {
             put(p, "two\n");
@@ -3526,20 +3600,22 @@ mod tests {
         g(&["add", "-A"]);
         g(&["commit", "-qm", "start"]);
         std::fs::write(&a, "two\n").unwrap();
-        assert!(tree_key(&repo, &[]).is_some());
+        let head = git(&d, &["rev-parse", "HEAD"]);
+        let key = || tree_key(&repo, head.as_deref(), &[]);
+        assert!(key().is_some());
         if odd_ok {
             std::fs::write(&odd, "two\n").unwrap();
-            assert_eq!(tree_key(&repo, &[]), None, "a lossy name was keyed");
+            assert_eq!(key(), None, "a lossy name was keyed");
             std::fs::remove_file(&odd).unwrap();
-            assert!(tree_key(&repo, &[]).is_some(), "a deletion needs no read");
+            assert!(key().is_some(), "a deletion needs no read");
         }
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads any file: nothing to show there.
         if std::fs::read(&a).is_err() {
-            assert_eq!(tree_key(&repo, &[]), None, "an unreadable file was keyed");
+            assert_eq!(key(), None, "an unreadable file was keyed");
         }
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(tree_key(&repo, &[]).is_some());
+        assert!(key().is_some());
     }
 
     /// int-7j94kj#ac1: the lock a git error names, in English and in

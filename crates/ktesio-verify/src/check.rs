@@ -830,7 +830,8 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .collect::<std::result::Result<_, _>>()
             .map_err(st)?
     };
-    let changed = changed_files(repo);
+    // Most of a check needs no git, so one that fails doesn't end it here.
+    let changed = changed_files(repo).unwrap_or_default();
     let with_paths: Vec<&&Record> = act
         .iter()
         .filter(|r| !r.meta.paths.is_empty() && r.meta.kind != Kind::Question)

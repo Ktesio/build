@@ -120,7 +120,7 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
     };
     // As `check` finds them: working-tree changes, unless the record
     // changes with them, and files committed after its day.
-    let changed = changed_files(repo);
+    let changed = changed_files(repo)?;
     let mut files: Vec<String> = if changed.contains(&r.path) {
         Vec::new()
     } else {

@@ -228,10 +228,10 @@ fn parse_slice_commits(out: &str, slice: &str) -> SliceHistory {
 /// not a revert commit, not a follow-up to the task, and that no
 /// `Ktesio-Reverted:` trailer or plain `git revert` (`This reverts commit
 /// <sha>.`) on HEAD names. Verify heals a task whose commit landed
-/// without its run state from it. One `git log`.
-pub fn task_commit(root: &Path, id: &str) -> Option<String> {
+/// without its run state from it. One `git log`; an error when it fails.
+pub fn task_commit(root: &Path, id: &str) -> crate::Result<Option<String>> {
     if !is_id(id, "tsk-") {
-        return None;
+        return Ok(None);
     }
     // The fixed-string `--grep`s (git ORs them) leave out every commit
     // that names neither the task nor a revert; the parse below decides.
@@ -247,7 +247,10 @@ pub fn task_commit(root: &Path, id: &str) -> Option<String> {
         "--grep=This reverts commit ",
         "HEAD",
     ];
-    parse_task_commit(&git(root, &args)?, id)
+    let out = git(root, &args).ok_or_else(|| {
+        crate::Error::env("git log failed: this branch's commits could not be read")
+    })?;
+    Ok(parse_task_commit(&out, id))
 }
 
 /// [`task_commit`] over `git log -z`'s output: sha and message of each
@@ -621,7 +624,7 @@ mod tests {
             parse_task_commit(&format!("{part}{}", own(&a)), "tsk-aaaaaa"),
             Some(a)
         );
-        assert!(task_commit(Path::new("."), "tsk-../x").is_none());
+        assert!(task_commit(Path::new("."), "tsk-../x").unwrap().is_none());
     }
 
     #[test]
