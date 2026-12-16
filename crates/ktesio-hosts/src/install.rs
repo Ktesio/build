@@ -368,9 +368,9 @@ fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
             for (h, tiers) in &defaults {
                 if !cfg.tiers.contains_key(*h) {
                     if !text.ends_with('\n') {
-                        text.push('\n');
+                        text.push_str(eol_of(t));
                     }
-                    text.push_str(&tiers.to_toml(h));
+                    text.push_str(&in_eol(t, tiers.to_toml(h)));
                     changed = true;
                 }
             }
@@ -390,9 +390,14 @@ fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
 fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let abs = root.join(rel);
     let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
-    let mut doc: serde_json::Value = match fs::read_to_string(&abs) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+    let (text, mut doc): (String, serde_json::Value) = match fs::read_to_string(&abs) {
+        Ok(t) => {
+            let doc = serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?;
+            (t, doc)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (String::new(), serde_json::json!({}))
+        }
         Err(e) => return Err(unreadable(rel, &e)),
     };
     if doc.pointer("/mcpServers/ktesio") == Some(&want) {
@@ -415,7 +420,7 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
         .insert("ktesio".into(), want);
     let mut s = serde_json::to_string_pretty(&doc).expect("json");
     s.push('\n');
-    Ok(file(root, rel, s))
+    Ok(file(root, rel, in_eol(&text, s)))
 }
 
 /// OpenCode's project config: init updates `.opencode/opencode.jsonc` in
@@ -760,9 +765,21 @@ fn render(val: &serde_json::Value, ind: Option<&str>, eol: &str) -> String {
     }
 }
 
-/// The line break the file uses.
+/// The line break the file uses, the one most lines end in.
 fn eol_of(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
+    if text.matches("\r\n").count() * 2 > text.matches('\n').count() {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// `s` with the line break `text` uses.
+fn in_eol(text: &str, s: String) -> String {
+    match eol_of(text) {
+        "\n" => s,
+        eol => s.replace("\r\n", "\n").replace('\n', eol),
+    }
 }
 
 /// (start, end, replacement) over the original text.
@@ -1092,28 +1109,42 @@ fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
     t["args"] = value(MCP_ARGS.iter().copied().collect::<Array>());
     t["default_tools_approval_mode"] = value("approve");
     servers.insert("ktesio", Item::Table(t));
-    Ok(file(root, rel, doc.to_string()))
+    // toml_edit writes every line break as LF.
+    Ok(file(root, rel, in_eol(&text, doc.to_string())))
 }
 
 /// `text` with the managed block set to `body`: replaced in place when the
-/// markers exist, else appended. Text outside the markers is never touched.
+/// markers exist, else appended. Text outside the markers is never touched,
+/// and the block gets its line breaks. A block that differs only in those
+/// stays as it is: git can check a file out in others than init wrote.
 pub fn with_block(text: &str, body: &str) -> String {
     let block = format!("{RULES_BEGIN}\n{body}{RULES_END}\n");
     if let Some(b) = text.find(MARK_BEGIN)
         && let Some(e) = text[b..].find(RULES_END).map(|e| b + e)
     {
         let after = &text[e + RULES_END.len()..];
-        let after = after.strip_prefix('\n').unwrap_or(after);
-        return format!("{}{block}{after}", &text[..b]);
+        let after = after
+            .strip_prefix("\r\n")
+            .or_else(|| after.strip_prefix('\n'))
+            .unwrap_or(after);
+        let (before, old) = text[..text.len() - after.len()].split_at(b);
+        if old.replace("\r\n", "\n") == block {
+            return text.to_string();
+        }
+        let around = format!("{before}{after}");
+        let like = if around.contains('\n') { &around } else { text };
+        return format!("{before}{}{after}", in_eol(like, block));
     }
+    let block = in_eol(text, block);
     if text.trim().is_empty() {
         return block;
     }
+    let eol = eol_of(text);
     let mut s = text.to_string();
     if !s.ends_with('\n') {
-        s.push('\n');
+        s.push_str(eol);
     }
-    s.push('\n');
+    s.push_str(eol);
     s.push_str(&block);
     s
 }

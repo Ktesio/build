@@ -106,6 +106,7 @@ This repo runs on Ktesio Build. Use its skills and tools for all work here:
 It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`.
 
 - Only the text between the markers is managed. The rest of the file is yours.
+- The block gets the file's own line endings, LF or CRLF. So does what `init` adds to the other files it edits: `CLAUDE.md`, the MCP config files and `ktesio.toml`. A block that differs only in line endings counts as current.
 - `ktb verify` fails a task that removed the block.
 - While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, `init` writes a block that defers to it until `ktb-migrate` finishes. See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 
