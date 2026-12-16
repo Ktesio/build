@@ -13,7 +13,7 @@ The `deny` workflow runs cargo-deny on `Cargo.lock` on every pull request and on
 
 Why: Dependabot reads GitHub's advisory database, which lacks some RustSec advisories, and it does not report yanks. v0.0.35 shipped with three on serde_json 1.0.154 (RUSTSEC-2026-0649, -0650, -0659) and a yanked serde 1.0.229, and nothing said so. None of the three is known to reach ktb. They are gone with serde_json 1.0.157 and serde 1.0.230.
 
-It runs on every pull request, not only those that touch `Cargo.lock`, so it could be made a required check: a required check that does not start leaves a pull request waiting. It is not one, because a new advisory would then block every open pull request at once. The daily run is the one that finds it; GitHub mails its failure to whoever last changed the schedule.
+It runs on every pull request, not only those that touch `Cargo.lock`, because it is a required check, and one that does not start leaves a pull request waiting. The price is that a new advisory blocks every open pull request until main takes the fixed version or an `ignore` line; that is one small pull request. The daily run finds it on a quiet day; GitHub mails its failure to whoever last changed the schedule.
 
 Licences are in because the binary links every crate and the list is five entries; a crate under another licence needs a line there.
 

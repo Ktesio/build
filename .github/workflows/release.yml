@@ -138,13 +138,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Holds the release until `ci` is green on the commit it is made from, while
+  # the builds run (dec-9ffe82). Not on ubuntu-slim, which ends a job after 15 min.
+  gate:
+    needs: meta
+    if: needs.meta.outputs.skip != 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: ci is green on this commit
+        if: needs.meta.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sh scripts/wait-ci.sh "$GITHUB_SHA"
+
   # The install scripts (docs/static/install.sh, install.ps1) and `ktb update`
   # download ktb-<tag>-<target>.tar.gz (.zip on Windows) and SHA256SUMS from the
   # release by these names: renaming them breaks installs.
   # Runs on pull requests too, up to the checksums, so the whole path is tested.
   # Light jobs run on ubuntu-slim: a 1-vCPU container that starts fastest.
   publish:
-    needs: [meta, build]
+    needs: [meta, build, gate]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:

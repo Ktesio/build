@@ -126,3 +126,71 @@ fn a_release_is_installed_through_every_channel() {
         );
     }
 }
+
+/// int-asf52b#ac12: each push to main keeps its own run, while a new push to
+/// a pull request still ends the run before it.
+#[test]
+fn runs_on_main_are_not_cancelled() {
+    for file in ["ci.yml", "install.yml", "docs.yml"] {
+        let yml = read(&format!(".github/workflows/{file}"));
+        let name = file.trim_end_matches(".yml");
+        let want = format!(
+            "\nconcurrency:\n  group: {name}-${{{{ github.event_name == 'pull_request' && github.ref || github.sha }}}}\n  cancel-in-progress: ${{{{ github.event_name == 'pull_request' }}}}\n"
+        );
+        assert!(yml.contains(&want), "{file} needs {want}");
+    }
+}
+
+/// int-asf52b#ac12: the checks development.md lists as required are jobs that
+/// start on every pull request: one that does not start blocks the merge.
+#[test]
+fn required_checks_start_on_every_pull_request() {
+    let doc = read("docs/content/docs/development.md");
+    let line = doc
+        .lines()
+        .find_map(|l| l.split_once("require these checks: "))
+        .expect("development.md lists the required checks")
+        .1;
+    let line = line.split_once('.').unwrap().0;
+    let listed: Vec<&str> = line.split(", ").map(|c| c.trim_matches('`')).collect();
+    let want = [
+        ("check", "ci"),
+        ("msrv", "ci"),
+        ("coverage", "ci"),
+        ("macos", "ci"),
+        ("windows", "ci"),
+        ("deny", "deny"),
+        ("pr-title", "pr-title"),
+    ];
+    assert_eq!(listed, want.map(|w| w.0));
+    for (check, file) in want {
+        let yml = read(&format!(".github/workflows/{file}.yml"));
+        let head = yml.split_once("\njobs:\n").unwrap().0;
+        assert!(head.contains("  pull_request"), "{file}: {head}");
+        assert!(!head.contains("paths:"), "{file} has a path filter: {head}");
+        let job = job(&yml, check);
+        // At job level: a skipped job counts as passed, a renamed one is missing.
+        assert!(!job.contains("\n    if: "), "{check} can be skipped");
+        assert!(!job.contains("\n    name: "), "{check} has another name");
+    }
+}
+
+/// int-asf52b#ac12: nothing is published before ci is green on the commit.
+#[test]
+fn a_release_waits_for_ci() {
+    let yml = read(".github/workflows/release.yml");
+    assert!(job(&yml, "publish").contains("    needs: [meta, build, gate]"));
+    let gate = job(&yml, "gate");
+    assert!(
+        gate.contains("run: sh scripts/wait-ci.sh \"$GITHUB_SHA\""),
+        "{gate}"
+    );
+    assert!(gate.contains("      actions: read"), "{gate}");
+    assert!(
+        gate.contains("if: needs.meta.outputs.release == 'true'"),
+        "{gate}"
+    );
+    for after in ["crates", "homebrew"] {
+        assert!(job(&yml, after).contains("    needs: [meta, publish]"));
+    }
+}

@@ -5,9 +5,11 @@ on:
   pull_request:
 permissions:
   contents: read
+# Every commit on main gets its verdict, which release.yml waits for; a new
+# push to a pull request ends the run before it (dec-9ffe82).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
