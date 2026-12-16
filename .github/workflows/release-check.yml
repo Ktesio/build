@@ -1,0 +1,124 @@
+name: release-check
+# After a release: installs it through every channel on a clean runner, updates
+# to it from the release before, and runs the smoke script on what it got
+# (dec-xyz7jk). A failed run names the channel and the system in its annotation;
+# the release is out by then, so the fix is a new version or a yank.
+#
+# It follows the `release` workflow, because a release that workflow creates
+# starts no `release` event. A pull request that changes these files checks the
+# latest release. "Run workflow" does too.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release-check.yml, scripts/check-release.*]
+permissions:
+  contents: read
+concurrency:
+  group: release-check-${{ github.event.workflow_run.head_sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  which:
+    # A failed release run is red already. It also runs, without publishing, on
+    # pull requests that change it.
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      previous: ${{ steps.v.outputs.previous }}
+    steps:
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # The commit the release run built; empty for the other events.
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          list() { gh release list --exclude-drafts --limit 200 --json tagName,isLatest,isPrerelease --jq "$1"; }
+          latest=$(list '.[] | select(.isLatest) | .tagName')
+          version=$latest
+          if [ -n "$SHA" ]; then
+            # The tag on that commit; ^{} is the commit of a signed tag.
+            version=$(git ls-remote --tags "https://github.com/$GH_REPO" "refs/tags/v*" |
+              awk -v sha="$SHA" '$1 == sha { sub("refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2; exit }')
+          fi
+          previous=
+          case $version in
+            '') echo "::notice::the release run on $SHA published nothing" ;;
+            *-*) ;; # a pre-release: nobody is updated to it
+            "$latest")
+              previous=$(list '.[] | select(.isPrerelease | not) | .tagName' | sort -V | grep -B1 -xF "$version" | head -1)
+              [ "$previous" != "$version" ] || previous=
+              ;;
+            *)
+              echo "::notice::$version is not the latest release, $latest is"
+              version=
+              ;;
+          esac
+          echo "checking ${version:-nothing}, updated from ${previous:-nothing}"
+          {
+            echo "version=$version"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+  unix:
+    needs: which
+    if: needs.which.outputs.version != ''
+    name: ${{ matrix.channel }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # install.sh with the release binary: 22.04 has the oldest glibc it runs on.
+          - { channel: binary, os: ubuntu-22.04 }
+          - { channel: binary, os: ubuntu-22.04-arm }
+          - { channel: binary, os: macos-26 }
+          - { channel: binary, os: macos-26-intel }
+          - { channel: brew, os: macos-26 }
+          - { channel: brew, os: ubuntu-26.04 }
+          - { channel: cargo, os: ubuntu-26.04 }
+          - { channel: mise, os: ubuntu-26.04 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - if: matrix.channel == 'mise'
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          install: false
+          cache: false
+      # On the Linux image, but not on its PATH.
+      - if: matrix.channel == 'brew' && runner.os == 'Linux'
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - name: Install, and update from the release before
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          VERSION: ${{ needs.which.outputs.version }}
+          # mise pins a version, so `ktb update` leaves it alone.
+          PREVIOUS: ${{ matrix.channel != 'mise' && needs.which.outputs.previous || '' }}
+          # mise reads the GitHub API, which limits callers without a token.
+          GITHUB_TOKEN: ${{ matrix.channel == 'mise' && github.token || '' }}
+        run: sh scripts/check-release.sh "$CHANNEL" "$VERSION" "$PREVIOUS"
+
+  windows:
+    needs: which
+    if: needs.which.outputs.version != ''
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Install, and update from the release before
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.which.outputs.version }}
+          PREVIOUS: ${{ needs.which.outputs.previous }}
+        run: ./scripts/check-release.ps1 $env:VERSION $env:PREVIOUS

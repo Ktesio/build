@@ -85,3 +85,44 @@ fn the_smoke_scripts_run_the_same_steps() {
     assert!(sh.len() > 10, "{sh:?}");
     assert_eq!(sh, ps);
 }
+
+/// int-asf52b#ac11: a finished release run starts the check, which covers
+/// each channel and system, updates from the version before, and needs no
+/// secret and no permission but to read.
+#[test]
+fn a_release_is_installed_through_every_channel() {
+    let yml = read(".github/workflows/release-check.yml");
+    assert!(yml.contains("workflow_run:\n    workflows: [release]\n    types: [completed]"));
+    assert!(read(".github/workflows/release.yml").starts_with("name: release\n"));
+    assert!(yml.contains("\npermissions:\n  contents: read\n"), "{yml}");
+    assert_eq!(yml.matches("permissions:").count(), 1, "one set for all");
+    assert!(!yml.contains("secrets."), "no secret: {yml}");
+    assert!(job(&yml, "which").contains("workflow_run.conclusion == 'success'"));
+    let unix = job(&yml, "unix");
+    for leg in [
+        "{ channel: binary, os: ubuntu-22.04 }",
+        "{ channel: binary, os: ubuntu-22.04-arm }",
+        "{ channel: binary, os: macos-26 }",
+        "{ channel: binary, os: macos-26-intel }",
+        "{ channel: brew, os: macos-26 }",
+        "{ channel: cargo, os: ubuntu-26.04 }",
+        "{ channel: mise, os: ubuntu-26.04 }",
+        "run: sh scripts/check-release.sh \"$CHANNEL\" \"$VERSION\" \"$PREVIOUS\"",
+        "fail-fast: false",
+    ] {
+        assert!(unix.contains(leg), "{leg}: {unix}");
+    }
+    let windows = job(&yml, "windows");
+    assert!(
+        windows.contains("run: ./scripts/check-release.ps1 $env:VERSION $env:PREVIOUS"),
+        "{windows}"
+    );
+    for uses in yml.lines().filter_map(|l| l.split_once("uses: ")) {
+        let sha = uses.1.split_once('@').unwrap().1;
+        assert!(
+            sha.split(' ').next().unwrap().len() == 40,
+            "{}: pin the action by its commit",
+            uses.1
+        );
+    }
+}
