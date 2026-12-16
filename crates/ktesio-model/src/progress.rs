@@ -884,6 +884,8 @@ pub struct ProgressArgs<'a> {
     pub assumptions: usize,
     /// `[index] skip`: tree signals leave these paths out.
     pub index_skip: &'a [String],
+    /// Whether Copilot is active or configured in `ktesio.toml`.
+    pub copilot: bool,
 }
 
 /// `next`, and `left` when asked. At most two git processes.
@@ -1211,7 +1213,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
     };
     // With no intent here, they may be in git but not in this checkout.
     let hidden = if empty {
-        crate::scan::sparse_out(root)
+        crate::scan::sparse_out(root, a.copilot)
     } else {
         Vec::new()
     };

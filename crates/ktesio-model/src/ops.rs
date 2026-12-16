@@ -186,6 +186,7 @@ fn progress(
             questions: open.questions,
             assumptions: open.assumptions,
             index_skip: &cfg.index.skip,
+            copilot: host == Some("copilot") || cfg.tiers.contains_key("copilot"),
         },
     )
 }

@@ -123,8 +123,10 @@ const FOLDERS: [&str; 7] = [
 /// leaves off the disk; none unless `.ktesio` is one. Read from git's own
 /// files, so no process starts: one `stat` where nothing is sparse. The
 /// index decides, not the patterns: it says what git tracks, and a checkout
-/// that is no longer sparse keeps its pattern file.
-pub(crate) fn sparse_out(root: &Path) -> Vec<&'static str> {
+/// that is no longer sparse keeps its pattern file. With `--sparse-index`,
+/// git collapses `.github/` into one entry, so `.github/agents` is included
+/// from that entry only when Copilot is configured or active (`copilot`).
+pub(crate) fn sparse_out(root: &Path, copilot: bool) -> Vec<&'static str> {
     let Some((top, dir)) = root
         .ancestors()
         .find_map(|d| Some((d, crate::git::git_dir(d)?)))
@@ -148,12 +150,17 @@ pub(crate) fn sparse_out(root: &Path) -> Vec<&'static str> {
         .into_iter()
         .filter(|f| {
             let at = format!("{under}{f}/");
+            let collapsed_parent = f
+                .rsplit_once('/')
+                .filter(|_| *f != ".github/agents" || copilot)
+                .map(|(p, _)| format!("{under}{p}/"));
             entries.iter().any(|e| {
                 // A folder that is one entry is left out, though ktb may have
                 // made it again for its cache.
-                e.path.starts_with(&at)
+                (e.path.starts_with(&at)
                     && (e.path.ends_with('/')
-                        || e.special && std::fs::symlink_metadata(top.join(&e.path)).is_err())
+                        || e.special && std::fs::symlink_metadata(top.join(&e.path)).is_err()))
+                    || collapsed_parent.as_deref() == Some(e.path.as_str())
             })
         })
         .collect();

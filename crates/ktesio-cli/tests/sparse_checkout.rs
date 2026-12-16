@@ -165,3 +165,44 @@ fn a_repo_with_no_records_is_still_shaped() {
     r.git(&["sparse-checkout", "disable"]);
     assert_eq!(r.status(&r.root()).0, "/ktb-shape \"what's left\"");
 }
+
+/// int-t3qgk5#ac13: under `--sparse-index`, git collapses `.github/` into one
+/// sparse directory entry. A Copilot repo still gets `.github/agents` in the
+/// hint (with no extra git call), while a non-Copilot GitHub repo with only
+/// `.github/workflows` does not.
+#[test]
+fn sparse_index_handles_github_agents_for_copilot_only() {
+    let copilot = Repo::new("copilot", "");
+    std::fs::write(
+        copilot.root().join("ktesio.toml"),
+        "[index]\nmodel = \"off\"\n\n[tiers.copilot]\nfast = { model = \"gpt-5-mini\", effort = \"low\" }\nbalanced = { model = \"claude-sonnet-4\", effort = \"medium\" }\ndeep = { model = \"claude-opus-4\", effort = \"high\" }\n",
+    )
+    .unwrap();
+    let agent = copilot.root().join(".github/agents/ktb-fast.agent.md");
+    std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    std::fs::write(&agent, "x\n").unwrap();
+    copilot.git(&["add", "-A"]);
+    copilot.git(&["commit", "-qm", "copilot"]);
+    copilot.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "src"]);
+    let want = format!("{ADD} .github/agents");
+    let (cmd, v, gits) = copilot.status(&copilot.root());
+    assert_eq!(cmd, want, "{v}");
+    assert_eq!(gits, 1, "no extra git spawn");
+    copilot.git(&cmd.split(' ').skip(1).collect::<Vec<_>>());
+    assert!(agent.is_file());
+    assert_eq!(copilot.status(&copilot.root()).0, "/ktb-build int-aaaaaa");
+
+    let gh = Repo::new("ghonly", "");
+    let wf = gh.root().join(".github/workflows/ci.yml");
+    std::fs::create_dir_all(wf.parent().unwrap()).unwrap();
+    std::fs::write(&wf, "name: ci\n").unwrap();
+    gh.git(&["add", "-A"]);
+    gh.git(&["commit", "-qm", "ci"]);
+    gh.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "src"]);
+    let (cmd, v, gits) = gh.status(&gh.root());
+    assert_eq!(
+        cmd, ADD,
+        "non-Copilot repo must not add .github/agents: {v}"
+    );
+    assert_eq!(gits, 1, "no extra git spawn");
+}
