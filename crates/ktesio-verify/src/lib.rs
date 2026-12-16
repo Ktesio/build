@@ -1884,47 +1884,38 @@ fn read_failure(ran: &mut [Ran], text: &str) {
     }
 }
 
-/// Stage the task's change: everything but tool droppings and `stray`.
-/// For a planned task, only its own paths instead ([`Staging::Only`]).
+/// Stage the task's change: every tracked change but tool droppings and
+/// what it leaves out, and its new files, or for a planned task only its
+/// own paths ([`Staging`]). A file the checks made is in neither.
 /// `wrote` turns true once a git call of it has written the index: a git
 /// that fails writes nothing, so a first call failing leaves nothing to
 /// restore.
 fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
-    let stray = match how {
-        Staging::Except(s) => s,
+    let spec =
+        |ps: &[&String]| -> String { ps.iter().map(|p| format!(":(literal){p}\0")).collect() };
+    let calls: [(&[&str], String); 2] = match how {
+        Staging::Except { new, tracked, .. } => {
+            // `git add -u` fails on an index with no path to match.
+            let all = tracked.then(|| staged_spec(how, &[])).unwrap_or_default();
+            let new: Vec<&String> = new.iter().collect();
+            [(&["add", "-u"], all), (&["add", "-A"], spec(&new))]
+        }
         Staging::Only(own) => {
             // A path gone from the tree is a deletion: `git add` refuses one
             // already staged, `git rm --cached` takes both.
             let (here, gone): (Vec<&String>, Vec<&String>) = own
                 .iter()
                 .partition(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok());
-            let spec = |ps: Vec<&String>| -> String {
-                ps.iter().map(|p| format!(":(literal){p}\0")).collect()
-            };
-            if !here.is_empty() {
-                git_paths(repo, &["add", "-A"], &spec(here))?;
-                *wrote = true;
-            }
-            if !gone.is_empty() {
-                git_paths(
-                    repo,
-                    &["rm", "-q", "--cached", "--ignore-unmatch"],
-                    &spec(gone),
-                )?;
-                *wrote = true;
-            }
-            return Ok(());
+            [
+                (&["add", "-A"], spec(&here)),
+                (&["rm", "-q", "--cached", "--ignore-unmatch"], spec(&gone)),
+            ]
         }
     };
-    if stray.is_empty() {
-        let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
-        add.extend(JUNK);
-        git_checked(repo, &add, "", LOCK_WAIT)?;
-    } else {
-        // One exclude per stray file, on stdin: no argument-length limit.
-        git_paths(repo, &["add", "-A"], &staged_spec(how, &[]))?;
+    for (args, spec) in calls.iter().filter(|(_, s)| !s.is_empty()) {
+        git_paths(repo, args, spec)?;
+        *wrote = true;
     }
-    *wrote = true;
     Ok(())
 }
 
@@ -1938,13 +1929,13 @@ fn staged_spec(how: &Staging, moved: &[String]) -> String {
                 spec.push_str(&format!(":(literal){p}\0"));
             }
         }
-        Staging::Except(stray) => {
+        Staging::Except { left, .. } => {
             spec.push_str(".\0");
             for j in JUNK {
                 spec.push_str(j);
                 spec.push('\0');
             }
-            for p in stray {
+            for p in left {
                 spec.push_str(&format!(":(exclude,literal){p}\0"));
             }
         }
@@ -1957,7 +1948,13 @@ fn staged_spec(how: &Staging, moved: &[String]) -> String {
 
 /// What a commit takes: every change but some paths, or only some.
 enum Staging {
-    Except(Vec<String>),
+    Except {
+        left: Vec<String>,
+        /// The untracked files among the changes it takes.
+        new: Vec<String>,
+        /// Whether it takes a change to a path the index holds.
+        tracked: bool,
+    },
     /// A planned task's own paths: a file another session writes while the
     /// checks run is not among them.
     Only(Vec<String>),
@@ -2438,7 +2435,15 @@ pub fn verify(
     let before = stray;
     let stray = match scoped {
         Some(_) => Staging::Only(files.clone()),
-        None => Staging::Except(out.left_out.clone()),
+        None => Staging::Except {
+            left: out.left_out.clone(),
+            new: untracked
+                .iter()
+                .filter(|p| files.binary_search(p).is_ok())
+                .cloned()
+                .collect(),
+            tracked: files.iter().any(|p| !untracked.contains(p)),
+        },
     };
     // Records alone (a decision, a lesson, a settled assumption) change no
     // code: nothing of the repo's needs to run before they are committed.
@@ -3096,7 +3101,7 @@ pub fn verify(
                 .inspect(|moved| staged_moves.clone_from(moved))
                 .and_then(|moved| match &stray {
                     Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
-                    Staging::Except(_) => Ok(None),
+                    Staging::Except { .. } => Ok(None),
                 })
                 // With others' changes staged, the message goes in a
                 // file and the task's paths on stdin: `git commit

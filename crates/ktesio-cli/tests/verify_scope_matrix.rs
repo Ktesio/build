@@ -809,7 +809,7 @@ fn planned(base: &Repo) {
     }
 }
 
-/// The checks and other sessions write while verify runs. A
+/// int-15zrzw#ac4: the checks and other sessions write while verify runs. A
 /// file the checks made is nobody's: it stays untracked. What another session staged is its
 /// own, left staged and named, unless the task has no `files` to tell by:
 /// such a commit takes the index as it is (dec-sra1ef).
@@ -834,10 +834,8 @@ fn meanwhile(base: &Repo, flag: Flag) {
         let staged = after.status.get(p).map(String::as_str);
         assert_eq!(staged, scoped.then_some("A "), "{what}: {p}");
     }
-    if scoped {
-        let made = after.status.get("src/nobody/made.txt");
-        assert_eq!(made.map(String::as_str), Some("??"), "{what}: {v}");
-    }
+    let made = after.status.get("src/nobody/made.txt");
+    assert_eq!(made.map(String::as_str), Some("??"), "{what}: {v}");
 }
 
 /// Everything that goes in or stays out, for a verify that then fails.
