@@ -2044,17 +2044,38 @@ fn unfinished_tasks(
 
 /// [`open_slices`] and [`cap_ask`] without creating run state: nothing when
 /// this clone has never planned anything, so `status` stays a few file reads.
+/// Last, why the run state could not be read: "no open slice" would be a
+/// guess then.
 pub fn local_at(
     root: &std::path::Path,
-) -> (Vec<ktesio_model::OpenSlice>, Option<ktesio_model::CapAsk>) {
-    // Read only: no migration, no WAL files, nothing written by a status.
-    let Some(Ok(conn)) = ktesio_store::open_read_only(root) else {
-        return (Vec::new(), None);
+) -> (
+    Vec<ktesio_model::OpenSlice>,
+    Option<ktesio_model::CapAsk>,
+    Option<String>,
+) {
+    // Read only: no migration, nothing written by a status.
+    let Some(conn) = ktesio_store::open_read_only(root) else {
+        return (Vec::new(), None, None);
     };
-    (
-        open_slices_conn(&conn).unwrap_or_default(),
-        cap_ask_conn(&conn, &root.join(".ktesio/cache")),
-    )
+    let read = || {
+        let bad = |e| ktesio_store::sql_error("run state unreadable", &e);
+        let conn = conn.map_err(bad)?;
+        // Another ktb is making the cache: no run state yet.
+        let made = conn
+            .prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(bad)?;
+        if !made {
+            return Ok((Vec::new(), None));
+        }
+        let slices =
+            open_slices_conn(&conn).map_err(|e| format!("run state unreadable: {}", e.msg()))?;
+        Ok((slices, cap_ask_conn(&conn, &root.join(".ktesio/cache"))))
+    };
+    match read() {
+        Ok((slices, ask)) => (slices, ask, None),
+        Err::<_, String>(e) => (Vec::new(), None, Some(e)),
+    }
 }
 
 #[cfg(test)]

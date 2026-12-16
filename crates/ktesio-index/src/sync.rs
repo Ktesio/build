@@ -1014,7 +1014,7 @@ fn sync_once(
     ktesio_store::stamp(&tx, full)?;
     tx.commit()?;
     if let Some(h) = moved {
-        let _ = fs::write(&marker, h);
+        let _ = ktesio_model::write_atomic(&marker, h.as_bytes());
     }
     out.synced = head;
     (out.symbols, out.edges) = counts(store)?;

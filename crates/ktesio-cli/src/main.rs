@@ -93,13 +93,14 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
-            let (slices, ask) = ktesio_guard::local_at(&repo.root);
+            let (slices, ask, run_state) = ktesio_guard::local_at(&repo.root);
             let skills = ktesio_hosts::stale_note(&repo.root);
             let args = model::StatusArgs {
                 left,
                 skip,
                 slices,
                 ask,
+                run_state,
                 skills,
             };
             let s = model::status(&repo, &cfg, host, args)?;
@@ -1330,6 +1331,9 @@ fn human_status(s: &model::StatusOut) -> String {
     }
     if let Some(e) = &s.git {
         o.push_str(&format!("git       {e}\n"));
+    }
+    if let Some(e) = &s.run_state {
+        o.push_str(&format!("slices    {e}\n"));
     }
     if let Some(r) = &s.review {
         let of = if r.intent.is_empty() {

@@ -45,6 +45,10 @@ pub struct StatusOut {
     /// built then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<String>,
+    /// Why this checkout's run state could not be read: an open slice may
+    /// be missing here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_state: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -63,6 +67,10 @@ pub struct StatusArgs {
     /// A goal run's open cap question; filled by the caller.
     #[serde(skip)]
     pub ask: Option<crate::progress::CapAsk>,
+    /// Why the run state, and so `slices`, could not be read; filled by the
+    /// caller.
+    #[serde(skip)]
+    pub run_state: Option<String>,
     /// Stale-install note; filled by the caller.
     #[serde(skip)]
     pub skills: Option<String>,
@@ -106,7 +114,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     // The branch's slice comes from git, read while progress runs. A repo
     // with no intent has built nothing to review.
     let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
-    let (p, review) = std::thread::scope(|s| {
+    let (mut p, review) = std::thread::scope(|s| {
         let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
         (p, review.and_then(|h| h.join().ok().flatten()))
@@ -118,7 +126,13 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     {
         return Err(e.clone().into());
     }
+    if a.run_state.is_some() {
+        p.next
+            .why
+            .push_str("; an open slice may be missing, as the run state could not be read");
+    }
     Ok(StatusOut {
+        run_state: a.run_state,
         host: host.map(str::to_string),
         tiers,
         synced,

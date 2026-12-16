@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use ktesio_model::{VERSION, newer};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 pub use rusqlite;
 
@@ -20,6 +20,10 @@ pub const DB_FILE: &str = "index.db";
 pub const META_KTB: &str = "ktb";
 /// How long a `ktb` waits for another one's lock on the cache.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The write-ahead log is cut back to this many bytes after a checkpoint:
+/// what SQLite lets it grow to between two.
+const WAL_KEPT: i64 = 4 << 20;
 
 /// Put the cache in WAL mode. Switching a new file to WAL needs every
 /// other connection gone, and SQLite answers busy at once instead of
@@ -268,7 +272,7 @@ fn mark(dir: &Path, path: &Path) {
     if let Some(id) = file_id(path) {
         let m = dir.join(VETTED);
         if std::fs::read_to_string(&m).ok().as_deref() != Some(id.as_str()) {
-            let _ = std::fs::write(m, id);
+            let _ = ktesio_model::write_atomic(&m, id.as_bytes());
         }
     }
 }
@@ -370,7 +374,8 @@ fn move_aside(dir: &Path, path: &Path, to: &str) -> Result<()> {
 /// The cache opened read-only, for readers that write no state (`status`):
 /// `None` when there is none, or when it is not vetted and git does not
 /// say it is untracked (a cache git tracks waits for [`Store::open`] to
-/// move it). An untracked one is vetted here, so git runs once.
+/// move it). An untracked one is vetted here, so git runs once. A cache
+/// another ktb holds is waited for, up to rusqlite's own 5 s.
 pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
     let dir = root.join(".ktesio/cache");
     let path = dir.join(DB_FILE);
@@ -383,13 +388,46 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
         }
         mark(&dir, &path);
     }
-    Some(
-        Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .and_then(|c| harden(&c).map(|_| c)),
-    )
+    let open = |path: &Path, more: OpenFlags| -> rusqlite::Result<Connection> {
+        let ro = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let c = Connection::open_with_flags(path, ro | more)?;
+        harden(&c)?;
+        // The first read: a cache SQLite can't read says so here.
+        c.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
+        Ok(c)
+    };
+    Some(open(&path, OpenFlags::empty()).or_else(|e| {
+        use rusqlite::ErrorCode::{CannotOpen, DiskFull, ReadOnly, SystemIoFailure};
+        // SQLite reads a WAL cache with the help of a `-shm` beside it, which
+        // it can't make in a read-only folder or on a full disk. With no
+        // commit left in a `-wal`, the file is all there is to read.
+        let wal = dir.join(format!("{DB_FILE}-wal"));
+        let logged = std::fs::metadata(wal).is_ok_and(|m| m.len() > 0);
+        match (e.sqlite_error_code(), immutable(&path)) {
+            (Some(CannotOpen | DiskFull | ReadOnly | SystemIoFailure), Some(uri)) if !logged => {
+                open(&uri, OpenFlags::SQLITE_OPEN_URI).map_err(|_| e)
+            }
+            _ => Err(e),
+        }
+    }))
+}
+
+/// `path` as an SQLite URI that reads the file alone: no lock, no `-shm`.
+fn immutable(path: &Path) -> Option<PathBuf> {
+    let mut uri = String::from("file:");
+    let p = path.to_str()?;
+    if cfg!(windows) {
+        uri.push('/');
+    }
+    for c in p.chars() {
+        match c {
+            '\\' if cfg!(windows) => uri.push('/'),
+            '%' | '?' | '#' => uri.push_str(&format!("%{:02x}", c as u32)),
+            c => uri.push(c),
+        }
+    }
+    uri.push_str("?immutable=1");
+    Some(uri.into())
 }
 
 /// The newest `ktb` that wrote the cache behind `conn`, as its
@@ -460,6 +498,9 @@ impl Store {
             "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;
              PRAGMA mmap_size=268435456; PRAGMA cache_size=-32000;",
         )?;
+        // Else the log keeps the size of the largest write (a full sync's is
+        // the index's) for as long as a `ktb mcp` has the cache open.
+        conn.pragma_update(None, "journal_size_limit", WAL_KEPT)?;
         let opened = file_id(&path);
         let mut s = Store { conn, path, opened };
         s.migrate()?;
