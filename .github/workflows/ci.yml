@@ -77,7 +77,12 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A test that kills a ktb can leave its .profraw half written. llvm-profdata
+      # names such a file in a warning and merges the rest (dec-ntp1hs); the number
+      # in its name is the pid of the ktb that wrote it.
       - name: Line coverage (>= 90%)
+        env:
+          LLVM_PROFDATA_FLAGS: --failure-mode=all
         run: cargo llvm-cov --locked --workspace --summary-only --fail-under-lines 90
 
   windows:
