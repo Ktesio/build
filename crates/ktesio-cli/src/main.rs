@@ -338,7 +338,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 &mut ktesio_index::Models::default(),
                 ktesio_index::Fetch::Full,
             )?;
-            (out.moved, out.warning) = (moves.moved, moves.warning);
+            (out.moved, out.warning) = (moves.moved, out.warning.or(moves.warning));
             emit(json, &out, || {
                 let mut s = format!(
                     "synced {} changed, {} removed · {} symbols · {} edges · {} new vectors · {} records · {} ms\nembeddings {}\n",

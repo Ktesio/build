@@ -3,10 +3,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
-use ktesio_model::{Config, Kind, Repo, Result, VERSION, est_tokens, newer, ver};
+use ktesio_model::{
+    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, in_git, newer, ver,
+};
 use serde::Serialize;
 use serde_json::json;
 
@@ -270,11 +273,22 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         ),
     });
     k.push(mcp_selftest(cwd));
+    let git = git_row(&root);
+    let unread = git.state == State::No;
+    k.push(git);
     // A damaged cache fails every command that syncs, so it fails doctor.
     let damaged = match (&repo, &cfg) {
         (Some(r), Some(c)) => index_rows(r, c, &mut k),
         _ => false,
     };
+    if let Some(i) = k.iter_mut().find(|c| unread && c.name == "index") {
+        i.how
+            .push_str("; git unreadable, so sync keeps it as it is");
+        if i.state == State::Yes {
+            i.state = State::Partial;
+            i.fallback = "fix the `git` row, then run `ktb sync`".into();
+        }
+    }
 
     // --- Hosts: configured ones plus any detected on this machine.
     let found = hosts::detect(&root, &env);
@@ -350,7 +364,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         });
     }
 
-    let critical = ["config", "on PATH", "mcp server"];
+    let critical = ["config", "on PATH", "mcp server", "git"];
     let ok = !damaged
         && k.iter()
             .all(|c| !(critical.contains(&c.name) && c.state == State::No));
@@ -933,6 +947,78 @@ fn human(o: &Out) -> String {
 /// Index and embedding rows. Opening the cache is cheap; no sync runs here.
 /// True when the cache file is damaged: the row names it and the remedy,
 /// and nothing moves or repairs it (dec-q1k2qb).
+/// Git as ktb's reads find it: its version, why it can't read this
+/// checkout, and the settings and disk space that slow or stop it. `no`
+/// only in a checkout git can't read, where commands stop or go stale.
+fn git_row(root: &Path) -> Cap {
+    const ASIDE: &str = "commands that need git stop with exit 3, and sync keeps the old index";
+    let here = in_git(root);
+    let fail = |how: String, e: GitError| {
+        let state = if here { State::No } else { State::Partial };
+        row("git", state, how, e.fix.as_deref().unwrap_or(ASIDE))
+    };
+    let version = match git(root, &["--version"]) {
+        Ok(v) => v.trim().replacen("git version", "git", 1),
+        Err(e) => return fail(e.line.clone(), e),
+    };
+    if !here {
+        return row(
+            "git",
+            State::Partial,
+            format!("{version}; no git repo here"),
+            "run `git init`: without it ktb can't commit, or tell what changed",
+        );
+    }
+    // What verify and status ask for, so a broken index or file monitor
+    // shows here too.
+    let read = git(root, &["status", "--porcelain", "-z"])
+        .and_then(|_| git(root, &["rev-parse", "--is-shallow-repository"]));
+    let shallow = match read {
+        Ok(s) => s.trim() == "true",
+        Err(e) => return fail(format!("{version}; git {} failed: {}", e.cmd, e.line), e),
+    };
+    let mut how = version;
+    let mut fix = Vec::new();
+    if shallow {
+        how.push_str("; shallow clone");
+        fix.push("run `git fetch --unshallow`: check, digest and commit matching read history");
+    }
+    for key in ["core.fsmonitor", "core.hooksPath"] {
+        if let Ok(Some(v)) = git_find(root, &["config", "--get", key]) {
+            how.push_str(&format!("; {key} {}", v.trim()));
+        }
+    }
+    if let Some(kb) = free_kb(root) {
+        how.push_str(&format!("; {:.1} GB free", kb as f64 / 1024.0 / 1024.0));
+        if kb < 1024 * 1024 {
+            fix.push("free some disk space: git and the index stop when it runs out");
+        }
+    }
+    let state = if fix.is_empty() {
+        State::Yes
+    } else {
+        State::Partial
+    };
+    row("git", state, how, fix.join("; "))
+}
+
+/// Free space where `root` is, in KB, as `df` tells it; none on Windows.
+fn free_kb(root: &Path) -> Option<u64> {
+    let o = Command::new("df").arg("-Pk").arg(root).output().ok()?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    // "/dev/disk1 971350180 478233028 434907848 53% /": from the percent
+    // back, as a device or a mount point may hold spaces.
+    let mut cols = text.lines().nth(1)?.split_whitespace();
+    let mut last = None;
+    loop {
+        let c = cols.next()?;
+        if c.ends_with('%') && last.is_some() {
+            return last;
+        }
+        last = c.parse().ok();
+    }
+}
+
 fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
     let db = repo.root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
     if !db.is_file() {

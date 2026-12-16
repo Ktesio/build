@@ -35,7 +35,7 @@ pub struct GitError {
     /// The subcommand that failed.
     pub cmd: String,
     /// What to run, when ktb knows.
-    fix: Option<String>,
+    pub fix: Option<String>,
 }
 
 impl GitError {

@@ -398,7 +398,7 @@ impl Server {
                 let store = open_store(&mut self.store, repo)?;
                 let mut out =
                     ktesio_index::sync_with(repo, cfg, store, full, &mut self.models, Fetch::Full)?;
-                (out.moved, out.warning) = (moves.moved, moves.warning);
+                (out.moved, out.warning) = (moves.moved, out.warning.or(moves.warning));
                 serde_json::to_value(out)
             }
             "pack" => {

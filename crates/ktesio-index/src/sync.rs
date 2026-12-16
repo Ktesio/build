@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ktesio_embed::{Fetch, Model, Vector, split_ident};
-use ktesio_model::{Config, Kind, Repo, git, path_matches};
+use ktesio_model::{Config, GitError, Kind, Repo, git, in_git, path_matches};
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
 use rayon::prelude::*;
@@ -89,8 +89,10 @@ pub struct SyncOut {
     /// Status moves `sync` wrote for commits ktb didn't make.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
-    /// Set when `.ktesio/cache/moved` could not be saved: the moves stand,
-    /// and the next sync reads the same commits again.
+    /// What this sync could not do. Git did not list the files, so the
+    /// index was kept as it is; or `.ktesio/cache/moved` could not be
+    /// saved: the moves stand, and the next sync reads the same commits
+    /// again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
 }
@@ -111,15 +113,17 @@ fn indexable(path: &str) -> bool {
         || path.ends_with(".less")
 }
 
-/// Repo files to index: tracked plus untracked-not-ignored, from git when
-/// available, else a plain walk.
-pub fn list_files(root: &Path, extra: &[String]) -> Vec<String> {
+/// Repo files to index: tracked plus untracked-not-ignored, as git lists
+/// them. Only a folder outside git is walked: in a checkout a walk would
+/// take in the files git ignores, so a git that fails is an error.
+pub fn list_files(root: &Path, extra: &[String]) -> std::result::Result<Vec<String>, GitError> {
     let mut out: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]) {
         Ok(s) => s
             .split('\0')
             .filter(|p| !p.is_empty())
             .map(str::to_string)
             .collect(),
+        Err(e) if in_git(root) => return Err(e),
         Err(_) => {
             let mut v = Vec::new();
             walk(root, root, &mut v);
@@ -129,7 +133,7 @@ pub fn list_files(root: &Path, extra: &[String]) -> Vec<String> {
     out.retain(|p| indexable(p) && !skipped(p, extra));
     out.sort_unstable();
     out.dedup();
-    out
+    Ok(out)
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -443,7 +447,10 @@ fn sync_once(
 
     // 1. What is on disk, and HEAD alongside.
     let head = Head::start(root);
-    let paths = list_files(root, &cfg.index.skip);
+    let paths = match list_files(root, &cfg.index.skip) {
+        Ok(p) => p,
+        Err(e) => return kept(store, cfg, &e, t0).map(Some),
+    };
     // Read before the write lock: only to choose what to parse, never for
     // the ids the writes use.
     let known: HashMap<String, (i64, i64, i64)> = {
@@ -883,6 +890,28 @@ fn sync_once(
 }
 
 /// Symbols and module edges in the index.
+/// The reply of a sync git gave no files for: the index as it is, nothing
+/// written, and why.
+fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOut> {
+    let spec = cfg.index.model.trim();
+    let (symbols, edges) = counts(store)?;
+    Ok(SyncOut {
+        symbols,
+        edges,
+        synced: meta(&store.conn, "synced")?,
+        embeddings: if spec.is_empty() || spec == "off" {
+            format!("off ({OFF})")
+        } else {
+            "as last synced".into()
+        },
+        warning: Some(format!(
+            "git did not list the files, so the index was kept as it was: {e}"
+        )),
+        ms: t0.elapsed().as_millis() as u64,
+        ..Default::default()
+    })
+}
+
 fn counts(store: &Store) -> Result<(u64, u64)> {
     let c = |t: &str| -> Result<u64> {
         let n: i64 = store

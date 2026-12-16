@@ -117,6 +117,9 @@ const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     (STATUS, Planned, Owner, Says(SAFE)),
     (STATUS, Planned, Missing, Says(NO_GIT)),
     (STATUS, Planned, Xcrun, Says("xcode-select --install")),
+    (SYNC, Planned, Owner, Says(SAFE)),
+    (SYNC, Planned, Missing, Says(NO_GIT)),
+    (SYNC, Planned, FailOn(" ls-files "), Says(OWNER)),
     // One read fails.
     (VERIFY, Free, FailOn(" status "), Env(OWNER)),
     (VERIFY, Free, FailOn(" diff --raw "), Uncached),
@@ -586,4 +589,107 @@ fn a_folder_with_no_git_runs_its_checks_every_time() {
         v["flags"].to_string().contains("nothing was committed"),
         "{v}"
     );
+}
+
+/// One row of `ktb doctor` by name: its state, what it found and the
+/// fallback.
+fn doctor_row(v: &Value, name: &str) -> (String, String, String) {
+    let rows = v["ktesio"].as_array().unwrap_or_else(|| panic!("{v}"));
+    let r = rows.iter().find(|r| r["name"] == name);
+    let r = r.unwrap_or_else(|| panic!("no {name} row in {v}"));
+    let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+    (s("state"), s("how"), s("fallback"))
+}
+
+/// int-t08761#ac9, int-t08761#ac10: a checkout git can't read keeps its
+/// index: no file git ignores comes in, no edit is taken, and doctor says
+/// why in its `git` and `index` rows. With git back, the edit is synced.
+#[test]
+fn a_sync_git_refuses_keeps_the_index() {
+    let r = Repo::new("kept", "");
+    r.put(".gitignore", "gen/\n");
+    r.put("gen/x.rs", "pub fn ghost() {}\n");
+    r.put("src/e.rs", "pub fn first() {}\n");
+    r.commit("code");
+    r.put("src/new.rs", "pub fn fresh() {}\n");
+    let doctor = ["doctor", "--json"];
+    let sync = ["sync", "--json"];
+    r.ok(&sync, "");
+    let (state, index, _) = doctor_row(&r.ok(&doctor, ""), "index");
+    assert_eq!(state, "yes", "{index}");
+
+    r.put("src/e.rs", "pub fn first() {}\npub fn second() {}\n");
+    std::fs::remove_file(r.root().join("src/new.rs")).unwrap();
+    for (fault, fix) in [
+        (Owner, SAFE),
+        (Missing, "install git"),
+        (Xcrun, "xcode-select --install"),
+    ] {
+        let o = r.run(&sync, "", Some(fault));
+        let v = reply(&o);
+        assert_eq!(o.status.code(), Some(0), "{fault:?}: {v}");
+        assert!(
+            v["files"] == 0 && v["removed"] == 0 && v["records"] == 0,
+            "{fault:?}: {v}"
+        );
+        let said = v["warning"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("index was kept") && said.contains(fix),
+            "{fault:?}: {v}"
+        );
+
+        let o = r.run(&doctor, "", Some(fault));
+        let v = reply(&o);
+        assert_eq!(o.status.code(), Some(3), "{fault:?}: {v}");
+        let (state, how, fallback) = doctor_row(&v, "git");
+        assert_eq!(state, "no", "{fault:?}: {how}");
+        assert!(fallback.contains(fix), "{fault:?}: {how} -> {fallback}");
+        let (state, how, _) = doctor_row(&v, "index");
+        assert!(
+            state == "partial" && how.starts_with(&index) && how.contains("git unreadable"),
+            "{fault:?}: {state} {how}, was {index}"
+        );
+    }
+
+    let v = r.ok(&sync, "");
+    assert!(
+        v["files"] == 1 && v["removed"] == 1 && v["warning"].is_null(),
+        "{v}"
+    );
+}
+
+/// int-t08761#ac10: doctor's `git` row names what slows or stops git here.
+#[test]
+fn doctor_says_what_git_runs_with() {
+    let r = Repo::new("gitrow", "");
+    let doctor = ["doctor", "--json"];
+    let (state, how, _) = doctor_row(&r.ok(&doctor, ""), "git");
+    assert_eq!(state, "yes", "{how}");
+    assert!(how.starts_with("git ") && how.contains(" GB free"), "{how}");
+    assert!(!how.contains("core.") && !how.contains("shallow"), "{how}");
+
+    // A clone with one commit of two, a file monitor and its own hooks.
+    r.put("src/a.txt", "more\n");
+    r.commit("more");
+    let from = format!("file://{}", r.root().display());
+    std::fs::rename(r.root(), r.dir.join("full")).unwrap();
+    let from = from.replace("/repo", "/full");
+    let o = Command::new("git")
+        .args(["clone", "-q", "--depth", "1", &from, "repo"])
+        .current_dir(&r.dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    r.git(&["config", "core.fsmonitor", "/usr/bin/true"]);
+    r.git(&["config", "core.hooksPath", ".husky"]);
+    let (state, how, fallback) = doctor_row(&r.ok(&doctor, ""), "git");
+    assert_eq!(state, "partial", "{how}");
+    for part in [
+        "shallow clone",
+        "core.fsmonitor /usr/bin/true",
+        "core.hooksPath .husky",
+    ] {
+        assert!(how.contains(part), "{part}: {how}");
+    }
+    assert!(fallback.contains("git fetch --unshallow"), "{fallback}");
 }

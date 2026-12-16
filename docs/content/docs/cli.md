@@ -59,7 +59,7 @@ Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and 
 ktb doctor
 ```
 
-Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH` or `mcp server` is `no`, or when `.ktesio/cache/index.db` is damaged. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
+Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH`, `mcp server` or `git` is `no`, or when `.ktesio/cache/index.db` is damaged. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
 
 ### status
 

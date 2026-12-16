@@ -29,6 +29,8 @@ Sync is incremental. An unchanged file costs a `stat`, and text that was embedde
 - files larger than `[index] max_file_kb` (1,024 KB by default).
 - a symlink that resolves outside the repo, and anything that is not a regular file, such as a device or a FIFO: never opened, and dropped from the index if an earlier sync read it.
 
+Git says which files there are. When it can't read the checkout (another user's, no git on `PATH`), sync writes nothing, keeps the index as it was and says why in `warning`: a walk of the folders would index what git ignores. Run `ktb sync` again once git works. Only a folder with no git repo is walked.
+
 ### When to run it
 
 `pack`, `plan`, `check` and `recall --text` sync before they answer, so a stale index never gives a wrong pack. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
