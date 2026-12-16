@@ -39,3 +39,49 @@ fn ci_tests_records_and_verify_on_macos() {
         assert!(macos.contains(want), "the macos job lacks {want:?}");
     }
 }
+
+/// int-asf52b#ac10: every release target runs the smoke script on the binary
+/// it built before the upload, and CI runs the same script on each system.
+#[test]
+fn every_release_binary_is_smoke_tested_before_upload() {
+    let build = job(&read(".github/workflows/release.yml"), "build");
+    let at = |s: &str| build.find(s).unwrap_or_else(|| panic!("no {s:?}: {build}"));
+    let upload = at("actions/upload-artifact@");
+    let bin = "target/${{ matrix.target }}/release/ktb";
+    let unix = format!("if: runner.os != 'Windows'\n        run: sh scripts/smoke.sh {bin}");
+    let windows = format!(
+        "if: runner.os == 'Windows'\n        shell: pwsh\n        run: ./scripts/smoke.ps1 {bin}.exe"
+    );
+    assert!(at(&unix) < upload && at(&windows) < upload);
+    assert!(
+        !build.contains("matrix.run"),
+        "no target is left out: {build}"
+    );
+
+    let ci = read(".github/workflows/ci.yml");
+    for (name, run) in [
+        ("check", "sh scripts/smoke.sh target/release/ktb"),
+        ("macos", "sh scripts/smoke.sh target/debug/ktb"),
+        ("windows", "./scripts/smoke.ps1 target/debug/ktb.exe"),
+    ] {
+        assert!(job(&ci, name).contains(run), "{name} lacks {run:?}");
+    }
+}
+
+/// The two smoke scripts run the same steps, so neither falls behind.
+#[test]
+fn the_smoke_scripts_run_the_same_steps() {
+    let steps = |file: &str, call: &str, quote: char| -> Vec<String> {
+        read(file)
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(call))
+            .filter_map(|l| l.split(quote).next().map(str::to_string))
+            .collect()
+    };
+    let sh = steps("scripts/smoke.sh", "run \"", '"');
+    let mut ps = steps("scripts/smoke.ps1", "Step '", '\'');
+    // smoke.sh ends a check with a signal, which Windows has none of.
+    assert_eq!(ps.pop().as_deref(), Some("a timeout ends the check"));
+    assert!(sh.len() > 10, "{sh:?}");
+    assert_eq!(sh, ps);
+}
