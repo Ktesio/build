@@ -993,12 +993,12 @@ fn an_unvetted_cache_waits_for_git() {
     assert_eq!(v["next"], "done", "{v}");
 }
 
-/// int-t08761#ac18: a commit's status moves rest on every blob of HEAD. In a
-/// sparse clone without them and no way to its remote, the commit is made
-/// and the reply says no move was; `sync` still updates the index.
-#[test]
-fn a_partial_clone_offline_commits_and_syncs() {
-    let r = Repo::scene("partial", Moves);
+/// [`Repo::scene`] `Moves` with `statuses`, made a sparse blobless clone
+/// whose remote (`gone`, `origin` before) is out of reach.
+fn offline(name: &str, statuses: &str) -> Repo {
+    let r = Repo::scene(name, Moves);
+    let cfg = std::fs::read_to_string(r.root().join("ktesio.toml")).unwrap();
+    r.put("ktesio.toml", &cfg.replace(MOVES, statuses));
     r.put("out/far.txt", "#ac int-aaaaaa#ac1\n");
     r.commit("far");
     r.git(&["config", "uploadpack.allowFilter", "true"]);
@@ -1031,7 +1031,15 @@ fn a_partial_clone_offline_commits_and_syncs() {
     run(&root, &["config", "user.name", "T"]);
     r.ok(&["sync", "--json"], "");
     std::fs::rename(r.dir.join("origin"), r.dir.join("gone")).unwrap();
+    r
+}
 
+/// int-t08761#ac18: a commit's status moves rest on every blob of HEAD. In a
+/// sparse clone without them and no way to its remote, the commit is made
+/// and the reply says no move was; `sync` still updates the index.
+#[test]
+fn a_partial_clone_offline_commits_and_syncs() {
+    let r = offline("partial", MOVES);
     r.put("src/a.txt", "offline\n");
     let msg = "by ktb\n\nKtesio-Intent: int-aaaaaa";
     let v = r.ok(
@@ -1062,6 +1070,56 @@ fn a_partial_clone_offline_commits_and_syncs() {
     let v = r.ok(&["sync", "--json"], "");
     assert_eq!(v["moved"][0]["from_id"], "int-aaaaaa", "{v}");
     assert!(v["warning"].is_null(), "{v}");
+}
+
+/// int-t08761#ac18: a slice that closes offline makes its move only when no
+/// event the status lists before it may have happened unread; the reply and
+/// the moves then say the same, and the next `sync` makes the other one.
+#[test]
+fn a_slice_closed_offline_moves_as_its_status_lists() {
+    let last = "[[status]]\nname = \"doing\"\nactive = true\n[[status]]\nname = \"shut\"\n\
+        [[status]]\nname = \"done\"\ndone = true\n";
+    for (name, on, moves) in [
+        (
+            "shut-after",
+            "committed = \"doing\", slice-closed = \"shut\"",
+            false,
+        ),
+        (
+            "shut-first",
+            "slice-closed = \"shut\", committed = \"doing\"",
+            true,
+        ),
+    ] {
+        let r = offline(
+            name,
+            &format!("\n[[status]]\nname = \"todo\"\non = {{ {on} }}\n{last}"),
+        );
+        let p = r.ok(
+            &["plan", "--json"],
+            &json!({"intent": "int-aaaaaa", "tasks": [{"goal": "Change a", "files": ["src/a.txt"]}]})
+                .to_string(),
+        );
+        r.put("src/a.txt", "offline\n");
+        let t = p["tasks"][0]["id"].as_str().unwrap();
+        let v = r.ok(&["verify", t, "--commit", "--json"], "");
+        assert_eq!(v["sha"], r.git(&["rev-parse", "HEAD"]), "{v}");
+        let flags = v["flags"].to_string();
+        if moves {
+            assert_eq!(v["moved"][0]["to"], "shut", "{v}");
+            assert!(flags.contains("no other status move was made"), "{v}");
+            continue;
+        }
+        assert!(v["moved"].is_null(), "{v}");
+        assert!(
+            flags.contains("no status move was made")
+                && flags.contains("int-aaaaaa (todo -> shut on slice-closed)"),
+            "{v}"
+        );
+        std::fs::rename(r.dir.join("gone"), r.dir.join("origin")).unwrap();
+        let v = r.ok(&["sync", "--json"], "");
+        assert_eq!(v["moved"][0]["to"], "doing", "{v}");
+    }
 }
 
 /// int-t08761#ac19: what the moves step did is said when the listing after

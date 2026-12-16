@@ -172,7 +172,13 @@ pub struct Seen<'a> {
     pub only: Option<&'a [&'a str]>,
     /// Intents left alone (for sync: they entered their status after HEAD).
     pub skip: HashSet<String>,
+    /// The facts could not be read: an event they tell may have happened, so
+    /// one a status lists after it moves nothing.
+    pub unread: bool,
 }
+
+/// The events read from [`Facts`]; a command does the others itself.
+const READ: [&str; 4] = ["committed", "checks-cited", "built", "deps-done"];
 
 /// One move due: the live intent `rec`, in status `from`, goes to `to`
 /// because `event` happened.
@@ -225,9 +231,11 @@ pub fn due<'r>(statuses: &Statuses, records: &'r [Record], seen: &Seen) -> Vec<D
             *to != s.name
                 && EVENTS.contains(&e.as_str())
                 && seen.only.is_none_or(|o| o.contains(&e.as_str()))
-                && (fired(e, b, a) || seen.local.iter().any(|(i, l)| i == id && l == e))
+                && (fired(e, b, a)
+                    || (seen.unread && READ.contains(&e.as_str()))
+                    || seen.local.iter().any(|(i, l)| i == id && l == e))
         });
-        if let Some((e, to)) = hit {
+        if let Some((e, to)) = hit.filter(|(e, _)| !seen.unread || !READ.contains(&e.as_str())) {
             out.push(Due {
                 rec: r,
                 from: s.name.clone(),

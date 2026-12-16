@@ -149,8 +149,8 @@ pub struct VerifyOut {
 /// Each move is pushed to `out.moved` as it lands, so the caller can remove
 /// the files when a later step fails. `kept` gets the ones an intent a newer
 /// ktb wrote does not take. In a partial clone that can't fetch what the
-/// events are read from, the commit is made without the moves they cause and
-/// `out.flags` says so. `changed` is the tree's changes the verify
+/// events are read from, the commit is made without the moves they cause, or
+/// may have caused first, and `out.flags` says so. `changed` is the tree's changes the verify
 /// started from, with whether HEAD names a commit. Returns the paths it
 /// staged.
 fn commit_moves(
@@ -195,27 +195,47 @@ fn commit_moves(
     };
     let seen = facts(ktesio_model::View::Rev("HEAD"))
         .and_then(|before| Ok((before, facts(ktesio_model::View::Staged { msg })?)));
+    let mut unread = None;
     let (before, after) = match seen {
         Ok(seen) => seen,
         Err(e)
             if matches!(e.fault, GitFault::Other | GitFault::TimedOut)
                 && ktesio_model::partial_clone(root) =>
         {
-            out.flags.push(format!(
-                "no status move was made for this commit: it takes files this partial clone lacks, and git could not fetch them ({}). `ktb sync` reads the commit again once the remote answers",
-                e.line
-            ));
+            unread = Some(e.line);
             Default::default()
         }
         Err(e) => return Err(e.into()),
     };
-    let seen = ktesio_model::Seen {
+    let mut seen = ktesio_model::Seen {
         before,
         after,
         local,
+        unread: unread.is_some(),
         ..Default::default()
     };
     let due = ktesio_model::due(&statuses, &records, &seen);
+    if let Some(why) = unread {
+        let other = if due.is_empty() { "" } else { "other " };
+        // The slice closing, where the status lists another event first.
+        seen.unread = false;
+        let held: Vec<String> = ktesio_model::due(&statuses, &records, &seen)
+            .iter()
+            .filter(|h| !due.iter().any(|d| d.rec.meta.id == h.rec.meta.id))
+            .map(|h| format!("{} ({} -> {} on {})", h.rec.meta.id, h.from, h.to, h.event))
+            .collect();
+        let held = if held.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ". Not moved either, as an event its status lists first may have happened: {}; if that sync does not move it, do it with `ktb record intent --supersedes ID --state STATUS`",
+                held.join(", ")
+            )
+        };
+        out.flags.push(format!(
+            "no {other}status move was made for this commit: it takes files this partial clone lacks, and git could not fetch them ({why}). `ktb sync` reads the commit again once the remote answers{held}"
+        ));
+    }
     let mut wrote = ktesio_model::MovesWritten::default();
     let done = ktesio_model::write_moves_into(repo, &due, "", &mut wrote);
     out.moved.append(&mut wrote.moved);
