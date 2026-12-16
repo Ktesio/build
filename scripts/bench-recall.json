@@ -1,4 +1,5 @@
 {
+  "corpus": "37a6724c5a8eadcdbbff7c14ce51f323d8cffb11",
   "recall": [
     ["why is the tool server written by hand instead of using a library", ["dec-06c2yb", "dec-10ynjm"]],
     ["where do embedding vectors get stored and why not a separate vector database", ["dec-0ncvrj"]],

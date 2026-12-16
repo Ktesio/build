@@ -8,7 +8,7 @@
 # Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
 # same figure as a number, for the bars and the sort.
 [measured]
-note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 11 December 2026 by scripts/bench-recall.py. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. Coverage: the CI job."
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 16 December 2026 by scripts/bench-recall.py on the records of the commit it pins. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. Coverage: the CI job."
 
 [bench]
 date = "2026-11-27"
@@ -79,7 +79,7 @@ secs = 960
 # Ceilings a CI job or test enforces. `held` names the file that fails when one is passed.
 # `measured` is one figure each, with where it came from in `measured_by`: scripts/cold-start.py
 # and scripts/bench-pack.py run once on 2026-11-29 on the v0.0.6 release build on an Apple
-# silicon Mac; recall from the 2026-12-11 note in scripts/bench-recall.py; coverage from the CI
+# silicon Mac; recall from the 2026-12-16 note in scripts/bench-recall.py; coverage from the CI
 # job at commit 462ca31; status on 400 records as the [measured] note says (dec-ghxnrr). Leave it
 # empty where nothing prints a figure.
 [[ceilings]]
@@ -118,10 +118,10 @@ limit = "under 80 tokens"
 held = "crates/ktesio-cli/tests/budgets.rs"
 measured = ""
 [[ceilings]]
-what = "Finding the right record: as the first result, and in the top five"
+what = "Finding the right record, among this repo's records at one pinned commit: as the first result, and in the top five"
 limit = "at least 62% and 84%"
 held = "scripts/bench-recall.py"
-measured = "66% and 84%"
+measured = "62% and 84%"
 [[ceilings]]
 what = "Line coverage of the workspace"
 limit = "at least 90%"

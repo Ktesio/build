@@ -166,7 +166,10 @@ python3 scripts/bench-recall.py target/release/ktb [--model SPEC]
 
 `scripts/bench-recall.json` holds 58 paraphrased record questions and 44 code-search tasks, each with a known answer. 47 of them were written as a second set after the first results and before any tuning.
 
-The script runs the real `ktb recall` and `ktb pack` on a clone of `HEAD`. It reports hit@1, hit@3, hit@5, MRR and median ms, and fails when a target is stale.
+The script runs the real `ktb recall` and `ktb pack` on two clones of this repo and reports hit@1, hit@3, hit@5, MRR and median ms for each:
+
+- **The pinned corpus**, the commit named by `corpus` in `bench-recall.json`, with HEAD's `ktesio.toml`. The floors below apply here, so only a change to ktb can move them, not a new record (`dec-6stnxt`). A clone that lacks the commit, like CI's, fetches it from `origin` with depth 1. The script fails when the corpus lacks a record or file the questions expect.
+- **HEAD**, reported only: each figure as hits out of questions, the questions newer records pushed out of the top five, the room over each floor, and a warning at one question or less.
 
 CI floors for the repo's own model, set in `FLOORS` in the script:
 
@@ -177,14 +180,23 @@ CI floors for the repo's own model, set in `FLOORS` in the script:
 
 Each floor is above the no-model result, so broken embeddings fail CI.
 
-The questions are about this repo's own records, so every new record competes with the one a question expects, and the scores fall as the repo grows. Re-measured 2026-11-29, with the records of 21 more pull requests in the tree:
+Measured 2026-12-16 on the pinned corpus, commit `37a6724c`:
+
+| | Recall hit@1 | Recall hit@5 | Pack hit@5 |
+| --- | --- | --- | --- |
+| potion-base-8M | 62% (36 of 58) | 84% (49 of 58) | 84% (37 of 44) |
+| no model | 53% (31 of 58) | 71% (41 of 58) | 73% (32 of 44) |
+
+Recall sits on both floors: a ranking change that loses one question fails. Room has to come from better ranking, not from a lower floor or a pin with kinder records. Move the pin only to another commit on `main`, when a question needs a record the corpus lacks or ranking should be held on newer records, and measure both ways on both pins.
+
+Until 2026-12-16 the floors applied to HEAD's records. The questions are about this repo's own records, so every new record competes with the one a question expects, and the scores fall as the repo grows. The rest of this section is that history. Re-measured 2026-11-29, with the records of 21 more pull requests in the tree:
 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
 | --- | --- | --- | --- |
 | potion-base-8M | 66% | 91% | 86% |
 | no model | 55% | 76% | 70% |
 
-That is why the recall hit@1 floor moved from 70% to 62% (`dec-rtyxms`). Measure both ways before you move a floor.
+That is why the recall hit@1 floor moved from 70% to 62% (`dec-rtyxms`).
 
 Record search weighs a title over a body, drops question words and embeds no `acN` checks (`dec-knhkz7`). Measured 2026-12-02, on this repo and with the records of ten more pull requests merged into it:
 
@@ -212,8 +224,6 @@ The recall hit@5 floor moved again on 2026-12-11, from 86% to 84% (`dec-q290fg`)
 | --- | --- | --- | --- |
 | this repo | 66% | 84% (49 of 58) | 86% |
 | no model, this repo | 53% | 69% | 68% |
-
-The 84% floor needs 49 of 58, so there is no headroom: the next record that pushes one more answer out of the top five fails CI. The floor is still 15 points above the no-model result.
 
 `--model` compares another model, or `off`, and only reports.
 

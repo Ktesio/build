@@ -30,7 +30,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-CI also builds a release binary and holds it to the budgets: cold start under 20 ms and `status` on 400 records under 30 ms CPU (80 ms on macOS; the same script prints, with no limit, the CPU time of `recall <id>` on those records), a context pack on a 100k-line repo under 1 s (that script also prints, with no limit yet, a sync with nothing to do and 8 `recall --text` calls at once), retrieval quality on this repo's own questions, and the end-to-end fixtures with a stand-in host. To run them locally:
+CI also builds a release binary and holds it to the budgets: cold start under 20 ms and `status` on 400 records under 30 ms CPU (80 ms on macOS; the same script prints, with no limit, the CPU time of `recall <id>` on those records), a context pack on a 100k-line repo under 1 s (that script also prints, with no limit yet, a sync with nothing to do and 8 `recall --text` calls at once), retrieval quality on this repo's own questions and the records of one pinned commit (it also prints, with no limit, the figures on your branch's records), and the end-to-end fixtures with a stand-in host. To run them locally:
 
 ```sh
 cargo build --release --locked
