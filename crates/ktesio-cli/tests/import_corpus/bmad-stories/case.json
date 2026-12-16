@@ -53,9 +53,17 @@
     },
     {
       "edit": "renamed",
+      "why": "the title alone: no hash holds it, so the record keeps the old one",
       "file": "_bmad-output/implementation-artifacts/1-2-leave.md",
       "swap": [["# Story 1.2: Leave", "# Story 1.2: End membership"]],
       "expect": []
+    },
+    {
+      "edit": "renamed",
+      "why": "its section",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["### Story 1.2: Leave", "### Story 1.2: End membership"]],
+      "expect": ["changed 1.2: Leave", "changed 1: Members"]
     },
     {
       "edit": "split",

@@ -40,6 +40,7 @@
     },
     {
       "edit": "renamed",
+      "why": "the title alone: no hash holds it, so the record keeps the old one",
       "file": "_bmad-output/planning-artifacts/prd.md",
       "swap": [["# PRD: Toolshed", "# PRD: Tool library"]],
       "expect": []

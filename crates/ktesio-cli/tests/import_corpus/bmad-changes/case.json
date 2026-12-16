@@ -41,6 +41,7 @@
     },
     {
       "edit": "renamed",
+      "why": "the title alone: no hash holds it, so the record keeps the old one",
       "file": "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
       "swap": [["Drop the kiosk", "No kiosk"]],
       "expect": []

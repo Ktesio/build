@@ -24,6 +24,14 @@
 //! they are not just its own, and `stale <title>` for a record whose place
 //! is gone from a document that is still there. Every case has a row for
 //! each of [`KINDS`], or says in `none` why its format can't have one.
+//!
+//! Three past fixes, each seen to fail here without it:
+//!
+//! | fix for | caught by |
+//! |---|---|
+//! | #194 | `states by hand`: a rewrite put the file's word back |
+//! | #200 | `merged with`: both branches' records stayed live |
+//! | #235 | `settled by hand`: the next import wrote all of it again |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -441,9 +449,15 @@ fn kept(w: &mut Wrong, what: &str, hand: &Repo, plain: &Repo, e: &Value) {
     settled(w, what, &r);
     let (all, plain) = (r.records(), plain.records());
     for new in live(&all).values().filter(|x| x.kind == "intent") {
-        let Some(old) = new.supersedes.iter().find_map(|id| before.get(id)) else {
+        let Some((id, old)) = new
+            .supersedes
+            .iter()
+            .find_map(|id| before.get_key_value(id))
+        else {
             continue;
         };
+        // One that had the state already was not restated.
+        let restated = !plain.contains_key(id);
         let at = |x: &&Rec| x.place == new.place && x.kind == "intent";
         let Some(p) = live(&plain).into_values().find(|x| at(&x)) else {
             continue;
@@ -456,7 +470,7 @@ fn kept(w: &mut Wrong, what: &str, hand: &Repo, plain: &Repo, e: &Value) {
             .filter_map(|id| plain.get(id))
             .find(|x| x.kind == "intent" && x.place.contains('@') == p.place.contains('@'));
         let want = match said {
-            Some(s) if s.state() == p.state() && old.by_hand() => (old.state(), true),
+            Some(s) if s.state() == p.state() && restated => (old.state(), true),
             _ => (p.state(), false),
         };
         w.eq(
