@@ -118,6 +118,8 @@ A call that is killed before it can report stays open in the run state, and the 
 - a call that reported no usage at all stops the run, and later runs of that goal, until `--reset-spend`;
 - a call that reported tokens and no cost does the same when the only cap is in USD.
 
+A call whose host never started (its CLI is missing, say) is metered as zero, so it stops no later run: once the host is there, run the goal again.
+
 A session you end at the cap with `kill` or `redo` reported no final usage of its own, so expect to pass `--reset-spend` on the next run.
 
 A call another run of the goal still has open counts the same way: as closed, with whatever it reported so far. A goal run holds an OS lock on `.ktesio/cache/<run>.lock` while it runs. When `ktb` dies without settling a run (a crash, `kill -9`, a reboot), the next `ktb run` in the checkout, of a goal or a slice, or `ktb run --answer`, finds that lock free, marks the run `error` with no question left open, closes its spend rows and kills the process groups its pids file lists (on Windows, each listed process with its tree), where the id still names the process that was listed. `ktb status` asks nothing for such a run. A run started by an older `ktb`, which takes no lock, is left alone.

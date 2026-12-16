@@ -940,7 +940,8 @@ pub fn exec(
     exec_watched(runner, root, tier_name, tier, prompt, lim, env, None)
 }
 
-/// [`exec`] with a [`Watcher`].
+/// [`exec`] with a [`Watcher`]. An error means the host never started, so
+/// the call cost nothing; whatever happens later is in the [`ExecOut`].
 #[allow(clippy::too_many_arguments)]
 pub fn exec_watched(
     runner: &Runner,
@@ -1111,7 +1112,11 @@ pub fn exec_watched(
     let mut interrupted = false;
     let mut ticked_at = Instant::now();
     let status = loop {
-        if let Some(s) = child.try_wait()? {
+        // No child to wait for: it is gone, and how it ended is not known.
+        let Ok(ended) = child.try_wait() else {
+            break None;
+        };
+        if let Some(s) = ended {
             // What the host left in its group ends with it (dec-87gedg).
             #[cfg(unix)]
             ktesio_model::signal::kill(

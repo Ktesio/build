@@ -496,7 +496,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             );
             let usage: Usage = ex.as_ref().map(|e| e.usage.clone()).unwrap_or_default();
             if let Some(row) = spend_row {
-                crate::goal::settle(store, row, &usage)?;
+                match &ex {
+                    Ok(_) => crate::goal::settle(store, row, &usage)?,
+                    Err(_) => crate::goal::settle_unstarted(store, row)?,
+                }
             }
             let tokens = usage.total();
             out.tokens += tokens;

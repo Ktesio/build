@@ -142,6 +142,16 @@ pub fn meter_partial(store: &Store, row: i64, u: &Usage) -> Result<()> {
     Ok(())
 }
 
+/// Settle a call whose host never started: it cost nothing for certain,
+/// which is not the same as a call that did not say what it cost.
+pub fn settle_unstarted(store: &Store, row: i64) -> Result<()> {
+    let free = Usage {
+        usd: Some(0.0),
+        ..Default::default()
+    };
+    settle(store, row, &free)
+}
+
 pub fn settle(store: &Store, row: i64, u: &Usage) -> Result<()> {
     store
         .conn
@@ -587,12 +597,10 @@ fn drive(
         // A session killed at its limit kills the nested `ktb run`, but not
         // the agents it started in their own process groups.
         ktesio_hosts::kill_listed(pids);
-        if ex.is_err() {
-            settle(store, row, &Usage::default())?;
-        }
         let ex = match ex {
             Ok(ex) => ex,
             Err(e) => {
+                settle_unstarted(store, row)?;
                 out.stopped = format!("{} session did not start: {e}", part.id);
                 break;
             }
