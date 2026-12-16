@@ -109,6 +109,21 @@
       "why": "a whole document",
       "delete": "specs/001-borrow-a-tool/data-model.md",
       "expect": []
+    },
+    {
+      "edit": "replaced",
+      "why": "one feature is deleted and a different one added with a shared clarification and plan headings",
+      "delete": "specs/001-borrow-a-tool",
+      "write": {
+        "specs/002-pay-a-fine/spec.md": "# Feature Specification: Pay a fine\n\n**Feature Branch**: `002-pay-a-fine`\n**Status**: Draft\n\n## User Scenarios & Testing\n\n### User Story 1 - Pay at the desk (Priority: P1)\n\nA member pays a late fine.\n\n**Acceptance Scenarios**:\n\n1. **Given** an overdue tool, **When** a member pays, **Then** the fine is cleared.\n\n## Clarifications\n\n### Session 2026-03-03\n\n- Q: Who may reserve? → A: Members only\n",
+        "specs/002-pay-a-fine/plan.md": "# Implementation Plan: Pay a fine\n\n## Storage\n\nFines live in a ledger table.\nOne row per payment.\n\n## Clock\n\nPayments are stamped in UTC.\nNothing reads the visitor's clock.\n"
+      },
+      "expect": [
+        "changed Who may reserve? Members only",
+        "new Pay a fine",
+        "new Plan 002-pay-a-fine: Clock",
+        "new Plan 002-pay-a-fine: Storage"
+      ]
     }
   ]
 }

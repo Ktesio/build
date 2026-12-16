@@ -7622,7 +7622,11 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
             })
         };
         if let (Some((_, r)), false) = (best, tie) {
-            folders.insert((folder(&split(loc(&r.meta.source)).0), folder(&ip)));
+            // Only a whole-document match (not one shared section heading or
+            // clarification) is evidence that the folder itself moved.
+            if ik.is_empty() {
+                folders.insert((folder(&split(loc(&r.meta.source)).0), folder(&ip)));
+            }
             taken.insert(r.meta.id.clone());
             it.state = "changed";
             it.old = r.meta.id.clone();

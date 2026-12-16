@@ -246,10 +246,19 @@ impl Repo {
             std::fs::rename(file(from.as_str().unwrap()), to).unwrap();
         }
         if let Some(f) = e["delete"].as_str() {
-            std::fs::remove_file(file(f)).unwrap();
+            let p = file(f);
+            if p.is_dir() {
+                std::fs::remove_dir_all(p).unwrap();
+            } else {
+                std::fs::remove_file(p).unwrap();
+            }
         }
         for (f, t) in e["write"].as_object().into_iter().flatten() {
-            std::fs::write(file(f), t.as_str().unwrap()).unwrap();
+            let p = file(f);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(p, t.as_str().unwrap()).unwrap();
         }
         // `swap`: pairs of texts in `file`, each there once.
         if let Some(pairs) = e["swap"].as_array() {
