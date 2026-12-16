@@ -228,7 +228,7 @@ pub(crate) fn head_commit(root: &Path) -> Option<String> {
 }
 
 /// The git dir of the worktree at `root`, from its `.git` dir or file.
-fn git_dir(root: &Path) -> Option<PathBuf> {
+pub(crate) fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
     if dot.is_dir() {
         return Some(dot);

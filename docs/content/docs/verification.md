@@ -31,6 +31,8 @@ Passing commands are cached by the tree's content hash, so an unchanged tree isn
 
 When git can't answer at all (a checkout it calls unsafe, no git on `PATH`, a worktree whose repo is gone), verify stops with exit 3 and git's own words, with or without `--commit`. Nothing passes from the cache, nothing is committed and no attempt is counted: fix git and verify again. A single git read that fails part way, such as the staged paths, stops it the same way.
 
+An inherited `GIT_DIR` or `GIT_WORK_TREE` that points at another repo or worktree is refused with exit 3, by the reverts of `reject` and `plan --close` too: the commit would land there. The ones git sets for a hook of this checkout work.
+
 Before anything runs, verify stops in two cases:
 
 - A task that builds on an assumption whose leash is spent answers `pause`. Settle the assumption first. See [The leash](@/docs/planning.md#the-leash).
