@@ -303,16 +303,19 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         ..Default::default()
     };
     // `XY path\0`; a rename or copy adds `orig\0` after the new path.
-    let mut it = out.split('\0');
+    let mut it = out.split('\0').peekable();
     while let Some(e) = it.next() {
         let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
             continue;
         };
-        if xy.contains(['R', 'C']) {
-            it.next();
-        }
+        let from = it.next_if(|_| xy.contains(['R', 'C']));
         if path.is_empty() {
             continue;
+        }
+        // A rename no `git add` staged (its new name is only noted, with
+        // `git add -N`): the old name's deletion is a change of its own.
+        if let Some(from) = from.filter(|_| xy.ends_with('R')) {
+            c.files.push(from.to_string());
         }
         if xy == "??" {
             c.untracked.push(path.to_string());

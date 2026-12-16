@@ -76,6 +76,7 @@ In the commit:
 Everything else stays out, tracked or new. Verify lists it in `left_out`, with a line in `flags`.
 
 - **A file the task needed and didn't name:** `git add` it and verify again. On a done task that makes a follow-up commit.
+- **Moved files:** a staged move (`git mv`) counts by its new name and takes the old one's deletion with it. A move that isn't staged, its new file noted with `git add -N` or not, is two changes: the old path and the new one.
 - **Follow-ups:** a follow-up covers the files of every done task in the slice, so the fixes from a slice review go in on the slice's last task.
 - **No changes:** a task whose changes are all outside its `files` fails with "no changes" and names them.
 - **Check tasks:** a task planned with kind `check` proves something, such as every lane passing after a merge. With nothing changed it passes on its checks and is done without a commit, and `flags` says so. A detected `cargo test` runs for the whole workspace, and a check that already passed on this tree is cached. A change in files it doesn't name still fails, and a task of any other kind that changes nothing fails.

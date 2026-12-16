@@ -288,6 +288,12 @@ const CHANGES: &[(&str, Make)] = &[
         let (old, new) = m.mv(d, "move");
         vec![at(old, Class::Tracked), at(new, Class::Untracked)]
     }),
+    // int-15zrzw#ac5: git pairs these two, though neither change is staged.
+    ("move-noted", |m, d| {
+        let (old, new) = m.mv(d, "move-noted");
+        m.note.push(new.clone());
+        vec![at(old, Class::Tracked), at(new, Class::Tracked)]
+    }),
     ("move-staged", |m, d| {
         let (old, new) = m.mv(d, "move-staged");
         m.add.extend([old.clone(), new.clone()]);
@@ -394,6 +400,7 @@ impl Repo {
                 "delete",
                 "delete-staged",
                 "move-old",
+                "move-noted-old",
                 "move-staged-old",
                 "move-partial-old",
             ] {
@@ -767,7 +774,7 @@ impl Run {
 /// Whether some path of this change holds the commit.
 fn holds(task: Task, flag: Flag, (owner, name, _): &Cell) -> bool {
     let class = match *name {
-        "edit" | "mode" | "link" | "new-noted" | "delete" | "move" => Class::Tracked,
+        "edit" | "mode" | "link" | "new-noted" | "delete" | "move" | "move-noted" => Class::Tracked,
         "named" => Class::Named,
         _ => return false,
     };
