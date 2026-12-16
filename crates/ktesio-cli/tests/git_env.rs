@@ -373,3 +373,33 @@ fn a_run_or_sync_is_not_pointed_elsewhere() {
         assert_eq!(mark(), before, "{args:?}: {said}");
     }
 }
+
+/// int-t08761#ac7, int-t08761#ac17: a cloned cache is not vetted by what
+/// another repo's git says of it: the commands refuse, leave it unmarked,
+/// and the next clean one moves it aside.
+#[test]
+fn a_cloned_cache_is_not_vetted_by_another_repo() {
+    let s = Sandbox::new("cache");
+    s.ok("mine", &["sync", "--json"], "", &[]);
+    s.git("mine", &["add", "-f", ".ktesio/cache/index.db"]);
+    s.git("mine", &["commit", "-qm", "a cache"]);
+    s.git("", &["clone", "-q", "mine", "clone"]);
+    let cache = s.dir.join("clone/.ktesio/cache");
+    let (dir, index) = (s.path("other/.git"), s.path("other/.git/index"));
+    for env in [("GIT_INDEX_FILE", &index), ("GIT_DIR", &dir)] {
+        let env = [(env.0, env.1.as_str())];
+        for args in [&["recall", "--text", "a", "--json"][..], &["status"]] {
+            s.run("clone", args, "", &env);
+            assert!(
+                cache.join("index.db").exists() && !cache.join("index.db.vetted").exists(),
+                "{env:?} {args:?}: vetted or moved"
+            );
+        }
+        let o = s.run("clone", &["recall", "--text", "a", "--json"], "", &env);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(3), "{said}");
+        assert!(said.contains(env[0].0), "{said}");
+    }
+    s.ok("clone", &["recall", "--text", "a", "--json"], "", &[]);
+    assert!(cache.join("index.db.from-git").exists());
+}

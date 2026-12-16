@@ -280,7 +280,8 @@ enum Git {
     Untracked,
     /// No git checkout here, so nothing to ask.
     Unknown,
-    /// There is a checkout, and git gave no answer: why.
+    /// There is a checkout, and git gave no answer, or would answer for
+    /// another one: why.
     Silent(String),
 }
 
@@ -288,7 +289,11 @@ fn tracked(root: &Path) -> Git {
     let names = [DB_FILE, "index.db-wal", "index.db-shm"].map(|n| format!(".ktesio/cache/{n}"));
     let mut args = vec!["ls-files", "-z", "--"];
     args.extend(names.iter().map(String::as_str));
-    match ktesio_model::git(root, &args) {
+    // With an inherited `GIT_INDEX_FILE` or `GIT_DIR` of another repo, the
+    // listing is that repo's, which tracks no cache of this one: no answer.
+    let listed = ktesio_model::own_checkout(root)
+        .and_then(|()| ktesio_model::git(root, &args).map_err(Into::into));
+    match listed {
         Err(e) if ktesio_model::in_git(root) => Git::Silent(e.to_string()),
         Err(_) => Git::Unknown,
         Ok(o) if o.is_empty() => Git::Untracked,
