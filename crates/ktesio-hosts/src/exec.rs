@@ -346,7 +346,13 @@ fn place_prompt(
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(failed)?;
     }
-    std::fs::write(&f, prompt).map_err(failed)?;
+    let _ = std::fs::remove_file(&f);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&f)
+        .map_err(failed)?;
+    file.write_all(prompt.as_bytes()).map_err(failed)?;
     argv[i] = format!(
         "Your task is in the file {}. Read all of it first, in parts if it is long, then do what it says. Do not change that file.",
         f.display()
