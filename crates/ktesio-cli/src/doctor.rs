@@ -963,6 +963,13 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
                 ));
                 return true;
             }
+            // A newer ktb's tables may not be the ones counted below.
+            if let Err(e) = ktesio_store::refuse_newer(&st.conn) {
+                let (what, fix) = e.0.split_once(". ").unwrap_or((&e.0, ""));
+                let what = what.strip_prefix("index: ").unwrap_or(what);
+                k.push(row("index", State::No, what, fix));
+                return false;
+            }
             let (f, s, e, v) = st.counts().unwrap_or_default();
             let synced = st
                 .meta("synced")

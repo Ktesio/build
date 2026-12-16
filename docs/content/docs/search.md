@@ -14,7 +14,7 @@ Git is the source of truth. [Records](@/docs/records.md) are Markdown files with
 
 `.ktesio/cache/index.db` is one SQLite file. It is git-ignored and holds two kinds of tables (`dec-c01ssz`).
 
-Index tables are rebuilt from git, and dropped when the cache holds another schema than the running `ktb`'s, older or newer. Open checks, and so does every sync, so a `ktb` that has the cache open rebuilds an index another version rewrote meanwhile:
+Index tables are rebuilt from git, and dropped when the cache holds an older schema than the running `ktb`'s. Open checks, and so does every sync, so a `ktb` that has the cache open sees what another version did meanwhile. An index with a newer schema is left alone ([below](#two-versions-on-one-cache)):
 
 | Table | Holds |
 | --- | --- |
@@ -43,6 +43,15 @@ A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite say
 ```
 
 The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. Busy, locked and I/O errors are not damage and keep their own message.
+
+### Two versions on one cache
+
+The index only moves forward (`dec-63s3da`). When a newer `ktb` made the index with a schema this one does not know, `sync`, `pack`, `plan`, `check`, `digest`, `import` and `recall --text` exit 3 with an error that names both versions, and write nothing. `status`, `recall <id>` and the run state still work, and so does `verify`: its commit lands, with that error in `index_error`. The ways out:
+
+- `ktb update`, then restart sessions whose `ktb mcp` is older.
+- To stay on the older `ktb`, its `ktb sync --full`. It rebuilds the index for that version and keeps the run state. The newer `ktb` rebuilds it again when it next syncs, so use one version per checkout.
+
+`meta` names the newest `ktb` that wrote the index. The name moves forward with a sync that has something to write; only `sync --full` moves it back.
 
 ## What gets a vector
 

@@ -429,8 +429,11 @@ impl Server {
             }
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                let moves = ktesio_model::sync_moves(repo)?;
                 let store = open_store(&mut self.store, repo)?;
+                if !full {
+                    ktesio_store::refuse_newer(&store.conn)?;
+                }
+                let moves = ktesio_model::sync_moves(repo)?;
                 let mut out =
                     ktesio_index::sync_with(repo, cfg, store, full, &mut self.models, Fetch::Full)?;
                 (out.moved, out.warning) = (moves.moved, moves.warning);

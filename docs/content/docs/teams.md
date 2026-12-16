@@ -87,6 +87,7 @@ The skills and agents are files in the repo, so they have a version too. `ktb in
 | --- | --- | --- |
 | your `ktb` is newer than the files | a `skills` line in `status`, an `installed files` row in `ktb doctor`, one line on stderr on a terminal | `ktb init`, then commit |
 | a teammate's newer `ktb` wrote the files | the same places say the files are from a newer `ktb` | `ktb update`, or `mise install` when the repo pins |
+| a newer `ktb` on this machine made the index | `sync`, `pack` and the other commands that need the index exit 3 and name both versions | the same, or `ktb sync --full` to stay on the older one |
 
 `ktb init` from the older `ktb` stops before it writes older files over newer ones, so two engineers on different versions don't rewrite each other's skills.
 

@@ -425,16 +425,7 @@ pub fn pack_with(
     ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
-    // A task's plan lives in run state, which no sync sees change: the
-    // task itself is part of the key, so an amended task gets a new pack.
-    let key = xxh3_64(
-        format!(
-            "{generation}\0{}\0{budget}\0{}",
-            serde_json::to_string(&args).unwrap_or_default(),
-            serde_json::to_string(&task).unwrap_or_default()
-        )
-        .as_bytes(),
-    ) as i64;
+    let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);
     if let Some(hit) = store.cached_pack(key)? {
         if let Ok(mut out) = serde_json::from_str::<PackOut>(&hit) {
             out.cached = true;
@@ -448,6 +439,27 @@ pub fn pack_with(
     // the write lock past the busy wait) is still the answer.
     let _ = store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default());
     Ok(out)
+}
+
+/// What a cached pack is kept under. A task's plan lives in run state,
+/// which no sync sees change, so the task itself is part of it: an amended
+/// task gets a new pack. So is the version: another `ktb` may rank or
+/// render the same pack otherwise.
+fn pack_key(
+    version: &str,
+    generation: u64,
+    args: &PackArgs,
+    budget: usize,
+    task: &Option<Task>,
+) -> i64 {
+    xxh3_64(
+        format!(
+            "{version}\0{generation}\0{}\0{budget}\0{}",
+            serde_json::to_string(args).unwrap_or_default(),
+            serde_json::to_string(task).unwrap_or_default()
+        )
+        .as_bytes(),
+    ) as i64
 }
 
 /// The planned task `text` names (`tsk-` and six characters, as verify
@@ -1087,6 +1099,18 @@ pub fn index_summary(store: &Store) -> Result<BTreeMap<&'static str, u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// int-755psf#ac10: a pack one `ktb` version cached is not another's.
+    #[test]
+    fn a_pack_is_kept_under_the_version_that_made_it() {
+        let args = PackArgs {
+            task: "change a".into(),
+            ..Default::default()
+        };
+        let key = |v: &str| pack_key(v, 7, &args, 1000, &None);
+        assert_eq!(key("0.0.35"), key("0.0.35"));
+        assert_ne!(key("0.0.35"), key("0.0.36"));
+    }
 
     #[test]
     fn terms() {
