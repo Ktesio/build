@@ -12,7 +12,9 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 const QUICK: &str = "--retry 0 --connect-timeout 3 --max-time 30";
-const FULL: &str = "--retry 2 --connect-timeout 10 --max-time 600";
+/// int-6215cs#ac1: a stall ends after 30 s, and no retry starts once one
+/// try's time is up.
+const FULL: &str = "--retry 2 --connect-timeout 10 --max-time 600 --retry-max-time 600 --speed-limit 1024 --speed-time 30";
 
 struct Repo {
     dir: PathBuf,

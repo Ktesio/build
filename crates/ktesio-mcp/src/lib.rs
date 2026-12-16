@@ -7,11 +7,11 @@
 //! on a later call when the cache file was deleted or replaced meanwhile.
 //! `ktesio.toml` is read on every call, so an edit applies to the next one.
 //!
-//! `verify` runs on one worker thread with its own `Server`, so the reader
-//! thread answers other requests while its checks run; plan, record and
-//! digest queue behind it, and `notifications/cancelled` for its id kills
-//! its check (dec-10ynjm). No async runtime: std threads, one channel and
-//! one mutex.
+//! `verify` and `sync` run on one worker thread with its own `Server`, so
+//! the reader thread answers other requests while checks run or the model
+//! downloads; plan, record and digest queue behind them, and
+//! `notifications/cancelled` for a verify's id kills its check (dec-azbncm).
+//! No async runtime: std threads, one channel and one mutex.
 //!
 //! A host may start the server in another checkout than the one the session
 //! works in (Claude Code starts project servers in the main checkout of a
@@ -745,8 +745,8 @@ struct Call {
     notes: Vec<String>,
 }
 
-/// The one thread `verify` runs on, with its own [`Server`] and so its own
-/// `Store` connection: a SQLite connection is not shared across threads.
+/// The one thread `verify` and `sync` run on, with its own [`Server`] and so
+/// its own `Store` connection: a SQLite connection is not shared across threads.
 /// Write tools sent while it holds a request queue behind it, in order.
 struct Worker {
     jobs: Sender<Job>,
@@ -759,7 +759,7 @@ fn hold<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The write tools: they queue behind a verify in progress.
+/// The write tools: they queue behind a verify or a sync in progress.
 const QUEUED: &[&str] = &["plan", "record", "digest"];
 
 impl Worker {
@@ -929,6 +929,8 @@ fn route(msg: &Value, busy: bool, verify: Option<&Value>) -> Route {
             Some(running) => Route::Busy(running.clone()),
             None => Route::Worker,
         },
+        // It may download the model first, which can take minutes.
+        Some("sync") => Route::Worker,
         Some(t) if QUEUED.contains(&t) && busy => Route::Worker,
         _ => Route::Here,
     }
@@ -965,8 +967,8 @@ fn is_cancel(m: &Value) -> bool {
     m.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
 }
 
-/// Serve until stdin closes. `verify` runs on one worker thread, so other
-/// requests are answered while it runs (dec-10ynjm). A client that closes
+/// Serve until stdin closes. `verify` and `sync` run on one worker thread, so
+/// other requests are answered while they run (dec-azbncm). A client that closes
 /// stdin while a verify's check runs is gone: the check's process group is
 /// killed and ktb exits; otherwise queued requests finish first.
 pub fn serve(cwd: PathBuf) -> std::io::Result<()> {

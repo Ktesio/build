@@ -545,6 +545,36 @@ mod unix {
         assert_eq!(std::fs::read(&exe).unwrap(), std::fs::read(ktb()).unwrap());
     }
 
+    /// int-6215cs#ac1: each download of an update ends soon after it stalls,
+    /// and starts no retry once the time of one try is up.
+    #[test]
+    fn a_stalled_download_is_given_up() {
+        let s = Sandbox::new("stall");
+        let dir = s.0.display();
+        exec(
+            &s.0.join("fake/curl"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{dir}/curl-args'\nfor a; do url=$a; done\ncase \"$url\" in\n  */ktesio-build) echo '{{\"vers\":\"9.9.9\",\"yanked\":false}}' ;;\n  *SHA256SUMS) exit 28 ;;\nesac\n"
+            ),
+        );
+        let exe = install_copy(&s.0.join("bin"));
+        let o = Sandbox::out(|| {
+            let mut c = s.cmd(&s.0, &exe, &["update", "--json"]);
+            c.env("PATH", fake_path(&s));
+            c
+        });
+        assert_eq!(o.status.code(), Some(3), "{o:?}");
+        let log = std::fs::read_to_string(s.0.join("curl-args")).unwrap();
+        let calls: Vec<&str> = log.lines().collect();
+        assert_eq!(calls.len(), 3, "index, archive, SHA256SUMS: {log}");
+        for (call, secs) in calls.iter().zip([20, 600, 60]) {
+            let want = format!(
+                "--max-time {secs} --retry-max-time {secs} --speed-limit 1024 --speed-time 30"
+            );
+            assert!(call.contains(&want), "want {want}: {call}");
+        }
+    }
+
     const BREW: &str = "#!/bin/sh\necho \"$*\" >> \"$HOME/brew-args\"\ncase \"$1\" in\n  upgrade) exit \"${BREW_EXIT:-0}\" ;;\n  list) echo \"${BREW_SAYS:-ktb 9.9.9}\" ;;\nesac\n";
 
     fn brew_exe(s: &Sandbox) -> PathBuf {

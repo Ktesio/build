@@ -122,7 +122,10 @@ fn latest_in(index: &str, current: &str) -> Option<String> {
         .max_by(|a, b| ver(a).cmp(&ver(b)))
 }
 
+/// Fetch `url`. A try may take `timeout_s`, ends early once it stalls, and is
+/// not repeated when that time is up.
 fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
+    let secs = timeout_s.to_string();
     let mut c = Command::new("curl");
     // https only (file:// for local mirrors and tests), on redirects too.
     c.args([
@@ -138,8 +141,14 @@ fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
         "--connect-timeout",
         "10",
         "--max-time",
+        &secs,
+        "--retry-max-time",
+        &secs,
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "30",
     ])
-    .arg(timeout_s.to_string())
     .stdin(Stdio::null())
     .stderr(Stdio::piped());
     if let Some(p) = out {
