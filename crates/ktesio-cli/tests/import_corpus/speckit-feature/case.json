@@ -1,0 +1,114 @@
+{
+  "about": "A SpecKit feature: its spec (an intent, answered and open questions), tasks, plan, research, data model and a contract.",
+  "from": "speckit",
+  "items": 12,
+  "edits": [
+    {
+      "edit": "inserted",
+      "why": "a section of the plan",
+      "file": "specs/001-borrow-a-tool/plan.md",
+      "swap": [["## Reminders", "## Labels\n\nA label is printed at the desk.\nIt holds the tool's number.\n\n## Reminders"]],
+      "expect": ["new Plan 001-borrow-a-tool: Labels"]
+    },
+    {
+      "edit": "inserted",
+      "why": "an answer between two answers",
+      "file": "specs/001-borrow-a-tool/spec.md",
+      "swap": [["- Q: How long", "- Q: Is there a fee? → A: None\n- Q: How long"]],
+      "expect": ["new Is there a fee? None"]
+    },
+    {
+      "edit": "reworded",
+      "why": "a check",
+      "file": "specs/001-borrow-a-tool/spec.md",
+      "swap": [["it is held for two days.", "it is held for three days."]],
+      "expect": ["changed Borrow a tool"]
+    },
+    {
+      "edit": "reworded",
+      "why": "the contract",
+      "file": "specs/001-borrow-a-tool/contracts/reserve.yaml",
+      "swap": [["held for two days", "held for three days"]],
+      "expect": ["changed API contract reserve.yaml"]
+    },
+    {
+      "edit": "reworded",
+      "why": "an open question is answered",
+      "file": "specs/001-borrow-a-tool/spec.md",
+      "swap": [[" [NEEDS CLARIFICATION: how much a day?]", " of one coin a day."]],
+      "expect": ["changed Borrow a tool", "stale how much a day?"]
+    },
+    {
+      "edit": "moved",
+      "why": "a section",
+      "file": "specs/001-borrow-a-tool/data-model.md",
+      "above": ["## Reservation", "END", "## Tool"],
+      "expect": []
+    },
+    {
+      "edit": "moved",
+      "why": "the feature's folder is renumbered",
+      "move": ["specs/001-borrow-a-tool", "specs/002-borrow-a-tool"],
+      "expect": [
+        "changed API contract reserve.yaml",
+        "changed Borrow a tool",
+        "changed Decision: QR labels",
+        "changed Decision: SQLite",
+        "changed How long is a tool held? Two days",
+        "changed Reservation",
+        "changed Tool",
+        "changed Who may reserve? Members only",
+        "changed how much a day?",
+        "new Plan 002-borrow-a-tool: Clock",
+        "new Plan 002-borrow-a-tool: Reminders",
+        "new Plan 002-borrow-a-tool: Storage"
+      ]
+    },
+    {
+      "edit": "renamed",
+      "file": "specs/001-borrow-a-tool/research.md",
+      "swap": [["## Decision: QR labels", "## Decision: Printed codes"]],
+      "expect": ["new Decision: Printed codes", "stale Decision: QR labels"]
+    },
+    {
+      "edit": "split",
+      "file": "specs/001-borrow-a-tool/plan.md",
+      "swap": [["It goes by mail only.", "It goes by mail only.\n\n## Late tools\n\nA late tool is named at the desk.\nNobody is fined."]],
+      "expect": ["new Plan 001-borrow-a-tool: Late tools"]
+    },
+    {
+      "edit": "status",
+      "file": "specs/001-borrow-a-tool/tasks.md",
+      "swap": [["- [ ] T002", "- [x] T002"], ["- [ ] T003", "- [x] T003"]],
+      "expect": ["changed Borrow a tool"]
+    },
+    {
+      "edit": "dropped",
+      "file": "specs/001-borrow-a-tool/spec.md",
+      "swap": [["**Status**: Draft", "**Status**: Superseded"]],
+      "expect": [
+        "changed Borrow a tool",
+        "new Dropped: Borrow a tool <- API contract reserve.yaml, Borrow a tool, Decision: QR labels, Decision: SQLite, How long is a tool held? Two days, Plan 001-borrow-a-tool: Clock, Plan 001-borrow-a-tool: Reminders, Plan 001-borrow-a-tool: Storage, Reservation, Tool, Who may reserve? Members only, how much a day?"
+      ]
+    },
+    {
+      "edit": "reused",
+      "file": "specs/001-borrow-a-tool/spec.md",
+      "swap": [["- **FR-003**: The system MUST charge for late returns [NEEDS CLARIFICATION: how much a day?]", "- **FR-003**: The system MUST list every tool."]],
+      "expect": ["changed Borrow a tool", "stale how much a day?"]
+    },
+    {
+      "edit": "removed",
+      "why": "a section",
+      "file": "specs/001-borrow-a-tool/research.md",
+      "swap": [["## Decision: QR labels\n\nEach tool carries a QR label.\nA phone reads it without an app.\n", ""]],
+      "expect": []
+    },
+    {
+      "edit": "removed",
+      "why": "a whole document",
+      "delete": "specs/001-borrow-a-tool/data-model.md",
+      "expect": []
+    }
+  ]
+}

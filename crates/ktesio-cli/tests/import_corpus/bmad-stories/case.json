@@ -1,0 +1,114 @@
+{
+  "about": "An epics file with a file for some of its stories, and the tracker.",
+  "from": "bmad",
+  "items": 4,
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad-output/implementation-artifacts/1-1-join.md",
+      "swap": [["2. The card has a number.", "2. The card has a photo.\n3. The card has a number."]],
+      "expect": ["changed 1.1: Join"]
+    },
+    {
+      "edit": "shifted",
+      "file": "_bmad-output/implementation-artifacts/1-1-join.md",
+      "swap": [["## Story\n", "\n## Story\n"]],
+      "expect": []
+    },
+    {
+      "edit": "filed",
+      "why": "a story gets a file, which takes over its section's record",
+      "write": {"_bmad-output/implementation-artifacts/1-3-change-address.md": "# Story 1.3: Change address\n\nStatus: ready-for-dev\n\n## Acceptance Criteria\n\n1. The next mail goes to the new address.\n"},
+      "expect": ["changed 1.3: Change address", "changed 1: Members"]
+    },
+    {
+      "edit": "reworded",
+      "why": "a check",
+      "file": "_bmad-output/implementation-artifacts/1-2-leave.md",
+      "swap": [["Open reservations are freed.", "Open reservations are cancelled."]],
+      "expect": ["changed 1.2: Leave"]
+    },
+    {
+      "edit": "reworded",
+      "why": "a story's section in the epics file, which its file's record does not hold",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["- the card stops working", "- the card stops working at once"]],
+      "expect": ["changed 1.2: Leave", "changed 1: Members"]
+    },
+    {
+      "edit": "moved",
+      "why": "stories in another order",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "above": ["### Story 1.2:", "### Story 1.3:", "### Story 1.1:"],
+      "expect": ["changed 1: Members"]
+    },
+    {
+      "edit": "moved",
+      "why": "a story file goes to the stories folder",
+      "move": [
+        "_bmad-output/implementation-artifacts/1-2-leave.md",
+        "_bmad-output/implementation-artifacts/stories/1-2-leave.md"
+      ],
+      "expect": ["changed 1.2: Leave", "changed 1: Members"]
+    },
+    {
+      "edit": "renamed",
+      "file": "_bmad-output/implementation-artifacts/1-2-leave.md",
+      "swap": [["# Story 1.2: Leave", "# Story 1.2: End membership"]],
+      "expect": []
+    },
+    {
+      "edit": "split",
+      "file": "_bmad-output/implementation-artifacts/1-2-leave.md",
+      "write": {"_bmad-output/implementation-artifacts/1-2a-free-reservations.md": "# Story 1.2a: Free reservations\n\nStatus: ready-for-dev\n\n## Acceptance Criteria\n\n1. Open reservations are freed.\n"},
+      "swap": [["2. Open reservations are freed.\n", ""]],
+      "expect": ["changed 1.2: Leave", "new 1.2a: Free reservations"]
+    },
+    {
+      "edit": "status",
+      "why": "in the file",
+      "file": "_bmad-output/implementation-artifacts/1-1-join.md",
+      "swap": [["Status: review", "Status: done"]],
+      "expect": ["changed 1.1: Join"]
+    },
+    {
+      "edit": "status",
+      "why": "the tracker alone: the file's own word wins",
+      "file": "_bmad-output/implementation-artifacts/sprint-status.yaml",
+      "swap": [["1-1-join: review", "1-1-join: done"]],
+      "expect": []
+    },
+    {
+      "edit": "dropped",
+      "file": "_bmad-output/implementation-artifacts/1-2-leave.md",
+      "swap": [["Status: ready-for-dev", "Status: cancelled"]],
+      "expect": ["changed 1.2: Leave", "changed 1: Members", "new Dropped: 1.2: Leave <- 1.2: Leave"]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/implementation-artifacts/1-2-leave.md",
+      "swap": [
+        ["# Story 1.2: Leave", "# Story 1.2: Print a card"],
+        ["The card stops working.", "A card comes out of the printer."],
+        ["Open reservations are freed.", "The printer is in the shed."]
+      ],
+      "expect": ["changed 1.2: Print a card <- 1.2: Leave"]
+    },
+    {
+      "edit": "settled",
+      "why": "a story a decision settled, its file moved",
+      "by_hand": ["1.2: Leave"],
+      "move": [
+        "_bmad-output/implementation-artifacts/1-2-leave.md",
+        "_bmad-output/implementation-artifacts/stories/1-2-leave.md"
+      ],
+      "expect": []
+    },
+    {
+      "edit": "removed",
+      "why": "the story's section stands for it again",
+      "delete": "_bmad-output/implementation-artifacts/1-2-leave.md",
+      "expect": ["changed 1: Members", "new 1.2: Leave"]
+    }
+  ]
+}

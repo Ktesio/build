@@ -7286,123 +7286,27 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads
     }
 }
 
-/// Import the documents of `from`; with `only` (files or folders), only
-/// those under it.
-/// Each written record's document is pinned to the first of `refs`
-/// (`--source-ref`), then `HEAD`, that holds the text read.
-#[cfg(test)]
-pub fn import(
-    repo: &Repo,
-    from: &str,
-    dry_run: bool,
-    cleanup: bool,
-    only: &[String],
-    refs: &[String],
-) -> Result<ImportOut> {
-    import_with(repo, from, dry_run, cleanup, only, refs, true)
+/// What [`compare`] found, for the import to write from.
+struct Compared<'a> {
+    /// Live records with a `source`, and the one that stands for each place.
+    live: Vec<&'a Record>,
+    by_loc: BTreeMap<&'a str, &'a Record>,
+    by_id: BTreeMap<&'a str, &'a Record>,
+    /// Superseded ids.
+    gone: std::collections::BTreeSet<&'a str>,
+    /// Records an item keeps or rewrites.
+    taken: std::collections::BTreeSet<String>,
+    heads: Heads,
+    /// States kept as set by hand ([`keep_by_hand`]).
+    kept: Vec<(usize, String, String, String, &'static str)>,
 }
 
-/// [`import`]; `adopt` false (`--no-statuses`) keeps a first BMAD import
-/// from taking sprint-status.yaml's story statuses as the repo's `[[status]]`.
-pub fn import_with(
-    repo: &Repo,
-    from: &str,
-    dry_run: bool,
-    cleanup: bool,
-    only: &[String],
-    refs: &[String],
-    adopt: bool,
-) -> Result<ImportOut> {
-    // A table that does not read is an error, not the built-in four.
-    let own = ktesio_model::Statuses::try_load(&repo.root)?;
-    let commits = source_refs(&repo.root, refs)?;
-    let (mut records, _) = repo.load(&Kind::ALL)?;
-    // Records are compared without their pins, which no hash reads.
-    for r in &mut records {
-        r.body = unpin(&r.body, source_path(&r.meta.source));
-    }
-    let mut c = Ctx::new(&repo.root).knowing(&records);
-    // A first BMAD import, in a repo with no statuses of its own, takes the
-    // tracker's `Story Status` legend as them; a table already there is
-    // matched against and left as written.
-    c.may_adopt = adopt
-        && from == "bmad"
-        && !own.custom
-        && only.is_empty()
-        && !records.iter().any(|r| !r.meta.source.is_empty());
-    if adopt && from == "bmad" && !own.custom {
-        if !only.is_empty() {
-            c.skip_adopt = "statuses not taken from sprint-status.yaml: --only imports part of the documents, so the built-in four stay".into();
-        } else if records.iter().any(|r| !r.meta.source.is_empty()) {
-            c.skip_adopt = "statuses not taken from sprint-status.yaml: records were already imported here, so the built-in four stay".into();
-        }
-    }
-    c.statuses = own;
-    let scaffolding = match from {
-        "speckit" => speckit(&mut c),
-        "bmad" => bmad(&mut c),
-        _ => return Err(Error::usage("--from takes bmad or speckit")),
-    };
-    let mut items = std::mem::take(&mut c.out);
-    let statuses = c.statuses.clone();
-    let unmatched = std::mem::take(&mut c.unmatched);
-    let adopted = std::mem::take(&mut c.adopted);
-    let left_out = std::mem::take(&mut c.left_out);
-    let adopt_notes = std::mem::take(&mut c.adopt_notes);
-    let mut wrote_statuses = false;
-    if items.is_empty() {
-        return Err(Error::usage(format!(
-            "found no {from} documents to import here"
-        )));
-    }
-    if !only.is_empty() {
-        if cleanup {
-            return Err(Error::usage(
-                "--cleanup removes the scaffolding of every document: run it without --only",
-            ));
-        }
-        let under = |p: &str, o: &str| {
-            o.is_empty() || p == o || p.strip_prefix(o).is_some_and(|r| r.starts_with('/'))
-        };
-        let mut wants = Vec::new();
-        for o in only {
-            // As records name it: the real path under the repo.
-            let w = c.rel(&repo.root.join(o.trim()));
-            let w = w.trim_start_matches("./").trim_end_matches('/').to_string();
-            if !items
-                .iter()
-                .any(|i| under(loc(&i.source).split('@').next().unwrap_or(""), &w))
-            {
-                return Err(Error::usage(format!(
-                    "--only {o}: no {from} document to import there"
-                )));
-            }
-            wants.push(w);
-        }
-        let keep = |l: &str| {
-            let p = l.split('@').next().unwrap_or("");
-            wants.iter().any(|w| under(p, w))
-        };
-        items.retain(|i| keep(loc(&i.source)));
-        c.matched.retain(|m| keep(&m.story));
-        c.orphans
-            .retain(|o| keep(o.split_once(':').map_or(o.as_str(), |x| x.0)));
-        // A link to a document left out that has no record yet would be
-        // missing: another hash, so a full import writes the record again.
-        let kept: std::collections::BTreeSet<String> =
-            items.iter().map(|i| loc(&i.source).to_string()).collect();
-        for it in &mut items {
-            let missing =
-                it.parts.iter().chain(&it.touches).any(|l| {
-                    !l.starts_with("id:") && !kept.contains(l) && !c.live_locs.contains(l)
-                });
-            if missing && let Some((l, h)) = it.source.rsplit_once('#') {
-                let h = xxh3_64(format!("{h}\0partial").as_bytes()) as u32;
-                it.source = format!("{l}#{h:08x}");
-            }
-        }
-    }
-    // Match against earlier imports by source location.
+/// Compare the `items` read from the documents with `records`: each item's
+/// `state`, the record it keeps (`id`) or rewrites (`old`), and what else
+/// its rewrite supersedes. The one rule of what is the same, what is carried
+/// and what is settled: [`import_with`] writes what it says and [`drift`]
+/// reports from it, so the two can't differ.
+fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Compared<'a> {
     let gone: std::collections::BTreeSet<&str> = records
         .iter()
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
@@ -7411,7 +7315,7 @@ pub fn import_with(
         .iter()
         .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
         .collect();
-    let (by_loc, forks) = places(&live, &items);
+    let (by_loc, forks) = places(&live, items);
     // Only the importer's own history records (they have a `source`) say
     // "dropped": one written by hand settles what it supersedes.
     let dropped_ids: std::collections::BTreeSet<&str> = records
@@ -7458,7 +7362,7 @@ pub fn import_with(
         }
     }
     let mut taken = std::collections::BTreeSet::new();
-    for it in &mut items {
+    for it in items.iter_mut() {
         let at = |l: &str| settled.contains_key(l) || by_loc.contains_key(l);
         let l = if at(loc(&it.source)) || it.legacy.is_empty() {
             loc(&it.source).to_string()
@@ -7517,7 +7421,7 @@ pub fn import_with(
         else {
             continue;
         };
-        let Some(how) = closed_already(it, r, &mut done, &repo.root, &records) else {
+        let Some(how) = closed_already(it, r, &mut done, root, records) else {
             continue;
         };
         it.state = "same";
@@ -7537,7 +7441,7 @@ pub fn import_with(
     // Its parts go with it; a section that was dropped is revived by the
     // file, so its history record ends too (the revive loop below).
     let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
-    let live_heads = ktesio_model::heads(&records);
+    let heads = ktesio_model::heads(records);
     // The text of each part this import writes, by place: a story file's
     // record holds its parts' text too.
     let part_text: BTreeMap<String, String> = items
@@ -7579,7 +7483,7 @@ pub fn import_with(
         let mut checks: Vec<&str> = r.body.lines().filter_map(check_text).collect();
         if !checks.is_empty() || it.body.lines().any(|l| check_text(l).is_some()) {
             for l in &r.meta.links {
-                let l = live_link(l, &live_heads);
+                let l = live_link(l, &heads);
                 if let Some(p) = l
                     .strip_prefix("depends_on:")
                     .and_then(|id| by_id.get(id))
@@ -7629,7 +7533,7 @@ pub fn import_with(
     for it in items.iter_mut().filter(|i| i.state == "new") {
         let (ip, ik) = split(loc(&it.source));
         let iname = Path::new(&ip).file_name();
-        let canon = std::fs::canonicalize(repo.root.join(&ip)).ok();
+        let canon = std::fs::canonicalize(root.join(&ip)).ok();
         // How much of its path an old record shares with this item, when it
         // may be the same document.
         let shared = |r: &Record| -> Option<usize> {
@@ -7640,7 +7544,7 @@ pub fn import_with(
             if rk != ik || Path::new(&rp).file_name() != iname {
                 return None;
             }
-            let old = repo.root.join(&rp);
+            let old = root.join(&rp);
             if old.exists() && std::fs::canonicalize(&old).ok() != canon {
                 return None;
             }
@@ -7759,10 +7663,6 @@ pub fn import_with(
             }
         }
     }
-    // A record whose rewrite would differ from the live one only in its
-    // hash (a copy kept by hand after its links were changed) stays: it is
-    // `same`.
-    let heads = ktesio_model::heads(&records);
     // A document whose record an intent recorded by hand superseded stays
     // `same`; when it has new parts, that live intent is restated to depend
     // on them, keeping all else it holds.
@@ -7847,7 +7747,7 @@ pub fn import_with(
         .iter()
         .any(|i| i.state == "new" && i.tags.iter().any(|t| t == "history"));
     let finished = if history_new {
-        done.get_or_insert_with(|| ktesio_model::done_intents(&repo.root, &records))
+        done.get_or_insert_with(|| ktesio_model::done_intents(root, records))
             .clone()
     } else {
         Default::default()
@@ -7887,8 +7787,148 @@ pub fn import_with(
         .map(|i| i.source.clone())
         .collect();
     items.retain(|i| !past.contains(&i.source));
-    let by_hand_kept = keep_by_hand(&mut items, &by_id, &gone);
-    keep_same(&mut items, &by_loc, &heads);
+    let kept = keep_by_hand(items, &by_id, &gone);
+    // A record whose rewrite would differ from the live one only in its
+    // hash (a copy kept by hand after its links were changed) stays: it is
+    // `same`.
+    keep_same(items, &by_loc, &heads);
+    Compared {
+        live,
+        by_loc,
+        by_id,
+        gone,
+        taken,
+        heads,
+        kept,
+    }
+}
+
+/// Import the documents of `from`; with `only` (files or folders), only
+/// those under it.
+/// Each written record's document is pinned to the first of `refs`
+/// (`--source-ref`), then `HEAD`, that holds the text read.
+#[cfg(test)]
+pub fn import(
+    repo: &Repo,
+    from: &str,
+    dry_run: bool,
+    cleanup: bool,
+    only: &[String],
+    refs: &[String],
+) -> Result<ImportOut> {
+    import_with(repo, from, dry_run, cleanup, only, refs, true)
+}
+
+/// [`import`]; `adopt` false (`--no-statuses`) keeps a first BMAD import
+/// from taking sprint-status.yaml's story statuses as the repo's `[[status]]`.
+pub fn import_with(
+    repo: &Repo,
+    from: &str,
+    dry_run: bool,
+    cleanup: bool,
+    only: &[String],
+    refs: &[String],
+    adopt: bool,
+) -> Result<ImportOut> {
+    // A table that does not read is an error, not the built-in four.
+    let own = ktesio_model::Statuses::try_load(&repo.root)?;
+    let commits = source_refs(&repo.root, refs)?;
+    let (mut records, _) = repo.load(&Kind::ALL)?;
+    // Records are compared without their pins, which no hash reads.
+    for r in &mut records {
+        r.body = unpin(&r.body, source_path(&r.meta.source));
+    }
+    let mut c = Ctx::new(&repo.root).knowing(&records);
+    // A first BMAD import, in a repo with no statuses of its own, takes the
+    // tracker's `Story Status` legend as them; a table already there is
+    // matched against and left as written.
+    c.may_adopt = adopt
+        && from == "bmad"
+        && !own.custom
+        && only.is_empty()
+        && !records.iter().any(|r| !r.meta.source.is_empty());
+    if adopt && from == "bmad" && !own.custom {
+        if !only.is_empty() {
+            c.skip_adopt = "statuses not taken from sprint-status.yaml: --only imports part of the documents, so the built-in four stay".into();
+        } else if records.iter().any(|r| !r.meta.source.is_empty()) {
+            c.skip_adopt = "statuses not taken from sprint-status.yaml: records were already imported here, so the built-in four stay".into();
+        }
+    }
+    c.statuses = own;
+    let scaffolding = match from {
+        "speckit" => speckit(&mut c),
+        "bmad" => bmad(&mut c),
+        _ => return Err(Error::usage("--from takes bmad or speckit")),
+    };
+    let mut items = std::mem::take(&mut c.out);
+    let statuses = c.statuses.clone();
+    let unmatched = std::mem::take(&mut c.unmatched);
+    let adopted = std::mem::take(&mut c.adopted);
+    let left_out = std::mem::take(&mut c.left_out);
+    let adopt_notes = std::mem::take(&mut c.adopt_notes);
+    let mut wrote_statuses = false;
+    if items.is_empty() {
+        return Err(Error::usage(format!(
+            "found no {from} documents to import here"
+        )));
+    }
+    if !only.is_empty() {
+        if cleanup {
+            return Err(Error::usage(
+                "--cleanup removes the scaffolding of every document: run it without --only",
+            ));
+        }
+        let under = |p: &str, o: &str| {
+            o.is_empty() || p == o || p.strip_prefix(o).is_some_and(|r| r.starts_with('/'))
+        };
+        let mut wants = Vec::new();
+        for o in only {
+            // As records name it: the real path under the repo.
+            let w = c.rel(&repo.root.join(o.trim()));
+            let w = w.trim_start_matches("./").trim_end_matches('/').to_string();
+            if !items
+                .iter()
+                .any(|i| under(loc(&i.source).split('@').next().unwrap_or(""), &w))
+            {
+                return Err(Error::usage(format!(
+                    "--only {o}: no {from} document to import there"
+                )));
+            }
+            wants.push(w);
+        }
+        let keep = |l: &str| {
+            let p = l.split('@').next().unwrap_or("");
+            wants.iter().any(|w| under(p, w))
+        };
+        items.retain(|i| keep(loc(&i.source)));
+        c.matched.retain(|m| keep(&m.story));
+        c.orphans
+            .retain(|o| keep(o.split_once(':').map_or(o.as_str(), |x| x.0)));
+        // A link to a document left out that has no record yet would be
+        // missing: another hash, so a full import writes the record again.
+        let kept: std::collections::BTreeSet<String> =
+            items.iter().map(|i| loc(&i.source).to_string()).collect();
+        for it in &mut items {
+            let missing =
+                it.parts.iter().chain(&it.touches).any(|l| {
+                    !l.starts_with("id:") && !kept.contains(l) && !c.live_locs.contains(l)
+                });
+            if missing && let Some((l, h)) = it.source.rsplit_once('#') {
+                let h = xxh3_64(format!("{h}\0partial").as_bytes()) as u32;
+                it.source = format!("{l}#{h:08x}");
+            }
+        }
+    }
+    let found = compare(&repo.root, &records, &mut items);
+    let Compared {
+        live,
+        by_loc,
+        by_id,
+        gone,
+        taken,
+        heads,
+        kept: by_hand_kept,
+    } = found;
     describe_changes(&mut items, &records, &by_loc, &heads);
     // Documents whose lines moved under records that stay as they are: text
     // was added or removed that no record holds.
@@ -8268,8 +8308,9 @@ fn closed_already(
 }
 
 /// Documents whose live imported records no longer match them: the
-/// documents are read again and each item's `source` is compared with the
-/// live record at the same location (`path@key`). Only the frameworks
+/// documents are read again and compared as an import compares them
+/// ([`compare`]); one it would rewrite at its own location (`path@key`) is
+/// reported. Only the frameworks
 /// whose records are here are read (with only ADR records, the ones
 /// `detect` finds). A document or section that is gone or moved is not
 /// reported, nor is a dropped document made live again: `import` handles
@@ -8300,8 +8341,6 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         live.iter()
             .any(|r| r.meta.tags.iter().any(|t| tags.contains(&t.as_str())))
     };
-    let heads = ktesio_model::heads(records);
-    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let mut froms: Vec<&'static str> = Vec::new();
     if has(&["speckit", "constitution"]) {
         froms.push("speckit");
@@ -8321,53 +8360,23 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         }
     }
     let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
-    let mut done = None;
     for from in froms {
         let mut c = Ctx::new(&repo.root).knowing(records);
         match from {
             "speckit" => speckit(&mut c),
             _ => bmad(&mut c),
         };
-        let mut seen = std::collections::BTreeSet::new();
         let mut items = std::mem::take(&mut c.out);
-        // The record that stands for each place, as `import` reads it.
-        let (by_loc, forks) = places(&live, &items);
-        items.retain(|i| seen.insert(i.source.clone()));
-        // A ledger entry keyed the old way is read against its old record.
-        let find = |it: &Item| {
-            by_loc
-                .get(loc(&it.source))
-                .or_else(|| by_loc.get(it.legacy.as_str()))
-                .copied()
-        };
-        for it in &mut items {
-            if let Some(r) = find(it) {
-                // Other records at its place: `import` rewrites it to
-                // supersede them.
-                it.retires = forked(&forks, loc(&r.meta.source), r, it.kind);
-                if same_source(&r.meta.source, &it.source) && it.retires.is_empty() {
-                    it.state = "same";
-                    it.id = r.meta.id.clone();
-                } else {
-                    it.state = "changed";
-                    it.old = r.meta.id.clone();
-                }
-            }
-        }
-        // Only the hash differs, or a state set by hand that `import`
-        // keeps: `import` leaves the record as it is.
-        keep_by_hand(&mut items, &by_id, &gone);
-        keep_same(&mut items, &by_loc, &heads);
+        let found = compare(&repo.root, records, &mut items);
         for it in items.iter().filter(|i| i.state == "changed") {
-            let Some(r) = find(it) else {
+            // Rewritten at its own place, or the one an older import keyed
+            // it by; a moved or revived document has its record elsewhere.
+            let l = [loc(&it.source), it.legacy.as_str()]
+                .into_iter()
+                .find(|l| found.by_loc.get(l).is_some_and(|r| r.meta.id == it.old));
+            let Some(l) = l else {
                 continue;
             };
-            let l = loc(&r.meta.source);
-            if it.retires.is_empty()
-                && closed_already(it, r, &mut done, &repo.root, records).is_some()
-            {
-                continue;
-            }
             let path = l.split('@').next().unwrap_or(l).to_string();
             let d = out
                 .entry(path.clone())
@@ -8376,8 +8385,8 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
                     ids: Vec::new(),
                     from: Vec::new(),
                 });
-            if !d.ids.contains(&r.meta.id) {
-                d.ids.push(r.meta.id.clone());
+            if !d.ids.contains(&it.old) {
+                d.ids.push(it.old.clone());
             }
             if !d.from.contains(&from) {
                 d.from.push(from);

@@ -1,0 +1,59 @@
+{
+  "about": "Decision records: one decision a file, a superseded one under the one that replaced it.",
+  "from": "bmad",
+  "items": 3,
+  "edits": [
+    {
+      "edit": "inserted",
+      "write": {"docs/adr/0004-labels.md": "# ADR 0004: Labels\n\nStatus: Accepted\n\n## Decision\n\nEach tool has a label.\n"},
+      "expect": ["new ADR 0004: Labels"]
+    },
+    {
+      "edit": "reworded",
+      "file": "docs/adr/0001-one-database.md",
+      "swap": [["has one database.", "has one database and one copy."]],
+      "expect": ["changed ADR 0001: One database"]
+    },
+    {
+      "edit": "moved",
+      "why": "the folder is renamed",
+      "move": ["docs/adr", "docs/decisions"],
+      "expect": ["changed ADR 0001: One database", "changed ADR 0003: Mail queue"]
+    },
+    {
+      "edit": "renamed",
+      "file": "docs/adr/0001-one-database.md",
+      "swap": [["One database", "A single database"]],
+      "expect": ["changed ADR 0001: A single database <- ADR 0001: One database"]
+    },
+    {
+      "edit": "split",
+      "file": "docs/adr/0003-mail-queue.md",
+      "swap": [["Mail leaves through a queue.", "Mail leaves through a queue, as ADR 0004 says."]],
+      "write": {"docs/adr/0004-retries.md": "# ADR 0004: Retries\n\nStatus: Accepted\n\n## Decision\n\nA failed mail is tried three times.\n"},
+      "expect": ["changed ADR 0003: Mail queue", "new ADR 0004: Retries"]
+    },
+    {
+      "edit": "status",
+      "why": "a later one replaces it",
+      "file": "docs/adr/0001-one-database.md",
+      "swap": [["Status: Accepted", "Status: Superseded by ADR 0004"]],
+      "write": {"docs/adr/0004-two-databases.md": "# ADR 0004: Two databases\n\nStatus: Accepted\n\n## Decision\n\nMail has its own database.\n"},
+      "expect": [
+        "changed ADR 0001: One database",
+        "new ADR 0004: Two databases <- ADR 0001: One database"
+      ]
+    },
+    {
+      "edit": "reused",
+      "write": {"docs/adr/0001-two-sheds.md": "# ADR 0001: Two sheds\n\nStatus: Accepted\n\n## Decision\n\nThere are two sheds.\n"},
+      "delete": "docs/adr/0001-one-database.md",
+      "expect": ["new ADR 0001: Two sheds"]
+    },
+    {
+      "edit": "removed",
+      "delete": "docs/adr/0001-one-database.md",
+      "expect": []
+    }
+  ]
+}

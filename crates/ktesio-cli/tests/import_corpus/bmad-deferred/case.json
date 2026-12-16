@@ -1,0 +1,85 @@
+{
+  "about": "A deferred-work ledger: an intent an entry, known by its opening, linked to the spec it came from.",
+  "from": "bmad",
+  "items": 6,
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["- **A shelf has no photo on its card.**", "- **Two shelves share the same number.** Renumber them.\n- **A shelf has no photo on its card.**"]],
+      "expect": ["new Deferred: Two shelves share the same number"]
+    },
+    {
+      "edit": "reworded",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["Ten labels take a minute.", "Ten labels take two minutes."]],
+      "expect": ["changed Deferred: The label printer is far too slow"]
+    },
+    {
+      "edit": "moved",
+      "why": "in its section",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [
+        ["- **The label printer is far too slow.** Ten labels take a minute.\n", ""],
+        ["- **The paper labels fade", "- **The label printer is far too slow.** Ten labels take a minute.\n- **The paper labels fade"]
+      ],
+      "expect": []
+    },
+    {
+      "edit": "moved",
+      "why": "to another section",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [
+        ["- **The label printer is far too slow.** Ten labels take a minute.\n", ""],
+        ["- **There is no waiting list for a tool.**", "- **The label printer is far too slow.** Ten labels take a minute.\n- **There is no waiting list for a tool.**"]
+      ],
+      "expect": ["changed Deferred: The label printer is far too slow"]
+    },
+    {
+      "edit": "renamed",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["**A shelf has no photo on its card.**", "**A shelf has no picture on its card.**"]],
+      "expect": [
+        "new Deferred: A shelf has no picture on its card",
+        "stale Deferred: A shelf has no photo on its card"
+      ]
+    },
+    {
+      "edit": "split",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["- **Keys to the shed are not tracked.** Nobody knows who holds the spare one.", "- **Keys to the shed are not tracked.** Nobody knows who holds one.\n- **The spare key to the shed is lost.** Cut another."]],
+      "expect": [
+        "changed Deferred: Keys to the shed are not tracked",
+        "new Deferred: The spare key to the shed is lost"
+      ]
+    },
+    {
+      "edit": "status",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["- **There is no waiting list for a tool.** A member asks again by hand.", "- **There is no waiting list for a tool.** A member asks again by hand.\n  resolved: story 3-1 added one 2026-03-04"]],
+      "expect": ["changed Deferred: There is no waiting list for a tool"]
+    },
+    {
+      "edit": "dropped",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["**The paper labels fade in the sun.**", "**SUPERSEDED by foil labels: the paper labels fade in the sun.**"]],
+      "expect": [
+        "new Deferred: SUPERSEDED by foil labels: the paper labels fade in the sun",
+        "new Dropped: Deferred: SUPERSEDED by foil labels: the paper labels fade in the sun <- Deferred: SUPERSEDED by foil labels: the paper labels fade in the sun",
+        "stale Deferred: The paper labels fade in the sun"
+      ]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["- **A shelf has no photo on its card.** Members ask which shelf is which.", "- **A shelf has no photo on its card.** The camera is broken."]],
+      "expect": ["changed Deferred: A shelf has no photo on its card"]
+    },
+    {
+      "edit": "removed",
+      "file": "_bmad-output/implementation-artifacts/deferred-work.md",
+      "swap": [["- **A shelf has no photo on its card.** Members ask which shelf is which.\n", ""]],
+      "expect": ["stale Deferred: A shelf has no photo on its card"]
+    }
+  ]
+}

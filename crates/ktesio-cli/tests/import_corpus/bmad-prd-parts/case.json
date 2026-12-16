@@ -1,0 +1,116 @@
+{
+  "about": "A PRD too long for one record: a part intent for each requirement, and the document's intent on them.",
+  "from": "bmad",
+  "items": 7,
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-4:", "### FR-7: Clean\n\nA tool comes back clean.\n\n### FR-4:"]],
+      "expect": ["changed Toolshed rules", "new Toolshed rules: FR-7: Clean"]
+    },
+    {
+      "edit": "shifted",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["# PRD: Toolshed rules\n", "# PRD: Toolshed rules\n\n"]],
+      "expect": []
+    },
+    {
+      "edit": "reworded",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["Rule 2.3: when a member asks", "Rule 2.3: whenever a member asks"]],
+      "expect": ["changed Toolshed rules", "changed Toolshed rules: FR-2: Hold"]
+    },
+    {
+      "edit": "moved",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "above": ["### FR-3:", "### FR-4:", "### FR-1:"],
+      "expect": []
+    },
+    {
+      "edit": "renamed",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-5: Return", "### FR-5: Bring back"]],
+      "expect": [
+        "changed Toolshed rules <- Toolshed rules, Toolshed rules: FR-5: Return",
+        "new Toolshed rules: FR-5: Bring back"
+      ]
+    },
+    {
+      "edit": "split",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["- Rule 6.5:", "### FR-8: Mend\n\n- Rule 6.5:"]],
+      "expect": [
+        "changed Toolshed rules",
+        "changed Toolshed rules: FR-6: Repair",
+        "new Toolshed rules: FR-8: Mend"
+      ]
+    },
+    {
+      "edit": "status",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["**Status:** Draft", "**Status:** In progress"]],
+      "expect": [
+        "changed Toolshed rules",
+        "changed Toolshed rules: FR-1: Reserve",
+        "changed Toolshed rules: FR-2: Hold",
+        "changed Toolshed rules: FR-3: Lend",
+        "changed Toolshed rules: FR-4: Remind",
+        "changed Toolshed rules: FR-5: Return",
+        "changed Toolshed rules: FR-6: Repair"
+      ]
+    },
+    {
+      "edit": "dropped",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["**Status:** Draft", "**Status:** Cancelled"]],
+      "expect": [
+        "changed Toolshed rules",
+        "changed Toolshed rules: FR-1: Reserve",
+        "changed Toolshed rules: FR-2: Hold",
+        "changed Toolshed rules: FR-3: Lend",
+        "changed Toolshed rules: FR-4: Remind",
+        "changed Toolshed rules: FR-5: Return",
+        "changed Toolshed rules: FR-6: Repair",
+        "new Dropped: Toolshed rules <- Toolshed rules, Toolshed rules: FR-1: Reserve, Toolshed rules: FR-2: Hold, Toolshed rules: FR-3: Lend, Toolshed rules: FR-4: Remind, Toolshed rules: FR-5: Return, Toolshed rules: FR-6: Repair"
+      ]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [
+        ["### FR-2: Hold", "### FR-2: Waiting list"],
+        ["The shed keeps the rule \"hold\"", "The shed keeps the rule \"wait\""]
+      ],
+      "expect": [
+        "changed Toolshed rules <- Toolshed rules, Toolshed rules: FR-2: Hold",
+        "new Toolshed rules: FR-2: Waiting list"
+      ]
+    },
+    {
+      "edit": "removed",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-5: Return\n\nThe shed keeps the rule \"return\" for every member.\n\n- Rule 5.1: when a member asks to return a tool from shelf 1, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.2: when a member asks to return a tool from shelf 2, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.3: when a member asks to return a tool from shelf 3, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.4: when a member asks to return a tool from shelf 4, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.5: when a member asks to return a tool from shelf 5, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.6: when a member asks to return a tool from shelf 6, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.7: when a member asks to return a tool from shelf 7, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 5.8: when a member asks to return a tool from shelf 8, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n\n", ""]],
+      "expect": ["changed Toolshed rules <- Toolshed rules, Toolshed rules: FR-5: Return"]
+    },
+    {
+      "edit": "settled",
+      "why": "a part a decision settled, and lines that moved",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "by_hand": ["Toolshed rules: FR-2: Hold"],
+      "swap": [["# PRD: Toolshed rules\n", "# PRD: Toolshed rules\n\n"]],
+      "expect": ["changed Toolshed rules", "new Toolshed rules: FR-2: Hold"]
+    },
+    {
+      "edit": "shrunk",
+      "why": "its checks fit one record again",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [
+        ["### FR-2: Hold\n\nThe shed keeps the rule \"hold\" for every member.\n\n- Rule 2.1: when a member asks to hold a tool from shelf 1, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.2: when a member asks to hold a tool from shelf 2, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.3: when a member asks to hold a tool from shelf 3, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.4: when a member asks to hold a tool from shelf 4, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.5: when a member asks to hold a tool from shelf 5, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.6: when a member asks to hold a tool from shelf 6, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.7: when a member asks to hold a tool from shelf 7, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 2.8: when a member asks to hold a tool from shelf 8, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n\n", ""],
+        ["### FR-3: Lend\n\nThe shed keeps the rule \"lend\" for every member.\n\n- Rule 3.1: when a member asks to lend a tool from shelf 1, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.2: when a member asks to lend a tool from shelf 2, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.3: when a member asks to lend a tool from shelf 3, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.4: when a member asks to lend a tool from shelf 4, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.5: when a member asks to lend a tool from shelf 5, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.6: when a member asks to lend a tool from shelf 6, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.7: when a member asks to lend a tool from shelf 7, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 3.8: when a member asks to lend a tool from shelf 8, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n\n", ""],
+        ["### FR-4: Remind\n\nThe shed keeps the rule \"remind\" for every member.\n\n- Rule 4.1: when a member asks to remind a tool from shelf 1, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.2: when a member asks to remind a tool from shelf 2, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.3: when a member asks to remind a tool from shelf 3, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.4: when a member asks to remind a tool from shelf 4, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.5: when a member asks to remind a tool from shelf 5, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.6: when a member asks to remind a tool from shelf 6, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.7: when a member asks to remind a tool from shelf 7, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n- Rule 4.8: when a member asks to remind a tool from shelf 8, the desk writes down the day, the member and the shelf, and the member gets the same three facts by mail.\n\n", ""]
+      ],
+      "expect": ["changed Toolshed rules <- Toolshed rules, Toolshed rules: FR-1: Reserve, Toolshed rules: FR-2: Hold, Toolshed rules: FR-3: Lend, Toolshed rules: FR-4: Remind, Toolshed rules: FR-5: Return, Toolshed rules: FR-6: Repair"]
+    }
+  ]
+}
