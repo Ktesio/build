@@ -8,7 +8,7 @@ use std::time::Duration;
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
 use ktesio_model::{Config, Kind, Repo, Result, VERSION, est_tokens, newer, ver};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::args::Args;
 use crate::emit;
@@ -853,11 +853,8 @@ fn mcp_selftest(cwd: &Path) -> Cap {
     let mut s = ktesio_mcp::Server::new(cwd.to_path_buf());
     let init = s.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"ktesio-doctor"}}}));
     let list = s.handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-    let n = list
-        .as_ref()
-        .and_then(|l| l.pointer("/result/tools"))
-        .and_then(|t| t.as_array())
-        .map_or(0, Vec::len);
+    let tools = list.as_ref().and_then(|l| l.pointer("/result/tools"));
+    let n = tools.and_then(Value::as_array).map_or(0, Vec::len);
     if init.is_none() || n == 0 {
         return row(
             "mcp server",
@@ -866,7 +863,8 @@ fn mcp_selftest(cwd: &Path) -> Cap {
             CLI_TWINS,
         );
     }
-    let tokens = est_tokens(ktesio_mcp::TOOLS);
+    // Minified, as the server sends them: `TOOLS` is laid out for reading.
+    let tokens = tools.map_or(0, |t| est_tokens(&t.to_string()));
     match s.run("status", json!({})) {
         Ok(_) => row(
             "mcp server",
