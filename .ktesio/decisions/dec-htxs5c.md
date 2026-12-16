@@ -17,7 +17,7 @@ Read, never written back: a record written from one would lose the unknown part.
 
 A new kind has a folder of its own: folders under `.ktesio/` are looked through for files named as record ids, only with a newer stamp. It loads as `Kind::Unknown`, which is not in `Kind::ALL`: no work is offered from it and no rule of a known kind applies. One that does not read is skipped, not called invalid, and a link to an id of an unknown kind is never a broken link: the record may be where this ktb does not look.
 
-A control's `check` runs without the unknown field, and `verify` says so in `flags` and in the failure: skipped, the control would guard nothing and nobody would know; failing without that word, it would send an agent after code that may be right.
+A control's `check` runs without the unknown field, and `verify` says so in `flags` and in the failure: left out, the control would guard nothing in silence; failing without that word, it would hold a task back for no reason it names.
 
 The index's record listing and the MCP server's kept records follow the stamp, so a changed stamp alone is seen. `check` gives one `newer-ktb` warning for all such records, not one each.
 
