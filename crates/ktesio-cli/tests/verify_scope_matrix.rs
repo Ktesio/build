@@ -886,6 +886,20 @@ fn meanwhile(base: &Repo, flag: Flag) {
     }
 }
 
+/// int-15zrzw#ac4: a tracked file the checks rewrite (a lock file, a
+/// snapshot) goes into a commit with no `files` to tell by, whatever the
+/// change was when they started: here one change, `name`, and no other.
+fn rewritten(base: &Repo, flag: Flag, name: &str) {
+    let given = cells(|o, n| o == Own && n == name);
+    let run = Run::new(base, flag, name, &given);
+    run.r.git(&["checkout", "-q", "--", WORK]);
+    let lock = "src/nobody/edit.txt";
+    run.r.checks(&format!("echo lock > {lock}"));
+    let v = run.r.verify(flag).unwrap();
+    let want = BTreeSet::from([lock.to_string(), format!("src/own/{name}.txt")]);
+    assert_eq!(run.r.committed(), want, "{}: {v}", run.what);
+}
+
 /// Everything that goes in or stays out, for a verify that then fails.
 fn doomed(base: &Repo, flag: Flag, name: &str) -> Run {
     let planless = matches!(base.task, Task::Free | Task::Merge);
@@ -971,6 +985,8 @@ fn a_task_with_no_files() {
     let base = Repo::base(Task::Whole);
     planned(&base);
     meanwhile(&base, Flag::Commit);
+    rewritten(&base, Flag::Commit, "new");
+    rewritten(&base, Flag::Commit, "delete-staged");
     refused_path(&base);
     refused_commit(&base, Flag::Commit);
 }
@@ -991,6 +1007,7 @@ fn free_text() {
     run.before.unchanged(&run.r.state(), &run.what);
     meanwhile(&base, Flag::Commit);
     meanwhile(&base, Flag::Tracked);
+    rewritten(&base, Flag::Commit, "delete-staged");
     refused_commit(&base, Flag::Tracked);
 
     // Records alone, before the first commit and with nothing staged.

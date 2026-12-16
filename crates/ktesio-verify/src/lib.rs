@@ -1919,9 +1919,7 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
     let spec =
         |ps: &[&String]| -> String { ps.iter().map(|p| format!(":(literal){p}\0")).collect() };
     let calls: [(&[&str], String); 2] = match how {
-        Staging::Except { new, tracked, .. } => {
-            // `git add -u` fails on an index with no path to match.
-            let all = tracked.then(|| staged_spec(how, &[])).unwrap_or_default();
+        Staging::Except { new, .. } => {
             // The checks may have removed one (a lock file), and git refuses
             // a path that matches nothing. `add -u` took one staged since.
             // A folder in its place holds files they made; a name with a
@@ -1931,7 +1929,10 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
                     .is_ok_and(|m| !m.is_dir() || p.ends_with('/'))
             };
             let new: Vec<&String> = new.iter().filter(there).collect();
-            [(&["add", "-u"], all), (&["add", "-A"], spec(&new))]
+            [
+                (&["add", "-u"], staged_spec(how, &[])),
+                (&["add", "-A"], spec(&new)),
+            ]
         }
         Staging::Only { own, removed } => {
             // A path gone from the tree is a deletion: `git add` refuses one
@@ -1950,6 +1951,15 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
     };
     for (args, spec) in calls.iter().filter(|(_, s)| !s.is_empty()) {
         let ran = git_paths(repo, args, spec);
+        // `git add -u` fails on an index that holds nothing here, as before
+        // the first commit: there is no tracked change to stage then. Asked
+        // only once it failed, and not by its words, which git translates.
+        if ran.is_err()
+            && args.contains(&"-u")
+            && git(&repo.root, &["ls-files", "-z", "--", "."]).is_ok_and(|o| o.is_empty())
+        {
+            continue;
+        }
         *wrote |= !matches!(&ran, Err(e) if e.msg().contains(HELD));
         ran?;
     }
@@ -1989,8 +1999,6 @@ enum Staging {
         left: Vec<String>,
         /// The untracked files among the changes it takes.
         new: Vec<String>,
-        /// Whether it takes a change to a path the index holds.
-        tracked: bool,
     },
     /// A planned task's own paths: a file another session writes while the
     /// checks run is not among them.
@@ -2502,9 +2510,6 @@ pub fn verify(
                 .filter(|p| files.binary_search(p).is_ok())
                 .cloned()
                 .collect(),
-            tracked: files
-                .iter()
-                .any(|p| !untracked.contains(p) && !removed.contains(p)),
         },
     };
     // Records alone (a decision, a lesson, a settled assumption) change no
