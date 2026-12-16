@@ -139,12 +139,14 @@ fn latest_in(index: &str, current: &str) -> Option<String> {
         .max_by(|a, b| ver(a).cmp(&ver(b)))
 }
 
-/// Whether the sparse index file says `v` was yanked.
-fn yanked_in(index: &str, v: &str) -> bool {
+/// The versions the sparse index file says were yanked.
+fn yanked_in(index: &str) -> Vec<String> {
     index
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .any(|e| e["vers"] == v && e["yanked"] == true)
+        .filter(|e| e["yanked"] == true)
+        .filter_map(|e| e["vers"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// Fetch `url`. A try may take `timeout_s`, ends early once it stalls, and is
@@ -190,19 +192,19 @@ fn curl(url: &str, out: Option<&Path>, timeout_s: u32) -> Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
-/// Ask the index now: the latest version, and whether this one was yanked.
-/// Records the answer in the cache.
-fn fetch_latest() -> Result<(String, bool)> {
+/// Ask the index now: the latest version, and the yanked ones. Records the
+/// answer in the cache.
+fn fetch_latest() -> Result<(String, Vec<String>)> {
     let body = curl(&index_url(), None, 20)?;
     let index = String::from_utf8_lossy(&body);
     let latest = latest_in(&index, VERSION)
         .ok_or_else(|| Error::env("the crates.io index lists no ktesio-build version"))?;
-    let yanked = yanked_in(&index, VERSION);
+    let yanked = yanked_in(&index);
     if let Some(p) = cache_file() {
         let mut c = Cache::load(&p);
         c.checked = now();
         c.latest = latest.clone();
-        c.yanked = if yanked {
+        c.yanked = if yanked.iter().any(|v| v == VERSION) {
             VERSION.into()
         } else {
             String::new()
@@ -242,6 +244,16 @@ fn out_line(latest: &str, m: Option<Method>) -> Option<String> {
         .then(|| format!("ktb {latest} is out (you have {VERSION}). Run `ktb update`."))
 }
 
+/// The once-a-day line of a withdrawn version, whichever way `latest` is.
+fn withdrawn_line(latest: &str, m: Option<Method>) -> String {
+    let how = match m {
+        _ if newer(latest, VERSION) => "to go to",
+        Some(m) if !m.goes_back() => "for the steps back to",
+        _ => "to go back to",
+    };
+    format!("ktb {VERSION} was withdrawn. Run `ktb update` {how} {latest}.")
+}
+
 /// Called after every command. For a person at a terminal: tell them, once
 /// a day, that a newer `ktb` is out or that theirs was withdrawn, and refresh
 /// a stale cache in the background. Never waits, never fails the command.
@@ -253,18 +265,15 @@ pub fn notice(cmd: &str) {
     let mut c = Cache::load(&p);
     let t = now();
     let mut dirty = false;
-    let back = c.yanked == VERSION && newer(VERSION, &c.latest);
-    if (back || newer(&c.latest, VERSION)) && t.saturating_sub(c.noted) >= DAY {
+    let withdrawn = c.yanked == VERSION && ver(&c.latest).is_some() && c.latest != VERSION;
+    if (withdrawn || newer(&c.latest, VERSION)) && t.saturating_sub(c.noted) >= DAY {
         let m = std::env::current_exe().ok().map(|e| {
             let e = e.canonicalize().unwrap_or(e);
             method(&e, cargo_bin().as_deref(), mise_installs().as_deref())
         });
-        let line = if back {
+        let line = if withdrawn {
             // A pin someone chose is told too: it is the version that is bad.
-            Some(format!(
-                "ktb {VERSION} was withdrawn. Run `ktb update` to go back to {}.",
-                c.latest
-            ))
+            Some(withdrawn_line(&c.latest, m))
         } else {
             out_line(&c.latest, m)
         };
@@ -321,6 +330,14 @@ pub enum Method {
     Mise,
     Source,
     Binary,
+}
+
+impl Method {
+    /// Whether `ktb update` can install an older version itself. For the
+    /// others it prints the steps.
+    fn goes_back(self) -> bool {
+        matches!(self, Method::Binary | Method::Cargo)
+    }
 }
 
 fn file_name(p: Option<&Path>) -> Option<&str> {
@@ -486,9 +503,9 @@ fn is_revision(s: &str) -> bool {
 /// Run `<exe> init --host <hosts> --json` in `root` and count its steps;
 /// with `dry`, as `init --dry-run`, which writes nothing. Without `init`
 /// (no `--init`), name the command that writes them.
-fn refresh(exe: &Path, latest: &str, r: &mut RepoOut, dry: bool, init: bool) {
+fn refresh(exe: &Path, latest: &str, yanked: &[String], r: &mut RepoOut, dry: bool, init: bool) {
     let root = PathBuf::from(&r.root);
-    if let Err(e) = try_refresh(&root, exe, latest, r, dry) {
+    if let Err(e) = try_refresh(&root, exe, latest, yanked, r, dry) {
         r.error = one_line(&e);
     }
     r.stale |= r.changed > 0;
@@ -507,10 +524,15 @@ fn one_line(s: &str) -> String {
         .collect()
 }
 
+/// [`run_init`], and what to do when the files are from a ktb newer than
+/// `latest`, whose `init` then refuses them. From a withdrawn one they go
+/// with it: `ktb update --init` sets its stamp aside, which is what `init`
+/// tells a person to do.
 fn try_refresh(
     root: &Path,
     exe: &Path,
     latest: &str,
+    yanked: &[String],
     r: &mut RepoOut,
     dry: bool,
 ) -> std::result::Result<(), String> {
@@ -519,14 +541,54 @@ fn try_refresh(
     if !dry && set("SUDO_UID") {
         return Err("ktb is running under sudo; run `ktb init` as yourself".into());
     }
-    // No release to move to: init would only refuse and name `ktb update`.
-    if let Some(ktesio_hosts::Stale::Newer(v)) = ktesio_hosts::stale(root)
-        && newer(&v, latest)
-    {
+    let text = ktesio_model::stamp_text(root);
+    let by = text.split_whitespace().next().unwrap_or("");
+    if !newer(by, latest) {
+        return run_init(root, exe, r, dry);
+    }
+    let gone = yanked.iter().any(|v| v == by);
+    // Another version's files: this ktb's `init` would only refuse them and
+    // name `ktb update`. One just installed is asked, as its files may be
+    // the same ones.
+    if !matches!(
+        ktesio_hosts::stale(root),
+        Some(ktesio_hosts::Stale::Newer(_))
+    ) {
+        match run_init(root, exe, r, dry) {
+            Err(e) if e.contains(ktesio_hosts::STAMP_FILE) => {}
+            out => return out,
+        }
+    }
+    if !gone || dry {
+        let why = if gone {
+            "which was withdrawn".to_string()
+        } else {
+            format!("newer than the latest release ({latest})")
+        };
         return Err(format!(
-            "they are from ktb {v}, newer than the latest release ({latest})"
+            "they are from ktb {by}, {why}; to install this ktb's, delete {} and run `ktb init`",
+            ktesio_hosts::STAMP_FILE
         ));
     }
+    let stamp = root.join(ktesio_hosts::STAMP_FILE);
+    let aside = stamp.with_extension("old");
+    fs::rename(&stamp, &aside).map_err(|e| format!("{}: {e}", stamp.display()))?;
+    let out = run_init(root, exe, r, dry);
+    let _ = if out.is_ok() {
+        fs::remove_file(&aside)
+    } else {
+        fs::rename(&aside, &stamp)
+    };
+    out
+}
+
+/// Run `exe`'s `init` for the hosts of `root`'s config, and count its steps.
+fn run_init(
+    root: &Path,
+    exe: &Path,
+    r: &mut RepoOut,
+    dry: bool,
+) -> std::result::Result<(), String> {
     let cfg = Config::load(root).map_err(|e| e.to_string())?;
     let hosts: Vec<&str> = cfg
         .tiers
@@ -595,6 +657,10 @@ fn command_for(m: Method, latest: &str, exe: &Path, back: bool) -> String {
             "`brew update`, and once `brew info ktesio/tap/ktb` names {latest}, `brew uninstall --force ktb && brew install ktesio/tap/ktb`"
         ),
         Method::Brew | Method::Cargo => argv(m, latest).join(" "),
+        // `git pull` would build main, which may be the withdrawn version.
+        Method::Source if back => format!(
+            "`git fetch --tags && git checkout v{latest}` in the checkout it was built from, then `cargo install --locked --path crates/ktesio-cli`"
+        ),
         Method::Source => "git pull && cargo install --path crates/ktesio-cli".into(),
         // The tool's key depends on the mise backend that installed it.
         Method::Mise => format!(
@@ -643,7 +709,8 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
     {
         sweep(dir);
     }
-    let (latest, withdrawn) = fetch_latest()?;
+    let (latest, yanked) = fetch_latest()?;
+    let withdrawn = yanked.iter().any(|v| v == VERSION);
     let back = withdrawn && newer(VERSION, &latest);
     let mut out = UpdateOut {
         current: VERSION,
@@ -654,7 +721,9 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
         command: command_for(m, &latest, &exe, back),
         note: if back {
             format!(
-                "ktb {latest} may refuse an index that ktb {VERSION} wrote: where it does, run `ktb sync --full`"
+                "ktb {latest} may refuse an index that ktb {VERSION} wrote: where it does, run `ktb sync --full`. \
+                 It also refuses to replace skills and agents that ktb {VERSION} installed: in a repo where {} names that version, delete the file, run `ktb init` and commit",
+                ktesio_hosts::STAMP_FILE
             )
         } else {
             String::new()
@@ -690,19 +759,19 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
                 )
         };
         if let Some(r) = repo.as_mut().filter(|r| r.stale && !theirs(r)) {
-            refresh(&exe, &out.latest, r, look, init);
+            refresh(&exe, &out.latest, &yanked, r, look, init);
         }
         out.repo = repo;
         return Ok(out);
     }
     match m {
-        Method::Brew | Method::Mise if back => {
+        _ if back && !m.goes_back() => {
             return Err(Error::env(format!(
-                "ktb {VERSION} was withdrawn, and {} has no way back that ktb could run. To go back to ktb {}: {}. {}",
-                if m == Method::Brew {
-                    "Homebrew"
-                } else {
-                    "mise"
+                "ktb {VERSION} was withdrawn, and {}. To go back to ktb {}: {}. {}",
+                match m {
+                    Method::Brew => "Homebrew has no way back that ktb could run",
+                    Method::Mise => "mise pins its version",
+                    _ => "this one was built from source",
                 },
                 out.latest,
                 out.command,
@@ -752,7 +821,12 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
         }
         Method::Source => {
             return Err(Error::env(format!(
-                "this ktb was built from source; update with `{}`",
+                "this ktb {}was built from source; update with `{}`",
+                if withdrawn {
+                    format!("({VERSION}) was withdrawn. It ")
+                } else {
+                    String::new()
+                },
                 out.command
             )));
         }
@@ -761,8 +835,10 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
         // is another.
         Method::Mise => {
             return Err(Error::env(format!(
-                "this ktb ({VERSION}) is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to {}: {}",
-                out.latest, out.command
+                "this ktb ({VERSION}) {}is installed by mise, which pins its version. If the pin has moved, run `mise install`. To move it to {}: {}",
+                if withdrawn { "was withdrawn. It " } else { "" },
+                out.latest,
+                out.command
             )));
         }
         Method::Binary => replace(&exe, &out.latest)?,
@@ -771,7 +847,8 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
     if let Some(r) = repo.as_mut() {
         // The new binary answers: its packaged files are the ones to match.
         let new = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
-        refresh(new.as_deref().unwrap_or(&exe), &out.latest, r, look, init);
+        let new = new.as_deref().unwrap_or(&exe);
+        refresh(new, &out.latest, &yanked, r, look, init);
     }
     out.repo = repo;
     Ok(out)
@@ -911,7 +988,7 @@ pub fn human(o: &UpdateOut, dry: bool, init: bool) -> String {
     let mut s = if o.updated {
         format!(
             "{}ktb {} -> {} ({})\n",
-            if back {
+            if o.withdrawn {
                 format!("ktb {} was withdrawn\n", o.current)
             } else {
                 String::new()
@@ -922,7 +999,7 @@ pub fn human(o: &UpdateOut, dry: bool, init: bool) -> String {
         )
     } else if !o.update {
         format!("ktb {} is the latest\n", o.current)
-    } else if dry && back && matches!(o.method, Method::Brew | Method::Mise) {
+    } else if dry && back && !o.method.goes_back() {
         format!(
             "ktb {} was withdrawn. To go back to ktb {}: {}\n",
             o.current, o.latest, o.command
@@ -932,16 +1009,23 @@ pub fn human(o: &UpdateOut, dry: bool, init: bool) -> String {
             "ktb {} was withdrawn. `ktb update` would go back to ktb {}: {}\n",
             o.current, o.latest, o.command
         )
-    } else if dry && o.method == Method::Mise {
-        format!(
-            "ktb {} is out (you have {}, pinned by mise). To move the pin: {}\n",
-            o.latest, o.current, o.command
-        )
     } else if dry {
-        format!(
-            "ktb {} is out (you have {}). `ktb update` would run: {}\n",
-            o.latest, o.current, o.command
-        )
+        let gone = if o.withdrawn {
+            ", which was withdrawn"
+        } else {
+            ""
+        };
+        if o.method == Method::Mise {
+            format!(
+                "ktb {} is out (you have {}{gone}, pinned by mise). To move the pin: {}\n",
+                o.latest, o.current, o.command
+            )
+        } else {
+            format!(
+                "ktb {} is out (you have {}{gone}). `ktb update` would run: {}\n",
+                o.latest, o.current, o.command
+            )
+        }
     } else {
         String::new()
     };

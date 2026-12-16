@@ -163,6 +163,7 @@ A fix in a new version is the first choice. When a release must not be used unti
 1. Yank it: `cargo yank ktesio-build@X.Y.Z`. `ktb update` then stops offering it, and from that version it goes back to the newest one that was not yanked, for release binaries and cargo installs.
 2. Make the release before it the latest one, which the install scripts take: `gh release edit vW.X.Y --latest`.
 3. Revert the `Formula/ktb.rb` commit in [Ktesio/homebrew-tap](https://github.com/Ktesio/homebrew-tap). `ktb update` prints the Homebrew steps back, and they need that formula.
+4. Say in the release's notes what a repo needs whose skills and agents that version installed (`.ktesio/installed` names it): after going back, delete that file, run `ktb init` and commit. `ktb update` says so too, and `ktb update --init` does it.
 
 Keep the GitHub release and its files: a repo may pin that version with mise.
 

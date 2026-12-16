@@ -67,9 +67,10 @@ Commands
   ktb share                write this clone's routing outcomes for teammates
   ktb update [--dry-run] [--init]
                            install the latest ktb the way it was installed
-                           (brew, cargo or release binary); in a repo, say
-                           if its skills and agents are behind (--init:
-                           refresh them too)
+                           (brew, cargo or release binary), or an older one
+                           when yours was withdrawn; in a repo, say if its
+                           skills and agents are behind (--init: refresh
+                           them too)
   ktb mcp                  MCP server on stdio (status recall record sync
                            pack plan verify check digest)
 

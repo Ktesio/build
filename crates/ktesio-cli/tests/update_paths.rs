@@ -683,7 +683,107 @@ mod unix {
         let note = v["note"].as_str().unwrap();
         assert!(note.starts_with(BACK), "{note}");
         assert!(note.contains("`ktb sync --full`"), "{note}");
+        let repo = format!(
+            "ktb {VERSION} installed: in a repo where .ktesio/installed names that version, delete the file, run `ktb init`"
+        );
+        assert!(note.contains(&repo), "{note}");
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), new);
+    }
+
+    const STAMP: &str = ".ktesio/installed";
+
+    /// int-6215cs#ac9: the older ktb refuses skills and agents the withdrawn
+    /// one installed. `ktb update` names the way out and leaves them;
+    /// `--init` takes it, and puts the stamp back when that `init` fails.
+    #[test]
+    fn a_withdrawn_ktb_takes_its_skills_with_it() {
+        let s = Sandbox::new("repoback");
+        withdrawn(&s);
+        let repo = s.repo(&ktb());
+        let stamp = || std::fs::read_to_string(repo.join(STAMP)).unwrap();
+        let before = stamp();
+        assert!(before.starts_with(VERSION), "{before}");
+        // As the real `init` does with files from a newer ktb.
+        let refuses = format!(
+            "if [ -f {STAMP} ]; then echo 'run `ktb update` first, or delete {STAMP}' >&2; exit 3; fi\n"
+        );
+        let update = |init: &str, args: &[&str]| {
+            let new = script(&format!("{refuses}{init}"), "ktb 0.0.2");
+            release_of(&s, "0.0.2", "ktb", &new, 0o755, Sums::Good);
+            let exe = install_copy(&s.0.join("bin"));
+            let v = s.json_in(&repo, &exe, args);
+            assert_eq!(v["updated"], true, "{v}");
+            v["repo"].clone()
+        };
+        let works = format!("echo '0.0.2 00000000' > {STAMP}\n  {INIT_OK}");
+
+        let r = update(&works, &["update", "--json"]);
+        let why = format!(
+            "they are from ktb {VERSION}, which was withdrawn; to install this ktb's, delete {STAMP} and run `ktb init`"
+        );
+        assert_eq!(r["error"], *why, "{r}");
+        assert_eq!(stamp(), before);
+
+        let r = update("echo no >&2; exit 3", &["update", "--init", "--json"]);
+        assert_eq!(r["error"], "no", "{r}");
+        assert_eq!(stamp(), before);
+
+        let r = update(&works, &["update", "--init", "--json"]);
+        assert!(r.get("error").is_none(), "{r}");
+        assert_eq!(r["changed"], 1, "{r}");
+        assert_eq!(stamp(), "0.0.2 00000000\n");
+        let left = std::fs::read_dir(repo.join(".ktesio")).unwrap();
+        let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+        assert!(!left.iter().any(|n| n == "installed.old"), "{left:?}");
+    }
+
+    /// int-6215cs#ac9: once back on the older version, `ktb update` still
+    /// says what to do about the withdrawn one's files, and `--init` does it.
+    /// Files of a newer ktb that was not withdrawn are left alone.
+    #[test]
+    fn an_update_after_going_back_ends_the_advice() {
+        let s = Sandbox::new("afterback");
+        let repo = s.repo(&ktb());
+        std::fs::write(repo.join(STAMP), "99.0.0 00000000\n").unwrap();
+        let error = |args: &[&str]| {
+            let v = s.json_in(&repo, &ktb(), args);
+            assert_eq!(v["update"], false, "{v}");
+            let e = v["repo"]["error"].as_str().unwrap_or_default();
+            e.to_string()
+        };
+        let remedy = format!("to install this ktb's, delete {STAMP} and run `ktb init`");
+
+        s.index(&[VERSION]);
+        for args in [&["update", "--json"][..], &["update", "--init", "--json"]] {
+            let want = format!(
+                "they are from ktb 99.0.0, newer than the latest release ({VERSION}); {remedy}"
+            );
+            assert_eq!(error(args), want);
+        }
+        s.index(&[VERSION, "99.0.0 yanked"]);
+        let want = format!("they are from ktb 99.0.0, which was withdrawn; {remedy}");
+        assert_eq!(error(&["update", "--json"]), want);
+        assert_eq!(error(&["update", "--init", "--json"]), "");
+        let stamp = std::fs::read_to_string(repo.join(STAMP)).unwrap();
+        assert!(stamp.starts_with(VERSION), "{stamp}");
+    }
+
+    /// int-6215cs#ac10: `ktb update` can't go back in a source build, whose
+    /// `git pull` may build the withdrawn version again: it names the tag.
+    #[test]
+    fn a_source_build_gets_the_steps_back() {
+        let s = Sandbox::new("sourceback");
+        withdrawn(&s);
+        let exe = install_copy(&s.0.join("target/debug"));
+        let steps = "`git fetch --tags && git checkout v0.0.2`";
+        let shown = tty(&s, &s.0, &exe, &["update", "--dry-run"], &[]);
+        let want = format!("ktb {VERSION} was withdrawn. To go back to ktb 0.0.2: {steps}");
+        assert!(shown.contains(&want), "{shown}");
+        let o = s.run(&exe, &["update"]);
+        assert_eq!(o.status.code(), Some(3), "{o:?}");
+        let err = stderr(&o);
+        assert!(err.contains("built from source. To go back"), "{err}");
+        assert!(err.contains(steps) && !err.contains("git pull"), "{err}");
     }
 
     /// int-6215cs#ac9: a yanked version with a newer one out is an update
@@ -762,11 +862,43 @@ mod unix {
         let o = s.run(&ktb(), &["__update-check"]);
         assert_eq!(o.status.code(), Some(0), "{o:?}");
         let exe = install_copy(&s.0.join("mise/installs/github-ktesio-build/0.0.35"));
-        let line = format!("ktb {VERSION} was withdrawn. Run `ktb update` to go back to 0.0.2.");
+        let line =
+            format!("ktb {VERSION} was withdrawn. Run `ktb update` for the steps back to 0.0.2.");
         let shown = tty(&s, &s.0, &exe, &["--version"], &[]);
         assert!(shown.contains(&line), "{shown}");
         let shown = tty(&s, &s.0, &exe, &["--version"], &[]);
         assert!(!shown.contains("withdrawn"), "once a day: {shown}");
+
+        std::fs::remove_file(s.cache()).unwrap();
+        s.run(&ktb(), &["__update-check"]);
+        let exe = install_copy(&s.0.join("bin"));
+        let shown = tty(&s, &s.0, &exe, &["--version"], &[]);
+        let line = format!("ktb {VERSION} was withdrawn. Run `ktb update` to go back to 0.0.2.");
+        assert!(shown.contains(&line), "{shown}");
+    }
+
+    /// int-6215cs#ac10: a withdrawn version is named as one too when a newer
+    /// release is out, by the daily line, the dry run and mise's steps.
+    #[test]
+    fn a_withdrawn_version_is_named_when_a_fix_is_out() {
+        let s = Sandbox::new("noticefix");
+        s.index(&["0.0.2", &format!("{VERSION} yanked"), "9.9.9"]);
+        let mise = install_copy(&s.0.join("mise/installs/github-ktesio-build/0.0.35"));
+        let bin = install_copy(&s.0.join("bin"));
+        for exe in [&mise, &bin] {
+            let _ = std::fs::remove_file(s.cache());
+            s.run(&ktb(), &["__update-check"]);
+            let shown = tty(&s, &s.0, exe, &["--version"], &[]);
+            let line = format!("ktb {VERSION} was withdrawn. Run `ktb update` to go to 9.9.9.");
+            assert!(shown.contains(&line), "{shown}");
+            let shown = tty(&s, &s.0, exe, &["update", "--dry-run"], &[]);
+            let line = format!("ktb 9.9.9 is out (you have {VERSION}, which was withdrawn");
+            assert!(shown.contains(&line), "{shown}");
+        }
+        let o = s.run(&mise, &["update"]);
+        assert_eq!(o.status.code(), Some(3), "{o:?}");
+        let line = format!("this ktb ({VERSION}) was withdrawn. It is installed by mise");
+        assert!(stderr(&o).contains(&line), "{o:?}");
     }
 
     const BREW: &str = "#!/bin/sh\necho \"$*\" >> \"$HOME/brew-args\"\ncase \"$1\" in\n  upgrade) exit \"${BREW_EXIT:-0}\" ;;\n  list) echo \"${BREW_SAYS:-ktb 9.9.9}\" ;;\nesac\n";
