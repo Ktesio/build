@@ -6722,19 +6722,23 @@ fn same_document(a: &str, b: &str) -> bool {
     a == b || part(a) == part(b)
 }
 
-/// Whether a person set the state of `r`, an imported record: it is tagged
-/// [`BY_HAND`], or it supersedes a record at the same `source`, hash and
-/// all, with another status (`record --state` before the tag; the import
-/// never writes a record at the source it supersedes). Then the status
-/// tags its document gave before that (empty: none): those of the newest
-/// record up its line at that place that neither mark covers, which the
-/// import wrote from the document; `None` when the line ends at a tagged
-/// record, so nobody knows.
+/// Whether a person or a ktb move set the state of `r`, an imported record:
+/// it is tagged [`BY_HAND`] or [`MOVED_BY_KTB`], or it supersedes a record at
+/// the same `source`, hash and all, with another status (`record --state`
+/// before the tag; the import never writes a record at the source it
+/// supersedes). Then the status tags its document gave before that (empty:
+/// none): those of the newest record up its line, in that document, that
+/// neither mark covers, which the import wrote from the document; `None`
+/// when the line ends at a tagged record, so nobody knows.
 fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>> {
     let mut cur = r;
     let mut hand = false;
     for _ in 0..64 {
-        let tagged = cur.meta.tags.iter().any(|t| t == BY_HAND);
+        let tagged = cur
+            .meta
+            .tags
+            .iter()
+            .any(|t| t == BY_HAND || t == MOVED_BY_KTB);
         let prior = cur
             .meta
             .supersedes
