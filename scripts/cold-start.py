@@ -6,12 +6,14 @@ It also times `status` and `recall <id>` in a repo with 400 records and prints
 their median CPU time. The `status` figure must stay under 30 ms CPU, or
 80 ms on macOS, where the same work costs three to five times the CPU
 (COLD_START_CPU_LIMIT_MS overrides it, for tests); `recall <id>` is measured
-only (dec-ghxnrr). COLD_START_RUNS sets the runs per command (default 50).
+only (dec-ghxnrr). Last comes the size of the binary, under 28 MB on Linux and
+measured only elsewhere (COLD_START_SIZE_LIMIT_MB overrides it). COLD_START_RUNS sets the runs per command (default 50).
 Where Python has no `resource` module (Windows), it skips that line and keeps
 the 20 ms check."""
 import os, statistics, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bench_lines import bench  # noqa: E402
 from bench_records import RECORDS, write_records  # noqa: E402
 
 try:
@@ -22,6 +24,9 @@ except ImportError:
 BUDGET_MS, RUNS = 20.0, int(os.environ.get("COLD_START_RUNS") or 50)
 CPU_LIMIT_MS = float(os.environ.get("COLD_START_CPU_LIMIT_MS")
                      or (80 if sys.platform == "darwin" else 30))
+# 10% over the 25.34 MB CI built on 2026-12-13 (dec-5zr3bq).
+SIZE_LIMIT_MB = float(os.environ.get("COLD_START_SIZE_LIMIT_MB")
+                      or (28 if sys.platform == "linux" else "inf"))
 exe = os.path.abspath(sys.argv[1])
 # An instrumented ktb (cargo llvm-cov) writes its profile where this says, not into the test repo.
 PROFILE = {k: os.environ[k] for k in ("LLVM_PROFILE_FILE",) if k in os.environ}
@@ -51,6 +56,7 @@ with tempfile.TemporaryDirectory() as d:
 status = sorted(t for t, c in times if c == "status")
 med, p95 = statistics.median(status), status[max(int(len(status) * 0.95) - 1, 0)]
 print(f"ktb status: median {med:.2f} ms, p95 {p95:.2f} ms (budget {BUDGET_MS} ms)")
+bench("status, empty repo: wall", med, "ms")
 
 # A git repo with RECORDS records, committed and synced with embeddings off.
 cpu_ok = True
@@ -84,6 +90,11 @@ else:
     print(f"{RECORDS} records: status median {cpu['status']:.1f} ms CPU "
           f"(limit {CPU_LIMIT_MS:g} ms{'' if cpu_ok else ', OVER'}), "
           f"recall <id> median {cpu['recall <id>']:.1f} ms CPU (measured only)")
-size = os.path.getsize(exe)
-print(f"binary: {size / 1e6:.2f} MB")
-sys.exit(0 if med < BUDGET_MS and cpu_ok else 1)
+    for name, ms in cpu.items():
+        bench(f"{name}, {RECORDS} records: CPU", ms, "ms")
+size = os.path.getsize(exe) / 1e6
+size_ok = size < SIZE_LIMIT_MB
+limit = "measured only" if SIZE_LIMIT_MB == float("inf") else f"limit {SIZE_LIMIT_MB:g} MB{'' if size_ok else ', OVER'}"
+print(f"binary: {size:.2f} MB ({limit})")
+bench("binary size", size, "MB")
+sys.exit(0 if med < BUDGET_MS and cpu_ok and size_ok else 1)

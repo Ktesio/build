@@ -69,11 +69,9 @@ impl Repo {
             })
             .to_string(),
         );
-        std::fs::copy(
-            root().join("scripts/bench-recall.py"),
-            r.path().join("scripts/bench-recall.py"),
-        )
-        .unwrap();
+        for f in ["scripts/bench-recall.py", "scripts/bench_lines.py"] {
+            std::fs::copy(root().join(f), r.path().join(f)).unwrap();
+        }
         r.commit();
         r
     }
@@ -121,7 +119,10 @@ impl Repo {
             .env("HOME", self.dir.join("home"))
             .env("KTESIO_HOME", self.dir.join("home/.ktesio"))
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
+            // Importing the shared module must not leave a file in the repo.
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .env_remove("GITHUB_ACTIONS")
+            .env_remove("BENCH_OUT")
             .output()
             .expect("python3 runs");
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();

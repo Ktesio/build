@@ -28,7 +28,45 @@ jobs:
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
+      - name: Keep the figures
+        run: echo "BENCH_OUT=$RUNNER_TEMP/bench.jsonl" >> "$GITHUB_ENV"
       - name: Up to 10,000 records and 50,000 files (measured only)
         run: python3 scripts/bench-scale.py target/release/ktb --tier full
       - name: The same with the embedding model on (measured only)
         run: python3 scripts/bench-scale.py target/release/ktb --tier full --model minishlab/potion-base-8M
+      - name: Benchmark figures of this run
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        run: python3 scripts/bench-trend.py show "$BENCH_OUT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        with:
+          name: bench-scale
+          path: ${{ env.BENCH_OUT }}
+          if-no-files-found: ignore
+          overwrite: true # by a re-run
+          retention-days: 90
+
+  trend:
+    # Reads the figures `ci` kept for the last 30 green runs on main and fails
+    # when one rose (dec-5zr3bq). Runs from before they were kept have none.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Figures of main's last 30 green runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir history
+          runs=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 30 --json databaseId --jq '.[].databaseId')
+          for id in $runs; do
+            gh run download "$id" --name bench --dir "history/$id" || echo "run $id kept no figures"
+          done
+      - name: No figure rose
+        run: python3 scripts/bench-trend.py history >> "$GITHUB_STEP_SUMMARY"

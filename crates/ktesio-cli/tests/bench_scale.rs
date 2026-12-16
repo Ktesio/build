@@ -92,8 +92,8 @@ fn a_ratio_over_its_limit_fails() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     for (name, unit) in [
-        ("recall <id>, 60 records: CPU", "ms"),
-        ("sync (first), 30 files: peak memory", "MB"),
+        ("bench-scale: recall <id>, 60 records: CPU", "ms"),
+        ("bench-scale: sync (first), 30 files: peak memory", "MB"),
     ] {
         let b = bench
             .iter()

@@ -62,6 +62,7 @@ fn bench_pack_prints_a_no_change_sync_and_a_parallel_recall_batch() {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("BENCH_PACK_MODEL", "off")
         .env("BENCH_PACK_RUNS", "2")
+        .env_remove("BENCH_OUT")
         .output()
         .expect("python3 runs");
     let stdout = String::from_utf8_lossy(&out.stdout);

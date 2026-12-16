@@ -33,6 +33,9 @@ fn cold_start(cpu_limit_ms: &str) -> (Option<i32>, String, String) {
         .arg(env!("CARGO_BIN_EXE_ktb"))
         .env("COLD_START_RUNS", "2")
         .env("COLD_START_CPU_LIMIT_MS", cpu_limit_ms)
+        // A debug binary is several times the size of a release one.
+        .env("COLD_START_SIZE_LIMIT_MB", "100000")
+        .env_remove("BENCH_OUT")
         .output()
         .expect("python3 runs");
     let stdout = String::from_utf8_lossy(&out.stdout);

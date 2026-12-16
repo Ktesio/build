@@ -18,8 +18,10 @@ Usage: bench-scale.py path/to/ktb [--tier pr|full] [--model SPEC] [--runs N]
   --tier full  up to 10,000 records and 50,000 files
   --records, --files  the sizes, smallest first, in place of the tier's
   --model SPEC  `[index] model`; "off", the default, needs no network
-BENCH_SCALE_RATIO_LIMIT sets one limit for every ratio, for tests.
-Exit: 0 ok, 1 a ratio at or over its limit in LIMITS, or a command that failed.
+BENCH_SCALE_RATIO_LIMIT sets one limit for every ratio, and
+BENCH_SCALE_PEAK_LIMIT_MB one for every peak, for tests.
+Exit: 0 ok, 1 a ratio at or over its limit in LIMITS, a peak at or over its
+limit in PEAK_LIMITS_MB, or a command that failed.
 """
 import argparse, json, os, shutil, statistics, subprocess, sys, tempfile
 
@@ -31,6 +33,9 @@ TIERS = {"pr": ([400, 2000], [500, 5000]), "full": ([400, 2000, 10_000], [1000, 
 # Empty: measured only. The change that makes a command stop growing with the
 # repo adds its ratio here, from the figures CI prints (dec-tbrb4j).
 LIMITS = {}
+# {"command, size axis": MB}. Set one at 1.25 times the figure CI prints for it
+# (dec-5zr3bq); "sync (first), 5000 files" is the one to start with.
+PEAK_LIMITS_MB = {}
 # ru_maxrss in a megabyte: bytes on macOS, kilobytes elsewhere.
 RSS_UNIT = 1e6 if sys.platform == "darwin" else 1e3
 
@@ -58,6 +63,7 @@ def write_sources(root, n):
 class Bench:
     def __init__(self, ktb, tmp, model, runs):
         self.ktb, self.tmp, self.model, self.runs = ktb, tmp, model, runs
+        self.over = False  # a peak over its limit
         self.figures = {}  # (axis, size, command) -> [(cpu ms, peak MB)]
         home = os.path.join(tmp, "home")
         os.makedirs(home)
@@ -177,7 +183,12 @@ class Bench:
             if (a, size) != (axis, n):
                 continue
             cpu, peak = self.cpu(a, n, command), max(m for _, m in self.figures[(a, n, command)])
-            print(f"{n} {a}: {command} median {cpu:.1f} ms CPU, peak {peak:.1f} MB")
+            limit = float(os.environ.get("BENCH_SCALE_PEAK_LIMIT_MB") or
+                          PEAK_LIMITS_MB.get(f"{command}, {n} {a}{on}", "inf"))
+            over = peak >= limit
+            self.over = self.over or over
+            note = "" if limit == float("inf") else f" (limit {limit:g} MB{', OVER' if over else ''})"
+            print(f"{n} {a}: {command} median {cpu:.1f} ms CPU, peak {peak:.1f} MB{note}")
             bench(f"{command}, {n} {a}{on}: CPU", cpu, "ms")
             bench(f"{command}, {n} {a}{on}: peak memory", peak, "MB")
         sys.stdout.flush()
@@ -221,7 +232,7 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    forced, ok = os.environ.get("BENCH_SCALE_RATIO_LIMIT"), True
+    forced, ok = os.environ.get("BENCH_SCALE_RATIO_LIMIT"), not b.over
     for name, ratio in b.ratios().items():
         limit = float(forced) if forced else LIMITS.get(name)
         over = limit is not None and ratio >= limit

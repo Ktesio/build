@@ -18,6 +18,7 @@ BENCH_PACK_RUNS the runs of the no-change sync (default 5).
 import os, shutil, subprocess, sys, tempfile, time, json, glob, statistics
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bench_lines import bench as bench_line  # noqa: E402
 from bench_records import RECORDS, text, write_records  # noqa: E402
 
 try:
@@ -152,6 +153,8 @@ def bench(ktesio, want, sized, repo):
     worst = max(worst, ms)
     print(f"  pack after edit {ms:6.1f} ms wall")
     print(f"worst pack: {worst:.0f} ms (budget {BUDGET_MS} ms)")
+    bench_line("cold index: wall", cold, "ms")
+    bench_line("worst pack: wall", worst, "ms")
 
     # A fixed set of 400 generated records, committed and synced, so the lines
     # below load as many records as a real repo does and stay comparable across
@@ -162,11 +165,16 @@ def bench(ktesio, want, sized, repo):
     run(ktesio, "sync", "--json")
     runs = int(os.environ.get("BENCH_PACK_RUNS") or 5)
     wall, used = sync_no_change(repo, ktesio, env, runs)
+    if used is not None:
+        bench_line("sync (no change): CPU", used, "ms")
     used = "CPU n/a" if used is None else f"{used:.0f} ms CPU"
     print(f"sync (no change): median {wall:.0f} ms wall, {used}, "
           f"{runs} runs, {RECORDS} records (measured only)")
     one = statistics.median(recall_batch(repo, ktesio, env, [q])[0] for q in QUERIES)
     batch, used = recall_batch(repo, ktesio, env, QUERIES)
+    bench_line(f"{PARALLEL} parallel recall --text: wall", batch, "ms")
+    if used is not None:
+        bench_line(f"{PARALLEL} parallel recall --text: CPU", used, "ms")
     used = "CPU n/a" if used is None else f"{used:.0f} ms CPU in all"
     print(f"{PARALLEL} parallel recall --text: {batch:.0f} ms wall for the batch, "
           f"{used}, one call alone {one:.0f} ms (measured only)")

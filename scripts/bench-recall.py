@@ -23,6 +23,8 @@ without --model.
 """
 import argparse, glob, json, math, os, shutil, statistics, subprocess, sys, tempfile, time
 
+from bench_lines import bench
+
 # Floors for the repo's own model on the pinned corpus, as {k: min hit@k}. Each sits above
 # the no-model result, so broken embeddings fail. "measured" in bench-recall.json holds the
 # hits both ways ("on" the repo's own model, "off" none), the same on Linux and macOS.
@@ -101,6 +103,8 @@ def summary(name, rows):
     at = " ".join(f"hit@{k} {hits(rows, k)}/{n} {hits(rows, k) / n:.0%}" for k in (1, 3, 5))
     mrr = sum(1 / r[2] for r in rows if r[2]) / n
     print(f"{name}: {at} MRR {mrr:.3f} median {statistics.median(r[4] for r in rows):.0f} ms/call")
+    for k in (1, 5):
+        bench(f"{name} hit@{k} of {n}", hits(rows, k), "hits")
 
 def gate(name, rows, floors):
     """The corpus figures, then what missed; False under a floor."""

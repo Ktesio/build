@@ -1,0 +1,21 @@
++++
+id = "dec-5zr3bq"
+kind = "decision"
+title = "Benchmark figures are kept as artifacts of each main run, and binary size has a limit"
+created = "2026-12-16"
+links = ["implements:int-asf52b", "depends_on:dec-tbrb4j", "depends_on:dec-ghxnrr"]
+paths = ["scripts/bench-trend.py", "scripts/bench_lines.py", "scripts/cold-start.py", ".github/workflows/ci.yml", ".github/workflows/scale.yml"]
+tags = ["bench", "perf", "ci"]
++++
+
+Each script that measures `ktb` itself (cold start, pack, recall, scale, system calls) prints its figures as `BENCH` JSON lines and appends them to the file `BENCH_OUT` names. CI's `check` job shows that file in the job summary and keeps it as the artifact `bench` for 90 days. The weekly `scale` workflow downloads it for the last 30 green `ci` runs on main, and `scripts/bench-trend.py` fails that run when the median of the last 7 is at least 2 times the median of all for a time, or 1.25 times for a size in MB. Under 14 runs it only shows the table.
+
+Why artifacts: they need no new service, no commit by a bot, no branch to push to and no token that writes. 90 days is the longest a public repo keeps them, and 30 runs of main take about a week or two, so the window is always there.
+
+Why 2 times: hosted runners come in kinds, and the same code's `status` CPU is 5.3 ms on one and up to 10.5 ms on another (dec-ghxnrr). Seven runs on the slower kind would pass 1.5 times with nothing changed. Sizes do not depend on the runner.
+
+Limits:
+- Binary size: under 28 MB on Linux, 10% over the 25.34 MB CI built on 2026-12-13, in `scripts/cold-start.py`. Not limited elsewhere, where the file format adds its own size.
+- Peak memory: `PEAK_LIMITS_MB` in `scripts/bench-scale.py` is empty until CI has printed a figure. Set `sync (first), 5000 files` at 1.25 times that figure. An arm64 container gave 44 MB, which says nothing exact about the x86_64 runner.
+
+Not chosen: a data branch or file on main, which needs a bot that pushes past the signed-commit rule; an issue opened by the workflow, which needs a write token where a failed run already tells the owner; comparing each pull request with main, whose runner may be of another kind.

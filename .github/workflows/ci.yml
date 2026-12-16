@@ -30,7 +30,10 @@ jobs:
       # Includes the budget tests: skill and agent files, tool schemas.
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 30 ms), plus recall CPU (measured only)
+      # Each bench script below appends its figures to this file.
+      - name: Keep the figures
+        run: echo "BENCH_OUT=$RUNNER_TEMP/bench.jsonl" >> "$GITHUB_ENV"
+      - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 30 ms) and binary size (< 28 MB), plus recall CPU (measured only)
         run: python3 scripts/cold-start.py target/release/ktb
       - name: Context pack budget on a 100k-line repo (< 1 s), plus a no-change sync and 8 parallel recalls (measured only)
         run: python3 scripts/bench-pack.py target/release/ktb
@@ -49,6 +52,18 @@ jobs:
           python3 scripts/bench-e2e.py target/release/ktb --host solution
           BENCH_FAIL_FIRST=1 python3 scripts/bench-e2e.py target/release/ktb --host solution
           BENCH_FAIL_TIER=fast python3 scripts/bench-e2e.py target/release/ktb --host solution
+      # The artifact of each green run on main is the history scale.yml reads.
+      - name: Benchmark figures of this run
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        run: python3 scripts/bench-trend.py show "$BENCH_OUT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        with:
+          name: bench
+          path: ${{ env.BENCH_OUT }}
+          if-no-files-found: ignore
+          overwrite: true # by a re-run
+          retention-days: 90
 
   msrv:
     # The minimum Rust that Cargo.toml declares (rust-version) still builds
