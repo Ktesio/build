@@ -70,6 +70,7 @@ impl Repo {
             .to_string(),
         );
         for f in ["scripts/bench-recall.py", "scripts/bench_lines.py"] {
+            // Not run: python3 reads them.
             std::fs::copy(root().join(f), r.path().join(f)).unwrap();
         }
         r.commit();

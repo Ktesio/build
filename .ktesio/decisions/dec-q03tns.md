@@ -8,7 +8,7 @@ paths = ["crates/ktesio-cli/tests/support/exe.rs", "crates/ktesio-cli/tests/exec
 tags = ["test"]
 +++
 
-A file a test runs, such as a stand-in host, a git hook, a shim or a copy of `ktb`, is written by a child process: `write_exe` and `copy_exe` in `crates/ktesio-cli/tests/support/exe.rs`, which other crates' tests include by path. `crates/ktesio-cli/tests/exec_writes.rs` fails a test that sets such a mode on a file itself or copies `ktb` with `fs::copy`; a folder or a file that never runs says so in a `// Not run:` line above.
+A file a test runs, such as a stand-in host, a git hook, a shim or a copy of `ktb`, is written by a child process: `write_exe` and `copy_exe` in `crates/ktesio-cli/tests/support/exe.rs`, which other crates' tests include by path. `crates/ktesio-cli/tests/exec_writes.rs` reads every file under a `tests` folder, shared helpers included, and every `src` file with unit tests. It fails on a literal mode that lets the owner write and run, on the `chmod` program and, under `tests`, on any `fs::copy`, since a copy keeps the mode. A folder or a file that never runs says so in a `// Not run:` line above.
 
 Why: tests of one binary run on threads. While one thread holds the file open for writing, a process another thread starts inherits a copy of the descriptor until its exec, and Linux refuses to run a file that is open for writing (ETXTBSY). When `ktb` was the one running it, the error turned into a wrong answer, so the failure named something else. In a Linux container, 8 threads that each write and run 25 scripts hit it in 20 of 20 runs; written by a child, in none of 20.
 

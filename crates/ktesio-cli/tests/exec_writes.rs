@@ -7,8 +7,10 @@ mod exe;
 
 use std::path::{Path, PathBuf};
 
-/// Every Rust file of the workspace with tests in it, and its text.
-fn files_with_tests() -> Vec<(PathBuf, String)> {
+/// Every Rust file under `crates/` that holds test code, and its text: all
+/// under a `tests` folder, shared helpers included, and the ones under `src`
+/// with tests in them.
+fn test_files() -> Vec<(PathBuf, String)> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut out = Vec::new();
     let mut todo = vec![crates.to_path_buf()];
@@ -19,8 +21,9 @@ fn files_with_tests() -> Vec<(PathBuf, String)> {
                 todo.push(p);
             } else if p.extension().is_some_and(|e| e == "rs") {
                 let text = std::fs::read_to_string(&p).unwrap();
-                if text.contains("#[test]") {
-                    out.push((p, text));
+                let p = p.strip_prefix(crates).unwrap();
+                if in_tests(p) || text.contains("#[test]") {
+                    out.push((p.to_path_buf(), text));
                 }
             }
         }
@@ -29,25 +32,35 @@ fn files_with_tests() -> Vec<(PathBuf, String)> {
     out
 }
 
+fn in_tests(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == "tests")
+}
+
 /// The lines that make a file the process wrote runnable: a mode its owner
-/// may write and run, or a copy of `ktb`. One that is never run says so in a
+/// may write and run, the `chmod` program or, in a `tests` folder, any copy,
+/// since a copy keeps the mode. One that is never run says so in a
 /// `// Not run: ...` line above.
-fn written_here(text: &str) -> Vec<usize> {
+fn written_here(text: &str, in_tests: bool) -> Vec<usize> {
     let lines: Vec<&str> = text.lines().collect();
-    let runnable = |l: &str| {
-        ["from_mode(0o", "set_mode(0o"].iter().any(|call| {
-            l.split(call).skip(1).any(|r| {
-                let digits = r.split(|c: char| !c.is_digit(8)).next().unwrap();
+    let runnable = |i: usize| {
+        ["from_mode(", "set_mode(", ".mode("].iter().any(|call| {
+            lines[i].split(call).skip(1).any(|r| {
+                // rustfmt may put the argument on a line of its own.
+                let next = lines.get(i + 1).copied().unwrap_or_default();
+                let arg = if r.is_empty() { next } else { r }.trim();
+                let digits = arg.strip_prefix("0o").unwrap_or_default();
+                let digits = digits.split(|c: char| !c.is_digit(8)).next().unwrap();
                 u32::from_str_radix(digits, 8).is_ok_and(|m| m & 0o300 == 0o300)
             })
         })
     };
-    let copied = |l: &str| {
-        l.split_once("fs::copy(")
-            .is_some_and(|(_, r)| r.starts_with("ktb()") || r.contains("CARGO_BIN_EXE_ktb"))
-    };
     (0..lines.len())
-        .filter(|&i| runnable(lines[i]) || copied(lines[i]))
+        .filter(|&i| !lines[i].trim().starts_with("//"))
+        .filter(|&i| {
+            runnable(i)
+                || lines[i].contains("\"chmod\"")
+                || (in_tests && lines[i].contains("fs::copy("))
+        })
         .filter(|&i| i == 0 || !lines[i - 1].trim().starts_with("// Not run: "))
         .map(|i| i + 1)
         .collect()
@@ -57,11 +70,14 @@ fn written_here(text: &str) -> Vec<usize> {
 /// its own process.
 #[test]
 fn executables_are_written_by_a_child() {
-    let found: Vec<String> = files_with_tests()
+    let files = test_files();
+    let helper = Path::new("tests/support/exe.rs");
+    assert!(files.iter().any(|(p, _)| p.ends_with(helper)));
+    let found: Vec<String> = files
         .into_iter()
-        .filter(|(p, _)| !p.ends_with("tests/exec_writes.rs"))
+        .filter(|(p, _)| !p.ends_with(helper) && !p.ends_with("tests/exec_writes.rs"))
         .flat_map(|(p, t)| {
-            written_here(&t)
+            written_here(&t, in_tests(&p))
                 .into_iter()
                 .map(move |n| format!("{}:{n}", p.display()))
         })
@@ -72,20 +88,36 @@ fn executables_are_written_by_a_child() {
     );
 }
 
-/// int-asf52b#ac16: the scan sees a mode, a copy and nothing else.
+/// int-asf52b#ac16: the scan sees each way to make a program, however
+/// rustfmt breaks the call, and nothing else.
 #[test]
 fn a_write_in_the_test_process_is_flagged() {
-    let t = "std::fs::set_permissions(&p, Permissions::from_mode(0o755)).unwrap();
-p.set_mode(0o700);
-std::fs::copy(ktb(), &to).unwrap();
-std::fs::copy(env!(\"CARGO_BIN_EXE_ktb\"), &to).unwrap();
-std::fs::copy(a, b).unwrap();
-Permissions::from_mode(0o644);
-Permissions::from_mode(0o555);
-// Not run: a folder.
-Permissions::from_mode(0o755);
-";
-    assert_eq!(written_here(t), [1, 2, 3, 4]);
+    for flagged in [
+        "std::fs::set_permissions(&p, Permissions::from_mode(0o755)).unwrap();",
+        "p.set_mode(0o700);",
+        "    Permissions::from_mode(\n        0o755,\n    )",
+        "OpenOptions::new().write(true).create(true).mode(0o755).open(&p)",
+        "Command::new(\"chmod\").args([\"+x\", &p]).status()",
+        "std::fs::copy(ktb(), &to).unwrap();",
+        "std::fs::copy(env!(\"CARGO_BIN_EXE_ktb\"), &to).unwrap();",
+        "let exe = env!(\"CARGO_BIN_EXE_ktb\"); std::fs::copy(exe, &to).unwrap();",
+        "std::fs::copy(\n    stand_in,\n    &to,\n)",
+    ] {
+        assert_eq!(written_here(flagged, true), [1], "{flagged}");
+    }
+    for fine in [
+        "Permissions::from_mode(0o644);",
+        "Permissions::from_mode(0o555);",
+        "OpenOptions::new().mode(0o600)",
+        "// Not run: a folder.\nPermissions::from_mode(0o755);",
+        "// Not run: text.\nstd::fs::copy(a, b).unwrap();",
+        "/// `from_mode(0o755)` in a comment",
+        "let script = \"#!/bin/sh\\nchmod 755 x\\n\";",
+    ] {
+        assert!(written_here(fine, true).is_empty(), "{fine}");
+    }
+    // Product code beside unit tests copies files that are its business.
+    assert!(written_here("std::fs::copy(a, b)?;", false).is_empty());
 }
 
 struct Tmp(PathBuf);
