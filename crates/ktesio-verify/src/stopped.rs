@@ -19,8 +19,15 @@ pub(crate) enum Op {
 #[derive(Debug)]
 pub(crate) struct Stopped {
     pub(crate) op: Op,
-    /// The commits a cherry-pick or revert of several has not come to yet,
-    /// each its id and subject.
+    list: List,
+}
+
+/// What the sequencer has listed of a cherry-pick or revert of several.
+#[derive(Debug, Default)]
+struct List {
+    /// Commits to revert, not to pick.
+    revert: bool,
+    /// The ones it has not come to yet, each its id and subject.
     rest: Vec<String>,
 }
 
@@ -71,25 +78,34 @@ pub(crate) fn operation(root: &Path) -> Result<Option<Stopped>> {
     } else {
         None
     };
-    Ok(op.map(|op| Stopped {
-        op,
-        rest: match op {
-            Op::CherryPick | Op::Revert => rest(&dir),
-            _ => Vec::new(),
-        },
-    }))
+    let list = match op {
+        Some(Op::CherryPick) => List::read(&dir),
+        // `git revert` of one commit leaves a list of picks as it was.
+        Some(Op::Revert) => Some(List::read(&dir))
+            .filter(|l| l.revert)
+            .unwrap_or_default(),
+        _ => List::default(),
+    };
+    Ok(op.map(|op| Stopped { op, list }))
 }
 
-/// The lines of the sequencer's list (`pick <id> <subject>`) after the one
-/// it stopped at, the first. No list: one commit was asked for.
-fn rest(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join("sequencer/todo"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .skip(1)
-        .filter_map(|l| l.split_once(' ').map(|(_, c)| c.trim().to_string()))
-        .collect()
+impl List {
+    /// Its lines are `pick <id> <subject>`, or `revert`, and the first is
+    /// where it stopped. No list: one commit was asked for.
+    fn read(dir: &Path) -> List {
+        let todo = std::fs::read_to_string(dir.join("sequencer/todo")).unwrap_or_default();
+        let mut lines = todo
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .peekable();
+        List {
+            revert: lines.peek().is_some_and(|l| l.starts_with("revert ")),
+            rest: lines
+                .skip(1)
+                .filter_map(|l| l.split_once(' ').map(|(_, c)| c.trim().to_string()))
+                .collect(),
+        }
+    }
 }
 
 /// How many paths or commits a refusal names.
@@ -109,7 +125,7 @@ pub(crate) fn refusal(
     commit: bool,
     to: To,
 ) -> Option<String> {
-    let rest: &[String] = stopped.map_or(&[], |s| &s.rest);
+    let rest: &[String] = stopped.map_or(&[], |s| &s.list.rest);
     // What it is, its git command, and whether `--quit` keeps its changes.
     let op = match stopped.map(|s| s.op) {
         Some(Op::Merge) => return None,
@@ -163,22 +179,21 @@ pub(crate) fn refusal(
     let dropped = if rest.is_empty() {
         String::new()
     } else {
+        let (done, again) = match stopped.is_some_and(|s| s.list.revert) {
+            true => ("reverted", "git revert"),
+            false => ("picked", "git cherry-pick"),
+        };
         let ids: Vec<&str> = rest.iter().filter_map(|c| c.split(' ').next()).collect();
         format!(
-            ". `--quit` also drops the {} commit(s) not {} yet ({}): {}",
+            ". `--quit` also drops the {} commit(s) not {done} yet ({}): {}",
             rest.len(),
-            if git == "git revert" {
-                "reverted"
-            } else {
-                "picked"
-            },
             some(rest, "; "),
             if ids.len() > SHOWN {
                 format!(
-                    "copy them from `sequencer/todo` in the git dir first, and `{git}` them after verify's commit"
+                    "copy them from `sequencer/todo` in the git dir first, and `{again}` them after verify's commit"
                 )
             } else {
-                format!("after verify's commit, run `{git} {}`", ids.join(" "))
+                format!("after verify's commit, run `{again} {}`", ids.join(" "))
             }
         )
     };

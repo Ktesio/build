@@ -300,6 +300,47 @@ fn the_advice_names_the_picks_quit_drops() {
     assert!(r.at.join("src/s.txt").exists() && r.at.join("src/p.txt").exists());
 }
 
+/// int-t08761#ac6, int-t08761#ac20: a list left by a pick or revert whose
+/// stopped commit was made by hand is not a later single one's: a revert
+/// beside left picks is verify's, and what a pick's `--quit` drops is named
+/// with the command its own lines say.
+#[test]
+fn a_list_left_behind_keeps_its_own_verb() {
+    let r = Repo::new("left-picks", &[]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later z");
+    r.stops(&["cherry-pick", "side~1", "side"]);
+    r.put("src/a.txt", "both\n");
+    r.commit("by hand");
+    r.git(&["revert", "-n", "HEAD~1"]);
+    let v = r.ok(COMMIT, "");
+    assert_eq!(v["sha"], r.state().0, "{v}");
+    r.git(&["cherry-pick", "--continue"]);
+    assert_eq!(r.git(&["show", "HEAD:src/s.txt"]), "side");
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+
+    let r = Repo::new("left-reverts", &[]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later z");
+    r.put("src/a.txt", "later\n");
+    r.commit("later a");
+    r.stops(&["revert", "--no-edit", "HEAD~2", "HEAD~1"]);
+    r.put("src/a.txt", "both\n");
+    r.commit("by hand");
+    r.stops(&["cherry-pick", "side~1"]);
+    r.put("src/a.txt", "picked\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(
+        COMMIT,
+        &[
+            "a cherry-pick",
+            "not reverted yet",
+            "later z",
+            "run `git revert ",
+        ],
+    );
+}
+
 /// int-t08761#ac5: a stash pop leaves no operation behind, only its
 /// unmerged paths: once each is added, the change is the task's to commit.
 #[test]
