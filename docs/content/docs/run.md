@@ -119,6 +119,7 @@ The run stops on its own:
 
 - when the goal is done;
 - when every intent left is unfinished after its session, or waits on one that is. An unfinished intent is passed over, so intents that don't depend on it still get their session. The reason lists each one with the last line of its session's reply;
+- when the host failed in a session, as in [When an attempt goes wrong](#when-an-attempt-goes-wrong): an error from its model API with a status (a rate limit, a spent quota), or an exit with no output, no change and no commit. No other intent gets a session, and `stopped` is `host unavailable: <error>`. Run the same command again once the host is back;
 - when every intent left is on hold;
 - when the cap is reached. Nothing new starts once the metered spend reaches it. A session that reaches it while running is asked about first, as described below;
 - when a call reports no usage at all, or no cost while the only cap is in USD, since the cap can't be enforced after that. Codex reports tokens only, so use `--max-tokens` there;

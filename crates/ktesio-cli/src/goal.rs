@@ -489,6 +489,8 @@ fn drive(
     // Parts not done after their session, and why: passed over, so parts
     // that don't depend on them still get built.
     let mut blocked: Vec<(String, String)> = Vec::new();
+    // The last session's host failed: it would fail the next one too.
+    let mut down: Option<String> = None;
     let mut asker = crate::cap::Asker {
         store,
         run: id,
@@ -512,6 +514,10 @@ fn drive(
         };
         if view.done {
             out.pass = true;
+            break;
+        }
+        if let Some(why) = down {
+            out.stopped = why;
             break;
         }
         let max = *budget.get_or_insert(2 * view.of.saturating_sub(view.done_n).max(1));
@@ -669,6 +675,13 @@ fn drive(
             );
             break;
         }
+        // With no error from its API, "nothing done" is read off the work
+        // tree, which doesn't show the commits of the session's nested runs.
+        down = crate::runner::host_down(&ex).filter(|_| {
+            !ex.error.is_empty()
+                || ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
+                    .is_ok_and(|h| h.trim() == base)
+        });
         if !done {
             let why = ex
                 .reply

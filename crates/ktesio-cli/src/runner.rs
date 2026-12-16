@@ -519,19 +519,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             // no verify, no outcome, the task keeps its state and the run
             // stops; a quota or an outage outlasts any retry here. A host
             // that exited on a signal ktb caught too was interrupted.
-            let host_down = match &ex {
-                Err(e) => Some(e.to_string()),
-                Ok(e) if e.host_failed && !e.interrupted && signal::caught().is_none() => Some(
-                    [e.error.trim(), e.reply.trim()]
-                        .into_iter()
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("it exited with no reply")
-                        .to_string(),
-                ),
-                Ok(_) => None,
+            let down = match &ex {
+                Err(e) => Some(format!("host unavailable: {e}")),
+                Ok(e) => host_down(e),
             };
-            if let Some(why) = host_down {
-                let why = format!("host unavailable: {why}");
+            if let Some(why) = down {
                 tr.status = "unavailable".into();
                 tr.attempts.push(Attempt {
                     tier: t.tier.clone(),
@@ -756,6 +748,19 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Why nothing more may start on this host, when a call to it failed for
+/// the host's sake (dec-y7ng4d) and not because ktb was told to stop.
+pub(crate) fn host_down(ex: &ktesio_hosts::ExecOut) -> Option<String> {
+    if !ex.host_failed || ex.interrupted || signal::caught().is_some() {
+        return None;
+    }
+    let why = [ex.error.trim(), ex.reply.trim()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("it exited with no reply");
+    Some(format!("host unavailable: {why}"))
 }
 
 /// Stash the tree's uncommitted work (`.ktesio` stays) as `msg` and return
