@@ -2,6 +2,9 @@
 //! to it, against a stand-in for the site's install script. No network.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -36,17 +39,10 @@ fn check(name: &str, update: &str) -> (i32, String) {
         d = t.0.display()
     );
     std::fs::write(t.0.join("install.sh"), installer).unwrap();
-    // Written by a child: a script this process wrote can be "busy".
-    let ok = Command::new("sh")
-        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(t.0.join("bin/curl"))
-        .arg(format!(
-            "#!/bin/sh\ncat '{}'\n",
-            t.0.join("install.sh").display()
-        ))
-        .status()
-        .unwrap();
-    assert!(ok.success());
+    exe::write_exe(
+        t.0.join("bin/curl"),
+        format!("#!/bin/sh\ncat '{}'\n", t.0.join("install.sh").display()),
+    );
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-release.sh");
     let o = Command::new("sh")
         .arg(script)

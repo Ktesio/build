@@ -2,6 +2,9 @@
 //! commit, against a stand-in `gh`.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -22,14 +25,7 @@ fn wait(name: &str, answers: &[&str]) -> (i32, String, usize) {
     std::fs::create_dir_all(&t.0).unwrap();
     std::fs::write(t.0.join("answers"), answers.join("\n") + "\n").unwrap();
     let gh = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> calls\nn=$(wc -l < calls)\na=$(sed -n \"$((n))p\" answers)\n[ -n \"$a\" ] || a=$(tail -1 answers)\n[ \"$a\" != fail ] || exit 1\necho \"$a\"\n";
-    // Written by a child: a script this process wrote can be "busy".
-    let ok = Command::new("sh")
-        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(t.0.join("gh"))
-        .arg(gh)
-        .status()
-        .unwrap();
-    assert!(ok.success());
+    exe::write_exe(t.0.join("gh"), gh);
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/wait-ci.sh");
     let o = Command::new("sh")
         .arg(script)

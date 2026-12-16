@@ -2,6 +2,9 @@
 //! repo with an isolated HOME, PATH and apps folder. Each host is installed,
 //! then broken one part at a time, and the row's state and fallback follow.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -107,12 +110,7 @@ impl Sandbox {
     /// A stand-in host CLI in the sandbox's `bin`: a shell script.
     fn fake(&self, name: &str, body: &str) {
         let p = self.bin().join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        exe::write_exe(&p, format!("#!/bin/sh\n{body}\n"));
     }
 }
 

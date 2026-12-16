@@ -1,6 +1,9 @@
 //! `ktb plan --close SLICE` lists the slice's commits, and `--revert SHA`
 //! backs out exactly the ones named (dec-tpcrq0, dec-8ng09t).
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -586,13 +589,11 @@ fn reject_revert_commits_only_its_own_decision() {
 #[cfg(unix)]
 #[test]
 fn a_refusing_hook_leaves_nothing_staged() {
-    use std::os::unix::fs::PermissionsExt;
     let r = Repo::new("hook");
     let (slice, shas) = r.built(2);
     let hook = r.root().join(".git/hooks/pre-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(&hook, "#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n");
     let head = r.head();
     let err = r.refused(&["plan", "--close", &slice, "--revert", &shas[0]]);
     assert!(
@@ -753,13 +754,11 @@ fn mcp_plan_close_lists_the_commits() {
 #[cfg(unix)]
 #[test]
 fn a_refused_reject_revert_keeps_its_decision_file() {
-    use std::os::unix::fs::PermissionsExt;
     let r = Repo::new("rejecthook");
     let asm = built_on_assumption(&r);
     let hook = r.root().join(".git/hooks/pre-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(&hook, "#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n");
     let head = r.head();
     let err = r.refused(&["reject", &asm, "--revert"]);
     assert!(err.contains("git commit was refused"), "{err}");

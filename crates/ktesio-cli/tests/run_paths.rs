@@ -5,8 +5,10 @@
 //! `ktb` a terminal.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -174,8 +176,7 @@ impl Repo {
         let r = Repo { dir, path };
         for h in ["claude", "codex", "copilot", "zcode"] {
             let p = r.dir.join("bin").join(h);
-            std::fs::write(&p, HOST).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exe::write_exe(&p, HOST);
         }
         std::fs::write(r.dir.join("cmd.sh"), CMD).unwrap();
         r.git(&["init", "-q"]);

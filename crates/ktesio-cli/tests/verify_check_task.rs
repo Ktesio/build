@@ -3,6 +3,9 @@
 //! marks it done without a commit. Every other planned task that changed
 //! nothing still fails (dec-6sjths).
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -250,9 +253,7 @@ fn check_task_runs_the_whole_cargo_workspace() {
     let r = Repo::with("cargo", "");
     let fake = r.dir.join("bin/cargo");
     std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
-    std::fs::write(&fake, "#!/bin/sh\necho \"stand-in cargo $*\"\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(&fake, "#!/bin/sh\necho \"stand-in cargo $*\"\n");
     r.put("Cargo.toml", "[workspace]\nmembers = [\"crates/x\"]\n");
     r.put(
         "crates/x/Cargo.toml",

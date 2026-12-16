@@ -5,9 +5,11 @@
 
 #![cfg(unix)]
 
-use std::io::Write;
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 struct Scratch(PathBuf);
 
@@ -41,20 +43,7 @@ fn syscalls(stat: u32) -> (Option<i32>, String) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let dir = Scratch(dir);
-    // Written by a child: a file this process holds open for writing cannot
-    // run while another test's fork still has the handle.
-    let mut sh = Command::new("sh")
-        .args(["-c", "cat > strace && chmod +x strace"])
-        .current_dir(&dir.0)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    sh.stdin
-        .take()
-        .unwrap()
-        .write_all(STRACE.as_bytes())
-        .unwrap();
-    assert!(sh.wait().unwrap().success());
+    exe::write_exe(dir.0.join("strace"), STRACE);
     let cap = serde_json::json!({"open": 1, "stat": stat, "read": 2});
     let caps = serde_json::json!({"status": cap, "recall <id>": cap, "sync (no change)": cap});
     let path = std::env::var("PATH").unwrap_or_default();

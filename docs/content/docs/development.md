@@ -102,6 +102,8 @@ A test that kills a `ktb` can leave its `.profraw` file half written, and the me
 
 A test that makes a folder under the temp dir, in `tests/` or in a unit test module, removes it in a `Drop`, so it goes when an assertion fails too; a `let _ = remove_dir_all(&dir)` at the end of a test is skipped when one fails. A helper that runs `ktb` on a terminal through `script` sets `KTESIO_NO_UPDATE_CHECK=1`, and a test that starts the update check on purpose waits for its write, or the detached check writes into the folder after it is gone. `crates/ktesio-cli/tests/temp_cleanup.rs` checks the first two rules.
 
+A test that writes a program and then runs it, such as a stand-in host, a git hook or a copy of `ktb`, writes it with `write_exe` or `copy_exe` from `crates/ktesio-cli/tests/support/exe.rs`. They write from a child process; a file the test process wrote itself sometimes cannot run on Linux while another test starts a process ("Text file busy"). `crates/ktesio-cli/tests/exec_writes.rs` checks it.
+
 ## End-to-end fixtures
 
 `scripts/bench-e2e.py KTESIO --host claude|codex` runs the three fixtures in `bench/`, each in a fresh git repo:

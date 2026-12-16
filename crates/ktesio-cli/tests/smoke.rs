@@ -2,6 +2,9 @@
 //! uploaded.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -20,18 +23,13 @@ fn smoke(name: &str, broken: &str) -> (Output, Tmp) {
     let _ = std::fs::remove_dir_all(&t.0);
     std::fs::create_dir_all(t.0.join("tmp")).unwrap();
     let ktb = t.0.join("ktb");
-    // Written by a child: a script this process wrote can be "busy".
-    let body = format!(
-        "#!/bin/sh\n[ \"$1\" != {broken} ] || exit 3\nexec '{}' \"$@\"\n",
-        env!("CARGO_BIN_EXE_ktb")
+    exe::write_exe(
+        &ktb,
+        format!(
+            "#!/bin/sh\n[ \"$1\" != {broken} ] || exit 3\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_ktb")
+        ),
     );
-    let ok = Command::new("sh")
-        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(&ktb)
-        .arg(body)
-        .status()
-        .unwrap();
-    assert!(ok.success());
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/smoke.sh");
     let o = Command::new("sh")
         .arg(script)

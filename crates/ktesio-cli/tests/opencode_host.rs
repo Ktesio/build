@@ -3,6 +3,9 @@
 //! when named, and a repo whose only host is OpenCode runs on it
 //! (int-rxnxk1#ac4).
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -112,9 +115,7 @@ fn run_repo(name: &str, hosts: &[&str]) -> Tmp {
     let d = repo(name, &t);
     std::fs::create_dir_all(d.join("bin")).unwrap();
     let z = d.join("bin/zcode");
-    std::fs::write(&z, "#!/bin/sh\nexit 0\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&z, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(&z, "#!/bin/sh\nexit 0\n");
     let g = Command::new("git")
         .args(["init", "-q"])
         .current_dir(d.join("repo"))

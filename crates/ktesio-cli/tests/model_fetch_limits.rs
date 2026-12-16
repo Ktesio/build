@@ -3,7 +3,9 @@
 //! dead network does. Cites int-gr9eha.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -25,12 +27,10 @@ impl Repo {
             std::fs::create_dir_all(r.dir.join(d)).unwrap();
         }
         let curl = r.dir.join("bin/curl");
-        std::fs::write(
+        exe::write_exe(
             &curl,
             "#!/bin/sh\necho \"$*\" >> \"$FAKE_CURL_LOG\"\necho 'curl: (28) Connection timed out' >&2\nexit 28\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         std::fs::write(r.root().join("src/a.rs"), "pub fn alpha_one() {}\n").unwrap();
         if name != "init" {
             std::fs::write(r.root().join("ktesio.toml"), "").unwrap();

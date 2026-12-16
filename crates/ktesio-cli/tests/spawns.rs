@@ -5,7 +5,9 @@
 
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -66,16 +68,14 @@ impl Repo {
             .find(|p| p.is_file())
             .expect("git on PATH");
         let shim = self.dir.join("shim/git");
-        std::fs::write(
+        exe::write_exe(
             &shim,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
                 self.log().display(),
                 real.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
     fn put(&self, rel: &str, text: &str) {
         let p = self.root().join(rel);

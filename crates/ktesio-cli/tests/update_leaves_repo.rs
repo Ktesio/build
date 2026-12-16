@@ -1,6 +1,9 @@
 //! `ktb update` replaces the binary and leaves the repo's tracked files to
 //! `ktb init` (issue #159), against a file:// index and release folder.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -25,16 +28,6 @@ impl Sandbox {
         std::fs::write(self.0.join("index/kt/es/ktesio-build"), body).unwrap();
     }
     fn run_in(&self, dir: &Path, exe: &Path, args: &[&str]) -> Output {
-        // A freshly copied binary can fail to exec with ETXTBSY while another
-        // test thread forks; retry briefly.
-        for _ in 0..50 {
-            match self.cmd(dir, exe, args).output() {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                r => return r.unwrap(),
-            }
-        }
         self.cmd(dir, exe, args).output().unwrap()
     }
     fn cmd(&self, dir: &Path, exe: &Path, args: &[&str]) -> Command {
@@ -195,9 +188,7 @@ mod binary {
         std::fs::create_dir_all(rel.join(&name)).unwrap();
         let bin = rel.join(&name).join("ktb");
         let script = "#!/bin/sh\nif [ \"$1\" = init ]; then\n  echo \"$*\" > \"$HOME/init-args\"\n  case \"$*\" in *--dry-run*) ;; *) echo x > written ;; esac\n  echo '{\"steps\":[{\"path\":\".ktesio/installed\",\"state\":\"updated\"}]}'\n  exit 0\nfi\necho 'ktb 9.9.9'\n";
-        std::fs::write(&bin, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(&bin, script);
         let archive = format!("{name}.tar.gz");
         let st = Command::new("tar")
             .args(["-czf", &archive, &name])
@@ -220,7 +211,7 @@ mod binary {
     fn install_copy(dir: &Path) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let to = dir.join("ktb");
-        std::fs::copy(ktb(), &to).unwrap();
+        exe::copy_exe(ktb(), &to);
         to
     }
 

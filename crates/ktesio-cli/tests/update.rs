@@ -1,5 +1,8 @@
 //! Self-update end to end, against a file:// index and release folder.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -26,16 +29,6 @@ impl Sandbox {
         self.run_in(&self.0, exe, args)
     }
     fn run_in(&self, dir: &Path, exe: &Path, args: &[&str]) -> Output {
-        // A freshly copied binary can fail to exec with ETXTBSY while another
-        // test thread forks; retry briefly.
-        for _ in 0..50 {
-            match self.cmd(dir, exe, args).output() {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                r => return r.unwrap(),
-            }
-        }
         self.cmd(dir, exe, args).output().unwrap()
     }
     fn cmd(&self, dir: &Path, exe: &Path, args: &[&str]) -> Command {
@@ -187,7 +180,7 @@ fn dry_run_leaves_a_newer_stamp_to_the_newer_ktb() {
 fn install_copy(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let to = dir.join(ktb().file_name().unwrap());
-    std::fs::copy(ktb(), &to).unwrap();
+    exe::copy_exe(ktb(), &to);
     to
 }
 
@@ -367,9 +360,7 @@ mod binary {
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = init ]; then\n  {init}\n  exit 0\nfi\necho 'ktb 9.9.9'\n"
         );
-        std::fs::write(&bin, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(&bin, script);
         let archive = format!("{name}.tar.gz");
         let st = Command::new("tar")
             .args(["-czf", &archive, &name])

@@ -3,6 +3,9 @@
 //! folder rules and the fetch, run in a child process so their environment
 //! never leaks into the other tests.
 
+#[path = "../../ktesio-cli/tests/support/exe.rs"]
+mod exe;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -581,7 +584,6 @@ fn two_processes_fetching_one_model_both_load_it() {
         println!("child done");
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let t = Tmp::new("race");
     tiny(&t.join("hub/org/tiny/resolve/main"));
     let root = t.0.to_str().unwrap().to_string();
@@ -591,8 +593,7 @@ fn two_processes_fetching_one_model_both_load_it() {
     let bin = t.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let script = format!("#!/bin/sh\nPATH='{path}' curl \"$@\" || exit $?\n/bin/sleep 0.3\n");
-    fs::write(bin.join("curl"), script).unwrap();
-    fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(bin.join("curl"), script);
     let test = "two_processes_fetching_one_model_both_load_it";
     let kids: Vec<_> = (0..2)
         .map(|_| {

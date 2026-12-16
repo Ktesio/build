@@ -2,6 +2,9 @@
 //! the latest release the update check last saw, and when a newer `ktb`
 //! later on PATH or in mise's installs loses to it (int-8vgg6s).
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -31,12 +34,7 @@ impl Repo {
         let d = self.dir.join(dir);
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("ktb");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        exe::write_exe(&p, format!("#!/bin/sh\n{body}\n"));
         d
     }
     /// What the update check last found, as its cache file holds it.

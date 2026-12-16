@@ -3,8 +3,10 @@
 //! `--format json` events. Nothing starts a real OpenCode.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -55,8 +57,7 @@ impl Repo {
         }
         let r = Repo { dir };
         let fake = r.dir.join("bin/opencode");
-        std::fs::write(&fake, OPENCODE).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(&fake, OPENCODE);
         r.git(&["init", "-q"]);
         r.git(&["config", "user.email", "t@example.com"]);
         r.git(&["config", "user.name", "T"]);

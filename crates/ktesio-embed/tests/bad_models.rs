@@ -4,6 +4,9 @@
 //! deleted file. The fetch checks run in a child process so their
 //! environment never leaks into the other tests.
 
+#[path = "../../ktesio-cli/tests/support/exe.rs"]
+mod exe;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -517,7 +520,6 @@ fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
     // The checks below run curl, or a shell script standing in for it.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         child("http", &path);
         // A stand-in curl on PATH notes the flags it was given; in "big" mode
         // it writes a sparse file one byte over the cap and exits 0.
@@ -532,8 +534,7 @@ fn fetch_is_https_only_bounded_and_cleans_only_the_cache() {
             args.display(),
             MAX_FILE_BYTES + 1
         );
-        fs::write(bin.join("curl"), script).unwrap();
-        fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(bin.join("curl"), script);
         child("args", bin.to_str().unwrap());
         let got = fs::read_to_string(&args).unwrap();
         let got: Vec<&str> = got.lines().collect();

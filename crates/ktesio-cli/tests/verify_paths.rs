@@ -2,6 +2,9 @@
 //! retry, escalate or stop, acceptance checks, controls, review lenses,
 //! `[verify]` rules, leashes, settling assumptions, drift and the digest.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -1147,9 +1150,7 @@ fn detected_cargo_test_is_scoped_to_the_change() {
     let r = Repo::new("cargo");
     let fake = r.dir.join("bin/cargo");
     std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
-    std::fs::write(&fake, "#!/bin/sh\necho \"stand-in cargo $*\"\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(&fake, "#!/bin/sh\necho \"stand-in cargo $*\"\n");
     r.put(
         "Cargo.toml",
         "[workspace]\nmembers = [\"crates/x\", \"crates/y\", \"crates/z\"]\n",

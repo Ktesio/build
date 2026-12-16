@@ -2,6 +2,9 @@
 //! through `ktb init` with no `--host` and `ktb update`'s refresh, until
 //! `ktb init --host codex` names the host on purpose (int-tyw031).
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -321,19 +324,13 @@ fn the_history_lookup_runs_only_for_a_missing_entry() {
         .output()
         .unwrap();
     let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
-    std::fs::write(
+    exe::write_exe(
         shim.join("git"),
         format!(
             "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
             log.display()
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let first = format!("{}:", shim.display());
     let lookups = || {
         std::fs::read_to_string(&log)

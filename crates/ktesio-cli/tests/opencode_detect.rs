@@ -1,6 +1,9 @@
 //! `ktb init` detects OpenCode from PATH, its config folder or its own repo
 //! config files, never from a bare `.opencode` (int-qgbqyf#ac6).
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -83,11 +86,9 @@ fn nothing_is_not_detected() {
 
 #[test]
 fn opencode_on_path() {
-    use std::os::unix::fs::PermissionsExt;
     let d = dir("path");
     let bin = d.join("bin/opencode");
-    std::fs::write(&bin, "#!/bin/sh\necho 2.0.0\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe::write_exe(&bin, "#!/bin/sh\necho 2.0.0\n");
     assert!(detected(&d, None));
 }
 
