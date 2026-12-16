@@ -808,9 +808,15 @@ pub fn plan(
         .map(|r| (r.meta.paths.clone(), r.meta.tags.clone()))
         .collect();
 
-    let base = ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    // Empty before the first commit and with no git repo.
+    let base = if ktesio_model::in_git(&repo.root) {
+        let head = ["rev-parse", "--verify", "-q", "HEAD"];
+        ktesio_model::git_find(&repo.root, &head)?
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let tiers = host
         .and_then(|h| cfg.tiers.get(h))
         .or_else(|| cfg.tiers.values().next())
@@ -1012,7 +1018,7 @@ pub fn plan(
     let untracked = if replan {
         String::new()
     } else {
-        json(&ktesio_model::untracked(&repo.root))
+        json(&ktesio_model::untracked(&repo.root)?)
     };
     tx.execute(
         "INSERT INTO slices(id, intent, at, base, status, planning_tokens, untracked) VALUES(?1, ?2, ?3, ?4, 'open', ?5, ?6)
@@ -1455,6 +1461,10 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         None
     });
     let slice_intent = SliceIntent::then(carried, followed);
+    let commits = ktesio_model::slice_commits(&repo.root, &a.slice).unwrap_or_else(|e| {
+        warn.push(format!("the slice's commits could not be listed: {e}"));
+        Vec::new()
+    });
     Ok(PlanOut {
         slice: a.slice.clone(),
         tasks: Vec::new(),
@@ -1466,7 +1476,7 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         status: "closed".into(),
         moved,
         slice_intent,
-        commits: ktesio_model::slice_commits(&repo.root, &a.slice),
+        commits,
         reverted: Vec::new(),
     })
 }

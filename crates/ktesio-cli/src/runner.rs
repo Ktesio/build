@@ -731,13 +731,14 @@ pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
             ".",
             ":(exclude).ktesio",
         ],
-    )?;
+    )
+    .ok()?;
     // "No local changes to save" makes no stash, so an older one with the
     // same message must not be taken for it.
     if !push.contains(msg) {
         return None;
     }
-    let top = git(root, &["stash", "list", "-1", "--format=%H %s"])?;
+    let top = git(root, &["stash", "list", "-1", "--format=%H %s"]).ok()?;
     let (sha, subject) = top.trim().split_once(' ')?;
     subject.ends_with(msg).then(|| sha.to_string())
 }

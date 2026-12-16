@@ -41,6 +41,10 @@ pub struct StatusOut {
     /// review, from commit trailers: the same in every checkout of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::branch::BranchSlice>,
+    /// Why git gave no answer in a git checkout: nothing counts as cited or
+    /// built then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -102,7 +106,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     // The branch's slice comes from git, read while progress runs. A repo
     // with no intent has built nothing to review.
     let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
-    let ((next, left, statuses), review) = std::thread::scope(|s| {
+    let (p, review) = std::thread::scope(|s| {
         let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
         (p, review.and_then(|h| h.join().ok().flatten()))
@@ -112,11 +116,15 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         tiers,
         synced,
         open,
-        next,
-        left,
-        statuses,
+        next: p.next,
+        left: p.left,
+        statuses: p.table,
         skills: a.skills,
         review,
+        git: p
+            .git
+            .filter(|_| crate::in_git(&repo.root))
+            .map(|e| e.to_string()),
         findings: bad.len(),
         invalid: bad
             .into_iter()
@@ -134,11 +142,7 @@ fn progress(
     a: &StatusArgs,
     open: &Open,
     findings: usize,
-) -> (
-    crate::progress::Next,
-    Option<crate::progress::Left>,
-    Option<crate::progress::StatusTable>,
-) {
+) -> crate::progress::Progress {
     crate::progress::progress(
         &repo.root,
         records,

@@ -1314,6 +1314,9 @@ fn human_status(s: &model::StatusOut) -> String {
     if let Some(n) = &s.skills {
         o.push_str(&format!("skills    {n}\n"));
     }
+    if let Some(e) = &s.git {
+        o.push_str(&format!("git       {e}\n"));
+    }
     if let Some(r) = &s.review {
         let of = if r.intent.is_empty() {
             String::new()

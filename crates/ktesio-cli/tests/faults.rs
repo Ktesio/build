@@ -28,6 +28,8 @@ enum Fault {
     Owner,
     /// No git on PATH.
     Missing,
+    /// macOS with no developer tools: Apple's git says so and exits 1.
+    Xcrun,
     /// Every call takes this many seconds (2 at most).
     Slow(&'static str),
 }
@@ -51,8 +53,14 @@ enum Scene {
     Merge,
     /// One intent's decision, new, and nothing else.
     Records,
+    /// The same decision over `src/`, committed.
+    Committed,
     /// AGENTS.md without its Ktesio Build block.
     Agents,
+    /// A branch whose last commit carries a task this checkout never planned.
+    Elsewhere,
+    /// An assumption with one commit built on it.
+    Assumed,
 }
 use Scene::*;
 
@@ -65,28 +73,50 @@ enum Want {
     Uncached,
     /// It passes and names the new HEAD.
     Sha,
+    /// Exit 0 with these words in the reply.
+    Says(&'static str),
 }
 use Want::*;
 
 const OWNER: &str = "detected dubious ownership";
+const SAFE: &str = "git config --global --add safe.directory";
+const NO_GIT: &str = "git is not on PATH";
 const VERIFY: &[&str] = &["verify", "TASK"];
 const COMMIT: &[&str] = &["verify", "TASK", "--commit", "--tracked"];
 const TASK_COMMIT: &[&str] = &["verify", "TASK", "--commit"];
+const CHECK: &[&str] = &["check", "--all"];
+const CONFIRM: &[&str] = &["check", "--confirm", "dec-aaaaaa"];
+const DIGEST: &[&str] = &["digest", "--peek"];
+const REJECT: &[&str] = &["reject", "asm-aaaaaa", "--revert"];
+const PLAN: &[&str] = &["plan"];
+const STATUS: &[&str] = &["status"];
+const SYNC: &[&str] = &["sync"];
 
 /// `TASK` stands for the scene's task id, or free text.
 const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     // Git answers nothing.
     (VERIFY, Free, Fail, Env(OWNER)),
-    (VERIFY, Free, Owner, Env(OWNER)),
-    (VERIFY, Free, Missing, Env("git")),
+    (VERIFY, Free, Owner, Env(SAFE)),
+    (VERIFY, Free, Missing, Env(NO_GIT)),
+    (VERIFY, Free, Xcrun, Env("xcode-select --install")),
     (VERIFY, Free, Slow("0.2"), Uncached),
     (COMMIT, Free, Fail, Env(OWNER)),
     (COMMIT, Free, Owner, Env(OWNER)),
-    (COMMIT, Free, Missing, Env("git")),
+    (COMMIT, Free, Missing, Env(NO_GIT)),
+    (COMMIT, Free, Xcrun, Env("xcode-select --install")),
     (COMMIT, Free, Slow("0.2"), Sha),
     (VERIFY, Planned, Fail, Env(OWNER)),
     (TASK_COMMIT, Planned, Fail, Env(OWNER)),
-    (TASK_COMMIT, Planned, Missing, Env("git")),
+    (TASK_COMMIT, Planned, Missing, Env(NO_GIT)),
+    (CHECK, Planned, Owner, Env(SAFE)),
+    (CHECK, Planned, Missing, Env(NO_GIT)),
+    (CHECK, Planned, Xcrun, Env("xcode-select --install")),
+    (DIGEST, Planned, Owner, Env(SAFE)),
+    (PLAN, Free, Owner, Env(SAFE)),
+    (PLAN, Free, Missing, Env(NO_GIT)),
+    (STATUS, Planned, Owner, Says(SAFE)),
+    (STATUS, Planned, Missing, Says(NO_GIT)),
+    (STATUS, Planned, Xcrun, Says("xcode-select --install")),
     // One read fails.
     (VERIFY, Free, FailOn(" status "), Env(OWNER)),
     (VERIFY, Free, FailOn(" diff --raw "), Uncached),
@@ -98,14 +128,26 @@ const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     (TASK_COMMIT, Planned, FailOn(" write-tree "), Env(OWNER)),
     (TASK_COMMIT, Planned, FailOn(" grep "), Env(OWNER)),
     (TASK_COMMIT, Import, FailOn(" diff* -U0 "), Env(OWNER)),
-    (TASK_COMMIT, Landed, FailOn(" log "), Env("git log failed")),
-    (TASK_COMMIT, Moves, FailOn(" log* HEAD "), Env("git failed")),
+    (TASK_COMMIT, Landed, FailOn(" log "), Env(OWNER)),
+    (TASK_COMMIT, Moves, FailOn(" log* HEAD "), Env(OWNER)),
     (COMMIT, Merge, FailOn(" --git-dir "), Env(OWNER)),
     (COMMIT, Merge, FailOn(" diff* MERGE_HEAD "), Env(OWNER)),
     (COMMIT, Merge, FailOn(" ls-files -u "), Env(OWNER)),
     (COMMIT, Records, FailOn(" ls-tree "), Env(OWNER)),
     (VERIFY, Agents, FailOn("AGENTS.md "), Env(OWNER)),
+    (VERIFY, Elsewhere, FailOn(" log "), Env(OWNER)),
+    (CHECK, Records, FailOn(" log --since"), Env(OWNER)),
+    (CONFIRM, Committed, FailOn(" log --since"), Env(OWNER)),
+    (DIGEST, Free, FailOn(" log "), Env(OWNER)),
+    (PLAN, Free, FailOn(" --others "), Env(OWNER)),
+    (REJECT, Assumed, FailOn(" log "), Env(OWNER)),
+    (REJECT, Assumed, FailOn(" status "), Env(OWNER)),
+    (SYNC, Moves, FailOn(" -- .ktesio/intents "), Env(OWNER)),
+    (STATUS, Planned, FailOn(" log "), Says(OWNER)),
 ];
+
+/// What `plan` is given.
+const PLAN_IN: &str = r#"{"tasks": [{"goal": "Change b", "files": ["src/b.txt"]}]}"#;
 
 /// A command under a fault answers within this, whatever it answers.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -183,13 +225,21 @@ impl Repo {
                 r.put("src/c.txt", "main\n");
                 r.git(&["commit", "-qam", "main"]);
             }
-            Records => {
+            Records | Committed => {
                 r.put(
                     ".ktesio/intents/int-aaaaaa.md",
                     "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Change a\"\ncreated = \"2026-01-01\"\n+++\n\nWhy.\n\nac1: a is changed\n",
                 );
                 r.commit("intent");
             }
+            Elsewhere => {
+                r.git(&["branch", "-f", "main"]);
+                r.git(&["checkout", "-qb", "work"]);
+            }
+            Assumed => r.put(
+                ".ktesio/assumptions/asm-aaaaaa.md",
+                "+++\nid = \"asm-aaaaaa\"\nkind = \"assumption\"\ntitle = \"A is plain\"\ncreated = \"2026-01-01\"\nconfidence = 0.5\nleash = 3\n+++\n\nIt is.\n",
+            ),
             Agents => {}
         }
         r.put("src/a.txt", "edited\n");
@@ -212,13 +262,30 @@ impl Repo {
                 let o = r.git_out(&["merge", "-q", "--no-commit", "side"]);
                 assert!(!o.status.success(), "the merge stops on c.txt");
             }
-            Records => {
+            Records | Committed => {
                 r.put("src/a.txt", "start\n");
                 r.put(
                     ".ktesio/decisions/dec-aaaaaa.md",
-                    "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Keep a\"\ncreated = \"2026-01-01\"\nlinks = [\"implements:int-aaaaaa\"]\n+++\n\nKeep it.\n",
+                    "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Keep a\"\ncreated = \"2026-01-01\"\nlinks = [\"implements:int-aaaaaa\"]\npaths = [\"src/\"]\n+++\n\nKeep it.\n",
                 );
                 r.git(&["add", "-A"]);
+                if scene == Committed {
+                    r.git(&["commit", "-qm", "decision"]);
+                }
+            }
+            Elsewhere => {
+                r.task = "tsk-aaaaaa".into();
+                r.git(&["add", "-A"]);
+                r.git(&[
+                    "commit",
+                    "-qm",
+                    "Change a\n\nKtesio-Task: tsk-aaaaaa\nKtesio-Slice: slc-aaaaaa",
+                ]);
+                r.put("src/a.txt", "fixed\n");
+            }
+            Assumed => {
+                r.git(&["add", "-A"]);
+                r.git(&["commit", "-qm", "Change a\n\nKtesio-Assumption: asm-aaaaaa"]);
             }
             Agents => r.put("AGENTS.md", "# Mine\n"),
             Free => {}
@@ -240,6 +307,10 @@ impl Repo {
 all=" $* "
 case "$FAULT" in
 slow) sleep "$FAULT_ON" ;;
+xcrun)
+    echo "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun" >&2
+    exit 1
+    ;;
 fail)
     if [ -z "$FAULT_AFTER" ] || [ -e "$0.armed" ]; then
         case "$all" in
@@ -313,6 +384,7 @@ exec '{}' "$@"
         let env: Vec<(&str, &str)> = match fault {
             None | Some(Missing) => vec![],
             Some(Fail) => vec![("FAULT", "fail")],
+            Some(Xcrun) => vec![("FAULT", "xcrun")],
             Some(FailOn(on)) => vec![("FAULT", "fail"), ("FAULT_ON", on)],
             Some(FailAfter(after, on)) => {
                 let _ = std::fs::remove_file(self.dir.join("shim/git.armed"));
@@ -401,7 +473,8 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
     }
     let before = r.state();
     let t0 = Instant::now();
-    let o = r.run(&args, "", Some(fault));
+    let stdin = if args[0] == "plan" { PLAN_IN } else { "" };
+    let o = r.run(&args, stdin, Some(fault));
     if t0.elapsed() > LIMIT {
         bad.push(format!("answered after {:?}", t0.elapsed()));
     }
@@ -425,6 +498,11 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
                 bad.push(format!("not a pass whose checks all ran: {said}"));
             }
         }
+        Says(words) => {
+            if code != Some(0) || !v.to_string().contains(words) {
+                bad.push(format!("not exit 0 saying {words:?}: {said}"));
+            }
+        }
         Sha => {
             if code != Some(0) || v["sha"] != r.state().0 || r.state().0 == before.0 {
                 bad.push(format!("the commit is not named: {said}"));
@@ -433,7 +511,7 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
     }
     // Git is back: the refusal cost the work nothing.
     if matches!(want, Env(_)) && !matches!(scene, Merge | Agents | Import) {
-        let o = r.run(&args, "", None);
+        let o = r.run(&args, stdin, None);
         if !o.status.success() {
             bad.push(format!(
                 "still refused with git back: {}{}",
@@ -447,7 +525,7 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
         .collect()
 }
 
-/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4: every row of the table
+/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8: every row of the table
 /// holds, four at a time.
 #[test]
 fn every_command_holds_under_its_fault() {

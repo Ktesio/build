@@ -457,7 +457,7 @@ fn outside_file(root: &Path, w: &str, moved: bool) -> Option<PathBuf> {
         return None;
     }
     // A repo nested in a larger checkout: its neighbours are tracked too.
-    let top = ktesio_model::git(root, &["rev-parse", "--show-toplevel"]);
+    let top = ktesio_model::git(root, &["rev-parse", "--show-toplevel"]).ok();
     let inside = top.is_some_and(|t| {
         Path::new(t.trim())
             .canonicalize()
@@ -740,7 +740,7 @@ mod tests {
         assert!(has(&v, "reads ../sibling/file"), "{v:?}");
         clean(&d.root, "cat ../missing");
         clean(&d.root, "cd sub && cat ../sibling/file");
-        assert!(ktesio_model::git(&d.base, &["init", "-q"]).is_some());
+        assert!(ktesio_model::git(&d.base, &["init", "-q"]).is_ok());
         clean(&d.root, "sh ../sibling/tool.sh && cat ../sibling/file");
     }
 

@@ -5,7 +5,7 @@ title = "No git answer, no cache key and no verify verdict"
 created = "2026-12-16"
 links = ["implements:int-t08761", "depends_on:dec-c7hxq1", "depends_on:dec-rnygjk"]
 supersedes = ["dec-ypn0gk"]
-paths = ["crates/ktesio-verify/src/lib.rs", "crates/ktesio-verify/src/gitread.rs"]
+paths = ["crates/ktesio-verify/src/lib.rs", "crates/ktesio-model/src/git.rs"]
 tags = ["verify", "perf"]
 +++
 
@@ -13,6 +13,6 @@ The key that caches a passing check is HEAD, `git -c core.quotePath=false diff -
 
 There is no key, so checks run uncached, when a changed file can't be read (no access, a name that isn't UTF-8), a submodule's commit can't be read, git can't give the diff, or the folder is no git repo.
 
-Every other git read the verdict, the scope or the commit rests on is an error when git fails: verify ends with exit 3 and git's words, with or without `--commit`, before an attempt is counted. Exit 1 of `rev-parse -q --verify` and `grep` means "none", any other failure is a fault. "No git repo" is a missing `.git` at and above the root with no `GIT_DIR` set, never git's message, which follows the locale. `git log` for the message style and the comment-only check stay best effort: they only pick words or keep a review lens.
+Every other git read the verdict, the scope or the commit rests on is an error when git fails: verify ends with exit 3 and git's words, with or without `--commit`, before an attempt is counted. Exit 1 of `rev-parse -q --verify` and `grep` means "none", any other failure is a fault. "No git repo" is a missing or empty `.git` at and above the root with no `GIT_DIR` set, never git's message, which follows the locale. `git log` for the message style and the comment-only check stay best effort: they only pick words or keep a review lens.
 
 Why the raw diff: a porcelain diff runs a repo's `diff.external` on every changed file and writes the whole change as text (91 MB and 2 s on a 40 MB change, against 82 bytes and 0.1 s). Why the errors: a git that refused the checkout read as "no changes", so a broken tree passed from the cache and `--commit` answered done with no commit. Not chosen: running the checks without a key when git status fails, since which rules, controls and task files apply comes from that list. No git process is added.

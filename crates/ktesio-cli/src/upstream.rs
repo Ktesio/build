@@ -40,7 +40,7 @@ impl Behind {
 }
 
 /// How far HEAD is behind its upstream branch; `None` with no upstream,
-/// outside git, or when it is not behind.
+/// outside git, or when it is not behind. Best effort: it only warns.
 pub fn behind(root: &Path) -> Option<Behind> {
     let up = ktesio_model::git(
         root,
@@ -50,12 +50,14 @@ pub fn behind(root: &Path) -> Option<Behind> {
             "--symbolic-full-name",
             "@{upstream}",
         ],
-    )?;
+    )
+    .ok()?;
     // `<behind>\t<ahead>`
     let counts = ktesio_model::git(
         root,
         &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
-    )?;
+    )
+    .ok()?;
     let mut it = counts.split_whitespace().map(|x| x.parse::<usize>().ok());
     let (n, ahead) = (it.next()??, it.next()??);
     (n > 0).then(|| Behind {

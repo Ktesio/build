@@ -9,6 +9,7 @@ mod branch;
 mod config;
 mod drift;
 mod error;
+mod git;
 mod impact;
 mod lock;
 mod moves;
@@ -32,6 +33,7 @@ pub use config::{
 };
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
+pub use git::{GitError, GitFault, git, git_cmd, git_find, git_history, git_output, in_git};
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
 pub use lock::{FileLock, lock_file, lock_held, lock_holder};
 pub use moves::{
@@ -55,7 +57,7 @@ pub use record::{
 };
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
-    closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches, printable,
+    closed_mark, date, est_tokens, framework_block, given_up, new_id, path_matches, printable,
     resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,
 };
 pub use util::{read_repo_file, repo_file};

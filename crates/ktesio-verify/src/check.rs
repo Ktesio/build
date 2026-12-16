@@ -9,7 +9,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
-use ktesio_model::{Config, Kind, Record, Repo, Result, git, path_matches};
+use ktesio_model::{Config, Kind, Record, Repo, Result, git, git_history, path_matches};
 use ktesio_store::Store;
 use serde::{Deserialize, Serialize};
 
@@ -295,22 +295,12 @@ fn doc_unchanged(
         git(
             &repo.root,
             &["rev-parse", "--verify", "-q", &format!("{c}:./{doc}")],
-        )?;
+        )
+        .ok()?;
         // `--quiet` exits 1 on a difference; anything else is no answer.
-        let code = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo.root)
-            .args(["--literal-pathspecs", "diff", "--quiet", c, "--", doc])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .ok()?
-            .code();
-        match code {
-            Some(0) => {}
-            Some(1) => return Some(false),
-            _ => return None,
+        let diff = ["--literal-pathspecs", "diff", "--quiet", c, "--", doc];
+        if ktesio_model::git_find(&repo.root, &diff).ok()?.is_none() {
+            return Some(false);
         }
     }
     Some(true)
@@ -427,9 +417,9 @@ fn section(doc: &str, title: &str) -> Option<String> {
 fn ref_changed<'a>(
     repo: &Repo,
     by_doc: &BTreeMap<String, Vec<&'a Record>>,
-) -> Vec<(String, Vec<&'a Record>)> {
+) -> Result<Vec<(String, Vec<&'a Record>)>> {
     let paths: Vec<&str> = by_doc.values().flatten().map(|r| r.path.as_str()).collect();
-    let added = added_in(repo, &paths);
+    let added = added_in(repo, &paths)?;
     let mut out = Vec::new();
     for (doc, rs) in by_doc {
         let Ok(now) = std::fs::read_to_string(repo.root.join(doc)) else {
@@ -445,7 +435,9 @@ fn ref_changed<'a>(
             let Some(old) = then
                 .entry(c)
                 .or_insert_with(|| {
+                    // The document may not be in that commit.
                     git(&repo.root, &["show", &format!("{c}:./{doc}")])
+                        .ok()
                         .map(|t| t.replace("\r\n", "\n"))
                 })
                 .as_deref()
@@ -468,7 +460,7 @@ fn ref_changed<'a>(
             out.push((doc.clone(), hit));
         }
     }
-    out
+    Ok(out)
 }
 
 /// In a repo with `[[status]]`: status tags that name no status (one
@@ -749,13 +741,13 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .collect()
     };
     let added = if drift.is_empty()
-        || git(&repo.root, &["rev-parse", "--is-shallow-repository"])
-            .is_none_or(|s| s.trim() != "false")
+        || !ktesio_model::in_git(&repo.root)
+        || git(&repo.root, &["rev-parse", "--is-shallow-repository"])?.trim() != "false"
     {
         BTreeMap::new()
     } else {
         let all: Vec<&str> = drift.iter().flat_map(|d| rec_files(&d.ids)).collect();
-        added_in(repo, &all)
+        added_in(repo, &all)?
     };
     for d in drift {
         let Some(first) = d.ids.first() else {
@@ -830,8 +822,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .collect::<std::result::Result<_, _>>()
             .map_err(st)?
     };
-    // Most of a check needs no git, so one that fails doesn't end it here.
-    let changed = changed_files(repo).unwrap_or_default();
+    let changed = changed_files(repo)?;
     let with_paths: Vec<&&Record> = act
         .iter()
         .filter(|r| !r.meta.paths.is_empty() && r.meta.kind != Kind::Question)
@@ -847,17 +838,16 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         let mut m = BTreeMap::new();
         if !oldest.is_empty() {
             let since = format!("--since={oldest}");
-            if let Some(log) = git(
+            let log = git_history(
                 &repo.root,
                 &["log", &since, "--name-only", "--format=\x01%cs"],
-            ) {
-                let mut day = "";
-                for l in log.lines() {
-                    if let Some(d) = l.strip_prefix('\x01') {
-                        day = d;
-                    } else if !l.is_empty() {
-                        m.entry(l.to_string()).or_insert_with(|| day.to_string());
-                    }
+            )?;
+            let mut day = "";
+            for l in log.lines() {
+                if let Some(d) = l.strip_prefix('\x01') {
+                    day = d;
+                } else if !l.is_empty() {
+                    m.entry(l.to_string()).or_insert_with(|| day.to_string());
                 }
             }
         }
@@ -911,7 +901,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         }
         hit.sort();
         hit.dedup();
-        drop_new_records(repo, r, &mut hit, &mut adds);
+        drop_new_records(repo, r, &mut hit, &mut adds)?;
         // Confirmed still true for these files as they are now.
         crate::confirm::drop_confirmed(repo, &r.meta.id, &mut hit);
         if !hit.is_empty() {
@@ -955,7 +945,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             by_doc.entry(doc).or_default().push(*r);
         }
     }
-    for (doc, rs) in ref_changed(repo, &by_doc) {
+    for (doc, rs) in ref_changed(repo, &by_doc)? {
         let (which, words) = match rs.as_slice() {
             [r] => (
                 format!("{} ({})", r.meta.id, r.meta.title),
@@ -986,7 +976,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     }
     out.findings.extend(crate::citations::stale_citations(
         repo, cfg, &records, &changed, all,
-    ));
+    )?);
     out.ok = !out.findings.iter().any(|x| x.severity == "error");
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
@@ -1014,7 +1004,7 @@ fn is_record_file(p: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct Adds {
     added: Option<BTreeMap<String, String>>,
-    since: BTreeMap<String, Option<BTreeSet<String>>>,
+    since: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Drop from `hit`, the changed files under `r`, the record files that are
@@ -1023,14 +1013,19 @@ pub(crate) struct Adds {
 /// branch since), `r`'s own file included. Such a record is no change to
 /// what a record over its folder says, whatever is done to it after; an
 /// edit or a deletion of a record that `r`'s commit already had still
-/// counts. When git cannot tell (`r` not committed), nothing is dropped.
-pub(crate) fn drop_new_records(repo: &Repo, r: &Record, hit: &mut Vec<String>, adds: &mut Adds) {
+/// counts. When `r` is not committed, nothing is dropped.
+pub(crate) fn drop_new_records(
+    repo: &Repo,
+    r: &Record,
+    hit: &mut Vec<String>,
+    adds: &mut Adds,
+) -> Result<()> {
     if !hit.iter().any(|p| is_record_file(p)) {
-        return;
+        return Ok(());
     }
-    let added = adds.added.get_or_insert_with(|| {
+    if adds.added.is_none() {
         let mut m = BTreeMap::new();
-        let log = git(
+        let log = git_history(
             &repo.root,
             &[
                 "log",
@@ -1043,9 +1038,9 @@ pub(crate) fn drop_new_records(repo: &Repo, r: &Record, hit: &mut Vec<String>, a
                 "--",
                 ".ktesio/",
             ],
-        );
+        )?;
         let mut at = String::new();
-        for t in log.unwrap_or_default().split('\0') {
+        for t in log.split('\0') {
             let t = t.trim_start_matches('\n');
             if let Some(c) = t.strip_prefix('\x01') {
                 at = c.to_string();
@@ -1053,34 +1048,31 @@ pub(crate) fn drop_new_records(repo: &Repo, r: &Record, hit: &mut Vec<String>, a
                 m.entry(t.to_string()).or_insert_with(|| at.clone());
             }
         }
-        m
-    });
-    let Some(mine) = added.get(&r.path).cloned() else {
-        return;
+        adds.added = Some(m);
+    }
+    let added = adds.added.as_ref().expect("read above");
+    let Some(mine) = added.get(&r.path) else {
+        return Ok(());
     };
-    let Some(after) = adds
-        .since
-        .entry(mine.clone())
-        .or_insert_with(|| {
-            git(&repo.root, &["rev-list", &format!("{mine}..HEAD")])
-                .map(|o| o.lines().map(str::to_string).collect())
-        })
-        .as_ref()
-    else {
-        return;
-    };
+    if !adds.since.contains_key(mine) {
+        let out = git(&repo.root, &["rev-list", &format!("{mine}..HEAD")])?;
+        let after = out.lines().map(str::to_string).collect();
+        adds.since.insert(mine.clone(), after);
+    }
+    let after = &adds.since[mine];
     hit.retain(|p| {
         !is_record_file(p)
             || added
                 .get(p)
-                .is_some_and(|c| *c != mine && !after.contains(c))
+                .is_some_and(|c| c != mine && !after.contains(c))
     });
+    Ok(())
 }
 
 /// The commit that added each of the record files `paths`, relative to the
 /// repo, in git calls that fit a command line; a file not committed is
 /// missing.
-fn added_in(repo: &Repo, paths: &[&str]) -> BTreeMap<String, String> {
+fn added_in(repo: &Repo, paths: &[&str]) -> Result<BTreeMap<String, String>> {
     let mut m = BTreeMap::new();
     for chunk in paths.chunks(200) {
         let mut args = vec![
@@ -1093,7 +1085,7 @@ fn added_in(repo: &Repo, paths: &[&str]) -> BTreeMap<String, String> {
         ];
         args.extend(chunk);
         let mut at = String::new();
-        for l in git(&repo.root, &args).unwrap_or_default().lines() {
+        for l in git_history(&repo.root, &args)?.lines() {
             if let Some(c) = l.strip_prefix('\x01') {
                 at = c.to_string();
             } else if !l.is_empty() && !at.is_empty() {
@@ -1101,5 +1093,5 @@ fn added_in(repo: &Repo, paths: &[&str]) -> BTreeMap<String, String> {
             }
         }
     }
-    m
+    Ok(m)
 }

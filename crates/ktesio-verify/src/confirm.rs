@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use ktesio_model::{Error, Kind, Repo, Result, git, path_matches};
+use ktesio_model::{Error, GitError, Kind, Repo, Result, git, git_history, path_matches};
 use serde::{Deserialize, Serialize};
 
 use crate::changed_files;
@@ -36,9 +36,8 @@ pub struct ConfirmOut {
     pub files: Vec<String>,
 }
 
-/// The git blob id of each file as it is now, empty for a missing one;
-/// `None` when git cannot tell.
-fn blobs(repo: &Repo, files: &[&str]) -> Option<BTreeMap<String, String>> {
+/// The git blob id of each file as it is now, empty for a missing one.
+fn blobs(repo: &Repo, files: &[&str]) -> std::result::Result<BTreeMap<String, String>, GitError> {
     let here: Vec<&str> = files
         .iter()
         .copied()
@@ -49,19 +48,16 @@ fn blobs(repo: &Repo, files: &[&str]) -> Option<BTreeMap<String, String>> {
         .map(|f| (f.to_string(), String::new()))
         .collect();
     if here.is_empty() {
-        return Some(m);
+        return Ok(m);
     }
     let mut args = vec!["hash-object", "--"];
     args.extend(&here);
     let out = git(&repo.root, &args)?;
-    let ids: Vec<&str> = out.lines().collect();
-    if ids.len() != here.len() {
-        return None;
-    }
-    for (f, id) in here.iter().zip(ids) {
+    // One id a line, in order; git fails as a whole on a file it can't read.
+    for (f, id) in here.iter().zip(out.lines()) {
         m.insert(f.to_string(), id.to_string());
     }
-    Some(m)
+    Ok(m)
 }
 
 fn read(repo: &Repo, id: &str) -> Option<Stamp> {
@@ -88,7 +84,8 @@ pub(crate) fn drop_confirmed(repo: &Repo, id: &str, hit: &mut Vec<String>) {
     if known.is_empty() {
         return;
     }
-    let Some(now) = blobs(repo, &known) else {
+    // Best effort: without the ids the warning stays.
+    let Ok(now) = blobs(repo, &known) else {
         return;
     };
     hit.retain(|f| match (s.files.get(f), now.get(f)) {
@@ -128,24 +125,23 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
     };
     if !r.meta.created.is_empty() {
         let since = format!("--since={}", r.meta.created);
-        if let Some(log) = git(
+        let log = git_history(
             &repo.root,
             &["log", &since, "--name-only", "--format=\x01%cs"],
-        ) {
-            let mut day = "";
-            for l in log.lines() {
-                if let Some(d) = l.strip_prefix('\x01') {
-                    day = d;
-                } else if !l.is_empty() && day > r.meta.created.as_str() && under(l) {
-                    files.push(l.to_string());
-                }
+        )?;
+        let mut day = "";
+        for l in log.lines() {
+            if let Some(d) = l.strip_prefix('\x01') {
+                day = d;
+            } else if !l.is_empty() && day > r.meta.created.as_str() && under(l) {
+                files.push(l.to_string());
             }
         }
     }
     files.sort();
     files.dedup();
     // New records are no change to it, as `check` reads them.
-    crate::check::drop_new_records(repo, r, &mut files, &mut Default::default());
+    crate::check::drop_new_records(repo, r, &mut files, &mut Default::default())?;
     if files.is_empty() {
         return Err(Error::usage(format!(
             "nothing under {id} changed after it was written; there is no `stale` to confirm"
@@ -156,8 +152,7 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
         id: id.to_string(),
         date: ktesio_model::today(),
         note: note.trim().to_string(),
-        files: blobs(repo, &refs)
-            .ok_or_else(|| Error::usage("git could not read the changed files"))?,
+        files: blobs(repo, &refs)?,
     };
     let rel = format!("{DIR}/{id}.toml");
     let p = repo.root.join(&rel);

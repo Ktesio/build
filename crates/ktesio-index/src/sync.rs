@@ -115,12 +115,12 @@ fn indexable(path: &str) -> bool {
 /// available, else a plain walk.
 pub fn list_files(root: &Path, extra: &[String]) -> Vec<String> {
     let mut out: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]) {
-        Some(s) => s
+        Ok(s) => s
             .split('\0')
             .filter(|p| !p.is_empty())
             .map(str::to_string)
             .collect(),
-        None => {
+        Err(_) => {
             let mut v = Vec::new();
             walk(root, root, &mut v);
             v

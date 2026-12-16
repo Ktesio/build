@@ -23,11 +23,11 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::git;
 use crate::lock::{FileLock, lock_file, lock_holder};
-use crate::progress::{Facts, View, facts};
+use crate::progress::{Facts, View, try_facts};
 use crate::record::{Kind, Record, Repo, valid_id};
 use crate::status::{EVENTS, Status, Statuses};
-use crate::util::git;
 
 /// The tag of a record a move wrote.
 pub const MOVED_BY_KTB: &str = "moved-by-ktb";
@@ -587,7 +587,9 @@ impl Tree<'_> {
             }
             if self.tracked.contains(&cur.path) {
                 let at_head = if self.changed.contains(&cur.path) {
+                    // Not in HEAD when only staged.
                     git(self.root, &["show", &format!("HEAD:{}", cur.path)])
+                        .ok()
                         .and_then(|t| crate::record::parse(&t).ok())
                         .map(|(m, _)| names(self.statuses, &m.tags))
                 } else {
@@ -615,9 +617,8 @@ impl Tree<'_> {
     }
 }
 
-fn path_set(out: Option<String>) -> HashSet<String> {
-    out.unwrap_or_default()
-        .split('\0')
+fn path_set(out: &str) -> HashSet<String> {
+    out.split('\0')
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
@@ -634,7 +635,9 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         return Ok(Synced::default());
     }
     let root = &repo.root;
+    // No git or no commit: no event to read, and the mark stays.
     let Some(head) = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
+        .ok()
         .map(|h| h.trim().to_string())
         .filter(|h| is_sha(h))
     else {
@@ -642,11 +645,11 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     };
     let _lock = Lock::take(root)?;
     let mark = Mark::read(root);
-    let tracked = path_set(git(root, &["ls-files", "-z", "--", ".ktesio/intents"]));
-    let changed = path_set(git(
+    let tracked = path_set(&git(root, &["ls-files", "-z", "--", ".ktesio/intents"])?);
+    let changed = path_set(&git(
         root,
         &["diff", "--name-only", "-z", "HEAD", "--", ".ktesio/intents"],
-    ));
+    )?);
     let (mut records, _) = repo.load(&Kind::ALL)?;
     let mut moved = Vec::new();
     // An earlier run's moves: committed ones are settled once this window
@@ -697,9 +700,15 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         return Ok(finish(pending, moved));
     }
     // A first run, or a mark git no longer knows: start from HEAD.
-    let base = (!mark.rev.is_empty())
-        .then(|| git(root, &["merge-base", &mark.rev, &head]))
-        .flatten()
+    let base = if mark.rev.is_empty() {
+        None
+    } else {
+        match git(root, &["merge-base", &mark.rev, &head]) {
+            Err(e) if !e.said_no() => return Err(e.into()),
+            b => b.ok(),
+        }
+    };
+    let base = base
         .and_then(|b| b.lines().next().map(|l| l.trim().to_string()))
         .filter(|b| is_sha(b));
     let Some(base) = base else {
@@ -709,7 +718,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     // status at that commit, so only later events move it.
     let range = format!("{base}..{head}");
     let mut entered: HashMap<String, String> = HashMap::new();
-    if let Some(log) = git(
+    let log = git(
         root,
         &[
             "log",
@@ -721,15 +730,14 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
             "--",
             ".ktesio/intents",
         ],
-    ) {
-        let mut at = String::new();
-        for l in log.lines() {
-            if let Some(c) = l.strip_prefix('\u{1}') {
-                at = c.to_string();
-            } else if !l.is_empty() {
-                // Newest first: the first commit seen is the latest add.
-                entered.entry(l.to_string()).or_insert_with(|| at.clone());
-            }
+    )?;
+    let mut at = String::new();
+    for l in log.lines() {
+        if let Some(c) = l.strip_prefix('\u{1}') {
+            at = c.to_string();
+        } else if !l.is_empty() {
+            // Newest first: the first commit seen is the latest add.
+            entered.entry(l.to_string()).or_insert_with(|| at.clone());
         }
     }
     let tree = Tree {
@@ -751,8 +759,8 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
     let mut seen = Seen {
-        before: facts(root, &records, View::Rev(&base)),
-        after: facts(root, &records, View::Rev(&head)),
+        before: try_facts(root, &records, View::Rev(&base))?,
+        after: try_facts(root, &records, View::Rev(&head))?,
         ..Default::default()
     };
     // Facts at a commit inside the window, only for intents whose status
@@ -773,7 +781,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     }
     let (revs, over) = cap_revs(at_rev, MAX_REVS);
     for (rev, ids) in revs {
-        let f = facts(root, &records, View::Rev(&rev));
+        let f = try_facts(root, &records, View::Rev(&rev))?;
         for id in ids {
             let v = f.get(&id).copied().unwrap_or_default();
             seen.own_before.insert(id, v);
@@ -785,14 +793,14 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
     }
     let due = due(&statuses, &records, &seen);
     write_locked(repo, &due, &head[..7], &mut moved)?;
-    pending.extend(unlisted(&tree, &gone, &range));
+    pending.extend(unlisted(&tree, &gone, &range)?);
     Ok(finish(pending, moved))
 }
 
 /// Moves an earlier `sync` wrote for a commit of this window that its mark
 /// does not list, because that run could not save it: still uncommitted,
 /// they are listed now, so one discarded later is written again.
-fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
+fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Result<Vec<Pending>> {
     let found: Vec<(&Record, (String, String, String))> = tree
         .records
         .iter()
@@ -808,10 +816,10 @@ fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
         })
         .collect();
     if found.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let revs = git(tree.root, &["rev-list", range]).unwrap_or_default();
-    found
+    let revs = git(tree.root, &["rev-list", range])?;
+    Ok(found
         .into_iter()
         .filter(|(_, m)| revs.lines().any(|c| c.starts_with(&m.2)))
         .filter_map(|(r, (from, event, commit))| {
@@ -831,7 +839,7 @@ fn unlisted(tree: &Tree, gone: &HashSet<&str>, range: &str) -> Vec<Pending> {
                 commit,
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]

@@ -168,13 +168,13 @@ pub(crate) fn stale_citations(
     records: &[Record],
     changed: &[String],
     all: bool,
-) -> Vec<Finding> {
+) -> ktesio_model::Result<Vec<Finding>> {
     let by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let mut heads = heads(records);
     let same = restated(&heads, &by_id);
     heads.retain(|old, _| !same.contains(old.as_str()));
     if heads.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let changed_set: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
     // Ids whose head is a record changed since `HEAD`.
@@ -189,7 +189,11 @@ pub(crate) fn stale_citations(
         .collect();
     let mut files: BTreeSet<String> = changed.iter().cloned().collect();
     if all || !fresh.is_empty() {
-        let tracked = git(&repo.root, &["ls-files", "-z"]).unwrap_or_default();
+        let tracked = if ktesio_model::in_git(&repo.root) {
+            git(&repo.root, &["ls-files", "-z"])?
+        } else {
+            String::new()
+        };
         files.extend(
             tracked
                 .split('\0')
@@ -198,7 +202,7 @@ pub(crate) fn stale_citations(
         );
     }
     if files.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let sources: BTreeSet<String> = records
         .iter()
@@ -274,7 +278,7 @@ pub(crate) fn stale_citations(
         hit.files = vec![path.clone()];
         out.push(hit);
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

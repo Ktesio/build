@@ -19,7 +19,7 @@ pub(crate) fn lost_block(repo: &Repo, changed: &[String]) -> Result<Option<Strin
         return Ok(None);
     }
     let args = ["grep", "-h", "-a", "-F", "-e", MARK, "HEAD", "--", FILE];
-    Ok(crate::gitread::find(&repo.root, &args)?.map(|_| {
+    Ok(ktesio_model::git_find(&repo.root, &args)?.map(|_| {
         format!(
             "{FILE} lost its Ktesio Build block (the lines from `{MARK}` to `<!-- ktesio-build:end -->`); run `ktb init` to write it back, then verify again"
         )
@@ -51,7 +51,7 @@ mod tests {
         let g = |args: &[&str]| {
             let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
             a.extend(args);
-            assert!(git(&d, &a).is_some(), "{args:?}");
+            assert!(git(&d, &a).is_ok(), "{args:?}");
         };
         let changed = [FILE.to_string()];
         let block = "# Repo\n\n<!-- ktesio-build:begin (managed by `ktb init`) -->\nrules\n<!-- ktesio-build:end -->\n";

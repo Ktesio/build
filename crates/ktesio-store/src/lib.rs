@@ -282,9 +282,9 @@ fn tracked(root: &Path) -> Git {
     let mut args = vec!["ls-files", "-z", "--"];
     args.extend(names.iter().map(String::as_str));
     match ktesio_model::git(root, &args) {
-        None => Git::Unknown,
-        Some(o) if o.is_empty() => Git::Untracked,
-        Some(_) => Git::Tracked,
+        Err(_) => Git::Unknown,
+        Ok(o) if o.is_empty() => Git::Untracked,
+        Ok(_) => Git::Tracked,
     }
 }
 

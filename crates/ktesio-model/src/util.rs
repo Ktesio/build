@@ -760,31 +760,18 @@ fn glob(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-/// Run git in `root`; stdout on success.
-pub fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Untracked, unignored files, repo-relative (`git ls-files --others`).
-pub fn untracked(root: &std::path::Path) -> Vec<String> {
-    git(root, &["ls-files", "--others", "--exclude-standard", "-z"])
-        .map(|o| {
-            o.split('\0')
-                .filter(|p| !p.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+/// Untracked, unignored files, repo-relative (`git ls-files --others`);
+/// none outside a git repo.
+pub fn untracked(root: &std::path::Path) -> Result<Vec<String>, crate::GitError> {
+    if !crate::in_git(root) {
+        return Ok(Vec::new());
+    }
+    let out = crate::git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(out
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 #[cfg(test)]

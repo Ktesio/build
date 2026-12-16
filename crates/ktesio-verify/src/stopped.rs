@@ -3,9 +3,7 @@
 
 use std::path::Path;
 
-use ktesio_model::Result;
-
-use crate::gitread;
+use ktesio_model::{Result, git};
 
 /// An operation whose next commit is its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,13 +21,13 @@ pub(crate) enum Op {
 /// nothing to commit (`edit`, `break`, `exec`) has no `MERGE_MSG`: commits
 /// made there are the person's.
 pub(crate) fn operation(root: &Path) -> Result<Option<Op>> {
-    let dir = gitread::read(root, &["rev-parse", "--git-dir"])?;
+    let dir = git(root, &["rev-parse", "--git-dir"])?;
     let dir = root.join(dir.trim_end_matches(['\r', '\n']));
     let has = |f: &str| dir.join(f).exists();
     let head = |f: &str| -> Result<bool> {
         Ok(has(f)
             || has("reftable")
-                && gitread::find(root, &["rev-parse", "-q", "--verify", f])?.is_some())
+                && ktesio_model::git_find(root, &["rev-parse", "-q", "--verify", f])?.is_some())
     };
     Ok(if has("MERGE_HEAD") {
         Some(Op::Merge)

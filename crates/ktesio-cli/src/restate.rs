@@ -126,8 +126,7 @@ fn restate_live(
         .list
         .iter()
         .any(|s| s.on.iter().any(|(e, _)| e == "deps-done"));
-    let before = deps_moves
-        .then(|| ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }));
+    let before = deps_moves.then(|| facts(repo, &all)).transpose()?;
     let mut out = restate(repo, find(&all, live)?, state, title, true)?;
     if live != old {
         out.resolved_from = old.to_string();
@@ -135,7 +134,7 @@ fn restate_live(
     if let Some(before) = before {
         let (all, _) = repo.load(&Kind::ALL)?;
         let seen = ktesio_model::Seen {
-            after: ktesio_model::facts(&repo.root, &all, ktesio_model::View::Work { msg: "" }),
+            after: facts(repo, &all)?,
             before,
             only: Some(&["deps-done"]),
             ..Default::default()
@@ -144,6 +143,21 @@ fn restate_live(
         out.deps_moved = ktesio_model::write_moves_held(repo, &lock, &due, &out.out.id)?;
     }
     Ok(out)
+}
+
+/// What the intents' statuses move on, as the work tree has it. With no git
+/// repo nothing is committed or cited.
+fn facts(
+    repo: &Repo,
+    all: &[Record],
+) -> Result<std::collections::HashMap<String, ktesio_model::Facts>> {
+    let view = ktesio_model::View::Work { msg: "" };
+    match ktesio_model::try_facts(&repo.root, all, view) {
+        Err(_) if !ktesio_model::in_git(&repo.root) => {
+            Ok(ktesio_model::facts(&repo.root, all, view))
+        }
+        f => f,
+    }
 }
 
 fn find<'a>(all: &'a [Record], id: &str) -> Result<&'a Record> {

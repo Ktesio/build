@@ -285,10 +285,10 @@ pub struct Changes {
 /// (dec-rnygjk). Before the first commit everything staged counts. A git
 /// that can't answer is an error, never "no changes".
 pub fn changes(repo: &Repo) -> Result<Changes> {
-    if !gitread::in_git(&repo.root) {
+    if !ktesio_model::in_git(&repo.root) {
         return Ok(Changes::default());
     }
-    let out = gitread::read(
+    let out = git(
         &repo.root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
@@ -710,7 +710,7 @@ fn each_added(
     if specs.iter().map(|s| s.len() + 1).sum::<usize>() < 16 << 10 {
         args.extend(specs.iter().map(String::as_str));
     }
-    let diff = gitread::read(&repo.root, &args)?;
+    let diff = git(&repo.root, &args)?;
     let (mut cur, mut header, mut text) = (None::<&String>, false, String::new());
     for l in diff.lines() {
         if l.starts_with("diff --git ") {
@@ -857,11 +857,8 @@ fn split_staged(
 /// this process, so two verifies in one checkout never share one.
 fn msg_file(repo: &Repo, msg: &str) -> Result<std::path::PathBuf> {
     let name = format!("KTESIO_COMMIT_MSG_{}", std::process::id());
-    let p = git(&repo.root, &["rev-parse", "--git-path", &name])
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| Error::env("git rev-parse --git-path failed"))?;
-    let p = repo.root.join(p);
+    let p = git(&repo.root, &["rev-parse", "--git-path", &name])?;
+    let p = repo.root.join(p.trim_end_matches(['\r', '\n']));
     std::fs::write(&p, msg).map_err(|e| Error::env(format!("{}: {e}", p.display())))?;
     Ok(p)
 }
@@ -930,7 +927,7 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
 fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
     let raw = match head {
         None => String::new(),
-        Some(_) => gitread::read(
+        Some(_) => git(
             &repo.root,
             &[
                 "-c",
@@ -1511,6 +1508,7 @@ fn records_message(
     changed: &[String],
 ) -> String {
     let (recs, other) = records_in(repo, changed);
+    // Best effort: it only picks the words.
     let log = git(&repo.root, &["log", "-50", "--format=%s"]).unwrap_or_default();
     let conv = conventional(&log);
     let titles: Vec<&str> = recs.iter().map(|r| r.2.as_str()).collect();
@@ -1569,7 +1567,7 @@ fn commit_message(
     follow_up: bool,
 ) -> String {
     let goal = t.goal.lines().next().unwrap_or("").trim();
-    // One `git log` for the style and for repeated subjects.
+    // One `git log` for the style and for repeated subjects, best effort.
     let log = git(&repo.root, &["log", "-50", "--format=%s"]).unwrap_or_default();
     let recent = |s: &str| log.lines().take(20).any(|l| l == s);
     let prefix = if conventional(&log) {
@@ -1988,7 +1986,7 @@ fn checked(args: &[&str], out: std::process::Output) -> Result<String> {
         return Err(Error::env(
             format!(
                 "git {} failed: {} {}",
-                gitread::name(args),
+                ktesio_model::git_cmd(args),
                 String::from_utf8_lossy(&out.stderr).trim(),
                 String::from_utf8_lossy(&out.stdout).trim()
             )
@@ -2181,7 +2179,7 @@ pub fn estimate_tokens(tier: &str) -> u64 {
 
 /// NUL-separated `git` output as a list of names.
 fn names(repo: &Repo, args: &[&str]) -> Result<Vec<String>> {
-    Ok(gitread::read(&repo.root, args)?
+    Ok(git(&repo.root, args)?
         .split('\0')
         .filter(|l| !l.is_empty())
         .map(str::to_string)
@@ -2295,7 +2293,7 @@ pub fn verify(
     // worktree's is never read or touched (#272).
     let mut elsewhere = false;
     if is_id && planned.is_none() {
-        if let Some(b) = ktesio_model::branch_task(&repo.root, &a.task) {
+        if let Some(b) = ktesio_model::branch_task(&repo.root, &a.task)? {
             let kind = match b.kind.as_str() {
                 "fix" | "test" | "docs" | "refactor" | "chore" => b.kind.clone(),
                 "feat" => "feature".into(),
@@ -2382,7 +2380,7 @@ pub fn verify(
     }
     // None before the first commit, and with no git repo.
     let head = if in_git {
-        gitread::find(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"])?
+        ktesio_model::git_find(&repo.root, &["rev-parse", "--verify", "-q", "HEAD"])?
             .map(|h| h.trim().to_string())
     } else {
         None
@@ -2737,7 +2735,7 @@ pub fn verify(
             args.extend(["-e", n.as_str()]);
         }
         let lines = if in_git {
-            gitread::find(&repo.root, &args)?.unwrap_or_default()
+            ktesio_model::git_find(&repo.root, &args)?.unwrap_or_default()
         } else {
             String::new()
         };
@@ -3149,7 +3147,7 @@ pub fn verify(
             }
             // The commit is made: its sha comes from git, else from the git
             // dir's files. `done` is never said without it.
-            out.sha = match gitread::read(&repo.root, &["rev-parse", "HEAD"]) {
+            out.sha = match git(&repo.root, &["rev-parse", "HEAD"]) {
                 Ok(sha) => sha.trim().to_string(),
                 Err(e) => bounded::head_commit(&repo.root).ok_or_else(|| {
                     Error::env(format!(
@@ -3462,7 +3460,7 @@ mod tests {
         let g = |args: &[&str]| {
             let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
             a.extend(args);
-            assert!(git(&d, &a).is_some(), "{args:?}");
+            assert!(git(&d, &a).is_ok(), "{args:?}");
         };
         let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
         g(&["init", "-q"]);
@@ -3517,7 +3515,7 @@ mod tests {
         let g = |args: &[&str]| {
             let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
             a.extend(args);
-            assert!(git(&d, &a).is_some(), "{args:?}");
+            assert!(git(&d, &a).is_ok(), "{args:?}");
         };
         let put = |p: &str, s: &str| std::fs::write(d.join(p), s).unwrap();
         g(&["init", "-q"]);
@@ -3536,7 +3534,7 @@ mod tests {
         g(&["add", ".gitattributes"]);
         g(&["commit", "-qm", "attrs"]);
         let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let head = || git(&d, &["rev-parse", "HEAD"]);
+        let head = || git(&d, &["rev-parse", "HEAD"]).ok();
         let key = |f: &[String]| {
             tree_key(&repo, head().as_deref(), f).expect("a readable tree has a key")
         };
@@ -3568,7 +3566,7 @@ mod tests {
         let gs = |args: &[&str]| {
             let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
             a.extend(args);
-            assert!(git(&sub, &a).is_some(), "{args:?}");
+            assert!(git(&sub, &a).is_ok(), "{args:?}");
         };
         gs(&["init", "-q"]);
         gs(&["commit", "-q", "--allow-empty", "-m", "s1"]);
@@ -3596,7 +3594,7 @@ mod tests {
         let g = |args: &[&str]| {
             let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t.t"];
             a.extend(args);
-            assert!(git(&d, &a).is_some(), "{args:?}");
+            assert!(git(&d, &a).is_ok(), "{args:?}");
         };
         let a = d.join("a.txt");
         // Linux takes any bytes in a name; macOS refuses this one.
@@ -3607,7 +3605,7 @@ mod tests {
         g(&["add", "-A"]);
         g(&["commit", "-qm", "start"]);
         std::fs::write(&a, "two\n").unwrap();
-        let head = git(&d, &["rev-parse", "HEAD"]);
+        let head = git(&d, &["rev-parse", "HEAD"]).ok();
         let key = || tree_key(&repo, head.as_deref(), &[]);
         assert!(key().is_some());
         if odd_ok {

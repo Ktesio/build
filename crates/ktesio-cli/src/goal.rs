@@ -355,8 +355,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     }
     let view = ktesio_model::goal_view(&repo.root, &records, &a.intent)
         .ok_or_else(|| Error::usage(format!("{} is superseded", a.intent)))?;
-    if !view.git_ok {
-        return Err(Error::env("git did not run, so progress is unknown"));
+    if let Some(e) = &view.git {
+        return Err(Error::env(format!(
+            "git did not run, so progress is unknown: {e}"
+        )));
     }
     let (runner, host) = crate::runner::runner(cfg, a.host.as_deref())?;
     if !ktesio_guard::TIERS.contains(&cfg.run.goal_tier.as_str()) {
@@ -414,6 +416,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     );
     let _ = std::fs::remove_file(&pids);
     out.spent = spent(store, &id)?;
+    // Best effort: the stashes are named for the person, not read again.
     out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%H %s"])
         .unwrap_or_default()
         .lines()
@@ -632,6 +635,7 @@ fn drive(
                     &repo.root,
                     &["rev-list", "--count", &format!("{base}..HEAD")],
                 )
+                .ok()
                 .and_then(|n| n.trim().parse::<u32>().ok())
                 .unwrap_or(0)
             };
