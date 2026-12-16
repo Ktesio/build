@@ -107,6 +107,29 @@ jobs:
           LLVM_PROFDATA_FLAGS: --failure-mode=all
         run: cargo llvm-cov --locked --workspace --summary-only --fail-under-lines 90
 
+  macos:
+    # The crates that read the work tree and run checks, on a file system
+    # that ignores case, then whole runs of the built ktb. A debug build: the
+    # tests share it. The other crates' tests run on Linux only.
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0 # a smaller cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Records, scans and verify
+        run: cargo test --locked -p ktesio-model -p ktesio-verify
+      - run: cargo build --locked
+      - name: Run loop end to end (stand-in host, zero tokens)
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          python3 scripts/bench-e2e.py target/debug/ktb --host solution
+
   windows:
     # Process-tree kills on Windows (`taskkill /T`), which the Linux jobs
     # cannot reach. Only the two crates with no C dependencies build here,

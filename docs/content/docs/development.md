@@ -40,6 +40,8 @@ cargo test --locked
 
 CI's `msrv` job also runs `cargo check --locked --workspace --all-targets` on the minimum Rust that `rust-version` in `Cargo.toml` declares, 1.90. Raise both together when a change or a dependency needs a newer Rust.
 
+CI's `macos` job runs the tests of `ktesio-model` and `ktesio-verify`, the crates that read the work tree and run checks, and the [end-to-end fixtures](#end-to-end-fixtures) on macOS. The other crates' tests run on Linux only.
+
 CI's `windows` job builds `ktesio-model` and `ktesio-hosts`, the crates with no C dependencies, on Windows and runs their `windows_` tests: a timeout, a client gone or `kill_listed` ends a process's whole tree there. Name a new Windows-only test `windows_...` so the job runs it.
 
 The `deny` workflow runs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) on every pull request and once a day. It fails when `Cargo.lock` holds a crate with a RustSec advisory, a yanked version, a source other than crates.io or a licence `deny.toml` does not allow. Run `cargo update -p <crate>` to take the fixed version. For an advisory that does not reach `ktb` and has no fix yet, add its id to `ignore` in `deny.toml` with the reason.
