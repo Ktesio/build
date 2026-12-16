@@ -170,7 +170,13 @@ mod tests {
         let held = lock_file(&p, Duration::ZERO).unwrap().unwrap();
         assert!(lock_held(&p));
         drop(held);
-        assert!(!lock_held(&p));
+        // A test forking a child at this moment holds a copy of the
+        // descriptor until its exec closes it, so the lock frees shortly.
+        let t0 = Instant::now();
+        while lock_held(&p) {
+            assert!(t0.elapsed() < Duration::from_secs(10), "still held");
+            std::thread::sleep(POLL);
+        }
         // The probe let go of it again.
         assert!(lock_file(&p, Duration::from_secs(2)).unwrap().is_some());
     }

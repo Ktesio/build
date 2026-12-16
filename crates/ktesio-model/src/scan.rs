@@ -550,9 +550,9 @@ fn plain(root: &Path, gitdir: &Path, common: &Path, entries: &[Entry]) -> bool {
 
 #[cfg(all(test, unix))]
 thread_local! {
-    /// Paths the last [`blobs_cached`] call grepped, `usize::MAX` for a
-    /// full grep.
-    static GREPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Paths the last [`blobs_cached`] call didn't find in the cache; more
+    /// than [`PICK_MAX`] of them took a full grep.
+    static GREPPED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(unix)]
@@ -604,13 +604,7 @@ fn blobs_cached(root: &Path, target: Blobs, patterns: &[&str], skip: &[&str]) ->
         rows.push((path, id, here, hit));
     }
     #[cfg(all(test, unix))]
-    GREPPED.with(|g| {
-        g.set(if pick.len() > PICK_MAX {
-            usize::MAX
-        } else {
-            pick.len()
-        })
-    });
+    GREPPED.set(pick.iter().map(|p| p.to_string()).collect());
     let fresh = if pick.len() > PICK_MAX {
         let ex: Vec<String> = skip.iter().map(|s| format!(":(exclude){s}")).collect();
         let mut spec = vec!["."];
@@ -812,9 +806,81 @@ mod tests {
 
     /// Paths the last cached blob scan grepped (`usize::MAX`: all).
     fn grepped(root: &Path, target: Blobs) -> usize {
-        GREPPED.with(|g| g.set(0));
+        GREPPED.take();
         blobs(root, target, PATS, SKIP).unwrap();
-        GREPPED.with(|g| g.get())
+        match GREPPED.with_borrow(Vec::len) {
+            n if n > PICK_MAX => usize::MAX,
+            n => n,
+        }
+    }
+
+    /// The last cached blob scan of `target` greps nothing: the work-tree
+    /// scan before it cached every blob. It failed once in CI, with one
+    /// blob left out, so a failure names each blob and why that scan took
+    /// it for changed: its stat in the index beside the file's.
+    fn none_grepped(root: &Path, target: Blobs) {
+        use std::os::unix::fs::MetadataExt;
+        let cached = cache_ids(root);
+        let n = grepped(root, target);
+        let i = index(root).unwrap();
+        let why: Vec<String> = GREPPED
+            .take()
+            .iter()
+            .map(|p| {
+                let Some(e) = i.entries.iter().find(|e| e.path == *p) else {
+                    return format!("{p}: not in the index");
+                };
+                let f = std::fs::symlink_metadata(root.join(p)).map(|m| {
+                    (
+                        m.ctime(),
+                        m.ctime_nsec(),
+                        m.mtime(),
+                        m.mtime_nsec(),
+                        m.ino(),
+                        m.size(),
+                    )
+                });
+                format!(
+                    "{p}: cached {}, clean {}, special {}, index {:?}, file {f:?}",
+                    cached.contains(&hex(&e.id)),
+                    clean(root, e, i.at),
+                    e.special,
+                    e.stat,
+                )
+            })
+            .collect();
+        assert_eq!(
+            n,
+            0,
+            "{target:?} grepped, index written at {:?}:\n{}",
+            i.at,
+            why.join("\n")
+        );
+    }
+
+    /// int-asf52b#ac15: when a blob is grepped again, the failure names it
+    /// and shows the stat that differs.
+    #[test]
+    fn a_grepped_blob_is_named_with_its_stat() {
+        let root = repo("named", &[]);
+        let _gone = Gone(vec![root.clone()]);
+        backdate(&root);
+        git(&root, &["update-index", "-q", "--refresh"]);
+        if !shared(&root) {
+            return; // this machine's git config turns the cache off
+        }
+        // Changed since the index saw it, though its blob is the same.
+        write(&root, "src/f7.rs", "fn f7() {}\n// TODO 7\n");
+        tracked(&root, PATS, SKIP).unwrap();
+        let failed = std::panic::catch_unwind(|| none_grepped(&root, Blobs::Rev("HEAD")));
+        let said = *failed.unwrap_err().downcast::<String>().unwrap();
+        assert!(
+            said.contains("\nsrc/f7.rs: cached false, clean false, special false, index ["),
+            "{said}"
+        );
+        assert_eq!(said.matches("cached false").count(), 1, "{said}");
+        // The scan that failed cached the blob.
+        none_grepped(&root, Blobs::Rev("HEAD"));
     }
 
     fn same_blobs(root: &Path, target: Blobs, when: &str) {
@@ -891,8 +957,8 @@ mod tests {
         tracked(&root, PATS, SKIP).unwrap();
         if counted {
             // Nothing changed; git reads no symlink.
-            assert_eq!(grepped(&root, Blobs::Rev("HEAD")), 0);
-            assert_eq!(grepped(&root, Blobs::Index), 0);
+            none_grepped(&root, Blobs::Rev("HEAD"));
+            none_grepped(&root, Blobs::Index);
             // f1 and f4 as they were, and f3 before its move, never kept.
             assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), 3);
             assert_eq!(grepped(&root, Blobs::Rev("HEAD~2")), 3);
