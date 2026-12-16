@@ -99,7 +99,7 @@
       "file": "_bmad-output/planning-artifacts/prd.md",
       "by_hand": ["Toolshed rules: FR-2: Hold"],
       "swap": [["# PRD: Toolshed rules\n", "# PRD: Toolshed rules\n\n"]],
-      "expect": ["changed Toolshed rules", "new Toolshed rules: FR-2: Hold"]
+      "expect": []
     },
     {
       "edit": "shrunk",

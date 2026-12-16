@@ -7323,10 +7323,10 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
         .filter(|r| !r.meta.source.is_empty() && r.meta.tags.iter().any(|t| t == "history"))
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
-    // What any history record superseded, by the importer or by hand.
+    // What a history record superseded, or any record written by hand.
     let retired_ids: std::collections::BTreeSet<&str> = records
         .iter()
-        .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
+        .filter(|r| r.meta.source.is_empty() || r.meta.tags.iter().any(|t| t == "history"))
         .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
         .collect();
     // A document whose records were all superseded by another document (an
