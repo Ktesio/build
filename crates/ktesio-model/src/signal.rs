@@ -13,8 +13,12 @@
 //! [`SIGKILL`] runs `taskkill /T /F`, which ends the process and every
 //! process it started, so a timeout or a cancel still ends the whole tree.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use crate::lock::{FileLock, lock_file};
 
 pub const SIGHUP: i32 = 1;
 pub const SIGINT: i32 = 2;
@@ -39,8 +43,19 @@ static CANCELLED: AtomicBool = AtomicBool::new(false);
 static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Names a file where a goal run lists the process groups to end when its
-/// session does: one pid per line ([`list`]).
+/// session does ([`list`]).
 pub const GOAL_PIDS_ENV: &str = "KTESIO_GOAL_PIDS";
+
+/// The pids file of a plain `ktb run`, while a [`Listing`] is held.
+static PIDS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The lock around every change to a pids file: one per folder, never
+/// removed, as a file per goal run would pile up.
+const PIDS_LOCK: &str = "pids.lock";
+
+/// How long a pids file's lock is waited for: more than the 2 s the
+/// processes of a list get to die while it is held.
+const PIDS_WAIT: Duration = Duration::from_secs(5);
 
 /// The signal that should end ktb now, if any.
 pub fn caught() -> Option<i32> {
@@ -72,13 +87,39 @@ pub fn nested() -> bool {
     DEPTH.load(Ordering::SeqCst) > 1
 }
 
+/// While held, what this process starts is listed in a file of its own
+/// ([`pids_file`]), for the next run to end if this one is killed.
+pub struct Listing(());
+
+impl Listing {
+    pub fn at(file: PathBuf) -> Listing {
+        *PIDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        Listing(())
+    }
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        *PIDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Where to list a process this one starts: the goal run's file
+/// ([`GOAL_PIDS_ENV`]), else the [`Listing`]'s, else nowhere.
+pub fn pids_file() -> Option<PathBuf> {
+    std::env::var_os(GOAL_PIDS_ENV)
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| PIDS.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
 /// The process ktb waits on, listed in [`RUNNING`] until dropped. A
 /// process group, or on Windows any process (its tree is what [`kill`]
-/// ends), is also listed in the [`GOAL_PIDS_ENV`] file when one is set, so
-/// a goal session that ends this ktb with SIGKILL still ends it.
+/// ends), is also listed in the [`pids_file`], if any, so it can still be
+/// ended when this ktb gets SIGKILL.
 pub struct Running {
     target: i32,
-    listed: bool,
+    listed: Option<PathBuf>,
 }
 
 impl Running {
@@ -87,11 +128,9 @@ impl Running {
         let pid = pid.min(i32::MAX as u32) as i32;
         let target = if group { -pid } else { pid };
         RUNNING.store(target, Ordering::SeqCst);
-        let listed = group || cfg!(windows);
-        if listed {
-            if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
-                list(Path::new(&f), pid as u32);
-            }
+        let listed = (group || cfg!(windows)).then(pids_file).flatten();
+        if let Some(f) = &listed {
+            list(f, pid as u32);
         }
         Running { target, listed }
     }
@@ -100,51 +139,119 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = RUNNING.compare_exchange(self.target, 0, Ordering::SeqCst, Ordering::SeqCst);
-        if self.listed {
-            if let Some(f) = std::env::var_os(GOAL_PIDS_ENV) {
-                unlist(Path::new(&f), self.target.unsigned_abs());
-            }
+        if let Some(f) = &self.listed {
+            unlist(f, self.target.unsigned_abs());
         }
     }
 }
 
-/// Add `pid` to a goal run's pids file. On Windows the line also holds
-/// when the process started ([`started`]), so a pid that names another
-/// process by the time the list is read is never killed (dec-yc1myj); a
-/// process whose start can't be read is not listed there.
+/// Add `pid` to a pids file, as `pid start`: with when it started
+/// ([`started`]), so a pid that names another process by the time the list
+/// is read is never killed. One whose start can't be read is not listed.
 pub fn list(file: &Path, pid: u32) {
-    #[cfg(windows)]
-    let Some(line) = started(pid).map(|t| format!("{pid} {t}")) else {
-        return;
-    };
-    #[cfg(not(windows))]
-    let line = pid.to_string();
+    if let Some(at) = started(pid) {
+        add(file, pid, at);
+    }
+}
+
+fn add(file: &Path, pid: u32, at: u64) {
     use std::io::Write as _;
+    let _lock = lock_pids(file);
+    if file.is_symlink() {
+        return;
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(file)
     {
-        let _ = writeln!(f, "{line}");
+        let _ = f.write_all(format!("{pid} {at}\n").as_bytes());
     }
 }
 
-/// Take `pid` off a pids file, so a reused pid is never killed.
+/// Take `pid` off a pids file; the file goes with its last line.
 pub fn unlist(file: &Path, pid: u32) {
-    let pid = pid.to_string();
-    if let Ok(t) = std::fs::read_to_string(file) {
-        let keep: String = t
-            .lines()
-            .filter(|l| l.split_whitespace().next() != Some(pid.as_str()))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let _ = std::fs::write(file, keep);
+    // Without the lock a line added meanwhile would be lost; the one left
+    // names a process by its start, so it ends nothing else.
+    let Some(_lock) = lock_pids(file) else { return };
+    if file.is_symlink() {
+        return;
     }
+    let pid = pid.to_string();
+    let Ok(t) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let keep: String = t
+        .lines()
+        .filter(|l| l.split_whitespace().next() != Some(pid.as_str()))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let _ = if keep.is_empty() {
+        std::fs::remove_file(file)
+    } else {
+        crate::write_atomic(file, keep.as_bytes())
+    };
+}
+
+/// The lock to hold while a pids file is read and changed; none when it
+/// can't be had.
+pub fn lock_pids(file: &Path) -> Option<FileLock> {
+    lock_file(&file.with_file_name(PIDS_LOCK), PIDS_WAIT)
+        .ok()
+        .flatten()
+}
+
+/// When process `pid` started, in clock ticks since the machine did, plus
+/// a number only this boot has: after a restart the same pid may start at
+/// the same tick. None when it is gone or `/proc` doesn't say.
+#[cfg(target_os = "linux")]
+pub fn started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (name) state ...`, the start 19 fields after the state; the name
+    // may hold anything.
+    let rest = stat.rsplit_once(')')?.1;
+    let ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let boot = u64::from_str_radix(boot.replace('-', "").get(..16)?, 16).ok()?;
+    Some(boot.wrapping_add(ticks))
+}
+
+/// When process `pid` started, in microseconds since 1970, or None when it
+/// is gone or another user's.
+#[cfg(target_vendor = "apple")]
+pub fn started(pid: u32) -> Option<u64> {
+    /// `struct proc_bsdinfo` of `<sys/proc_info.h>`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct BsdInfo {
+        ids: [u32; 12],
+        names: [[u8; 16]; 3],
+        rest: [u32; 6],
+        start_s: u64,
+        start_us: u64,
+    }
+    unsafe extern "C" {
+        // libproc, in libSystem: how many bytes it wrote to `info`.
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, info: *mut BsdInfo, size: i32) -> i32;
+    }
+    const PROC_PIDTBSDINFO: i32 = 3;
+    let mut info = BsdInfo::default();
+    let size = size_of::<BsdInfo>() as i32;
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: `info` is a live value with the C struct's layout, and `size`
+    // is its size, which the call never writes past.
+    let wrote = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &mut info, size) };
+    (wrote == size).then(|| info.start_s * 1_000_000 + info.start_us)
+}
+
+/// Not known here, so nothing is listed.
+#[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+pub fn started(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// When process `pid` started, in 100 ns ticks since 1601, or None when
-/// it is gone or can't be opened. A pid used again later names a process
-/// that started later, so this tells the two apart.
+/// it is gone or can't be opened.
 #[cfg(windows)]
 pub fn started(pid: u32) -> Option<u64> {
     type Handle = *mut std::ffi::c_void;
@@ -489,6 +596,15 @@ mod sys {
 mod tests {
     use super::*;
 
+    /// Removes a test folder when the test ends, failing or not.
+    struct Rm(std::path::PathBuf);
+
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// int-xnc5a1#ac1: the kill never reaches pid 0, 1 or -1, ktb itself,
     /// its parent or either one's group.
     #[test]
@@ -501,6 +617,62 @@ mod tests {
             assert!(!kill(p, 0), "{p}");
             assert!(!kill(-p, 0), "-{p}");
         }
+    }
+
+    /// int-7kc2k6#ac4: a running process has one start time, the same
+    /// each time it is read and not this one's, and a reaped one has none.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_is_known_by_its_start() {
+        let me = started(std::process::id()).unwrap();
+        // Past one clock tick, so that Linux tells the two apart.
+        std::thread::sleep(Duration::from_millis(50));
+        let mut c = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let (a, b) = (started(c.id()), started(c.id()));
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(a.is_some_and(|a| a > me), "{a:?} {me}");
+        assert_eq!(a, b);
+        assert_eq!(started(c.id()), None);
+    }
+
+    /// int-7kc2k6#ac4: a pids file that is a link, as a repo may hold one,
+    /// is neither written nor replaced.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_pids_file_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("ktesio-pids-{}", crate::new_id("t")));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, other) = (dir.join("run.pids"), dir.join("other"));
+        std::fs::write(&other, "5 7\n").unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        add(&file, 6, 7);
+        unlist(&file, 5);
+        assert!(file.is_symlink());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "5 7\n");
+    }
+
+    /// int-7kc2k6#ac6: a pid listed while another is taken off is not lost.
+    #[test]
+    fn listing_and_unlisting_at_once_loses_no_line() {
+        let dir = std::env::temp_dir().join(format!("ktesio-pids-{}", crate::new_id("t")));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        for pid in 1_000..1_500 {
+            add(&file, pid, 7);
+        }
+        std::thread::scope(|s| {
+            s.spawn(|| (1_000..1_500).for_each(|pid| unlist(&file, pid)));
+            s.spawn(|| (2_000..2_500).for_each(|pid| add(&file, pid, 7)));
+        });
+        let text = std::fs::read_to_string(&file).unwrap();
+        let want: String = (2_000..2_500).map(|pid| format!("{pid} 7\n")).collect();
+        assert!(text == want, "{} of 500 lines left", text.lines().count());
     }
 
     /// int-t08761#ac12: a git is ended with what it started, at any depth,

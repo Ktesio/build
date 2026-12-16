@@ -273,6 +273,17 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     } else {
         Some(run_lock(&repo.root)?)
     };
+    // Holding the lock, this is the only run here: what an earlier one
+    // listed and never took off was left by its death, and would work on
+    // beside the agents started now.
+    let _listing = if a.dry_run {
+        None
+    } else {
+        let pids = repo.root.join(RUN_PIDS);
+        crate::goal::end_left(&pids);
+        crate::goal::reconcile(store)?;
+        Some(signal::Listing::at(pids))
+    };
     let all = rows(store, &slice)?;
     if all.is_empty() {
         // Run state is this checkout's; the slice's commits travel with
@@ -777,6 +788,9 @@ const REMOVED: &str = "removed by a re-plan";
 
 /// Where the run lock lives: beside the state it guards.
 const RUN_LOCK: &str = ".ktesio/cache/run.lock";
+
+/// Where a run lists the agents and checks it starts, while they run.
+const RUN_PIDS: &str = ".ktesio/cache/run.pids";
 
 /// Take the checkout's run lock at once, or say who holds it.
 fn run_lock(root: &std::path::Path) -> Result<ktesio_model::FileLock> {

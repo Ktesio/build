@@ -223,11 +223,22 @@ pub fn reconcile(store: &Store) -> Result<()> {
                 .conn
                 .execute("UPDATE spend SET open=0 WHERE run=?1 AND open=1", [&id])
                 .map_err(st)?;
-            ktesio_hosts::kill_listed(&cache.join(format!("{id}.pids")));
+            end_left(&cache.join(format!("{id}.pids")));
         }
         drop(held);
     }
     Ok(())
+}
+
+/// End the agents, checks and sessions a run that was killed left on its
+/// pids file, and say so: their work so far stays in the tree.
+pub fn end_left(pids: &std::path::Path) {
+    let n = ktesio_hosts::kill_listed(pids);
+    if n > 0 {
+        eprintln!(
+            "ktb: a run that was killed left {n} process group(s) running here; ended. What they changed stays in the tree"
+        );
+    }
 }
 
 /// A goal run's lock: its file goes first, then the OS lock, on any return.
@@ -540,15 +551,8 @@ fn drive(
             break;
         }
         let row = meter_start(store, id, &format!("session {}", part.id))?;
-        // The session's own group, listed on the first watch so a later
-        // run can end it if this one dies.
-        let mut session = 0u32;
         // At the cap the session keeps running while the person is asked.
         let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
-            if session == 0 {
-                session = pgid;
-                list(pids, pgid);
-            }
             let tick = meter_partial(store, row, u)
                 .and_then(|_| spent(store, id))
                 .and_then(|s| asker.tick(over(cap, s), pgid));
@@ -580,10 +584,8 @@ fn drive(
             ],
             Some(&mut watch),
         );
-        // Reaped, its group killed: off the list, so a reused id is never
-        // hit. A session killed at its limit kills the nested `ktb run`, but
-        // not the agents it started in their own process groups.
-        unlist(pids, session);
+        // A session killed at its limit kills the nested `ktb run`, but not
+        // the agents it started in their own process groups.
         ktesio_hosts::kill_listed(pids);
         if ex.is_err() {
             settle(store, row, &Usage::default())?;
@@ -671,18 +673,6 @@ fn drive(
         }
     }
     Ok(())
-}
-
-/// Add the session's group to the pids file.
-fn list(pids: &std::path::Path, pgid: u32) {
-    ktesio_model::signal::list(pids, pgid);
-}
-
-/// Take the session's group off the pids file.
-fn unlist(pids: &std::path::Path, pgid: u32) {
-    if pgid != 0 {
-        ktesio_model::signal::unlist(pids, pgid);
-    }
 }
 
 /// Stash a stopped session's uncommitted work; true when there was some.
@@ -878,7 +868,7 @@ mod tests {
                 .process_group(0)
                 .spawn()
                 .unwrap();
-            std::fs::write(cache.join("run-dead.pids"), format!("{}\n", c.id())).unwrap();
+            signal::list(&cache.join("run-dead.pids"), c.id());
             c
         };
         assert!(ktesio_guard::goal_alive(&cache, "run-live"));

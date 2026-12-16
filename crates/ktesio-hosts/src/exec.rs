@@ -106,32 +106,21 @@ pub struct ExecOut {
 /// starts; set by a goal run for the session it starts.
 pub const PIDS_ENV: &str = ktesio_model::signal::GOAL_PIDS_ENV;
 
-/// The process groups a [`PIDS_ENV`] file lists that may be signalled: a
-/// line holding only a pid above 1 that fits a `pid_t`, never this process,
-/// its parent (the shell or agent that started ktb) or either one's group.
-/// The file sits in the repo, where an agent can write, and `kill -- -1`
-/// reaches every process of the user, `-0` ktb's own group.
+/// The process groups (on Windows, the processes) a pids file lists
+/// ([`ktesio_model::signal::list`]) that may be signalled: a line `pid
+/// start` whose pid still names the process that started then, is above 1,
+/// fits a `pid_t` and is not this process, its parent (the shell or agent
+/// that started ktb) or either one's group. The file sits in the repo,
+/// where an agent can write, and `kill -- -1` reaches every process of the
+/// user, `-0` ktb's own group. A line with no start time, as older builds
+/// wrote, says nothing about who has the pid now.
 pub fn listed_groups(text: &str) -> Vec<u32> {
-    let own = protected();
-    text.lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
-        .filter(|n| *n > 1 && *n <= i32::MAX as u32 && !own.contains(n))
-        .collect()
+    listed_alive(text, ktesio_model::signal::started)
 }
 
-/// This process, its parent and their process groups.
-fn protected() -> [u32; 4] {
-    ktesio_model::signal::protected()
-}
-
-/// The pids of a Windows pids file ([`ktesio_model::signal::list`]: pid
-/// and start time per line) that still name the process listed: `started`
-/// gives its start time now. A pid that is gone, or that names a process
-/// started since (after a crash, a reboot or a tree kill), is skipped, as
-/// is a line with no start time and what [`listed_groups`] refuses.
-#[cfg(any(windows, test))]
+/// [`listed_groups`], with `started` giving a pid's start time now.
 fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
-    let own = protected();
+    let own = ktesio_model::signal::protected();
     text.lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
@@ -146,29 +135,36 @@ fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
         .collect()
 }
 
-/// End the process groups listed in a [`PIDS_ENV`] file, then remove the
-/// file. [`exec`] takes each child off the list once it is reaped, so what
-/// is left, once the session that wrote it is gone, are orphaned agents.
-/// On Windows each listed process that is still the one listed is ended
-/// with its tree (`taskkill /T`).
-pub fn kill_listed(file: &Path) {
-    let Ok(t) = std::fs::read_to_string(file) else {
-        return;
+/// How long what [`kill_listed`] ended gets to be gone.
+const GONE: Duration = Duration::from_secs(2);
+
+/// End the process groups a pids file lists ([`listed_groups`]; on Windows
+/// each process with its tree), wait until they are gone and remove the
+/// file; how many there were. [`exec`] takes each child off the list once
+/// it is reaped, so what is left, once the run that wrote it is gone, are
+/// orphaned agents.
+pub fn kill_listed(file: &Path) -> usize {
+    use ktesio_model::signal;
+    let _lock = signal::lock_pids(file);
+    let text = if file.is_symlink() {
+        // Not ktb's: only the link goes.
+        String::new()
+    } else {
+        std::fs::read_to_string(file).unwrap_or_default()
     };
+    let found: Vec<i32> = listed_groups(&text)
+        .into_iter()
+        .map(|n| if cfg!(windows) { n as i32 } else { -(n as i32) })
+        .collect();
+    for t in &found {
+        signal::kill(*t, signal::SIGKILL);
+    }
+    let asked = Instant::now();
+    while found.iter().any(|t| signal::kill(*t, signal::PROBE)) && asked.elapsed() < GONE {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let _ = std::fs::remove_file(file);
-    #[cfg(unix)]
-    for pid in listed_groups(&t) {
-        let _ = Command::new("kill")
-            .args(["-s", "KILL", "--", &format!("-{pid}")])
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(windows)]
-    for pid in listed_alive(&t, ktesio_model::signal::started) {
-        ktesio_model::signal::kill(pid as i32, ktesio_model::signal::SIGKILL);
-    }
-    #[cfg(not(any(unix, windows)))]
-    let _ = t;
+    found.len()
 }
 
 /// What a [`Watcher`] tells a running call to do.
@@ -997,11 +993,16 @@ pub fn exec_watched(
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
-    if let Some(f) = std::env::var_os(PIDS_ENV) {
-        // Under a goal run: list this process group (on Windows, this
-        // process and its tree) so the session's limit can end it even if
-        // this process is killed first.
-        ktesio_model::signal::list(Path::new(&f), child.id());
+    // List this process group (on Windows, this process and its tree), so
+    // it can be ended even if this process is killed first. A goal session
+    // goes on the list its own agents are told to use.
+    let pids = env
+        .iter()
+        .find(|(k, _)| *k == PIDS_ENV)
+        .map(|(_, f)| std::path::PathBuf::from(f))
+        .or_else(ktesio_model::signal::pids_file);
+    if let Some(f) = &pids {
+        ktesio_model::signal::list(f, child.id());
     }
     let mut stdin = child.stdin.take().expect("piped");
     let p = if by_arg {
@@ -1230,9 +1231,9 @@ pub fn exec_watched(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    if let Some(f) = std::env::var_os(PIDS_ENV) {
-        // Reaped: take it off the list, so a reused pid is never killed.
-        ktesio_model::signal::unlist(Path::new(&f), child.id());
+    if let Some(f) = &pids {
+        // Reaped: take it off the list.
+        ktesio_model::signal::unlist(f, child.id());
     }
     // A reader still running past the grace serves a process that left the
     // host's group; it is left to finish on its own.
@@ -1454,32 +1455,34 @@ mod tests {
         }
     }
 
-    /// Two pids that are none of the protected ones.
-    fn others() -> (u32, u32) {
-        let own = protected();
-        let mut free = (40_000u32..).filter(|n| !own.contains(n));
-        (free.next().unwrap(), free.next().unwrap())
-    }
-
-    /// int-ctxn13#ac1: a pids file is read as pids above 1 that fit a
-    /// `pid_t`, never ktb's own pid or group, nor its parent's: `kill -- -1`
-    /// would reach every process of the user, `-0` ktb's own group, and the
-    /// parent is the shell or agent that started it.
-    #[cfg(unix)]
+    /// int-ctxn13#ac1, int-xnc5a1#ac9, int-7kc2k6#ac4: a pids line counts
+    /// only while its pid names the process that started when it says: not
+    /// one started since (after a crash, a reboot or a tree kill), not one
+    /// gone, not a line with no start time. And never ktb's own pid or
+    /// group, nor its parent's, nor what `kill -- -1` or `-0` would reach.
     #[test]
-    fn listed_groups_skip_what_would_reach_beyond_the_agents() {
-        let [me, group, _, parent_group] = protected();
-        let parent = std::os::unix::process::parent_id();
-        let (a, b) = others();
-        let text = format!(
-            "1\n0\n-1\nabc\n\n{me}\n{group}\n{parent}\n{parent_group}\n {a} \n2147483648\n99999999999\n1 2\n{b}\n"
+    fn listed_groups_skip_what_is_not_the_process_listed() {
+        let own = ktesio_model::signal::protected();
+        let mut free = (40_000u32..).filter(|n| !own.contains(n));
+        let (a, b) = (free.next().unwrap(), free.next().unwrap());
+        let mut text = format!(
+            "{b} 8\n{a}\n{a} 7 1\n1 5\n0 5\n-1 5\nabc 5\n\n{a} x\n2147483648 5\n99999999999 5\n {a} 7 \n"
         );
-        assert_eq!(listed_groups(&text), [a, b]);
-        assert!(group > 0 && parent > 0);
+        for p in own {
+            text.push_str(&format!("{p} 5\n"));
+        }
+        let started = |p: u32| match p {
+            p if p == a => Some(7),
+            p if p == b => Some(99),
+            _ => Some(5),
+        };
+        assert_eq!(listed_alive(&text, started), [a]);
+        assert!(listed_alive(&text, |_| None).is_empty(), "all gone");
     }
 
-    /// int-ctxn13#ac1: `kill_listed` ends a listed agent's group and nothing
-    /// that `1` or `0` would reach (this test process included).
+    /// int-ctxn13#ac1, int-7kc2k6#ac4: `kill_listed` ends a listed agent's
+    /// group and nothing that `1` or `0` would reach (this test process
+    /// included).
     #[cfg(unix)]
     #[test]
     fn kill_listed_ends_only_the_listed_agent() {
@@ -1493,35 +1496,16 @@ mod tests {
         let _rm = Rm(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("run.pids");
-        std::fs::write(&file, format!("1\n0\n{}\n", sleeper.id())).unwrap();
-        kill_listed(&file);
+        std::fs::write(&file, format!("1 5\n0 5\n{}\n", sleeper.id())).unwrap();
+        ktesio_model::signal::list(&file, sleeper.id());
+        assert_eq!(kill_listed(&file), 1);
         let status = sleeper.wait().unwrap();
         assert_eq!(status.signal(), Some(9), "{status:?}");
         assert!(!file.exists(), "the list is removed");
     }
 
-    /// int-xnc5a1#ac9: a Windows pids line names its process by pid and
-    /// start time, so `kill_listed` ends a listed tree only while the pid
-    /// still names that process: not one started since (after a crash, a
-    /// reboot or a tree kill), not one gone, not a line with no start time,
-    /// and nothing `listed_groups` refuses.
-    #[test]
-    fn listed_alive_skips_a_pid_that_now_names_another_process() {
-        let me = std::process::id();
-        let (a, b) = others();
-        let text =
-            format!("{a} 7\n{b} 8\n{a}\n{a} 7 1\n1 5\n0 5\n{me} 5\nabc 5\n{a} x\n2147483648 5\n");
-        let started = |p: u32| match p {
-            p if p == a => Some(7),
-            p if p == b => Some(99),
-            _ => Some(5),
-        };
-        assert_eq!(listed_alive(&text, started), [a]);
-        assert!(listed_alive(&text, |_| None).is_empty(), "all gone");
-    }
-
     /// int-xnc5a1#ac9: a reaped pid comes off a pids file whether its line
-    /// holds a start time (Windows) or not, and no other pid does.
+    /// holds a start time or not (an older build's), and no other pid does.
     #[test]
     fn unlist_takes_off_that_pid_only() {
         let dir = std::env::temp_dir().join(format!("ktesio-unlist-{}", std::process::id()));
@@ -1539,10 +1523,7 @@ mod tests {
             last.split_whitespace().next(),
             Some(me.to_string().as_str())
         );
-        assert_eq!(
-            last.split_whitespace().count(),
-            if cfg!(windows) { 2 } else { 1 }
-        );
+        assert_eq!(last.split_whitespace().count(), 2);
         ktesio_model::signal::unlist(&file, me);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "123\n123 12\n");
     }

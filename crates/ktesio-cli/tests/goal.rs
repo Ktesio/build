@@ -802,7 +802,7 @@ fn dead_run_stops_the_cap_and_is_reconciled() {
             .spawn()
             .unwrap()
     };
-    std::fs::write(cache.join("run-dead.pids"), format!("{}\n", agent.id())).unwrap();
+    ktesio_model::signal::list(&cache.join("run-dead.pids"), agent.id());
     let st = r.ktb(&["status"], &[]);
     assert!(
         !st["next"]["cmd"]

@@ -389,12 +389,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pids = dir.join("run.pids");
         let me = std::process::id();
-        // A pid none of the protected ones is: the filter passes it alone.
-        let other = (40_000u32..)
-            .find(|n| ktesio_hosts::listed_groups(&n.to_string()) == [*n])
+        let mut agent = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
             .unwrap();
-        std::fs::write(&pids, format!("1\n0\n-1\nabc\n{me}\n {other} \n")).unwrap();
-        assert_eq!(groups(4242, &pids), [4242, other]);
+        let other = agent.id();
+        std::fs::write(&pids, format!("1 5\n0 5\n-1 5\nabc\n{other}\n")).unwrap();
+        ktesio_model::signal::list(&pids, me);
+        ktesio_model::signal::list(&pids, other);
+        let found = groups(4242, &pids);
+        let _ = agent.kill();
+        let _ = agent.wait();
+        assert_eq!(found, [4242, other]);
         assert_eq!(groups(4242, &dir.join("none.pids")), [4242]);
     }
 }
