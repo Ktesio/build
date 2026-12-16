@@ -18,6 +18,6 @@ Why 2 times: hosted runners come in kinds, and the same code's `status` CPU is 5
 
 Limits:
 - Binary size: under 28 MB on Linux, 10% over the 25.34 MB CI built on 2026-12-13, in `scripts/cold-start.py`. Not limited elsewhere, where the file format adds its own size.
-- Peak memory: the first sync of 5,000 files stays under 70 MB on Linux, `PEAK_LIMITS_MB` in `scripts/bench-scale.py`. It is loose on purpose: v0.0.35 gave 44 to 48 MB in containers, and the CI runner has printed no figure yet. Once it has, the limit becomes 1.25 times that. Holding every file's text, the fault it is there for, would pass it many times over.
+- Peak memory: the first sync of 5,000 files stays under 40 MB on Linux, `PEAK_LIMITS_MB` in `scripts/bench-scale.py`: 1.25 times the 31.6 MB CI's x86_64 runner printed on 2026-12-16. It is set for that runner: v0.0.35 gave 44 to 48 MB in containers on a Mac, so a run there can go over with nothing wrong. Holding every file's text, the fault it is there for, would pass it many times over.
 
 Not chosen: a data branch or file on main, which needs a bot that pushes past the signed-commit rule; an issue opened by the workflow, which needs a write token where a failed run already tells the owner; comparing each pull request with main, whose runner may be of another kind.

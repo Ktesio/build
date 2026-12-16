@@ -20,7 +20,7 @@ When you touch indexing, packs, startup or the run loop, also run the budget che
 cargo build --release --locked
 python3 scripts/cold-start.py target/release/ktb      # < 20 ms; status on 400 records < 30 ms CPU (80 on macOS); binary < 28 MB on Linux
 python3 scripts/bench-pack.py target/release/ktb      # < 1 s on 100k lines
-python3 scripts/bench-scale.py target/release/ktb     # growth from 400 to 2,000 records and 500 to 5,000 files (measured only); first sync < 70 MB on Linux
+python3 scripts/bench-scale.py target/release/ktb     # growth from 400 to 2,000 records and 500 to 5,000 files (measured only); first sync < 40 MB on Linux
 python3 scripts/bench-recall.py target/release/ktb    # recall hit@1 >= 62%, hit@5 >= 84%; pack hit@5 >= 80%, on the pinned records
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```

@@ -8,7 +8,7 @@
 # Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
 # same figure as a number, for the bars and the sort.
 [measured]
-note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 16 December 2026 by scripts/bench-recall.py on the records of the commit it pins. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. The binary size: the x86_64 Linux build of CI on 13 December 2026. The peak memory: scripts/bench-scale.py on 16 December 2026, the v0.0.35 release in an Ubuntu 26.04 container, 44 to 48 MB over several runs. Coverage: the CI job."
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 16 December 2026 by scripts/bench-recall.py on the records of the commit it pins. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. The binary size: the x86_64 Linux build of CI on 13 December 2026. The peak memory and the 2,000 and 10,000-record CPU times: scripts/bench-scale.py with no embedding model on 16 December 2026, one CI run of each size on a hosted runner (ubuntu-26.04, x86_64). Coverage: the CI job."
 
 [bench]
 date = "2026-11-27"
@@ -99,9 +99,9 @@ held = "scripts/cold-start.py"
 measured = "25.3 MB"
 [[ceilings]]
 what = "Peak memory of the first <code>ktb sync</code> of 5,000 source files"
-limit = "under 70 MB on Linux"
+limit = "under 40 MB on Linux"
 held = "scripts/bench-scale.py"
-measured = "45 MB"
+measured = "32 MB"
 [[ceilings]]
 what = "A context pack on a 100k-line repo, worst of new, cached and after an edit"
 limit = "under 1 s"
@@ -170,6 +170,14 @@ what = "Those three recall and pack figures with no embedding model (31 of 58, 4
 limit = "none"
 held = "scripts/bench-recall.py"
 measured = "53%, 71%, 73%"
+[[measured_only]]
+what = "CPU time of <code>ktb status</code> on 2,000 and 10,000 records, on Linux"
+held = "scripts/bench-scale.py"
+measured = "23 and 110 ms CPU"
+[[measured_only]]
+what = "CPU time of <code>recall</code> by id on 2,000 and 10,000 records, on Linux"
+held = "scripts/bench-scale.py"
+measured = "18 and 103 ms CPU"
 
 # Default context pack budget per tier, in tokens. Source: crates/ktesio-model/src/config.rs
 # and this repo's ktesio.toml.

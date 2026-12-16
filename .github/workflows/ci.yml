@@ -47,7 +47,7 @@ jobs:
         run: |
           command -v strace || { sudo apt-get update -q && sudo apt-get install -yq strace; }
           python3 scripts/syscalls.py target/release/ktb
-      - name: Growth from 400 to 2,000 records and 500 to 5,000 files (measured only; scale.yml runs larger sizes weekly), and peak memory of a first sync (< 70 MB)
+      - name: Growth from 400 to 2,000 records and 500 to 5,000 files (measured only; scale.yml runs larger sizes weekly), and peak memory of a first sync (< 40 MB)
         run: python3 scripts/bench-scale.py target/release/ktb
       - name: Run loop end to end (stand-in host, zero tokens; plain, retry and escalation paths)
         run: |
