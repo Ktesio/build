@@ -436,16 +436,45 @@ enum Seen<'a> {
     Failed(&'a str, std::io::Error),
 }
 
+fn is_loop(e: &std::io::Error) -> bool {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    const ELOOP: i32 = 62;
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+    #[cfg(windows)]
+    const ELOOP: i32 = 1921; // ERROR_CANT_RESOLVE_FILENAME
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux",
+        windows
+    )))]
+    const ELOOP: i32 = -1;
+    e.raw_os_error() == Some(ELOOP)
+}
+
 impl<'a> Seen<'a> {
     fn error(root: &Path, path: &'a str, e: std::io::Error) -> Seen<'a> {
         let link =
             || fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.file_type().is_symlink());
         match e.kind() {
             ErrorKind::InvalidInput => Seen::Refused(path),
-            // A link that no longer resolves.
-            _ if link() => Seen::Refused(path),
+            _ if is_loop(&e) => Seen::Refused(path),
             ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied => {
-                Seen::Lost(path)
+                if link() {
+                    Seen::Refused(path)
+                } else {
+                    Seen::Lost(path)
+                }
             }
             _ => Seen::Failed(path, e),
         }
@@ -2031,5 +2060,48 @@ mod tests {
         }
         *BAD_DISK.lock().unwrap() = None;
         assert_eq!(sync(&repo, &cfg, &mut s, false).unwrap().warning, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_with_transient_io_error_is_failed_not_refused() {
+        let t = Tmp::new("linkio");
+        fs::write(t.0.join("src/real.rs"), "pub fn real() {}\n").unwrap();
+        std::os::unix::fs::symlink("real.rs", t.0.join("src/alias.rs")).unwrap();
+        std::os::unix::fs::symlink("loop.rs", t.0.join("src/loop.rs")).unwrap();
+
+        let eio = std::io::Error::other("Input/output error");
+        assert!(matches!(
+            Seen::error(&t.0, "src/alias.rs", eio),
+            Seen::Failed("src/alias.rs", _)
+        ));
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::NotADirectory,
+            ErrorKind::PermissionDenied,
+            ErrorKind::InvalidInput,
+        ] {
+            let e = std::io::Error::new(kind, "link resolution");
+            assert!(
+                matches!(
+                    Seen::error(&t.0, "src/alias.rs", e),
+                    Seen::Refused("src/alias.rs")
+                ),
+                "expected Refused for {kind:?}"
+            );
+        }
+        let loop_err = fs::metadata(t.0.join("src/loop.rs")).unwrap_err();
+        assert!(matches!(
+            Seen::error(&t.0, "src/loop.rs", loop_err),
+            Seen::Refused("src/loop.rs")
+        ));
+        assert!(matches!(
+            Seen::error(
+                &t.0,
+                "src/real.rs",
+                std::io::Error::from(ErrorKind::NotFound)
+            ),
+            Seen::Lost("src/real.rs")
+        ));
     }
 }
