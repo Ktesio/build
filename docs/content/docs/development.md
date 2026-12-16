@@ -68,6 +68,8 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 
 `bench-recall.py` holds its floors to this repo at the commit `scripts/bench-recall.json` pins, so a record you add cannot fail them, and prints HEAD's figures beside them, measured only. [The retrieval benchmark](@/docs/search.md#the-retrieval-benchmark) says when to move the pin.
 
+`bench-scale.py` shows how CPU time and memory grow with the repo (Unix). It runs the main commands on generated repos of 400 and 2,000 records, and of 500 and 5,000 source files with a fresh `git worktree` of each, and prints the median CPU and the peak memory at each size, then each ratio: a command's CPU over its CPU at the smallest size, and a new worktree's first sync over the repo's own. All of it is measured only; a change that stops a command growing adds its ratio to `LIMITS` in the script (`dec-tbrb4j`). `--tier full` goes up to 10,000 records and 50,000 files. The `scale` workflow runs that weekly on `main` with the model off and on, and for a branch with `gh workflow run scale.yml --ref <branch>`: take Linux figures from its log, since the same work costs several times the CPU on macOS.
+
 `spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap, listing the calls. It also fails when a command starts fewer than its cap, so a change that cuts a count must lower the cap in the same PR.
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
