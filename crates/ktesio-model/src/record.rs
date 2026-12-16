@@ -1072,6 +1072,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn link_out(root: &Path, rel: &str) -> Option<String> {
     let mut at = PathBuf::new();
     for part in Path::new(rel).components() {
+        match part {
+            std::path::Component::CurDir => continue,
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Some(rel.replace('\\', "/"));
+            }
+            std::path::Component::Normal(_) => {}
+        }
         at.push(part);
         let p = root.join(&at);
         if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -1424,5 +1433,16 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[test]
+    fn link_out_rejects_parent_and_absolute_paths() {
+        let d = Scratch::new("traversal");
+        for bad in ["../outside.md", "a/../../outside.md", "/etc/passwd"] {
+            assert!(link_out(&d.0, bad).is_some(), "expected reject for {bad}");
+            assert!(stays_in_repo(&d.0, bad).is_err(), "expected err for {bad}");
+        }
+        assert!(link_out(&d.0, ".ktesio/decisions/dec-aaaaaa.md").is_none());
+        assert!(link_out(&d.0, "./.ktesio/decisions/dec-aaaaaa.md").is_none());
     }
 }

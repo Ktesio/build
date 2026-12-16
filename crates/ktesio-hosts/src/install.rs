@@ -443,7 +443,7 @@ struct Pick {
 /// that leaves it, is not one init or doctor reads).
 fn opencode_usable(root: &Path, rel: &str) -> bool {
     let abs = root.join(rel);
-    fs::metadata(&abs).is_ok() && link_out(&abs, rel).is_none()
+    fs::metadata(&abs).is_ok() && ktesio_model::link_out(root, rel).is_none()
 }
 
 /// Whether the file already holds an `mcp.servers.ktesio` entry.
@@ -527,7 +527,7 @@ fn opencode_agent(tpl: &str, model: &str, effort: &str, at: &str) -> Result<Stri
 /// missing, `Err` (with why) when it is not a small UTF-8 regular file.
 fn opencode_text(root: &Path, rel: &str) -> std::result::Result<Option<String>, String> {
     let abs = &root.join(rel);
-    if link_out(abs, rel).is_some() {
+    if ktesio_model::link_out(root, rel).is_some() {
         return Err("resolves outside the repo".into());
     }
     match fs::metadata(abs) {
@@ -1326,11 +1326,12 @@ fn plan_in(
     also: &[Host],
 ) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
+    let cache = format!("{KTESIO_DIR}/cache");
     let mut ops = vec![
         cfg_op,
         Op::Dir {
-            rel: format!("{KTESIO_DIR}/cache"),
-            abs: root.join(KTESIO_DIR).join("cache"),
+            abs: root.join(&cache),
+            rel: cache,
         },
         file(root, &format!("{KTESIO_DIR}/.gitignore"), "cache/\n".into()),
     ];
@@ -1577,11 +1578,24 @@ pub fn stamp_after(
     }))
 }
 
+/// The repo root before `rel` in `abs`, independent of path separator.
+fn root_of<'a>(abs: &'a Path, rel: &str) -> Option<&'a Path> {
+    if !abs.ends_with(rel) {
+        return None;
+    }
+    let mut root = abs;
+    for c in Path::new(rel).components() {
+        if matches!(c, std::path::Component::Normal(_)) {
+            root = root.parent()?;
+        }
+    }
+    Some(root)
+}
+
 /// The link that takes a repo file outside the repo. init never writes
 /// through one: a cloned repo could aim it at any file of yours.
 fn link_out(abs: &Path, rel: &str) -> Option<String> {
-    let root = abs.to_str().and_then(|a| a.strip_suffix(rel))?;
-    ktesio_model::link_out(Path::new(root), rel)
+    ktesio_model::link_out(root_of(abs, rel)?, rel)
 }
 
 /// Whether the folder a link is made or a file removed in resolves outside
@@ -1969,6 +1983,38 @@ mod tests {
                     .is_symlink()
             );
             assert_eq!(fs::read_to_string(d.0.join("AGENTS.md")).unwrap(), "new\n");
+        }
+    }
+
+    #[test]
+    fn outside_checks_dir_ops_and_root_derivation() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let d = Gone(std::env::temp_dir().join(format!("ktesio-dirop-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&d.0);
+        let repo = d.0.join("repo");
+        let out = d.0.join("outside");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        let dir_op = Op::Dir {
+            rel: ".ktesio/cache".into(),
+            abs: repo.join(".ktesio").join("cache"),
+        };
+        assert_eq!(
+            root_of(&repo.join(".ktesio").join("cache"), ".ktesio/cache"),
+            Some(repo.as_path())
+        );
+        assert!(outside(&dir_op).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&out, repo.join(".ktesio")).unwrap();
+            let hit = outside(&dir_op).expect("symlinked .ktesio must be rejected for Op::Dir");
+            assert_eq!(hit.0, ".ktesio/cache");
+            assert!(hit.1.contains(".ktesio"), "{}", hit.1);
         }
     }
 }
