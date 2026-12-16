@@ -188,8 +188,9 @@ pub type Watcher<'a> = &'a mut dyn FnMut(&Usage, u32) -> Watch;
 
 pub const WATCH_EVERY: Duration = Duration::from_secs(2);
 
-/// A wait-loop pause longer than this means the process itself was
-/// stopped; it doesn't count toward limits.
+/// A wait-loop pause longer than this, ktb's own look at the work tree
+/// aside, means the process itself was stopped; it doesn't count toward
+/// limits.
 const GAP: Duration = Duration::from_secs(5);
 
 /// How long one attempt may run.
@@ -839,23 +840,21 @@ fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf>
 }
 
 /// A cheap fingerprint of the working tree's changes: changed paths with
-/// their size and modified time. None when `root` is not a git work tree.
+/// their size and modified time. None when `root` is not a git work tree
+/// or git gave no answer within `most`, after which it is stopped.
 /// Read-only: `--no-optional-locks` keeps git from taking `.git/index.lock`
 /// to refresh the index while the agent may be running git itself.
-fn tree_print(root: &Path) -> Option<u64> {
+fn tree_print(root: &Path, most: Duration) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let o = Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "-uall",
-            "-z",
-        ])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    let args = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "-uall",
+        "-z",
+    ];
+    let o = ktesio_model::git_start(root, &args)
+        .and_then(|g| g.output_in(most))
         .ok()?;
     if !o.status.success() {
         return None;
@@ -888,6 +887,9 @@ fn clip(s: &str, n: usize) -> String {
     }
     s[..e].to_string()
 }
+
+/// The longest one look at the work tree may take ([`tree_print`]).
+const LOOK: Duration = Duration::from_secs(30);
 
 /// How long a Claude run may linger after its result event before it is ended.
 const LINGER: Duration = Duration::from_secs(30);
@@ -991,7 +993,7 @@ pub fn exec_watched(
     }
     // The tree as the host found it, read before it starts, to tell a host
     // that failed before doing anything from a model that failed at the work.
-    let before = tree_print(root);
+    let before = tree_print(root, LOOK);
     let mut child = c
         .spawn()
         .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
@@ -1152,13 +1154,18 @@ pub fn exec_watched(
         }
         if print.is_some() && looked_at.elapsed() >= every {
             looked_at = Instant::now();
-            let now = tree_print(root);
-            if now != print {
+            let most = every.min(LOOK);
+            let now = tree_print(root, most);
+            if now.is_some() && now != print {
                 print = now;
                 changed_at = Instant::now();
-            } else if changed_at.elapsed() >= stall {
+            } else if now.is_some() && changed_at.elapsed() >= stall {
+                // No answer is not "no change": the time limit stays.
                 stalled = true;
             }
+            // ktb's own work, so it counts as the call's time; only what
+            // is past the look's limit can be a pause of this process.
+            ticked_at += looked_at.elapsed().min(most + GAP);
         }
         if ktesio_model::signal::caught().is_some() {
             interrupted = true;
@@ -1339,7 +1346,7 @@ pub fn exec_watched(
                 Runner::Cmd(_) => usage.total(),
                 _ => usage.output,
             };
-            host_failed = produced == 0 && before.is_some() && tree_print(root) == before;
+            host_failed = produced == 0 && before.is_some() && tree_print(root, LOOK) == before;
         }
     }
     Ok(ExecOut {
@@ -1784,8 +1791,8 @@ mod tests {
             .set_modified(back)
             .unwrap();
         let before = std::fs::read(&index).unwrap();
-        let p1 = tree_print(&d);
-        let p2 = tree_print(&d);
+        let p1 = tree_print(&d, LOOK);
+        let p2 = tree_print(&d, LOOK);
         assert!(p1.is_some() && p1 == p2);
         assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), back);
         assert_eq!(std::fs::read(&index).unwrap(), before);
