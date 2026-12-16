@@ -3,12 +3,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
 use ktesio_model::{
-    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, in_git, newer, ver,
+    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, git_find_stdin,
+    in_git, newer, ver,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -138,6 +138,14 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 REINIT,
             )
         });
+        if let Some(i) = ignored_records(&r.root) {
+            k.push(row(
+                "records in git",
+                if i.private { State::Partial } else { State::No },
+                i.say(),
+                Ignored::FIX,
+            ));
+        }
     }
     if let Some(r) = &repo {
         k.push(
@@ -364,7 +372,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         });
     }
 
-    let critical = ["config", "on PATH", "mcp server", "git"];
+    let critical = ["config", "on PATH", "mcp server", "git", "records in git"];
     let ok = !damaged
         && k.iter()
             .all(|c| !(critical.contains(&c.name) && c.state == State::No));
@@ -942,6 +950,55 @@ fn human(o: &Out) -> String {
     s
 }
 
+/// The ignore rule that keeps new records out of git.
+pub struct Ignored {
+    rule: String,
+    file: String,
+    line: String,
+    /// It is in `.git/info/exclude`, this clone's own list, where someone
+    /// puts it who means to keep the records to themselves.
+    private: bool,
+}
+
+impl Ignored {
+    pub const FIX: &'static str = "remove or narrow that rule, then commit .ktesio/";
+
+    pub fn say(&self) -> String {
+        format!(
+            "git ignores new records (`{}`, line {} of {}), so they are never committed and no other clone sees them",
+            self.rule, self.line, self.file
+        )
+    }
+}
+
+/// Whether git ignores a new record of any kind. One git call, for `init`
+/// and `doctor` only; `None` when git can't say.
+pub fn ignored_records(root: &Path) -> Option<Ignored> {
+    let mut input = Vec::new();
+    for k in Kind::ALL {
+        input.extend_from_slice(
+            format!("{}/{}/x.md\0", ktesio_model::KTESIO_DIR, k.dir()).as_bytes(),
+        );
+    }
+    let out = git_find_stdin(root, &["check-ignore", "-v", "-z", "--stdin"], &input).ok()??;
+    // Four NUL-delimited fields per match: `<file>\0<line>\0<rule>\0<path>\0`.
+    // A `!` rule that lets a path in is listed too.
+    let mut fields = out.split('\0');
+    while let (Some(file), Some(line), Some(rule), Some(_path)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    {
+        if !rule.is_empty() && !rule.starts_with('!') {
+            return Some(Ignored {
+                private: file.replace('\\', "/").ends_with("info/exclude"),
+                line: line.into(),
+                file: file.into(),
+                rule: rule.into(),
+            });
+        }
+    }
+    None
+}
+
 /// Git as ktb's reads find it: its version, why it can't read this
 /// checkout, and the settings and disk space that slow or stop it. `no`
 /// only in a checkout git can't read, where commands stop or go stale.
@@ -983,7 +1040,7 @@ fn git_row(root: &Path) -> Cap {
             how.push_str(&format!("; {key} {}", v.trim()));
         }
     }
-    if let Some(kb) = free_kb(root) {
+    if let Some(kb) = ktesio_model::free_kb(root) {
         how.push_str(&format!("; {:.1} GB free", kb as f64 / 1024.0 / 1024.0));
         if kb < 1024 * 1024 {
             fix.push("free some disk space: git and the index stop when it runs out");
@@ -995,23 +1052,6 @@ fn git_row(root: &Path) -> Cap {
         State::Partial
     };
     row("git", state, how, fix.join("; "))
-}
-
-/// Free space where `root` is, in KB, as `df` tells it; none on Windows.
-fn free_kb(root: &Path) -> Option<u64> {
-    let o = Command::new("df").arg("-Pk").arg(root).output().ok()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    // "/dev/disk1 971350180 478233028 434907848 53% /": from the percent
-    // back, as a device or a mount point may hold spaces.
-    let mut cols = text.lines().nth(1)?.split_whitespace();
-    let mut last = None;
-    loop {
-        let c = cols.next()?;
-        if c.ends_with('%') && last.is_some() {
-            return last;
-        }
-        last = c.parse().ok();
-    }
 }
 
 /// Index and embedding rows. Opening the cache is cheap; no sync runs here.

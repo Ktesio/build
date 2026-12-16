@@ -386,13 +386,9 @@ impl Server {
         let v = match name {
             "status" => {
                 let mut a: model::StatusArgs = serde_json::from_value(args).map_err(bad)?;
-                (a.slices, a.ask, a.stopped) = match &self.store {
-                    Some(s) => (
-                        ktesio_guard::open_slices(s)?,
-                        ktesio_guard::cap_ask(s),
-                        ktesio_guard::stopped_slice(s),
-                    ),
-                    None => ktesio_guard::local_at(&repo.root),
+                (a.slices, a.ask, a.stopped, a.run_state) = match &self.store {
+                    Some(s) if s.unwritable.is_none() => ktesio_guard::local_in(s),
+                    _ => ktesio_guard::local_at(&repo.root),
                 };
                 a.skills = match ktesio_hosts::stale(&repo.root) {
                     Some(ktesio_hosts::Stale::Newer(v)) => Some(
@@ -406,32 +402,27 @@ impl Server {
             }
             "recall" => {
                 let mut a: model::RecallArgs = serde_json::from_value(args).map_err(bad)?;
-                let mut warning = None;
+                let mut said = ktesio_index::Said::default();
                 if let Some(t) = a.text.take() {
                     let (page, fetch) = model::search_window(a.limit, a.skip);
                     (a.limit, a.searched) = (Some(page), true);
-                    let store = open_store(&mut self.store, repo)?;
-                    warning = ktesio_index::sync_with(
-                        repo,
-                        cfg,
-                        store,
-                        false,
-                        &mut self.models,
-                        Fetch::Quick,
-                    )?
-                    .usable()?;
+                    let store = store_to_read(&mut self.store, repo)?;
+                    said = ktesio_index::sync_to_read(repo, cfg, store, &mut self.models)?;
                     let m = self.models.get(store, cfg);
                     let found = ktesio_context::recall_text(store, m, &t, fetch)?;
                     a.ids.extend(found);
                     if a.ids.is_empty() {
-                        return Ok(match warning {
-                            Some(w) => serde_json::json!({ "records": [], "warning": w }),
-                            None => serde_json::json!({ "records": [] }),
-                        });
+                        let mut v = json!({ "records": [] });
+                        for (k, why) in [("warning", said.warning), ("stale", said.stale)] {
+                            if let Some(why) = why {
+                                v[k] = why.into();
+                            }
+                        }
+                        return Ok(v);
                     }
                 }
                 let mut out = model::recall(repo, a, cfg.budgets.reply)?;
-                out.warning = warning;
+                (out.warning, out.stale) = (said.warning, said.stale);
                 serde_json::to_value(out)
             }
             "record" => {
@@ -452,7 +443,7 @@ impl Server {
             }
             "pack" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = store_to_read(&mut self.store, repo)?;
                 serde_json::to_value(ktesio_context::pack_with(
                     repo,
                     cfg,
@@ -474,12 +465,16 @@ impl Server {
             }
             "check" => {
                 let a = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = store_to_read(&mut self.store, repo)?;
                 serde_json::to_value(ktesio_verify::check(repo, cfg, store, a)?)
             }
             "digest" => {
                 let a: DigestIn = serde_json::from_value(args).map_err(bad)?;
-                let store = open_store(&mut self.store, repo)?;
+                let store = if a.accept.is_none() && a.reject.is_none() {
+                    store_to_read(&mut self.store, repo)?
+                } else {
+                    open_store(&mut self.store, repo)?
+                };
                 return digest_or_settle(repo, cfg, store, a);
             }
             _ => return Err(Error::usage(format!("unknown tool: {name}"))),
@@ -569,9 +564,27 @@ pub fn digest_or_settle(
     v.map_err(|e| Error::env(e.to_string()))
 }
 
+/// The cache, for a tool that may write run state: never a stand-in that a
+/// read left in `slot`, which would lose it.
 fn open_store<'a>(slot: &'a mut Option<Store>, repo: &Repo) -> model::Result<&'a mut Store> {
-    if slot.is_none() {
+    if slot.as_ref().is_none_or(|s| s.unwritable.is_some()) {
         *slot = Some(Store::open(&repo.root)?);
+    }
+    Ok(slot.as_mut().expect("set above"))
+}
+
+/// The cache for a tool that only reads. A stand-in is tried again each
+/// time: the disk may have room again, and one opened read-only may not see
+/// another ktb's writes. An index in memory is kept until then.
+fn store_to_read<'a>(slot: &'a mut Option<Store>, repo: &Repo) -> model::Result<&'a mut Store> {
+    match slot {
+        Some(s) if s.unwritable.is_none() => {}
+        Some(s) if s.in_memory() => {
+            if let Ok(s) = Store::open(&repo.root) {
+                *slot = Some(s);
+            }
+        }
+        _ => *slot = Some(Store::open_to_read(&repo.root)?),
     }
     Ok(slot.as_mut().expect("set above"))
 }

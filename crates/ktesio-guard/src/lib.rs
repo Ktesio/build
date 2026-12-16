@@ -1964,7 +1964,7 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
 /// A copy of a task that an older build's re-plan left at the task's own
 /// position is not work: beside a done one, or beside one tried more often.
 pub fn open_slices(store: &Store) -> Result<Vec<ktesio_model::OpenSlice>> {
-    slices_conn(&store.conn, "s.status='open'", [])
+    slices_conn(&store.conn, "s.status='open'", []).map_err(st)
 }
 
 /// The slices `which` picks that have a task left to do, newest first.
@@ -1972,25 +1972,23 @@ fn slices_conn(
     conn: &ktesio_store::rusqlite::Connection,
     which: &str,
     args: impl ktesio_store::rusqlite::Params,
-) -> Result<Vec<ktesio_model::OpenSlice>> {
-    let mut q = conn
-        .prepare(&format!(
-            "SELECT s.id, s.intent,
-                    sum(t.status='planned'), sum(t.status='stopped'),
-                    sum(t.status='done'), sum(t.status!='done'),
-                    sum(t.status='failed'),
-                    (SELECT substr(v, length(s.id) + 2) FROM meta
-                     WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' ')
-             FROM slices s JOIN tasks t ON t.slice=s.id
-             WHERE {which} AND NOT EXISTS (
-                 SELECT 1 FROM tasks d
-                 WHERE d.slice=t.slice AND d.idx=t.idx AND d.id!=t.id
-                   AND trim(d.goal)=trim(t.goal) AND t.status!='done'
-                   AND (d.status='done' OR d.attempts>t.attempts))
-             GROUP BY s.id HAVING sum(t.status!='done') > 0
-             ORDER BY s.at DESC"
-        ))
-        .map_err(st)?;
+) -> ktesio_store::rusqlite::Result<Vec<ktesio_model::OpenSlice>> {
+    let mut q = conn.prepare(&format!(
+        "SELECT s.id, s.intent,
+                sum(t.status='planned'), sum(t.status='stopped'),
+                sum(t.status='done'), sum(t.status!='done'),
+                sum(t.status='failed'),
+                (SELECT substr(v, length(s.id) + 2) FROM meta
+                 WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' ')
+         FROM slices s JOIN tasks t ON t.slice=s.id
+         WHERE {which} AND NOT EXISTS (
+             SELECT 1 FROM tasks d
+             WHERE d.slice=t.slice AND d.idx=t.idx AND d.id!=t.id
+               AND trim(d.goal)=trim(t.goal) AND t.status!='done'
+               AND (d.status='done' OR d.attempts>t.attempts))
+         GROUP BY s.id HAVING sum(t.status!='done') > 0
+         ORDER BY s.at DESC"
+    ))?;
     q.query_map(args, |r| {
         Ok(ktesio_model::OpenSlice {
             id: r.get(0)?,
@@ -2003,10 +2001,8 @@ fn slices_conn(
             refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             ..Default::default()
         })
-    })
-    .map_err(st)?
-    .collect::<std::result::Result<_, _>>()
-    .map_err(st)
+    })?
+    .collect()
 }
 
 /// The `meta` row naming the slice a run stopped last and when:
@@ -2153,25 +2149,66 @@ fn unfinished_tasks(
         .collect())
 }
 
+/// [`open_slices`], [`cap_ask`] and [`stopped_slice`] from an already-open
+/// store, reporting an unreadable run state in the last tuple slot instead
+/// of failing.
+pub fn local_in(
+    store: &Store,
+) -> (
+    Vec<ktesio_model::OpenSlice>,
+    Option<ktesio_model::CapAsk>,
+    Option<ktesio_model::OpenSlice>,
+    Option<String>,
+) {
+    match slices_conn(&store.conn, "s.status='open'", []) {
+        Ok(slices) => (slices, cap_ask(store), stopped_slice(store), None),
+        Err(e) => (
+            Vec::new(),
+            None,
+            None,
+            Some(ktesio_store::sql_error("run state unreadable", &e)),
+        ),
+    }
+}
+
 /// [`open_slices`], [`cap_ask`] and [`stopped_slice`] without creating run
 /// state: nothing when this clone has never planned anything, so `status`
-/// stays a few file reads.
+/// stays a few file reads. Last, why the run state could not be read: "no
+/// open slice" would be a guess then.
 pub fn local_at(
     root: &std::path::Path,
 ) -> (
     Vec<ktesio_model::OpenSlice>,
     Option<ktesio_model::CapAsk>,
     Option<ktesio_model::OpenSlice>,
+    Option<String>,
 ) {
-    // Read only: no migration, no WAL files, nothing written by a status.
-    let Some(Ok(conn)) = ktesio_store::open_read_only(root) else {
-        return (Vec::new(), None, None);
+    // Read only: no migration, nothing written by a status.
+    let Some(conn) = ktesio_store::open_read_only(root) else {
+        return (Vec::new(), None, None, None);
     };
-    (
-        slices_conn(&conn, "s.status='open'", []).unwrap_or_default(),
-        cap_ask_conn(&conn, &root.join(".ktesio/cache")),
-        stopped_slice_conn(&conn),
-    )
+    let read = || {
+        let bad = |e| ktesio_store::sql_error("run state unreadable", &e);
+        let conn = conn.map_err(bad)?;
+        // Another ktb is making the cache: no run state yet.
+        let made = conn
+            .prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(bad)?;
+        if !made {
+            return Ok((Vec::new(), None, None));
+        }
+        let slices = slices_conn(&conn, "s.status='open'", []).map_err(bad)?;
+        Ok((
+            slices,
+            cap_ask_conn(&conn, &root.join(".ktesio/cache")),
+            stopped_slice_conn(&conn),
+        ))
+    };
+    match read() {
+        Ok((slices, ask, stopped)) => (slices, ask, stopped, None),
+        Err::<_, String>(e) => (Vec::new(), None, None, Some(e)),
+    }
 }
 
 #[cfg(test)]

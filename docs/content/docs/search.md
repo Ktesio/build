@@ -32,17 +32,25 @@ Run state is never dropped, only added to:
 - `outcomes`, which routing learns from
 - `triaged` (`triage` holds what earlier builds stored by kind), `team`, `asm_uses`, `verify_cache`, `meta`
 
+Between checkpoints the changes sit in `index.db-wal`, which is cut back to 4 MB after a larger write.
+
 The MCP server keeps its connection open between calls. Before each call it checks that the file at `.ktesio/cache/index.db` is still the one it opened (the same device and inode). If the file was deleted (`rm -rf .ktesio/cache`, `git clean -fdx`), replaced, or turned into a symlink, the server opens the cache again. Otherwise SQLite would keep writing run state into the deleted file, where no other `ktb` sees it.
 
 A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. Where git cannot answer (no checkout, git missing), a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-8d5hnj`).
 
-A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite says `index.db` is not a database or is malformed, any command that writes or reads the index or run state (`sync`, `pack`, `plan`, `verify`, `run` and the rest) exits 3 with an error that names the file and the remedy, and the `index` row of `ktb doctor` says `no`. `status` reads the cache read-only and shows no run state from a damaged file instead of failing. The remedy: stop ktb (end the host session that runs `ktb mcp`, which would keep writing to the moved file), then, from the repo root, move the file and its `-wal` and `-shm` into a new folder and rebuild the index:
+A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite says `index.db` is not a database or is malformed, any command that writes or reads the index or run state (`sync`, `pack`, `plan`, `verify`, `run` and the rest) exits 3 with an error that names the file and the remedy, and the `index` row of `ktb doctor` says `no`. `status` reads the cache read-only; when it can't (a damaged file, a lock that outlasts 5 s), it says why in `run_state` instead of reporting no open slice. The remedy: stop ktb (end the host session that runs `ktb mcp`, which would keep writing to the moved file), then, from the repo root, move the file and its `-wal` and `-shm` into a new folder and rebuild the index:
 
 ```sh
 (cd .ktesio/cache && d=damaged-$(date +%Y%m%d%H%M%S) && mkdir $d && for f in index.db index.db-wal index.db-shm; do [ ! -e $f ] || mv $f $d/ || exit 1; done) && ktb sync
 ```
 
-The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. Busy, locked and I/O errors are not damage and keep their own message.
+The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. A busy or locked cache is not damage and keeps its own message.
+
+### When the cache can't be written
+
+A full disk, a read-only checkout or a failed write doesn't stop the commands that only read (`dec-jkfn4m`). `recall --text`, `pack`, `check` and `digest` skip the sync, answer from the index as last synced and exit 0; the reply's `stale` says why and at which commit. With no index to read (no cache yet, one from a clone, or one of an older schema), they build one in memory for the call, without run state or a model fetch. That answer is current, so the reason is in `warning` instead. Nothing is written to a temp folder. `digest` does not move its mark then.
+
+`sync`, `plan`, `verify`, `run`, `share`, `accept` and `reject` need to write, so they exit 3. The error, like `stale`, names the cause, the free space and what to do: free some space, or make the folder writable. `status` reads the run state from a read-only cache too.
 
 ### Two versions on one cache
 

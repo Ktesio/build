@@ -49,6 +49,10 @@ pub struct StatusOut {
     /// built then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<String>,
+    /// Why this checkout's run state could not be read: an open slice may
+    /// be missing here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_state: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -70,6 +74,10 @@ pub struct StatusArgs {
     /// The slice a run stopped last; filled by the caller.
     #[serde(skip)]
     pub stopped: Option<crate::progress::OpenSlice>,
+    /// Why the run state, and so `slices`, could not be read; filled by the
+    /// caller.
+    #[serde(skip)]
+    pub run_state: Option<String>,
     /// Stale-install note; filled by the caller.
     #[serde(skip)]
     pub skills: Option<String>,
@@ -113,7 +121,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     // The branch's slice comes from git, read while progress runs. A repo
     // with no intent has built nothing to review.
     let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
-    let (p, review) = std::thread::scope(|s| {
+    let (mut p, review) = std::thread::scope(|s| {
         let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
         (p, review.and_then(|h| h.join().ok().flatten()))
@@ -125,7 +133,13 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     {
         return Err(e.clone().into());
     }
+    if a.run_state.is_some() {
+        p.next
+            .why
+            .push_str("; an open slice may be missing, as the run state could not be read");
+    }
     Ok(StatusOut {
+        run_state: a.run_state,
         host: host.map(str::to_string),
         tiers,
         synced,
@@ -133,7 +147,8 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         next: p.next,
         left: p.left,
         statuses: p.table,
-        skills: a.skills,
+        // Installed, but not checked out: the next step brings them back.
+        skills: a.skills.filter(|_| !p.hidden),
         review,
         stopped: p.stopped,
         git: p
@@ -180,6 +195,7 @@ fn progress(
             questions: open.questions,
             assumptions: open.assumptions,
             index_skip: &cfg.index.skip,
+            copilot: host == Some("copilot") || cfg.tiers.contains_key("copilot"),
         },
     )
 }
@@ -314,6 +330,10 @@ pub struct RecallOut {
     /// synced; with git's words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Why a text search read the index as last synced: the cache can't be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
 }
 
 /// A text search's page size (default 10) and how many matches to fetch
@@ -466,6 +486,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
             total: 0,
             page: format!("{}-{end} of more matches, next skip {end}", skip + 1),
             warning: None,
+            stale: None,
         });
     }
     let page = page_note(skip, shown, total);
@@ -476,6 +497,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
         total: if page.is_empty() { 0 } else { total },
         page,
         warning: None,
+        stale: None,
     })
 }
 

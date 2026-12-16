@@ -245,10 +245,17 @@ fn takes_lock(args: &[&str]) -> bool {
 /// group, so what ends ktb's group (Ctrl-C, a host that cancels) ends it
 /// and its hooks too.
 pub fn git_start(root: &Path, args: &[&str]) -> Result<GitRead, GitError> {
+    git_start_with(root, args, None)
+}
+
+fn git_start_with(root: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<GitRead, GitError> {
     let mut c = command(root, args);
+    if input.is_some() {
+        c.stdin(Stdio::piped());
+    }
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let start = Instant::now();
-    let child = c.spawn().map_err(|e| GitError::start(args, &e))?;
+    let mut child = c.spawn().map_err(|e| GitError::start(args, &e))?;
     let pid = child.id() as i32;
     let (tx, out) = channel();
     // The wait is on its own thread, as a dead network mount can keep it
@@ -256,6 +263,10 @@ pub fn git_start(root: &Path, args: &[&str]) -> Result<GitRead, GitError> {
     std::thread::Builder::new()
         .stack_size(64 << 10)
         .spawn(move || {
+            if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+                use std::io::Write;
+                let _ = stdin.write_all(&bytes);
+            }
             let _ = tx.send(wait(child));
         })
         .map_err(|e| GitError::start(args, &e))?;
@@ -400,6 +411,22 @@ pub fn git_write(root: &Path, args: &[&str]) -> Result<String, GitError> {
 /// -q --verify`, `grep`): `None` then.
 pub fn git_find(root: &Path, args: &[&str]) -> Result<Option<String>, GitError> {
     match git(root, args) {
+        Err(e) if e.none() => Ok(None),
+        r => r.map(Some),
+    }
+}
+
+/// [`git_find`] with `input` written to stdin (for e.g. `check-ignore -z --stdin`).
+pub fn git_find_stdin(
+    root: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<Option<String>, GitError> {
+    match stdout(
+        root,
+        args,
+        git_start_with(root, args, Some(input.to_vec()))?.output()?,
+    ) {
         Err(e) if e.none() => Ok(None),
         r => r.map(Some),
     }

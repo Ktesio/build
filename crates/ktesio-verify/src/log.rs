@@ -117,22 +117,46 @@ pub(crate) fn cut(out: &str) -> (String, usize) {
     (picked.join("\n"), n)
 }
 
+/// Whether any segment of `rel` under `root` is a symlink (even one inside
+/// the repo): log cleanup must never follow a link into repo files.
+fn has_symlink(root: &Path, rel: &str) -> bool {
+    let mut at = std::path::PathBuf::new();
+    for part in Path::new(rel).components() {
+        at.push(part);
+        if std::fs::symlink_metadata(root.join(&at)).is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Write a failed command's output to `.ktesio/cache/logs/<name>.log`
 /// (one per task, replaced by its next failure) and drop logs older than a
-/// week. Returns the repo-relative path; `None` if it could not be written.
+/// week. Returns the repo-relative path; `None` if it could not be written,
+/// as when any segment is a symlink: another folder's old files are not
+/// ktb's to drop.
 pub(crate) fn save(root: &Path, name: &str, cmd: &str, text: &str) -> Option<String> {
+    if has_symlink(root, LOG_DIR) {
+        return None;
+    }
     let dir = root.join(LOG_DIR);
     std::fs::create_dir_all(&dir).ok()?;
     let now = SystemTime::now();
     for e in std::fs::read_dir(&dir).ok()?.flatten() {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .is_some_and(|age| age > KEEP);
+        let path = e.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("log") {
+            continue;
+        }
+        let Ok(m) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = m.file_type().is_file()
+            && m.modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age > KEEP);
         if old {
-            let _ = std::fs::remove_file(e.path());
+            let _ = std::fs::remove_file(&path);
         }
     }
     let safe: String = name
@@ -147,7 +171,10 @@ pub(crate) fn save(root: &Path, name: &str, cmd: &str, text: &str) -> Option<Str
         .take(40)
         .collect();
     let rel = format!("{LOG_DIR}/{safe}.log");
-    std::fs::write(root.join(&rel), format!("$ {cmd}\n{text}")).ok()?;
+    if has_symlink(root, &rel) {
+        return None;
+    }
+    ktesio_model::write_in_repo(root, &rel, format!("$ {cmd}\n{text}").as_bytes()).ok()?;
     Some(rel)
 }
 
@@ -266,5 +293,51 @@ mod tests {
         // Output that fits needs no file.
         assert_eq!(report(&d, "x", "false", "boom\n"), "$ false\nboom");
         assert!(!d.join(".ktesio/cache/logs/x.log").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_refuses_in_repo_symlink_and_only_prunes_regular_logs() {
+        let d = std::env::temp_dir().join(format!("ktesio-log-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        let old = SystemTime::now() - KEEP - Duration::from_secs(3600);
+        let touch_old = |p: &Path, body: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(p).unwrap();
+            std::fs::write(p, body).unwrap();
+            f.set_modified(old).unwrap();
+        };
+
+        // An in-repo symlink `.ktesio/cache/logs -> ../../src` must be refused
+        // and must not delete week-old files in `src`.
+        let src_file = d.join("src/keep.rs");
+        let src_log = d.join("src/keep.log");
+        touch_old(&src_file, "fn keep() {}\n");
+        touch_old(&src_log, "keep\n");
+        std::fs::create_dir_all(d.join(".ktesio/cache")).unwrap();
+        std::os::unix::fs::symlink("../../src", d.join(LOG_DIR)).unwrap();
+        assert!(save(&d, "tsk-1", "make test", "boom\n").is_none());
+        assert!(src_file.exists(), "in-repo source file was deleted");
+        assert!(src_log.exists(), "in-repo file via symlink was deleted");
+        assert!(!d.join("src/tsk-1.log").exists());
+
+        // Real logs dir: prune old regular `.log`, keep non-`.log` and symlinks.
+        std::fs::remove_file(d.join(LOG_DIR)).unwrap();
+        std::fs::create_dir_all(d.join(LOG_DIR)).unwrap();
+        let old_log = d.join(LOG_DIR).join("stale.log");
+        let old_other = d.join(LOG_DIR).join("notes.txt");
+        let link_log = d.join(LOG_DIR).join("linked.log");
+        touch_old(&old_log, "old\n");
+        touch_old(&old_other, "keep\n");
+        std::os::unix::fs::symlink("../../src/keep.rs", &link_log).unwrap();
+        assert!(save(&d, "tsk-2", "make test", "boom\n").is_some());
+        assert!(!old_log.exists(), "old regular .log should be pruned");
+        assert!(old_other.exists(), "non-.log file must not be pruned");
+        assert!(
+            std::fs::symlink_metadata(&link_log).is_ok(),
+            "symlink must not be pruned"
+        );
+        assert!(src_file.exists());
     }
 }

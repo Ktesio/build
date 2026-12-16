@@ -83,7 +83,7 @@ Details that matter when you read the diff:
 - `init` and `ktb import` write config and rules files (`AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.agents/mcp.json`, `.codex/config.toml`, `ktesio.toml`) through a temp file and one rename, so it is the old file or the new one, never half written. A link inside the repo, such as `CLAUDE.md` pointing at `AGENTS.md`, stays a link and the file it names is written. The file keeps its permissions, the temp file too from its first byte, and a write that fails leaves no temp file and names the file in the error.
 - `init` stops with exit 3 and names the file when `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.agents/mcp.json` or `.codex/config.toml` exists but cannot be read (not UTF-8, no permission). It writes nothing, so the file keeps its bytes. Only a missing file counts as empty. `ktb doctor` shows such a file as `unreadable`. An OpenCode config it cannot read is `skipped` with a note to add the entry by hand.
 - When `.ktesio/installed` names a newer `ktb` than the one running, `init` stops before it writes older files over newer ones. Run `ktb update` first. See [Updating](@/docs/getting-started.md#updating).
-- The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import. When it fetched or tried to fetch the embedding model, it also carries `embeddings`: `on (<model>)`, or `off (model not fetched: <why>; run ktb sync)`.
+- The reply lists each file as `created`, `updated`, `unchanged`, `skipped` or `removed`, and adds `hints`, such as a BMAD or SpecKit layout that `ktb-migrate` can import, or a rule that makes git ignore the records. When it fetched or tried to fetch the embedding model, it also carries `embeddings`: `on (<model>)`, or `off (model not fetched: <why>; run ktb sync)`.
 
 ### The AGENTS.md block
 
@@ -106,6 +106,7 @@ This repo runs on Ktesio Build. Use its skills and tools for all work here:
 It tells every session to use `ktb-build` for code changes and the ktesio tools for context, so sessions don't drift to direct edits or another workflow. The MCP server sends the same rule as its `instructions`.
 
 - Only the text between the markers is managed. The rest of the file is yours.
+- The block gets the file's own line endings, LF or CRLF. So does what `init` adds to the other files it edits: `CLAUDE.md`, the MCP config files and `ktesio.toml`. A block that differs only in line endings counts as current.
 - `ktb verify` fails a task that removed the block.
 - While `AGENTS.md` or `CLAUDE.md` still has a BMAD or SpecKit workflow block, `init` writes a block that defers to it until `ktb-migrate` finishes. See [Migrate from BMAD or SpecKit](@/docs/migrate.md).
 
@@ -135,7 +136,7 @@ What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old
 
 ## What doctor shows
 
-`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH`, `mcp server` or `git` is `no`, or the index is damaged. Then it exits 3.
+`ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH`, `mcp server`, `git` or `records in git` is `no`, or the index is damaged. Then it exits 3.
 
 An example, shortened:
 
@@ -161,6 +162,7 @@ Rows for Ktesio Build itself:
 | `config` | whether `ktesio.toml` was found and parses, and the hosts in it |
 | `records` | how many record files are valid, and the first invalid one |
 | `cache ignored` | whether `.ktesio/.gitignore` ignores `cache/` |
+| `records in git` | shown when git ignores new records, such as with `.ktesio/` or `.*` in `.gitignore`: the rule, its file and line. `no`, or `partial` when the rule is in `.git/info/exclude`, where you may have put it to keep the records to yourself |
 | `rules` | whether the `AGENTS.md` block is there and current |
 | `installed files` | whether the skills and agents are what this `ktb` installs. When they are behind, it names the files `ktb init` would change: the first four and a count of the rest, or the file `ktb init` would stop on |
 | `rules conflict` | shown when `AGENTS.md` or `CLAUDE.md` also has a BMAD or SpecKit workflow block |

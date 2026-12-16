@@ -113,6 +113,9 @@ fn hints(root: &Path) -> Vec<String> {
             "{file} has a {fw} workflow block: the Ktesio Build block defers to it until /ktb-migrate finishes"
         ));
     }
+    if let Some(i) = crate::doctor::ignored_records(root) {
+        h.push(format!("{}: {}", i.say(), crate::doctor::Ignored::FIX));
+    }
     h
 }
 

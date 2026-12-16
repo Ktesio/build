@@ -368,9 +368,9 @@ fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
             for (h, tiers) in &defaults {
                 if !cfg.tiers.contains_key(*h) {
                     if !text.ends_with('\n') {
-                        text.push('\n');
+                        text.push_str(eol_of(t));
                     }
-                    text.push_str(&tiers.to_toml(h));
+                    text.push_str(&in_eol(t, tiers.to_toml(h)));
                     changed = true;
                 }
             }
@@ -390,9 +390,14 @@ fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
 fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let abs = root.join(rel);
     let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
-    let mut doc: serde_json::Value = match fs::read_to_string(&abs) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+    let (text, mut doc): (String, serde_json::Value) = match fs::read_to_string(&abs) {
+        Ok(t) => {
+            let doc = serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?;
+            (t, doc)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (String::new(), serde_json::json!({}))
+        }
         Err(e) => return Err(unreadable(rel, &e)),
     };
     if doc.pointer("/mcpServers/ktesio") == Some(&want) {
@@ -415,7 +420,7 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
         .insert("ktesio".into(), want);
     let mut s = serde_json::to_string_pretty(&doc).expect("json");
     s.push('\n');
-    Ok(file(root, rel, s))
+    Ok(file(root, rel, in_eol(&text, s)))
 }
 
 /// OpenCode's project config: init updates `.opencode/opencode.jsonc` in
@@ -438,7 +443,7 @@ struct Pick {
 /// that leaves it, is not one init or doctor reads).
 fn opencode_usable(root: &Path, rel: &str) -> bool {
     let abs = root.join(rel);
-    fs::metadata(&abs).is_ok() && !leaves_repo(&abs, rel)
+    fs::metadata(&abs).is_ok() && ktesio_model::link_out(root, rel).is_none()
 }
 
 /// Whether the file already holds an `mcp.servers.ktesio` entry.
@@ -522,7 +527,7 @@ fn opencode_agent(tpl: &str, model: &str, effort: &str, at: &str) -> Result<Stri
 /// missing, `Err` (with why) when it is not a small UTF-8 regular file.
 fn opencode_text(root: &Path, rel: &str) -> std::result::Result<Option<String>, String> {
     let abs = &root.join(rel);
-    if leaves_repo(abs, rel) {
+    if ktesio_model::link_out(root, rel).is_some() {
         return Err("resolves outside the repo".into());
     }
     match fs::metadata(abs) {
@@ -760,9 +765,21 @@ fn render(val: &serde_json::Value, ind: Option<&str>, eol: &str) -> String {
     }
 }
 
-/// The line break the file uses.
+/// The line break the file uses, the one most lines end in.
 fn eol_of(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
+    if text.matches("\r\n").count() * 2 > text.matches('\n').count() {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// `s` with the line break `text` uses.
+fn in_eol(text: &str, s: String) -> String {
+    match eol_of(text) {
+        "\n" => s,
+        eol => s.replace("\r\n", "\n").replace('\n', eol),
+    }
 }
 
 /// (start, end, replacement) over the original text.
@@ -1092,28 +1109,42 @@ fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
     t["args"] = value(MCP_ARGS.iter().copied().collect::<Array>());
     t["default_tools_approval_mode"] = value("approve");
     servers.insert("ktesio", Item::Table(t));
-    Ok(file(root, rel, doc.to_string()))
+    // toml_edit writes every line break as LF.
+    Ok(file(root, rel, in_eol(&text, doc.to_string())))
 }
 
 /// `text` with the managed block set to `body`: replaced in place when the
-/// markers exist, else appended. Text outside the markers is never touched.
+/// markers exist, else appended. Text outside the markers is never touched,
+/// and the block gets its line breaks. A block that differs only in those
+/// stays as it is: git can check a file out in others than init wrote.
 pub fn with_block(text: &str, body: &str) -> String {
     let block = format!("{RULES_BEGIN}\n{body}{RULES_END}\n");
     if let Some(b) = text.find(MARK_BEGIN)
         && let Some(e) = text[b..].find(RULES_END).map(|e| b + e)
     {
         let after = &text[e + RULES_END.len()..];
-        let after = after.strip_prefix('\n').unwrap_or(after);
-        return format!("{}{block}{after}", &text[..b]);
+        let after = after
+            .strip_prefix("\r\n")
+            .or_else(|| after.strip_prefix('\n'))
+            .unwrap_or(after);
+        let (before, old) = text[..text.len() - after.len()].split_at(b);
+        if old.replace("\r\n", "\n") == block {
+            return text.to_string();
+        }
+        let around = format!("{before}{after}");
+        let like = if around.contains('\n') { &around } else { text };
+        return format!("{before}{}{after}", in_eol(like, block));
     }
+    let block = in_eol(text, block);
     if text.trim().is_empty() {
         return block;
     }
+    let eol = eol_of(text);
     let mut s = text.to_string();
     if !s.ends_with('\n') {
-        s.push('\n');
+        s.push_str(eol);
     }
-    s.push('\n');
+    s.push_str(eol);
     s.push_str(&block);
     s
 }
@@ -1295,11 +1326,12 @@ fn plan_in(
     also: &[Host],
 ) -> Result<(Config, Vec<Op>)> {
     let (cfg, cfg_op) = config_op(root, hosts, env)?;
+    let cache = format!("{KTESIO_DIR}/cache");
     let mut ops = vec![
         cfg_op,
         Op::Dir {
-            rel: format!("{KTESIO_DIR}/cache"),
-            abs: root.join(KTESIO_DIR).join("cache"),
+            abs: root.join(&cache),
+            rel: cache,
         },
         file(root, &format!("{KTESIO_DIR}/.gitignore"), "cache/\n".into()),
     ];
@@ -1546,85 +1578,54 @@ pub fn stamp_after(
     }))
 }
 
-/// Whether a repo file resolves outside the repo, through a symlink in its
-/// path. init never writes through one: a cloned repo could aim it at any
-/// file of yours.
-fn leaves_repo(abs: &Path, rel: &str) -> bool {
-    let root = abs
-        .to_str()
-        .and_then(|a| a.strip_suffix(rel))
-        .map(Path::new);
-    let Some(Ok(root)) = root.map(fs::canonicalize) else {
-        return false;
-    };
-    let mut p = abs;
-    loop {
-        match p.canonicalize() {
-            Ok(c) => return !c.starts_with(&root),
-            // A link to nowhere would be created at its target.
-            Err(_) if fs::symlink_metadata(p).is_ok() => return true,
-            Err(_) => match p.parent() {
-                Some(up) => p = up,
-                None => return false,
-            },
+/// The repo root before `rel` in `abs`, independent of path separator.
+fn root_of<'a>(abs: &'a Path, rel: &str) -> Option<&'a Path> {
+    if !abs.ends_with(rel) {
+        return None;
+    }
+    let mut root = abs;
+    for c in Path::new(rel).components() {
+        if matches!(c, std::path::Component::Normal(_)) {
+            root = root.parent()?;
         }
     }
+    Some(root)
+}
+
+/// The link that takes a repo file outside the repo. init never writes
+/// through one: a cloned repo could aim it at any file of yours.
+fn link_out(abs: &Path, rel: &str) -> Option<String> {
+    ktesio_model::link_out(root_of(abs, rel)?, rel)
 }
 
 /// Whether the folder a link is made or a file removed in resolves outside
-/// the repo. The path itself may be a link: replacing or removing one
-/// touches only the link, wherever it points.
-fn folder_leaves_repo(abs: &Path, rel: &str) -> bool {
-    match (abs.parent(), rel.rsplit_once('/')) {
-        (Some(dir), Some((rel_dir, _))) => leaves_repo(dir, rel_dir),
-        _ => false,
-    }
+/// the repo, as the link that does it. The path itself may be a link:
+/// replacing or removing one touches only the link, wherever it points.
+fn folder_link_out(abs: &Path, rel: &str) -> Option<String> {
+    link_out(abs.parent()?, rel.rsplit_once('/')?.0)
 }
 
 /// A repo step that would act outside the repo through a symlink, with
 /// the note naming that link: a folder made, a file written, a link made or
 /// a file removed. User-level steps keep their own `--yes` gate.
 fn outside(op: &Op) -> Option<(&String, String)> {
-    let (rel, abs, out) = match op {
-        Op::Dir { rel, abs } => (rel, abs, leaves_repo(abs, rel)),
+    let (rel, link) = match op {
+        Op::Dir { rel, abs } => (rel, link_out(abs, rel)?),
         Op::File {
             rel,
             abs,
             content: Some(_),
             user: false,
-        } => (rel, abs, leaves_repo(abs, rel)),
+        } => (rel, link_out(abs, rel)?),
         Op::Link { rel, abs, .. }
         | Op::Remove {
             rel,
             abs,
             user: false,
-        } => (rel, abs, folder_leaves_repo(abs, rel)),
+        } => (rel, folder_link_out(abs, rel)?),
         _ => return None,
     };
-    if !out {
-        return None;
-    }
-    // The first part of the path that is a link names it.
-    let root = abs.to_str().and_then(|a| a.strip_suffix(rel.as_str()));
-    let mut at = String::new();
-    let link = rel.split('/').find_map(|part| {
-        at = if at.is_empty() {
-            part.to_string()
-        } else {
-            format!("{at}/{part}")
-        };
-        let p = Path::new(root?).join(&at);
-        fs::symlink_metadata(p)
-            .is_ok_and(|m| m.file_type().is_symlink())
-            .then(|| at.clone())
-    });
-    Some((
-        rel,
-        match link {
-            Some(l) => format!("`{l}` resolves outside the repo"),
-            None => "resolves outside the repo".to_string(),
-        },
-    ))
+    Some((rel, format!("`{link}` resolves outside the repo")))
 }
 
 fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {
@@ -1982,6 +1983,38 @@ mod tests {
                     .is_symlink()
             );
             assert_eq!(fs::read_to_string(d.0.join("AGENTS.md")).unwrap(), "new\n");
+        }
+    }
+
+    #[test]
+    fn outside_checks_dir_ops_and_root_derivation() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let d = Gone(std::env::temp_dir().join(format!("ktesio-dirop-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&d.0);
+        let repo = d.0.join("repo");
+        let out = d.0.join("outside");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        let dir_op = Op::Dir {
+            rel: ".ktesio/cache".into(),
+            abs: repo.join(".ktesio").join("cache"),
+        };
+        assert_eq!(
+            root_of(&repo.join(".ktesio").join("cache"), ".ktesio/cache"),
+            Some(repo.as_path())
+        );
+        assert!(outside(&dir_op).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&out, repo.join(".ktesio")).unwrap();
+            let hit = outside(&dir_op).expect("symlinked .ktesio must be rejected for Op::Dir");
+            assert_eq!(hit.0, ".ktesio/cache");
+            assert!(hit.1.contains(".ktesio"), "{}", hit.1);
         }
     }
 }
