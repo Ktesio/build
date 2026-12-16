@@ -438,7 +438,7 @@ struct Pick {
 /// that leaves it, is not one init or doctor reads).
 fn opencode_usable(root: &Path, rel: &str) -> bool {
     let abs = root.join(rel);
-    fs::metadata(&abs).is_ok() && !leaves_repo(&abs, rel)
+    fs::metadata(&abs).is_ok() && link_out(&abs, rel).is_none()
 }
 
 /// Whether the file already holds an `mcp.servers.ktesio` entry.
@@ -522,7 +522,7 @@ fn opencode_agent(tpl: &str, model: &str, effort: &str, at: &str) -> Result<Stri
 /// missing, `Err` (with why) when it is not a small UTF-8 regular file.
 fn opencode_text(root: &Path, rel: &str) -> std::result::Result<Option<String>, String> {
     let abs = &root.join(rel);
-    if leaves_repo(abs, rel) {
+    if link_out(abs, rel).is_some() {
         return Err("resolves outside the repo".into());
     }
     match fs::metadata(abs) {
@@ -1546,85 +1546,41 @@ pub fn stamp_after(
     }))
 }
 
-/// Whether a repo file resolves outside the repo, through a symlink in its
-/// path. init never writes through one: a cloned repo could aim it at any
-/// file of yours.
-fn leaves_repo(abs: &Path, rel: &str) -> bool {
-    let root = abs
-        .to_str()
-        .and_then(|a| a.strip_suffix(rel))
-        .map(Path::new);
-    let Some(Ok(root)) = root.map(fs::canonicalize) else {
-        return false;
-    };
-    let mut p = abs;
-    loop {
-        match p.canonicalize() {
-            Ok(c) => return !c.starts_with(&root),
-            // A link to nowhere would be created at its target.
-            Err(_) if fs::symlink_metadata(p).is_ok() => return true,
-            Err(_) => match p.parent() {
-                Some(up) => p = up,
-                None => return false,
-            },
-        }
-    }
+/// The link that takes a repo file outside the repo. init never writes
+/// through one: a cloned repo could aim it at any file of yours.
+fn link_out(abs: &Path, rel: &str) -> Option<String> {
+    let root = abs.to_str().and_then(|a| a.strip_suffix(rel))?;
+    ktesio_model::link_out(Path::new(root), rel)
 }
 
 /// Whether the folder a link is made or a file removed in resolves outside
-/// the repo. The path itself may be a link: replacing or removing one
-/// touches only the link, wherever it points.
-fn folder_leaves_repo(abs: &Path, rel: &str) -> bool {
-    match (abs.parent(), rel.rsplit_once('/')) {
-        (Some(dir), Some((rel_dir, _))) => leaves_repo(dir, rel_dir),
-        _ => false,
-    }
+/// the repo, as the link that does it. The path itself may be a link:
+/// replacing or removing one touches only the link, wherever it points.
+fn folder_link_out(abs: &Path, rel: &str) -> Option<String> {
+    link_out(abs.parent()?, rel.rsplit_once('/')?.0)
 }
 
 /// A repo step that would act outside the repo through a symlink, with
 /// the note naming that link: a folder made, a file written, a link made or
 /// a file removed. User-level steps keep their own `--yes` gate.
 fn outside(op: &Op) -> Option<(&String, String)> {
-    let (rel, abs, out) = match op {
-        Op::Dir { rel, abs } => (rel, abs, leaves_repo(abs, rel)),
+    let (rel, link) = match op {
+        Op::Dir { rel, abs } => (rel, link_out(abs, rel)?),
         Op::File {
             rel,
             abs,
             content: Some(_),
             user: false,
-        } => (rel, abs, leaves_repo(abs, rel)),
+        } => (rel, link_out(abs, rel)?),
         Op::Link { rel, abs, .. }
         | Op::Remove {
             rel,
             abs,
             user: false,
-        } => (rel, abs, folder_leaves_repo(abs, rel)),
+        } => (rel, folder_link_out(abs, rel)?),
         _ => return None,
     };
-    if !out {
-        return None;
-    }
-    // The first part of the path that is a link names it.
-    let root = abs.to_str().and_then(|a| a.strip_suffix(rel.as_str()));
-    let mut at = String::new();
-    let link = rel.split('/').find_map(|part| {
-        at = if at.is_empty() {
-            part.to_string()
-        } else {
-            format!("{at}/{part}")
-        };
-        let p = Path::new(root?).join(&at);
-        fs::symlink_metadata(p)
-            .is_ok_and(|m| m.file_type().is_symlink())
-            .then(|| at.clone())
-    });
-    Some((
-        rel,
-        match link {
-            Some(l) => format!("`{l}` resolves outside the repo"),
-            None => "resolves outside the repo".to_string(),
-        },
-    ))
+    Some((rel, format!("`{link}` resolves outside the repo")))
 }
 
 fn write_if_changed(abs: &Path, content: &str, dry: bool) -> Result<StepState> {

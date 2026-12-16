@@ -981,7 +981,6 @@ impl Repo {
             meta.created = crate::util::today();
         }
         let dir = self.kind_dir(meta.kind);
-        fs::create_dir_all(&dir)?;
         meta.id = loop {
             let id = new_id(meta.kind.prefix());
             if !dir.join(format!("{id}.md")).exists() {
@@ -1000,7 +999,7 @@ impl Repo {
             }
         }
         let rel = Self::rel(meta.kind, &meta.id);
-        write_atomic(&self.root.join(&rel), render(&meta, body).as_bytes())?;
+        write_in_repo(&self.root, &rel, render(&meta, body).as_bytes())?;
         Ok(Record {
             meta,
             body: body.trim().to_string(),
@@ -1064,6 +1063,56 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     res.map_err(named)
+}
+
+/// The first part of `rel` that is a link out of the repo, or one to
+/// nothing: a folder or file made through it would land at its target. A
+/// link to somewhere else in the repo is fine, and so is a `root` that is
+/// itself reached through one.
+pub fn link_out(root: &Path, rel: &str) -> Option<String> {
+    let mut at = PathBuf::new();
+    for part in Path::new(rel).components() {
+        at.push(part);
+        let p = root.join(&at);
+        if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            continue;
+        }
+        let inside = fs::canonicalize(root)
+            .ok()
+            .zip(fs::canonicalize(&p).ok())
+            .is_some_and(|(r, p)| p.starts_with(r));
+        if !inside {
+            return Some(at.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    None
+}
+
+/// An error naming the link when `rel` leads out of the repo through one: a
+/// cloned repo could aim it at any file of the user's.
+pub fn stays_in_repo(root: &Path, rel: &str) -> std::io::Result<()> {
+    match link_out(root, rel) {
+        None => Ok(()),
+        Some(l) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{rel} was not written: {l} is a link that leads out of the repo or to nothing; remove the link"
+            ),
+        )),
+    }
+}
+
+/// [`write_atomic`] for a file of the repo, with its folder made when
+/// missing: how everything under `.ktesio` is written. Refused, with
+/// nothing made, when a link leads out of the repo ([`stays_in_repo`]).
+pub fn write_in_repo(root: &Path, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
+    stays_in_repo(root, rel)?;
+    let p = root.join(rel);
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", d.display())))?;
+    }
+    write_atomic(&p, bytes)
 }
 
 /// `path` with its symlinks followed to the file they name (a dangling link

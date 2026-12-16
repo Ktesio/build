@@ -783,12 +783,12 @@ fn sync_once(
     };
     // An index in memory leaves the cache's own marker alone.
     let in_memory = store.in_memory();
-    let marker = root.join(".ktesio/cache/synced");
+    const MARKER: &str = ".ktesio/cache/synced";
     let head_same = match &head {
         None => true,
         Some(h) => {
             meta(&store.conn, "synced")?.as_ref() == Some(h)
-                && (in_memory || fs::read_to_string(&marker).is_ok_and(|m| m == *h))
+                && (in_memory || fs::read_to_string(root.join(MARKER)).is_ok_and(|m| m == *h))
         }
     };
     let model_settled = off || (same_file && !pending) || matches!(loaded, Some(Err(_)));
@@ -1083,7 +1083,7 @@ fn sync_once(
     ktesio_store::stamp(&tx, full)?;
     tx.commit()?;
     if let Some(h) = moved.filter(|_| !in_memory) {
-        let _ = ktesio_model::write_atomic(&marker, h.as_bytes());
+        let _ = ktesio_model::write_in_repo(root, MARKER, h.as_bytes());
     }
     out.synced = head;
     (out.symbols, out.edges) = counts(store)?;

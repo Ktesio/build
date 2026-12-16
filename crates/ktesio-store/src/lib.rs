@@ -392,11 +392,11 @@ fn vetted(dir: &Path, path: &Path) -> bool {
             .is_some_and(|id| std::fs::read_to_string(dir.join(VETTED)).ok() == Some(id))
 }
 
-fn mark(dir: &Path, path: &Path) {
+fn mark(root: &Path, path: &Path) {
     if let Some(id) = file_id(path) {
-        let m = dir.join(VETTED);
-        if std::fs::read_to_string(&m).ok().as_deref() != Some(id.as_str()) {
-            let _ = ktesio_model::write_atomic(&m, id.as_bytes());
+        let rel = format!(".ktesio/cache/{VETTED}");
+        if std::fs::read_to_string(root.join(&rel)).ok().as_deref() != Some(id.as_str()) {
+            let _ = ktesio_model::write_in_repo(root, &rel, id.as_bytes());
         }
     }
 }
@@ -512,7 +512,7 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
         if tracked(root) != Git::Untracked {
             return None;
         }
-        mark(&dir, &path);
+        mark(root, &path);
     }
     let open = |path: &Path, more: OpenFlags| -> rusqlite::Result<Connection> {
         let ro = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -616,7 +616,7 @@ impl Store {
         let conn = Connection::open(&path)?;
         harden(&conn)?;
         if lock.is_some() {
-            mark(&dir, &path);
+            mark(root, &path);
         }
         drop(lock);
         conn.busy_timeout(BUSY)?;

@@ -252,6 +252,8 @@ impl Lock {
 
     /// Wait up to `wait` for another writer to finish.
     fn take_within(root: &Path, wait: Duration) -> Result<Lock> {
+        // Taking it makes the file.
+        crate::record::stays_in_repo(root, LOCK)?;
         let p = root.join(LOCK);
         match lock_file(&p, wait) {
             Ok(Some(l)) => Ok(Lock { _held: l }),
@@ -577,12 +579,7 @@ impl Mark {
                 format!("{}: a symlink, not written", l.display()),
             ));
         }
-        let p = root.join(MARK);
-        if let Some(d) = p.parent() {
-            fs::create_dir_all(d)
-                .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", d.display())))?;
-        }
-        crate::record::write_atomic(&p, self.render().as_bytes())
+        crate::record::write_in_repo(root, MARK, self.render().as_bytes())
     }
 }
 

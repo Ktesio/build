@@ -5721,7 +5721,11 @@ fn append_statuses(root: &Path, list: &[ktesio_model::Status]) -> Result<()> {
             text.push_str("next = false\n");
         }
     }
-    Ok(ktesio_model::write_atomic(&p, text.as_bytes())?)
+    Ok(ktesio_model::write_in_repo(
+        root,
+        ktesio_model::CONFIG_FILE,
+        text.as_bytes(),
+    )?)
 }
 
 /// A TOML basic string.
@@ -6439,18 +6443,21 @@ fn rules_block(root: &Path, from: &str, remove: bool) -> Result<(Vec<String>, Ve
         };
         found.push(f.to_string());
         if remove {
-            ktesio_model::write_atomic(&p, new.as_bytes())?;
+            ktesio_model::write_in_repo(root, f, new.as_bytes())?;
         }
     }
     if remove && !found.is_empty() {
         let body = ktesio_hosts::rules_for(root);
         for f in RULE_FILES {
-            if matches!(ktesio_hosts::block_current(root, f, &body), Ok(Some(false))) {
+            // One that leaves the repo is left alone, as `ktb init` does.
+            if ktesio_model::link_out(root, f).is_none()
+                && matches!(ktesio_hosts::block_current(root, f, &body), Ok(Some(false)))
+            {
                 let p = root.join(f);
                 let text = std::fs::read_to_string(&p)
                     .map_err(|e| Error::env(format!("{}: {e}", p.display())))?;
                 let text = ktesio_hosts::with_block(&text, &body);
-                ktesio_model::write_atomic(&p, text.as_bytes())?;
+                ktesio_model::write_in_repo(root, f, text.as_bytes())?;
             }
         }
     }
@@ -8155,6 +8162,12 @@ pub fn import_with(
         Vec::new()
     };
     let mut removed = false;
+    if cleanup && !dry_run {
+        // Before anything is removed: a block that can't be cut out.
+        for f in rules_block(&repo.root, from, false)?.0 {
+            ktesio_model::stays_in_repo(&repo.root, &f)?;
+        }
+    }
     if cleanup && !dry_run && !scaffolding.is_empty() {
         for s in &scaffolding {
             let p = repo.root.join(s);

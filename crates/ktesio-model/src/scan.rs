@@ -374,7 +374,6 @@ fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<Option<String
 
 /// Write the cache: lines per blob id, sorted by id.
 fn store(root: &Path, fp: u64, keep: &[(&str, &[&str])]) {
-    let file = root.join(CACHE);
     let mut t = format!("ktb-scan {fp:x}\n");
     for (id, lines) in keep {
         t.push_str(&format!("{id} {}\n", lines.len()));
@@ -384,13 +383,8 @@ fn store(root: &Path, fp: u64, keep: &[(&str, &[&str])]) {
         }
     }
     // Best effort: a status that can't write still answers.
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    if root.join(".ktesio").is_dir()
-        && std::fs::create_dir_all(root.join(".ktesio/cache")).is_ok()
-        && std::fs::write(&tmp, t).is_ok()
-        && std::fs::rename(&tmp, &file).is_err()
-    {
-        let _ = std::fs::remove_file(&tmp);
+    if root.join(".ktesio").is_dir() {
+        let _ = crate::record::write_in_repo(root, CACHE, t.as_bytes());
     }
 }
 

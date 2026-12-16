@@ -119,8 +119,11 @@ pub(crate) fn cut(out: &str) -> (String, usize) {
 
 /// Write a failed command's output to `.ktesio/cache/logs/<name>.log`
 /// (one per task, replaced by its next failure) and drop logs older than a
-/// week. Returns the repo-relative path; `None` if it could not be written.
+/// week. Returns the repo-relative path; `None` if it could not be written,
+/// as when a link leads the folder out of the repo: its old files are not
+/// ktb's to drop.
 pub(crate) fn save(root: &Path, name: &str, cmd: &str, text: &str) -> Option<String> {
+    ktesio_model::stays_in_repo(root, LOG_DIR).ok()?;
     let dir = root.join(LOG_DIR);
     std::fs::create_dir_all(&dir).ok()?;
     let now = SystemTime::now();
@@ -147,7 +150,7 @@ pub(crate) fn save(root: &Path, name: &str, cmd: &str, text: &str) -> Option<Str
         .take(40)
         .collect();
     let rel = format!("{LOG_DIR}/{safe}.log");
-    std::fs::write(root.join(&rel), format!("$ {cmd}\n{text}")).ok()?;
+    ktesio_model::write_in_repo(root, &rel, format!("$ {cmd}\n{text}").as_bytes()).ok()?;
     Some(rel)
 }
 

@@ -306,7 +306,7 @@ BMAD and SpecKit each keep a workflow block in `AGENTS.md` or `CLAUDE.md`: `<!--
 
 `ktb import --cleanup` removes the old block and rewrites the Ktesio Build block with the normal rules. The reply's `rules_block` names the files.
 
-A block with no end marker is left alone and named in `rules_open`. Delete it by hand, then run `ktb init`.
+A rule file with a block that is a link out of the repo stops the cleanup (exit 3) before anything is removed. A block with no end marker is left alone and named in `rules_open`. Delete it by hand, then run `ktb init`.
 
 A session that started under the old block is told in its next tool reply, and in every `status` after it, since a host reads the instructions only once. Restart the session to load the new rules.
 

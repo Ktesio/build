@@ -102,8 +102,7 @@ pub fn share(root: &Path, store: &Store) -> Result<ShareOut> {
     );
     let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str());
     if changed {
-        std::fs::create_dir_all(root.join(DIR))?;
-        std::fs::write(&path, &text)?;
+        ktesio_model::write_in_repo(root, &rel, text.as_bytes())?;
     }
     Ok(ShareOut {
         member: m,
