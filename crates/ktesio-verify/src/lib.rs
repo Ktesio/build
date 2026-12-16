@@ -276,6 +276,8 @@ pub struct Changes {
     /// Paths changed against HEAD, staged or not, plus untracked ones;
     /// never the cache or junk. Sorted.
     pub files: Vec<String>,
+    /// Where a renamed file was: git lists its new path alone.
+    pub moved_from: Vec<String>,
     /// Untracked, unignored paths, each file on its own, unfiltered.
     pub untracked: Vec<String>,
     /// Paths a merge of any kind left unresolved in the index.
@@ -309,7 +311,7 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
             continue;
         };
         if xy.contains(['R', 'C']) {
-            it.next();
+            c.moved_from.extend(it.next().map(str::to_string));
         }
         if path.is_empty() {
             continue;
@@ -984,6 +986,24 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
         }
     }
     Some(xxh3_64(s.as_bytes()))
+}
+
+/// Whether a change to `path` can change what any `[verify]` command does,
+/// whatever paths the command names: a file at the top of the repo that is
+/// no document (`ktesio.toml`, a manifest, a toolchain pin), the tool
+/// settings in `.cargo/` and `.config/`, and a lockfile anywhere.
+fn reaches_all(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((top, _)) = path.split_once('/') else {
+        return !is_words(path);
+    };
+    matches!(top, ".cargo" | ".config")
+        || matches!(
+            name,
+            "go.sum" | "go.work.sum" | "Package.resolved" | "npm-shrinkwrap.json"
+        )
+        || name.contains("-lock.")
+        || name.contains(".lock")
 }
 
 /// The cache key of check `cmd` on the tree `base` keys; None when the
@@ -1852,7 +1872,7 @@ fn why_ran(cmd: &str, t: &Task, cfg: &Config, active: &[&ktesio_model::Record]) 
     if cmd == t.check.trim() {
         return TASK_CHECK.into();
     }
-    if cfg.verify.commands.iter().any(|c| c == cmd) {
+    if cfg.verify.commands.iter().any(|l| l.run == cmd) {
         return "[verify] commands".into();
     }
     for rule in &cfg.verify.rules {
@@ -2303,6 +2323,7 @@ pub fn verify(
     // verify here, before a task is looked up or an attempt counted.
     let Changes {
         files: all,
+        moved_from,
         untracked,
         unmerged,
         git: in_git,
@@ -2591,6 +2612,22 @@ pub fn verify(
     let check_only =
         planned.is_some() && t.kind == "check" && files.is_empty() && unnamed.is_empty();
 
+    // With no git repo there is nothing to tell two trees apart by.
+    let key_base = if in_git {
+        tree_key(repo, head.as_deref(), &all)
+    } else {
+        None
+    };
+    // A `[verify]` command with paths runs for a change under them, in the
+    // whole tree as the cache key is: checks see every change, not only
+    // this task's. All run when that says nothing or can't be trusted: no
+    // key (no git, a submodule, a file verify can't read), or paths git
+    // gives from a folder above this one.
+    let touched: Vec<&str> = all.iter().chain(&moved_from).map(String::as_str).collect();
+    let every = files.is_empty()
+        || key_base.is_none()
+        || !repo.root.join(".git").exists()
+        || touched.iter().any(|f| reaches_all(f));
     // Commands: the task's own check first, then the repo's.
     let mut cmds: Vec<String> = Vec::new();
     if !t.check.trim().is_empty() && !(records_only && follow_up) {
@@ -2599,7 +2636,12 @@ pub fn verify(
     let repo_cmds = if records_only {
         Vec::new()
     } else if !cfg.verify.commands.is_empty() {
-        cfg.verify.commands.clone()
+        cfg.verify
+            .commands
+            .iter()
+            .filter(|l| l.paths.is_empty() || every || l.covers(&touched))
+            .map(|l| l.run.clone())
+            .collect()
     } else if !cfg.verify.detect {
         Vec::new()
     } else {
@@ -2655,15 +2697,16 @@ pub fn verify(
             }
         }
     }
-    // With no git repo there is nothing to tell two trees apart by.
-    let key_base = if in_git {
-        tree_key(repo, head.as_deref(), &all)
-    } else {
-        None
-    };
+    // What the paths left out, unless the task or a rule asks for it.
+    let mut idle: Vec<&str> = Vec::new();
+    for l in cfg.verify.commands.iter().filter(|_| !records_only) {
+        if !cmds.contains(&l.run) && !idle.contains(&l.run.as_str()) {
+            idle.push(&l.run);
+        }
+    }
     let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
-        if cmds.is_empty() && cfg.verify.detect && !records_only {
+        if cmds.is_empty() && idle.is_empty() && cfg.verify.detect && !records_only {
             out.flags.push(
                 "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
             );
@@ -2847,6 +2890,14 @@ pub fn verify(
     }
     for r in &mut out.ran {
         r.why = why_ran(&r.cmd, &t, cfg, &active);
+    }
+    // A control may have run one of them since.
+    idle.retain(|c| !out.ran.iter().any(|r| r.cmd == *c));
+    if !idle.is_empty() {
+        out.flags.push(format!(
+            "not run, as no change is under their paths in [verify] commands: `{}`",
+            idle.join("`, `")
+        ));
     }
     // Flags: contracts and copy touched.
     for r in active.iter().filter(|r| r.meta.kind == Kind::Contract) {

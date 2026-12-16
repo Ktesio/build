@@ -148,8 +148,8 @@ impl Default for Run {
 #[serde(default, deny_unknown_fields)]
 pub struct Verify {
     /// Commands run in order, in place of the detected ones. Each must
-    /// exit 0.
-    pub commands: Vec<String>,
+    /// exit 0. One that names `paths` runs only for a change under them.
+    pub commands: Vec<Lane>,
     /// With no `commands`, run the ones detected from the repo (Cargo, npm,
     /// Python, Go). Off: only task checks, rules and controls run.
     pub detect: bool,
@@ -170,6 +170,95 @@ pub struct Verify {
     pub commit_timeout_s: u64,
     /// Per-path rules: required test levels and a coverage floor.
     pub rules: Vec<VerifyRule>,
+}
+
+/// One of `[verify] commands`: a string, or `{ run = "...", paths = [...] }`.
+/// An older ktb refuses the second form and runs nothing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Lane {
+    pub run: String,
+    /// Paths or globs the command covers. None: it covers everything.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+}
+
+impl Lane {
+    /// Whether a change to `files` needs this command.
+    pub fn covers(&self, files: &[&str]) -> bool {
+        self.paths.is_empty()
+            || files
+                .iter()
+                .any(|f| self.paths.iter().any(|p| crate::path_matches(p, f)))
+    }
+}
+
+impl<'de> Deserialize<'de> for Lane {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Lane, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Scoped {
+            run: String,
+            paths: Vec<String>,
+        }
+        struct Form;
+        impl<'de> serde::de::Visitor<'de> for Form {
+            type Value = Lane;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a [verify] command: a string, or { run = \"...\", paths = [\"...\"] }")
+            }
+            fn visit_str<E>(self, run: &str) -> std::result::Result<Lane, E> {
+                Ok(Lane {
+                    run: run.into(),
+                    paths: Vec::new(),
+                })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                m: A,
+            ) -> std::result::Result<Lane, A::Error> {
+                let s = Scoped::deserialize(serde::de::value::MapAccessDeserializer::new(m))?;
+                let bad = |why: String| {
+                    Err(serde::de::Error::custom(format!(
+                        "[verify] command {:?}: {why}",
+                        s.run
+                    )))
+                };
+                if s.run.trim().is_empty() {
+                    return bad("`run` is empty".into());
+                }
+                if s.paths.is_empty() {
+                    return bad(
+                        "`paths` is empty; to run it for every change, write the command as a string"
+                            .into(),
+                    );
+                }
+                if let Some((p, why)) = s.paths.iter().find_map(|p| Some((p, unmatchable(p)?))) {
+                    return bad(format!("path {p:?} {why}"));
+                }
+                Ok(Lane {
+                    run: s.run,
+                    paths: s.paths,
+                })
+            }
+        }
+        d.deserialize_any(Form)
+    }
+}
+
+/// Why no file git lists can match path `p`, or every one does. A scope
+/// nothing matches would leave its command out for good.
+fn unmatchable(p: &str) -> Option<&'static str> {
+    if p.trim().is_empty() || p != p.trim() {
+        Some("is blank or has spaces around it")
+    } else if p.starts_with('/') || p.split('/').any(|c| c == "." || c == "..") {
+        Some("must start at the repo root, as in \"apps/web\", with no `/`, `.` or `..`")
+    } else if p.starts_with('!') || p.contains(['\\', '{', '?']) {
+        Some(
+            "uses what paths don't know: only `*` and `**` are wildcards, and `/` separates folders",
+        )
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
