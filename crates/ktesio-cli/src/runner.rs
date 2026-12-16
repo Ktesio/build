@@ -414,7 +414,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 // Not only this task's: no commit can be made here, so no
                 // host is paid for work that would be mixed in.
                 // Nor can a git that gives no answer say there is none.
-                let held = match ktesio_verify::unfinished(repo, false) {
+                let when = if tr.attempts.is_empty() {
+                    ktesio_verify::When::First(&t.files)
+                } else {
+                    ktesio_verify::When::Again
+                };
+                let held = match ktesio_verify::unfinished(repo, when) {
                     Ok(held) => held,
                     Err(e) => Some(format!("{NO_ANSWER}{e}")),
                 };
@@ -661,7 +666,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     blocked.insert(row.idx);
                     // The agent left a git operation half way: it would
                     // hold up every task after this one too.
-                    if let Ok(Some(why)) = ktesio_verify::unfinished(repo, true) {
+                    if let Ok(Some(why)) =
+                        ktesio_verify::unfinished(repo, ktesio_verify::When::Paused)
+                    {
                         unfinished = true;
                         out.stopped = why;
                     }

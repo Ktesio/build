@@ -720,3 +720,88 @@ fn a_run_commits_a_revert_its_agent_left_uncommitted() {
     assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
     assert_eq!(r.git(&["show", "HEAD:src/two.txt"]), "work");
 }
+
+/// int-t08761#ac14: before an agent starts, a revert of files the task
+/// doesn't name is somebody's own, conflict resolved or none hit: it is not
+/// folded into the task's commit. One of the task's own files, as a paused
+/// task's resolved one, is its work, and so is what this run's agent left
+/// before another attempt.
+#[test]
+fn a_run_leaves_a_persons_revert_alone() {
+    let r = Repo::new("persons-revert", &[]);
+    let host = r.dir.join("host.sh");
+    std::fs::write(
+        &host,
+        "cat >/dev/null\nif [ -e ../slip ]; then rm ../slip; git revert -n HEAD; : >../broken; exit 0; fi\nrm -f ../broken\necho x >>../started\necho work >>src/two.txt\necho did it\n",
+    )
+    .unwrap();
+    r.put(
+        "ktesio.toml",
+        &format!(
+            "[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\ncommands = [\"test ! -e ../broken\"]\n\n[run]\ncmd = \"sh {}\"\n",
+            host.display()
+        ),
+    );
+    r.commit("run");
+    r.put("src/z.txt", "bad\n");
+    r.commit("bad");
+    let plan = |files: &[&str]| {
+        r.ok(
+            &["plan", "--json"],
+            &json!({"tasks": [{"goal": "Write two", "files": files}]}).to_string(),
+        );
+    };
+    let run = || -> Value {
+        let o = r.run(&["run", "--json"], "");
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{said}"))
+    };
+    let held = || {
+        let before = r.state();
+        let v = run();
+        let why = v["stopped"].as_str().unwrap_or_default();
+        assert!(
+            why.contains("src/z.txt") && why.contains("`git revert --continue`"),
+            "{v}"
+        );
+        assert_eq!(v["tasks"][0]["status"], "paused", "{v}");
+        assert!(!r.dir.join("started").exists(), "{v}");
+        assert_eq!(r.state(), before, "{v}");
+    };
+    plan(&["src/two.txt"]);
+    r.git(&["revert", "-n", "HEAD"]);
+    held();
+    r.git(&["revert", "--abort"]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later");
+    r.stops(&["revert", "--no-edit", "HEAD~1"]);
+    r.put("src/z.txt", "both\n");
+    r.git(&["add", "src/z.txt"]);
+    held();
+    r.git(&["revert", "--continue"]);
+    assert_eq!(run()["pass"], true);
+    assert_eq!(
+        r.git(&["show", "--format=", "--name-only", "HEAD"]),
+        "src/two.txt"
+    );
+
+    // The task's own file.
+    plan(&["src"]);
+    r.git(&["revert", "-n", "HEAD~1"]);
+    let v = run();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "later");
+
+    // The agent's own, when its first attempt failed the check.
+    r.put("src/z.txt", "worse\n");
+    r.commit("worse");
+    plan(&["src/two.txt"]);
+    std::fs::write(r.dir.join("slip"), "").unwrap();
+    let v = run();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(
+        v["tasks"][0]["attempts"].as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
+}

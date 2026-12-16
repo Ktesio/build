@@ -122,6 +122,26 @@ impl List {
 /// How many paths or commits a refusal names.
 const SHOWN: usize = 8;
 
+/// The first [`SHOWN`] of `names`, and how many more there are.
+fn some(names: &[String], by: &str) -> String {
+    let more = names.len().saturating_sub(SHOWN);
+    let more = if more > 0 {
+        format!(" (+{more} more)")
+    } else {
+        String::new()
+    };
+    format!("{}{more}", names[..names.len().min(SHOWN)].join(by))
+}
+
+/// Why `ktb run` starts no agent over a revert with nothing unmerged that
+/// holds `paths` the task doesn't name.
+pub(crate) fn not_its_revert(paths: &[String]) -> String {
+    format!(
+        "a revert is not committed yet, and it changes what the next task does not name: {}. That task's commit would take it in, so no agent was started. Finish it with `git revert --continue`, which makes its commit (or drop it with `git revert --abort`), and run again. If it is a task's work, `ktb verify TASK --commit` commits it",
+        some(paths, ", ")
+    )
+}
+
 /// Why verify makes no commit, or runs nothing, over what is `stopped` (not
 /// a merge, which verify concludes) or the `unmerged` paths; None when it
 /// may go on. For a planned task the way out must leave its change
@@ -145,15 +165,6 @@ pub(crate) fn refusal(
         Some(Op::CherryPick) => Some(("a cherry-pick", "git cherry-pick", true)),
         Some(Op::Revert) => Some(("a revert", "git revert", true)),
         None => None,
-    };
-    let some = |names: &[String], by: &str| {
-        let more = names.len().saturating_sub(SHOWN);
-        let more = if more > 0 {
-            format!(" (+{more} more)")
-        } else {
-            String::new()
-        };
-        format!("{}{more}", names[..names.len().min(SHOWN)].join(by))
     };
     let left = some(unmerged, ", ");
     let Some((what, git, quits)) = op else {

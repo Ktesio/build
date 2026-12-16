@@ -2302,26 +2302,54 @@ fn timed_out(r: &Ran, secs: u64) -> String {
 /// Why no planned task can be committed in this checkout now: a git
 /// operation stopped half way, a merge in progress or unmerged paths. It
 /// holds up every task alike, so `ktb run` asks before it pays for a host,
-/// and again when a task paused: `by_task` says its agent left it, so its
-/// changes are that task's. An error when git answers for another checkout,
-/// or not at all.
-pub fn unfinished(repo: &Repo, by_task: bool) -> Result<Option<String>> {
+/// and again when a task paused: `when` says whose its changes are. An error
+/// when git answers for another checkout, or not at all.
+pub fn unfinished(repo: &Repo, when: When) -> Result<Option<String>> {
     ktesio_model::own_checkout(&repo.root)?;
     let c = changes(repo)?;
     if !c.git {
         return Ok(None);
     }
     let op = stopped::operation(&repo.root)?;
-    let to = if by_task {
-        stopped::To::Task
-    } else {
-        stopped::To::Run
+    let to = match when {
+        When::Paused => stopped::To::Task,
+        When::First(_) | When::Again => stopped::To::Run,
     };
-    Ok(if op.as_ref().is_some_and(|s| s.op == stopped::Op::Merge) {
-        Some(format!("a merge is in progress: {}", stopped::MERGE_FIRST))
-    } else {
-        stopped::refusal(op.as_ref(), &c.unmerged, true, to)
-    })
+    let is = |o| op.as_ref().is_some_and(|s| s.op == o);
+    if is(stopped::Op::Merge) {
+        return Ok(Some(format!(
+            "a merge is in progress: {}",
+            stopped::MERGE_FIRST
+        )));
+    }
+    let why = stopped::refusal(op.as_ref(), &c.unmerged, true, to);
+    // A revert ready to commit would go into the next commit made, the
+    // task's. What else a person staged can't be told from its work.
+    if let (None, true, When::First(files)) = (&why, is(stopped::Op::Revert), when) {
+        let scope: Vec<&str> = files
+            .iter()
+            .map(|p| p.trim().trim_start_matches("./").trim_end_matches('/'))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let mut theirs = names(repo, &["diff", "--cached", "--name-only", "-z"])?;
+        theirs.retain(|f| !scope.iter().any(|s| *s == "." || path_matches(s, f)));
+        if !theirs.is_empty() {
+            return Ok(Some(stopped::not_its_revert(&theirs)));
+        }
+    }
+    Ok(why)
+}
+
+/// When `ktb run` asks whether something is [`unfinished`].
+#[derive(Clone, Copy, Debug)]
+pub enum When<'a> {
+    /// Before the first agent of a task that names these files: what is
+    /// there is a person's, or an earlier task's.
+    First(&'a [String]),
+    /// Before another agent of it, whose own changes are in the tree.
+    Again,
+    /// After it paused: its agent left it.
+    Paused,
 }
 
 pub fn verify(
