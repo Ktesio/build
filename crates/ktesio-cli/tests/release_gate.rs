@@ -77,6 +77,13 @@ fn anything_else_stops_the_release() {
             1,
             "without passing: failure https://ci/1.",
         ),
+        // A fix on main is another commit: this one's run stays red.
+        (
+            "broken",
+            "completed failure https://ci/1",
+            1,
+            "If it was a flake, re-run ci, then this job. If main needs a fix, merge it, then start the release workflow on main with Run workflow.",
+        ),
         (
             "cancelled",
             "completed cancelled https://ci/1",

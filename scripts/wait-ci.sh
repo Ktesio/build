@@ -26,7 +26,10 @@ while :; do
       echo "ci is green on $sha: ${said##* }"
       exit 0
       ;;
-    "completed "*) fail "ci ended on $sha without passing: ${said#completed }. Re-run it, or fix main; then re-run this job." ;;
+    "completed "*)
+      # A fix is another commit: this job's commit keeps its red run.
+      fail "ci ended on $sha without passing: ${said#completed }. If it was a flake, re-run ci, then this job. If main needs a fix, merge it, then start the release workflow on main with Run workflow."
+      ;;
     none*)
       [ "$waited" -lt "$start" ] || fail "ci has no run for a push of $sha. A release is made from a commit that was pushed to main."
       ;;
