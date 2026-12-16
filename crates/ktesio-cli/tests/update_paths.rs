@@ -305,7 +305,11 @@ mod unix {
     }
 
     fn archive() -> String {
-        format!("ktb-v9.9.9-{}.tar.gz", target())
+        archive_of("9.9.9")
+    }
+
+    fn archive_of(v: &str) -> String {
+        format!("ktb-v{v}-{}.tar.gz", target())
     }
 
     /// A fake ktb: `init` runs `init`, anything else prints `version`.
@@ -322,26 +326,35 @@ mod unix {
 
     /// A v9.9.9 release holding `file` (with `mode`) in the archive folder.
     fn release(s: &Sandbox, file: &str, body: &str, mode: u32, sums: Sums) {
-        let name = format!("ktb-v9.9.9-{}", target());
-        let rel = s.0.join("rel/v9.9.9");
+        release_of(s, "9.9.9", file, body, mode, sums);
+    }
+
+    fn release_of(s: &Sandbox, v: &str, file: &str, body: &str, mode: u32, sums: Sums) {
+        let name = format!("ktb-v{v}-{}", target());
+        let rel = s.0.join(format!("rel/v{v}"));
         std::fs::create_dir_all(rel.join(&name)).unwrap();
         let bin = rel.join(&name).join(file);
         std::fs::write(&bin, body).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(mode)).unwrap();
         let st = Command::new("tar")
-            .args(["-czf", &archive(), &name])
+            .args(["-czf", &archive_of(v), &name])
             .current_dir(&rel)
             .status()
             .unwrap();
         assert!(st.success());
         std::fs::remove_dir_all(rel.join(&name)).unwrap();
-        sums_for(s, sums);
+        sums_of(s, v, sums);
     }
 
     fn sums_for(s: &Sandbox, sums: Sums) {
-        let rel = s.0.join("rel/v9.9.9");
+        sums_of(s, "9.9.9", sums);
+    }
+
+    fn sums_of(s: &Sandbox, v: &str, sums: Sums) {
+        let rel = s.0.join(format!("rel/v{v}"));
+        let archive = archive_of(v);
         let line = match sums {
-            Sums::Good => format!("{}  {}\n", sha256(&rel.join(archive())), archive()),
+            Sums::Good => format!("{}  {archive}\n", sha256(&rel.join(&archive))),
             Sums::NoLine => String::new(),
         };
         std::fs::write(
@@ -573,6 +586,187 @@ mod unix {
             );
             assert!(call.contains(&want), "want {want}: {call}");
         }
+    }
+
+    /// int-6215cs#ac6: a new ktb that hangs when asked its version is
+    /// stopped after 10 s, and the installed one stays. It would hang for
+    /// two minutes; the bound is generous for a loaded runner.
+    #[test]
+    fn a_new_ktb_that_hangs_is_stopped() {
+        let s = Sandbox::new("hang");
+        let body = "#!/bin/sh\nexec sleep 120\n";
+        release(&s, "ktb", body, 0o755, Sums::Good);
+        let t0 = std::time::Instant::now();
+        fails_and_keeps_ktb(&s, "the new ktb did not say its version in 10 s");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(60));
+    }
+
+    /// int-6215cs#ac7: an update removes the folder a killed one left
+    /// beside the binary, and leaves alone a fresh one (an update that still
+    /// runs), other names and a link of that name.
+    #[test]
+    fn an_update_sweeps_what_a_killed_one_left() {
+        let s = Sandbox::new("sweep");
+        s.index(&[VERSION]);
+        let dir = s.0.join("bin");
+        let exe = install_copy(&dir);
+        let keep = s.0.join("keep");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(&keep, dir.join(".ktb-update-3")).unwrap();
+        for d in [".ktb-update-1", ".ktb-update-2", ".ktb-update-mine"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("part"), "").unwrap();
+        }
+        for d in [".ktb-update-1", ".ktb-update-mine"] {
+            let st = Command::new("touch")
+                .args(["-t", "202601010000"])
+                .arg(dir.join(d))
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        // A dry run changes nothing.
+        s.json(&exe, &["update", "--dry-run", "--json"]);
+        assert_eq!(names().len(), 5, "{:?}", names());
+        s.json(&exe, &["update", "--json"]);
+        assert_eq!(
+            names(),
+            [".ktb-update-2", ".ktb-update-3", ".ktb-update-mine", "ktb"]
+        );
+        assert!(keep.join("file").exists());
+    }
+
+    /// The index after this version was yanked: 0.0.2 is the newest left.
+    fn withdrawn(s: &Sandbox) {
+        s.index(&["0.0.1", "0.0.2", &format!("{VERSION} yanked")]);
+    }
+
+    const BACK: &str = "ktb 0.0.2 may refuse an index";
+
+    /// int-6215cs#ac9 and int-6215cs#ac11: a release binary whose version
+    /// was yanked goes back to the newest version that was not, says why and
+    /// names the full sync; the dry run says the same and installs nothing.
+    #[test]
+    fn a_withdrawn_binary_goes_back() {
+        let s = Sandbox::new("withdrawn");
+        withdrawn(&s);
+        let new = script("exit 0", "ktb 0.0.2");
+        release_of(&s, "0.0.2", "ktb", &new, 0o755, Sums::Good);
+        let exe = install_copy(&s.0.join("bin"));
+
+        let v = s.json(&exe, &["update", "--dry-run", "--json"]);
+        assert_eq!(v["latest"], "0.0.2", "{v}");
+        assert_eq!(
+            (&v["update"], &v["withdrawn"]),
+            (&true.into(), &true.into())
+        );
+        assert_eq!(v["updated"], false, "{v}");
+        assert_eq!(std::fs::read(&exe).unwrap(), std::fs::read(ktb()).unwrap());
+        let shown = tty(&s, &s.0, &exe, &["update", "--dry-run"], &[]);
+        let want = format!(
+            "ktb {VERSION} was withdrawn. `ktb update` would go back to ktb 0.0.2: replace "
+        );
+        assert!(shown.contains(&want), "{shown}");
+
+        let v = s.json(&exe, &["update", "--json"]);
+        assert_eq!(v["updated"], true, "{v}");
+        assert_eq!(v["withdrawn"], true, "{v}");
+        let note = v["note"].as_str().unwrap();
+        assert!(note.starts_with(BACK), "{note}");
+        assert!(note.contains("`ktb sync --full`"), "{note}");
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), new);
+    }
+
+    /// int-6215cs#ac9: a yanked version with a newer one out is an update
+    /// as any other, and one no yank names is not touched.
+    #[test]
+    fn only_a_yanked_version_goes_back() {
+        let s = Sandbox::new("notback");
+        s.index(&["0.0.2", &format!("{VERSION} yanked"), "9.9.9"]);
+        let v = s.json(&ktb(), &["update", "--dry-run", "--json"]);
+        assert_eq!(v["latest"], "9.9.9", "{v}");
+        assert_eq!(v["withdrawn"], true, "{v}");
+        assert!(v.get("note").is_none(), "{v}");
+
+        s.index(&["0.0.2", "0.0.1 yanked"]);
+        let v = s.json(&ktb(), &["update", "--dry-run", "--json"]);
+        assert_eq!(v["update"], false, "{v}");
+        assert!(v.get("withdrawn").is_none(), "{v}");
+    }
+
+    /// int-6215cs#ac9: a cargo install goes back with cargo.
+    #[test]
+    fn a_withdrawn_cargo_install_goes_back() {
+        let s = Sandbox::new("cargoback");
+        withdrawn(&s);
+        exec(&s.0.join("fake/cargo"), CARGO);
+        std::fs::write(s.0.join("home/new-ktb"), script(INIT_OK, "ktb 0.0.2")).unwrap();
+        let exe = install_copy(&s.0.join("cargo/bin"));
+        let o = cargo(&s, &exe, &s.0, false);
+        assert!(o.status.success(), "{o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        assert!(v["note"].as_str().unwrap().starts_with(BACK), "{v}");
+        let args = std::fs::read_to_string(s.0.join("home/cargo-args")).unwrap();
+        assert_eq!(args, "install --locked ktesio-build@0.0.2\n");
+    }
+
+    /// int-6215cs#ac10: Homebrew has no way back to an older version and
+    /// mise holds a pin, so `ktb` prints the steps and installs nothing.
+    #[test]
+    fn brew_and_mise_get_the_steps_back() {
+        let s = Sandbox::new("stepsback");
+        withdrawn(&s);
+        exec(&s.0.join("fake/brew"), BREW);
+        let brewed = brew_exe(&s);
+        let mise = install_copy(&s.0.join("mise/installs/github-ktesio-build/0.0.35"));
+        for (exe, steps) in [
+            (
+                &brewed,
+                "`brew update`, and once `brew info ktesio/tap/ktb` names 0.0.2, `brew uninstall --force ktb && brew install ktesio/tap/ktb`",
+            ),
+            (
+                &mise,
+                "set its version to 0.0.2 in the mise config that pins it",
+            ),
+        ] {
+            let o = brew(&s, exe, &s.0, &[]);
+            assert_eq!(o.status.code(), Some(3), "{o:?}");
+            let err = stderr(&o);
+            assert!(
+                err.contains(&format!("ktb {VERSION} was withdrawn")),
+                "{err}"
+            );
+            assert!(err.contains(steps), "{err}");
+            assert!(err.contains(BACK), "{err}");
+            assert_eq!(std::fs::read(exe).unwrap(), std::fs::read(ktb()).unwrap());
+        }
+        assert!(!s.0.join("home/brew-args").exists(), "brew was run");
+    }
+
+    /// int-6215cs#ac10: the background check learns that this version was
+    /// yanked, and the daily line then says so, for a mise pin too.
+    #[test]
+    fn a_terminal_hears_that_its_ktb_was_withdrawn() {
+        let s = Sandbox::new("noticeback");
+        withdrawn(&s);
+        let o = s.run(&ktb(), &["__update-check"]);
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+        let exe = install_copy(&s.0.join("mise/installs/github-ktesio-build/0.0.35"));
+        let line = format!("ktb {VERSION} was withdrawn. Run `ktb update` to go back to 0.0.2.");
+        let shown = tty(&s, &s.0, &exe, &["--version"], &[]);
+        assert!(shown.contains(&line), "{shown}");
+        let shown = tty(&s, &s.0, &exe, &["--version"], &[]);
+        assert!(!shown.contains("withdrawn"), "once a day: {shown}");
     }
 
     const BREW: &str = "#!/bin/sh\necho \"$*\" >> \"$HOME/brew-args\"\ncase \"$1\" in\n  upgrade) exit \"${BREW_EXIT:-0}\" ;;\n  list) echo \"${BREW_SAYS:-ktb 9.9.9}\" ;;\nesac\n";
