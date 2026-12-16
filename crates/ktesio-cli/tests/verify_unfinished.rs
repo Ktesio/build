@@ -1,6 +1,6 @@
 //! Verify never commits inside a git operation somebody has not finished:
 //! a rebase, cherry-pick, revert, am or stash pop stopped on a conflict.
-//! The way out it names works.
+//! The way out it names works, and `ktb run` pays for no agent meanwhile.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -402,4 +402,65 @@ fn a_merge_made_again_by_a_rebase_is_the_rebases() {
     r.git(&["rebase", "--continue"]);
     let log = r.git(&["log", "--format=%an %s"]);
     assert!(log.contains("Orig join"), "{log}");
+}
+
+/// int-t08761#ac14: a git operation left half way ends the run before
+/// another agent is paid for, and the slice waits for it, open.
+#[test]
+fn a_run_stops_at_an_operation_nobody_finished() {
+    let r = Repo::new("run", &[]);
+    let (host, started) = (r.dir.join("host.sh"), r.dir.join("started"));
+    std::fs::write(
+        &host,
+        format!(
+            "cat >/dev/null\necho x >>'{0}'\nif [ -e '{0}.pick' ]; then rm '{0}.pick'; git cherry-pick side~1 >/dev/null 2>&1; exit 0; fi\necho work >\"src/t$KTESIO_TASK_IDX.txt\"\necho did it\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    let cfg = std::fs::read_to_string(r.at.join("ktesio.toml")).unwrap();
+    r.put(
+        "ktesio.toml",
+        &format!("{cfg}\n[run]\ncmd = \"sh {}\"\n", host.display()),
+    );
+    r.commit("run");
+    let tasks: Vec<Value> = (0..3)
+        .map(|n| json!({"goal": format!("Write t{n}"), "files": [format!("src/t{n}.txt"), "src/a.txt"]}))
+        .collect();
+    r.ok(&["plan", "--json"], &json!({ "tasks": tasks }).to_string());
+    let agents = || std::fs::read_to_string(&started).map_or(0, |t| t.lines().count());
+    let run = || -> Value {
+        let o = r.run(&["run", "--json"], "");
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{said}"))
+    };
+    let stopped = |v: &Value| {
+        assert_eq!(v["pass"], false, "{v}");
+        assert!(
+            v["stopped"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("a cherry-pick"),
+            "{v}"
+        );
+        assert_eq!(v["tasks"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["tasks"][0]["status"], "paused", "{v}");
+    };
+
+    // It is there before the run: no agent starts.
+    r.stops(&["cherry-pick", "side~1"]);
+    stopped(&run());
+    assert_eq!(agents(), 0);
+    r.git(&["cherry-pick", "--abort"]);
+
+    // The first agent leaves it: no second one starts.
+    std::fs::write(r.dir.join("started.pick"), "").unwrap();
+    stopped(&run());
+    assert_eq!(agents(), 1);
+    r.git(&["cherry-pick", "--abort"]);
+
+    // Dropped, a bare `ktb run` finds the slice and does the rest.
+    let v = run();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(agents(), 4);
 }
