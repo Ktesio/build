@@ -837,18 +837,8 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .unwrap_or("");
         let mut m = BTreeMap::new();
         if !oldest.is_empty() {
-            let since = format!("--since={oldest}");
-            let log = git_history(
-                &repo.root,
-                &["log", &since, "--name-only", "--format=\x01%cs"],
-            )?;
-            let mut day = "";
-            for l in log.lines() {
-                if let Some(d) = l.strip_prefix('\x01') {
-                    day = d;
-                } else if !l.is_empty() {
-                    m.entry(l.to_string()).or_insert_with(|| day.to_string());
-                }
+            for (day, p) in changed_since(repo, oldest)? {
+                m.entry(p).or_insert(day);
             }
         }
         m
@@ -1067,6 +1057,27 @@ pub(crate) fn drop_new_records(
                 .is_some_and(|c| c != mine && !after.contains(c))
     });
     Ok(())
+}
+
+/// The files commits changed since `day`, each with its commit's day,
+/// newest first. With `-z`: without it git quotes a name like `café.rs`,
+/// and no record's path matches that.
+pub(crate) fn changed_since(repo: &Repo, day: &str) -> Result<Vec<(String, String)>> {
+    let since = format!("--since={day}");
+    let log = git_history(
+        &repo.root,
+        &["log", &since, "-z", "--name-only", "--format=\x01%cs"],
+    )?;
+    let mut at = "";
+    let mut out = Vec::new();
+    for t in log.split('\0').map(|t| t.trim_start_matches('\n')) {
+        if let Some(d) = t.strip_prefix('\x01') {
+            at = d;
+        } else if !t.is_empty() {
+            out.push((at.to_string(), t.to_string()));
+        }
+    }
+    Ok(out)
 }
 
 /// The commit that added each of the record files `paths`, relative to the

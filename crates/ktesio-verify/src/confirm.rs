@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use ktesio_model::{Error, GitError, Kind, Repo, Result, git, git_history, path_matches};
+use ktesio_model::{Error, GitError, Kind, Repo, Result, git, path_matches};
 use serde::{Deserialize, Serialize};
 
 use crate::changed_files;
@@ -124,17 +124,9 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
         changed.into_iter().filter(|p| under(p)).collect()
     };
     if !r.meta.created.is_empty() {
-        let since = format!("--since={}", r.meta.created);
-        let log = git_history(
-            &repo.root,
-            &["log", &since, "--name-only", "--format=\x01%cs"],
-        )?;
-        let mut day = "";
-        for l in log.lines() {
-            if let Some(d) = l.strip_prefix('\x01') {
-                day = d;
-            } else if !l.is_empty() && day > r.meta.created.as_str() && under(l) {
-                files.push(l.to_string());
+        for (day, p) in crate::check::changed_since(repo, &r.meta.created)? {
+            if day > r.meta.created && under(&p) {
+                files.push(p);
             }
         }
     }
