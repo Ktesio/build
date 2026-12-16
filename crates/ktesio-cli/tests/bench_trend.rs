@@ -37,14 +37,51 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// The trend over `runs` runs, whose last seven have the figures `late`
-/// and the ones before `early`: (time in ms, size in MB).
-fn trend(name: &str, runs: u64, early: (f64, f64), late: (f64, f64)) -> Output {
+/// What `bench-trend.py` says of a main with `per_day` runs on each of the
+/// last `days` days. The figures are (time in ms, size in MB): `late` in the
+/// newest `since` runs, `early` before. Like the job, it keeps only the runs
+/// `pick` names; returns how many those are.
+fn trend(
+    name: &str,
+    (days, per_day, since): (usize, usize, usize),
+    early: (f64, f64),
+    late: (f64, f64),
+) -> (Output, usize) {
     let dir = Scratch::new(name);
-    for i in 0..runs {
-        let (ms, mb) = if i + 7 < runs { early } else { late };
-        // Ids of two lengths: the order is by number, not by name.
-        let run = dir.0.join(format!("{}", 95 + i));
+    let total = days * per_day;
+    // Ids of two lengths: the order is by time, not by name.
+    let mut runs: Vec<_> = (0..total)
+        .map(|i| {
+            let minute = i % per_day * (24 * 60 / per_day);
+            // From 1 September, over the ends of two months.
+            let (mut month, mut day) = (9, i / per_day);
+            while day >= [30, 31, 30][month - 9] {
+                day -= [30, 31, 30][month - 9];
+                month += 1;
+            }
+            let day = day + 1;
+            let at = format!(
+                "2026-{month:02}-{day:02}T{:02}:{:02}:00Z",
+                minute / 60,
+                minute % 60
+            );
+            serde_json::json!({"databaseId": 95 + i, "createdAt": at})
+        })
+        .collect();
+    runs.reverse(); // as `gh run list` gives them
+    let list = dir.0.join("runs.json");
+    std::fs::write(&list, serde_json::json!(runs).to_string()).unwrap();
+    let picked = script("bench-trend.py")
+        .arg("pick")
+        .arg(&dir.0)
+        .output()
+        .unwrap();
+    assert!(picked.status.success(), "{}", text(&picked.stderr));
+    let picked = text(&picked.stdout);
+    for id in picked.lines() {
+        let i = id.parse::<usize>().unwrap() - 95;
+        let (ms, mb) = if i + since < total { early } else { late };
+        let run = dir.0.join(id);
         std::fs::create_dir_all(&run).unwrap();
         let line = |n: &str, v: f64, u: &str| {
             format!(
@@ -57,33 +94,61 @@ fn trend(name: &str, runs: u64, early: (f64, f64), late: (f64, f64)) -> Output {
             + &line("bench-recall: recall hit@1 of 58", ms, "hits");
         std::fs::write(run.join("bench.jsonl"), lines).unwrap();
     }
-    script("bench-trend.py").arg(&dir.0).output().unwrap()
+    let out = script("bench-trend.py").arg(&dir.0).output().unwrap();
+    (out, picked.lines().count())
 }
 
-/// int-asf52b#ac13: a figure that rose over the last runs of main fails the
-/// trend and is named; a flat one, a runner twice as slow for a few runs, a
-/// better score and a short history do not.
+/// int-asf52b#ac13: a figure that rose on main fails the trend and is named;
+/// a flat one, a runner twice as slow for a few runs, a better score and a
+/// short history do not.
 #[test]
 fn a_figure_that_rose_fails_the_trend() {
-    let flat = trend("flat", 30, (5.0, 25.0), (5.0, 25.0));
+    let (flat, picked) = trend("flat", (70, 12, 0), (5.0, 25.0), (5.0, 25.0));
     assert_eq!(flat.status.code(), Some(0), "{}", text(&flat.stdout));
-    assert!(text(&flat.stdout).contains("| cold-start: status: CPU | 30 | 5 ms | 5 | 5 | 1.00x |"));
+    // The last 7 runs, and one a day from 7 to 60 days before the newest.
+    assert!((58..=61).contains(&picked), "{picked}");
+    let row = format!("| cold-start: status: CPU | {picked} | 5 ms | 5 | 5 | 1.00x |");
+    assert!(text(&flat.stdout).contains(&row), "{}", text(&flat.stdout));
 
-    let rose = trend("rose", 30, (5.0, 25.0), (11.0, 25.0));
+    let (rose, _) = trend("rose", (70, 12, 7), (5.0, 25.0), (11.0, 25.0));
     assert_eq!(rose.status.code(), Some(1), "{}", text(&rose.stdout));
     assert_eq!(
         text(&rose.stderr),
         "rose: cold-start: status: CPU: 5 to 11 ms, 2.20 times\n"
     );
     // Sizes are steadier, so a smaller rise counts.
-    let grew = trend("grew", 30, (5.0, 25.0), (9.0, 32.0));
+    let (grew, _) = trend("grew", (70, 12, 7), (5.0, 25.0), (9.0, 32.0));
     assert_eq!(grew.status.code(), Some(1), "{}", text(&grew.stdout));
     assert_eq!(
         text(&grew.stderr),
         "rose: cold-start: binary size: 25 to 32 MB, 1.28 times\n"
     );
-    let short = trend("short", 13, (5.0, 25.0), (50.0, 250.0));
+    let (noise, _) = trend("noise", (70, 12, 3), (5.0, 25.0), (11.0, 25.0));
+    assert_eq!(noise.status.code(), Some(0), "{}", text(&noise.stderr));
+    // Six days older than the last week: too few to compare with.
+    let (short, _) = trend("short", (13, 12, 7), (5.0, 25.0), (50.0, 250.0));
     assert_eq!(short.status.code(), Some(0), "{}", text(&short.stderr));
+}
+
+/// int-asf52b#ac13: the job looks once a week, and still sees a rise however
+/// many runs came after it since the last look, and for weeks more.
+#[test]
+fn a_rise_is_seen_however_many_runs_came_after_it() {
+    for (name, per_day, since) in [
+        ("a-day", 18, 18),
+        ("a-busy-week", 18, 7 * 18),
+        ("a-slow-week", 1, 7),
+        ("two-weeks", 12, 14 * 12),
+        ("four-weeks", 12, 28 * 12),
+    ] {
+        let (rose, _) = trend(name, (70, per_day, since), (5.0, 25.0), (11.0, 25.0));
+        assert_eq!(
+            rose.status.code(),
+            Some(1),
+            "{name}: {}",
+            text(&rose.stdout)
+        );
+    }
 }
 
 /// int-asf52b#ac13: `cold-start.py` fails at or over the size limit, set
@@ -176,8 +241,10 @@ fn ci_keeps_the_figures_and_the_weekly_job_reads_them() {
     let scale = read("scale.yml");
     for part in [
         "actions: read",
-        "--workflow ci.yml --branch main --event push --status success --limit 30",
-        "--name bench --dir",
+        "--workflow ci.yml --branch main --event push --status success --limit 1000 \\\n",
+        "--created \">=$(date -u -d '61 days ago' +%F)\" --json databaseId,createdAt > history/runs.json",
+        "python3 scripts/bench-trend.py pick history",
+        "--name bench --dir \"history/$id\"",
         "python3 scripts/bench-trend.py history",
     ] {
         assert!(scale.contains(part), "scale.yml lacks {part:?}");

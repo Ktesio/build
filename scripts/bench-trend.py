@@ -4,15 +4,23 @@
 The bench scripts append their BENCH lines to the file BENCH_OUT names. CI's
 `check` job keeps that file as the artifact `bench` of each run (dec-5zr3bq).
 
-Usage: bench-trend.py show FILE   one run's figures as a Markdown table
-       bench-trend.py DIR         DIR/<run id>/bench.jsonl, the last 30 runs:
-                                  latest, median of the last 7, median of all
-Exit for DIR: 1 when the 7-run median of a time is at least 2 times, or of a
-size in MB 1.25 times, the median of all runs. Under 14 runs only shows.
+Usage: bench-trend.py show FILE  one run's figures as a Markdown table
+       bench-trend.py pick DIR   the ids of the runs to compare, from
+                                 DIR/runs.json (`gh run list --json
+                                 databaseId,createdAt`)
+       bench-trend.py DIR        compare them: DIR/<run id>/bench.jsonl
+The median of the last 7 runs is held against the median of a baseline: the
+last run of each day, from 7 to 60 days before the newest run. Days and not a
+count of runs, because main gets from 1 to 45 runs a day and the job looks once
+a week: the baseline has to be older than the last look.
+Exit for DIR: 1 when that rise is at least 2 times for a time, or 1.25 times
+for a size in MB. With under 7 days in the baseline it only shows.
 """
-import glob, json, os, statistics, sys
+import json, os, statistics, sys
+from datetime import datetime, timedelta
 
-WINDOW, RECENT, ENOUGH = 30, 7, 14
+RECENT, ENOUGH = 7, 7  # runs, and days in the baseline
+NEAR, FAR = timedelta(days=7), timedelta(days=60)
 # Times double between hosted runners on the same code (dec-ghxnrr: 5.3 to 10.5
 # ms); sizes do not. Other units have an exact cap or a floor of their own.
 RISE = {"ms": 2.0, "MB": 1.25}
@@ -36,32 +44,49 @@ def cell(name):
     return name.replace("<", "&lt;").replace("|", "\\|")
 
 
+def pick(root):
+    """(ids of the baseline's runs, ids of the last runs), oldest first."""
+    with open(os.path.join(root, "runs.json"), encoding="utf-8") as f:
+        runs = sorted((datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00")), r["databaseId"])
+                      for r in json.load(f))
+    last = runs[-RECENT:]
+    days = {at.date(): run for at, run in runs[:-RECENT] if NEAR <= last[-1][0] - at <= FAR}
+    return list(days.values()), [run for _, run in last]
+
+
 def trend(root):
     """Print the table; the names of the figures that rose."""
-    # Run ids grow, so they are the order of the runs.
-    paths = sorted(glob.glob(os.path.join(root, "*", "bench.jsonl")),
-                   key=lambda p: int(os.path.basename(os.path.dirname(p))))[-WINDOW:]
-    series = {}
-    for p in paths:
-        for name, (value, unit) in load(p).items():
-            series.setdefault((name, unit), []).append(value)
+    series, kept = {}, 0  # (name, unit) -> (values of the baseline, of the last runs)
+    for part, ids in enumerate(pick(root)):
+        for path in (os.path.join(root, str(i), "bench.jsonl") for i in ids):
+            if not os.path.exists(path):
+                continue  # from before CI kept figures
+            kept += 1
+            for name, (value, unit) in load(path).items():
+                series.setdefault((name, unit), ([], []))[part].append(value)
     rose = []
-    print(f"{len(paths)} runs of main.\n\n| Figure | Runs | Latest | Last {RECENT} | All | Rise |")
+    print(f"{kept} runs of main.\n\n| Figure | Runs | Latest | Last {RECENT} | Before | Rise |")
     print("| --- | --- | --- | --- | --- | --- |")
-    for (name, unit), values in series.items():
-        recent, every = statistics.median(values[-RECENT:]), statistics.median(values)
-        rise = recent / every if every else 1.0
-        over = unit in RISE and len(values) >= ENOUGH and rise >= RISE[unit]
+    for (name, unit), (before, last) in series.items():
+        if not last:
+            continue  # no longer measured
+        now = statistics.median(last)
+        was = statistics.median(before) if before else None
+        rise = now / was if was else 1.0
+        over = unit in RISE and len(before) >= ENOUGH and rise >= RISE[unit]
         if over:
-            rose.append(f"{name}: {every:g} to {recent:g} {unit}, {rise:.2f} times")
-        print(f"| {cell(name)} | {len(values)} | {values[-1]:g} {unit} | {recent:g} | {every:g} | "
-              f"{rise:.2f}x{' **rose**' if over else ''} |")
+            rose.append(f"{name}: {was:g} to {now:g} {unit}, {rise:.2f} times")
+        print(f"| {cell(name)} | {len(before) + len(last)} | {last[-1]:g} {unit} | {now:g} | "
+              f"{'none' if was is None else f'{was:g}'} | {rise:.2f}x{' **rose**' if over else ''} |")
     return rose
 
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "show":
         show(sys.argv[2])
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "pick":
+        print(*(i for ids in pick(sys.argv[2]) for i in ids), sep="\n")
         return 0
     if len(sys.argv) != 2:
         sys.exit(__doc__)

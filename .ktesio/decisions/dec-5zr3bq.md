@@ -8,9 +8,11 @@ paths = ["scripts/bench-trend.py", "scripts/bench_lines.py", "scripts/cold-start
 tags = ["bench", "perf", "ci"]
 +++
 
-Each script that measures `ktb` itself (cold start, pack, recall, scale, system calls) prints its figures as `BENCH` JSON lines and appends them to the file `BENCH_OUT` names. CI's `check` job shows that file in the job summary and keeps it as the artifact `bench` for 90 days. The weekly `scale` workflow downloads it for the last 30 green `ci` runs on main, and `scripts/bench-trend.py` fails that run when the median of the last 7 is at least 2 times the median of all for a time, or 1.25 times for a size in MB. Under 14 runs it only shows the table.
+Each script that measures `ktb` itself (cold start, pack, recall, scale, system calls) prints its figures as `BENCH` JSON lines and appends them to the file `BENCH_OUT` names. CI's `check` job shows that file in the job summary and keeps it as the artifact `bench` for 90 days. The weekly `scale` workflow downloads it for green `ci` runs on main, and `scripts/bench-trend.py` fails that run when the median of the last 7 runs is at least 2 times the median of a baseline for a time, or 1.25 times for a size in MB. The baseline is the last run of each day, from 7 to 60 days before the newest run. With under 7 such days it only shows the table.
 
-Why artifacts: they need no new service, no commit by a bot, no branch to push to and no token that writes. 90 days is the longest a public repo keeps them, and 30 runs of main take about a week or two, so the window is always there.
+Why artifacts: they need no new service, no commit by a bot, no branch to push to and no token that writes. 90 days is the longest a public repo keeps them.
+
+Why a baseline in days and not the last N runs: main got 85 to 110 commits a week in early December 2026, up to 45 in a day, and its last 30 green runs spanned 36 hours. A rise from the middle of the week is in all 30 by Monday, and reads 1.0 times. A baseline older than the last look holds none of it. One run a day keeps the downloads at 60 at most, and a busy day weighs no more than a quiet one. A rise that is meant keeps the job red for about five weeks, until half the baseline has it.
 
 Why 2 times: hosted runners come in kinds, and the same code's `status` CPU is 5.3 ms on one and up to 10.5 ms on another (dec-ghxnrr). Seven runs on the slower kind would pass 1.5 times with nothing changed. Sizes do not depend on the runner.
 
