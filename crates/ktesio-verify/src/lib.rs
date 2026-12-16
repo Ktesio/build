@@ -280,6 +280,8 @@ pub struct Changes {
     pub untracked: Vec<String>,
     /// Paths a merge of any kind left unresolved in the index.
     pub unmerged: Vec<String>,
+    /// Paths whose deletion is staged, the file gone or kept and ignored.
+    pub removed: Vec<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -323,8 +325,12 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         if matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU") {
             c.unmerged.push(path.to_string());
         }
+        if xy == "D " {
+            c.removed.push(path.to_string());
+        }
         c.files.push(path.to_string());
     }
+    c.removed.retain(|p| !c.untracked.contains(p));
     c.files
         .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
     c.files.sort();
@@ -814,10 +820,13 @@ fn unnamed_flag(unnamed: &[String], committed: bool) -> String {
 /// The staged paths split into the task's (`own`, a path under its
 /// `scope`, the `moved` paths, and the old name of a rename it holds) and
 /// the rest, when there is any rest: `None` when everything staged is the
-/// task's, so the commit takes the index as it is.
+/// task's, so the commit takes the index as it is. An error when one of the
+/// task's is `removed` with its file kept in the tree: `git commit --only`
+/// reads the tree, so it would keep that path.
 fn split_staged(
     repo: &Repo,
     own: &[String],
+    removed: &[String],
     scope: &[String],
     moved: &[String],
 ) -> Result<Option<(Vec<String>, Vec<String>)>> {
@@ -855,6 +864,14 @@ fn split_staged(
     } else if mine.is_empty() {
         Err(Error::env(format!(
             "git commit: nothing of the task's is staged, only other changes: {}",
+            theirs.join(", ")
+        )))
+    } else if let Some(p) = mine
+        .iter()
+        .find(|p| removed.contains(p) && std::fs::symlink_metadata(repo.root.join(p)).is_ok())
+    {
+        Err(Error::env(format!(
+            "git commit: {p} is no longer tracked but still in the tree, and git can't commit that apart from what others staged: {}. Verify again once those are committed or unstaged",
             theirs.join(", ")
         )))
     } else {
@@ -1903,11 +1920,14 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
             let new: Vec<&String> = new.iter().collect();
             [(&["add", "-u"], all), (&["add", "-A"], spec(&new))]
         }
-        Staging::Only(own) => {
+        Staging::Only { own, removed } => {
             // A path gone from the tree is a deletion: `git add` refuses one
-            // already staged, `git rm --cached` takes both.
+            // already staged, `git rm --cached` takes both. One whose
+            // deletion is staged needs neither, and an ignored file may
+            // still be there.
             let (here, gone): (Vec<&String>, Vec<&String>) = own
                 .iter()
+                .filter(|p| !removed.contains(p))
                 .partition(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok());
             [
                 (&["add", "-A"], spec(&here)),
@@ -1927,7 +1947,7 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
 fn staged_spec(how: &Staging, moved: &[String]) -> String {
     let mut spec = String::new();
     match how {
-        Staging::Only(own) => {
+        Staging::Only { own, .. } => {
             for p in own {
                 spec.push_str(&format!(":(literal){p}\0"));
             }
@@ -1960,7 +1980,11 @@ enum Staging {
     },
     /// A planned task's own paths: a file another session writes while the
     /// checks run is not among them.
-    Only(Vec<String>),
+    Only {
+        own: Vec<String>,
+        /// Those whose deletion was staged when verify started.
+        removed: Vec<String>,
+    },
 }
 
 /// Run git with NUL-separated pathspecs on stdin: no argument-length limit.
@@ -2305,6 +2329,7 @@ pub fn verify(
         files: all,
         untracked,
         unmerged,
+        removed,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -2437,7 +2462,10 @@ pub fn verify(
     // The untracked files from before the slice, flagged on their own.
     let before = stray;
     let stray = match scoped {
-        Some(_) => Staging::Only(files.clone()),
+        Some(_) => Staging::Only {
+            own: files.clone(),
+            removed,
+        },
         None => Staging::Except {
             left: out.left_out.clone(),
             new: untracked
@@ -2445,7 +2473,9 @@ pub fn verify(
                 .filter(|p| files.binary_search(p).is_ok())
                 .cloned()
                 .collect(),
-            tracked: files.iter().any(|p| !untracked.contains(p)),
+            tracked: files
+                .iter()
+                .any(|p| !untracked.contains(p) && !removed.contains(p)),
         },
     };
     // Records alone (a decision, a lesson, a settled assumption) change no
@@ -3103,7 +3133,9 @@ pub fn verify(
                 )
                 .inspect(|moved| staged_moves.clone_from(moved))
                 .and_then(|moved| match &stray {
-                    Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
+                    Staging::Only { own, removed } => {
+                        split_staged(repo, own, removed, &t.files, &moved)
+                    }
                     Staging::Except { .. } => Ok(None),
                 })
                 // With others' changes staged, the message goes in a

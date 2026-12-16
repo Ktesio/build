@@ -164,13 +164,15 @@ fn at(path: String, class: Class) -> Touched {
 }
 
 /// The changes of one tree being made. What git is to do waits for
-/// [`Making::end`], so that a tree of them all takes two git calls.
+/// [`Making::end`], so that a tree of them all takes three git calls.
 struct Making<'a> {
     r: &'a Repo,
     /// To stage, as the tree has it then.
     add: Vec<String>,
     /// To `git add -N`: tracked, with nothing staged.
     note: Vec<String>,
+    /// To `git rm --cached`.
+    untrack: Vec<String>,
     /// What a path holds once the rest is staged.
     then: Vec<(String, String)>,
 }
@@ -188,6 +190,7 @@ impl Making<'_> {
         for (args, ps) in [
             (&["add", "-A"][..], &self.add),
             (&["add", "-N"], &self.note),
+            (&["rm", "-q", "--cached"], &self.untrack),
         ] {
             if !ps.is_empty() {
                 let mut args = args.to_vec();
@@ -282,6 +285,12 @@ const CHANGES: &[(&str, Make)] = &[
         let p = format!("{d}/delete-staged.txt");
         m.r.rm(&p);
         m.add.push(p.clone());
+        vec![at(p, Class::Staged)]
+    }),
+    // int-15zrzw#ac6: no longer tracked, kept in the tree and ignored.
+    ("untrack", |m, d| {
+        let p = format!("{d}/untrack.txt");
+        m.untrack.push(p.clone());
         vec![at(p, Class::Staged)]
     }),
     ("move", |m, d| {
@@ -384,6 +393,7 @@ impl Repo {
             "ktesio.toml",
             "[index]\nmodel = \"off\"\n\n[verify]\ncommands = [\"sh ../check.sh\"]\n",
         );
+        r.put(".gitignore", "untrack.txt\n");
         r.put(".ktesio/.gitignore", "cache/\n");
         r.put(
             ".ktesio/intents/int-aaaaaa.md",
@@ -399,6 +409,7 @@ impl Repo {
                 "link",
                 "delete",
                 "delete-staged",
+                "untrack",
                 "move-old",
                 "move-noted-old",
                 "move-staged-old",
@@ -409,6 +420,7 @@ impl Repo {
             }
         }
         r.git(&["add", "-A"]);
+        r.git(&["add", "-f", "src"]);
         r.git(&["commit", "-qm", "start"]);
         match task {
             Task::Free => {}
@@ -679,6 +691,7 @@ impl Run {
             r: &r,
             add: Vec::new(),
             note: Vec::new(),
+            untrack: Vec::new(),
             then: Vec::new(),
         };
         for (owner, _, make) in cells {
@@ -781,6 +794,12 @@ fn holds(task: Task, flag: Flag, (owner, name, _): &Cell) -> bool {
     fate(task, flag, *owner, class) == Fate::Held
 }
 
+/// What a commit can take with a sibling's changes staged: git can't split
+/// off a path no longer tracked whose file is kept.
+fn beside_others((owner, name, _): &Cell) -> bool {
+    *owner == Beside || *name != "untrack"
+}
+
 fn cells(keep: impl Fn(Owner, &str) -> bool) -> Vec<Cell> {
     let mut v = Vec::new();
     for o in OWNERS {
@@ -812,7 +831,8 @@ fn planned(base: &Repo) {
         // it is, else only the task's paths of it.
         let apart: Vec<Cell> = free.iter().filter(|c| c.0 != Beside).copied().collect();
         Run::new(base, flag, "apart", &apart).check();
-        Run::new(base, flag, "all", &free).check();
+        let all: Vec<Cell> = free.into_iter().filter(beside_others).collect();
+        Run::new(base, flag, "all", &all).check();
     }
 }
 
@@ -849,7 +869,7 @@ fn meanwhile(base: &Repo, flag: Flag) {
 fn doomed(base: &Repo, flag: Flag, name: &str) -> Run {
     let planless = matches!(base.task, Task::Free | Task::Merge);
     let mut given = cells(|_, n| !(planless && n == "old"));
-    given.retain(|c| !holds(base.task, flag, c));
+    given.retain(|c| !holds(base.task, flag, c) && beside_others(c));
     given.retain(|c| !c.1.ends_with("-noted"));
     Run::new(base, flag, name, &given)
 }
@@ -893,6 +913,16 @@ fn a_planned_task() {
     before.tree.insert(late.into(), after.tree[late].clone());
     before.index.insert(late.into(), after.index[late].clone());
     before.unchanged(&after, &run.what);
+
+    // See `beside_others`: it says so, and commits nothing.
+    let given = cells(|o, n| n == if o == Own { "untrack" } else { "edit-staged" });
+    let run = Run::new(&base, Flag::Commit, "untrack", &given);
+    let e = run.r.verify(run.flag).unwrap_err();
+    assert!(
+        e.contains("src/own/untrack.txt is no longer tracked"),
+        "{e}"
+    );
+    run.before.unchanged(&run.r.state(), &run.what);
 }
 
 #[test]
