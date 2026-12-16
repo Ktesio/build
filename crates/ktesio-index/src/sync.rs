@@ -94,7 +94,8 @@ pub struct SyncOut {
     /// What this sync could not do. Git did not list the files, so the
     /// index was kept as it is; or `.ktesio/cache/moved` could not be
     /// saved: the moves stand, and the next sync reads the same commits
-    /// again.
+    /// again. Names the moves not made too, when a newer ktb wrote what this
+    /// one can't read in them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     /// Git did not list the files and nothing is indexed.
@@ -362,9 +363,10 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
 /// [`sync_with`].
 ///
 /// A `ktb` of another version may have rebuilt the index for its own
-/// schema since this one opened the cache: the index is rebuilt for this
-/// build's first, and the write checks again under its lock, starting over
-/// when it changed meanwhile.
+/// schema since this one opened the cache. An older one is rebuilt for this
+/// build first; a newer one is an error that names both versions, and only
+/// `full` rebuilds it. The write checks again under its lock, starting over
+/// when the schema changed meanwhile.
 ///
 /// A sync with nothing to do (no file, record or HEAD changed, the model
 /// file the same and nothing waiting for a vector) takes no write lock,
@@ -385,7 +387,8 @@ pub fn sync_with(
     fetch: Fetch,
 ) -> Result<SyncOut> {
     for _ in 0..3 {
-        store.rebuild_stale()?;
+        store.rebuild_stale(full)?;
+        ktesio_store::refuse_newer(&store.conn)?;
         match sync_once(repo, cfg, store, full, models, fetch) {
             Ok(Some(out)) => return Ok(out),
             Ok(None) => {}
@@ -584,12 +587,16 @@ fn sync_once(
         }
     };
     let model_settled = off || (same_file && !pending) || matches!(loaded, Some(Err(_)));
+    // `full` is also the way back to an older ktb: the cache names it then.
+    let restamp =
+        full && ktesio_store::written_by(&store.conn).as_deref() != Some(ktesio_model::VERSION);
     if parsed.is_empty()
         && removed.is_empty()
         && recs_same
         && !print_stale
         && head_same
         && model_settled
+        && !restamp
     {
         out.embeddings = match &loaded {
             Some(Err(e)) => format!("off ({e})"),
@@ -866,6 +873,7 @@ fn sync_once(
         }
         _ => {}
     }
+    ktesio_store::stamp(&tx, full)?;
     tx.commit()?;
     if let Some(h) = moved {
         let _ = fs::write(&marker, h);

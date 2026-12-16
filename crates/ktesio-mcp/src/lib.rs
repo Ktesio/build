@@ -17,9 +17,14 @@
 //! works in (Claude Code starts project servers in the main checkout of a
 //! git worktree). When the client answers `roots/list`, every tool call asks
 //! it first and acts on the checkout of the first root it names.
+//!
+//! A server is never updated while it runs. Once a newer `ktb` is seen,
+//! replies say so and calls that write are refused (see [`outlived`]).
+
+mod outlived;
 
 use std::collections::VecDeque;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -102,6 +107,8 @@ pub struct Server {
     deferred: Option<(&'static str, &'static str)>,
     /// That block is gone and a reply has said so.
     switched: bool,
+    /// Looks for a newer ktb; [`serve`] has it watch the binaries too.
+    watch: outlived::Watch,
 }
 
 impl Server {
@@ -120,6 +127,7 @@ impl Server {
             models: ktesio_index::Models::default(),
             deferred: None,
             switched: false,
+            watch: outlived::Watch::default(),
         }
     }
 
@@ -139,7 +147,9 @@ impl Server {
             .unwrap_or_else(|| self.cwd.clone())
     }
 
-    fn repo(&mut self) -> model::Result<&(Repo, Config)> {
+    /// Let go of a repo or cache this call does not act on; returns the
+    /// folder it does.
+    fn settle(&mut self) -> PathBuf {
         let start = self.start();
         if start != self.at {
             (self.repo, self.store, self.at) = (None, None, start.clone());
@@ -149,6 +159,11 @@ impl Server {
         if self.store.as_ref().is_some_and(Store::moved) {
             self.store = None;
         }
+        start
+    }
+
+    fn repo(&mut self) -> model::Result<&(Repo, Config)> {
+        let start = self.settle();
         if let Some((repo, cfg)) = &mut self.repo {
             // A person may have edited ktesio.toml since the last call; the
             // file is read each call and parsed again only when it changed.
@@ -305,9 +320,29 @@ impl Server {
 
     fn call(&mut self, p: &Value) -> Value {
         let (name, args) = tool_of(p);
-        let reply = self.answer(name, args);
-        let notes = self.notes(name);
-        with_notes(reply, notes)
+        match self.outlived(name, &args) {
+            Err(refusal) => refusal,
+            Ok(old) => {
+                let reply = self.answer(name, args);
+                let mut notes = self.notes(name);
+                notes.extend(old);
+                with_notes(reply, notes)
+            }
+        }
+    }
+
+    /// Whether a newer ktb outlived this server: the note its replies then
+    /// carry, or the whole reply to a call that would write.
+    fn outlived(&mut self, name: &str, args: &Value) -> Result<Option<String>, Value> {
+        self.settle();
+        let root = self.root();
+        let Some(old) = self.watch.check(&root, self.store.as_ref()) else {
+            return Ok(None);
+        };
+        match old.refuse(name, args) {
+            Some(text) => Err(with_notes(text_reply(&text, true), self.notes(name))),
+            None => Ok(Some(old.note())),
+        }
     }
 
     /// A tool's reply content, its error as an `isError` reply.
@@ -401,8 +436,11 @@ impl Server {
             }
             "sync" => {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                let moves = ktesio_model::sync_moves(repo)?;
                 let store = open_store(&mut self.store, repo)?;
+                if !full {
+                    ktesio_store::refuse_newer(&store.conn)?;
+                }
+                let moves = ktesio_model::sync_moves(repo)?;
                 let mut out =
                     ktesio_index::sync_with(repo, cfg, store, full, &mut self.models, Fetch::Full)?;
                 (out.moved, out.warning) = (moves.moved, out.warning.or(moves.warning));
@@ -595,17 +633,44 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(s))
 }
 
+/// The longest line the server takes from a client, its newline not counted.
+const MAX_LINE: usize = 8 << 20;
+
+/// A line of stdin as it came, or [`TooLong`].
+type Line = Result<Vec<u8>, TooLong>;
+
+/// A line over [`MAX_LINE`]: skipped, its id never read.
+struct TooLong;
+
+/// The next line of `r`, `None` at its end. The rest of a line over
+/// [`MAX_LINE`] is read past, not kept.
+fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<Line>> {
+    let mut line = Vec::new();
+    r.by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if line.len() > MAX_LINE && line.last() != Some(&b'\n') {
+        drop(line);
+        r.skip_until(b'\n')?;
+        return Ok(Some(Err(TooLong)));
+    }
+    Ok(Some(Ok(line)))
+}
+
 /// The client's lines, read on their own thread so a `roots/list` question
 /// can wait for its answer with a timeout; lines that arrive meanwhile are
 /// held for the main loop.
 struct Lines {
-    rx: Receiver<String>,
-    held: VecDeque<String>,
+    rx: Receiver<Line>,
+    held: VecDeque<Line>,
     asked: u64,
 }
 
 impl Lines {
-    fn next(&mut self) -> Option<String> {
+    fn next(&mut self) -> Option<Line> {
         self.held.pop_front().or_else(|| self.rx.recv().ok())
     }
 
@@ -618,8 +683,8 @@ impl Lines {
         loop {
             let wait = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(wait) {
-                Ok(line) => match serde_json::from_str::<Value>(&line) {
-                    Ok(v) if v.get("method").is_none() && v.get("id") == Some(&id) => {
+                Ok(line) => match line.as_deref().map(serde_json::from_slice::<Value>) {
+                    Ok(Ok(v)) if v.get("method").is_none() && v.get("id") == Some(&id) => {
                         return Ok(Some(v));
                     }
                     _ => self.held.push_back(line),
@@ -877,19 +942,23 @@ fn busy_reply(msg: &Value, running: &Value) -> Value {
 }
 
 /// A request for the worker, with what the reader thread knows of the
-/// session when it arrived.
-fn hand_over(server: &mut Server, msg: &Value) -> Call {
+/// session when it arrived; or its reply, when this server may not write.
+fn hand_over(server: &mut Server, msg: &Value) -> Result<Call, Value> {
     let (name, args) = tool_of(&msg["params"]);
+    let old = server
+        .outlived(name, &args)
+        .map_err(|refusal| respond(msg["id"].clone(), refusal))?;
     let name = name.to_string();
-    let notes = server.notes(&name);
-    Call {
+    let mut notes = server.notes(&name);
+    notes.extend(old);
+    Ok(Call {
         id: msg["id"].clone(),
         name,
         args,
         session: server.session.clone(),
         client: server.client.clone(),
         notes,
-    }
+    })
 }
 
 fn is_cancel(m: &Value) -> bool {
@@ -902,10 +971,13 @@ fn is_cancel(m: &Value) -> bool {
 /// killed and ktb exits; otherwise queued requests finish first.
 pub fn serve(cwd: PathBuf) -> std::io::Result<()> {
     let mut server = Server::new(cwd);
+    server.watch = outlived::Watch::start();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
+        // Only the end of stdin ends the session (a failed read is one:
+        // nothing more can come); a bad line gets an error reply.
+        let mut stdin = std::io::stdin().lock();
+        while let Ok(Some(line)) = read_line(&mut stdin) {
             if tx.send(line).is_err() {
                 break;
             }
@@ -931,14 +1003,23 @@ fn read_loop(
     worker: &mut Option<Worker>,
 ) -> std::io::Result<()> {
     while let Some(line) = lines.next() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let msg = match serde_json::from_str::<Value>(&line) {
+        let parsed = match &line {
+            Ok(l) if l.trim_ascii().is_empty() => continue,
+            // Checks that strings are UTF-8; elsewhere JSON is ASCII.
+            Ok(l) => serde_json::from_slice::<Value>(l).map_err(|e| (-32700, e.to_string())),
+            Err(TooLong) => Err((
+                -32600,
+                format!(
+                    "line too long: a message may be up to {} MiB",
+                    MAX_LINE >> 20
+                ),
+            )),
+        };
+        let msg = match parsed {
             Ok(m) => m,
-            Err(e) => {
+            Err((code, m)) => {
                 send(
-                    &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }),
+                    &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": m } }),
                 )?;
                 continue;
             }
@@ -966,12 +1047,16 @@ fn read_loop(
                     server.take_roots(reply.as_ref());
                 }
                 if let Route::Worker = to {
-                    let call = hand_over(server, m);
-                    if call.name == "verify" {
-                        verify = Some(call.id.clone());
+                    match hand_over(server, m) {
+                        Ok(call) => {
+                            if call.name == "verify" {
+                                verify = Some(call.id.clone());
+                            }
+                            busy = true;
+                            calls.push(call);
+                        }
+                        Err(refused) => here.push(refused),
                     }
-                    busy = true;
-                    calls.push(call);
                 } else {
                     here.extend(server.handle(m));
                 }
@@ -1001,11 +1086,13 @@ fn read_loop(
             server.take_roots(reply.as_ref());
         }
         match to {
-            Route::Worker => {
-                let call = hand_over(server, &msg);
-                let w = worker.get_or_insert_with(|| Worker::start(server.cwd.clone()));
-                w.push(Job::Call(Box::new(call)));
-            }
+            Route::Worker => match hand_over(server, &msg) {
+                Ok(call) => {
+                    let w = worker.get_or_insert_with(|| Worker::start(server.cwd.clone()));
+                    w.push(Job::Call(Box::new(call)));
+                }
+                Err(refused) => send(&refused)?,
+            },
             _ => {
                 if let Some(r) = server.handle(&msg) {
                     send(&r)?;

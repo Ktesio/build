@@ -332,6 +332,9 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let mut store = ktesio_store::Store::open(&repo.root)?;
+            if !full {
+                ktesio_store::refuse_newer(&store.conn)?;
+            }
             // Moves first, so the index sees the records they write.
             let moves = ktesio_model::sync_moves(&repo)?;
             let mut out = ktesio_index::sync_with(
@@ -470,6 +473,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     "{}: run `ktb update` (or move the mise pin), or pass --force to import with this ktb",
                     import::newer_say(v)
                 )));
+            }
+            // The sync after it would fail, with the records written.
+            if !dry && let Some(Ok(conn)) = ktesio_store::open_read_only(&repo.root) {
+                ktesio_store::refuse_newer(&conn)?;
             }
             let mut out =
                 import::import_with(&repo, &from, dry, cleanup, &only, &refs, !no_statuses)?;
@@ -894,6 +901,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 })?
             };
             let (repo, cfg, mut store) = open(&cwd)?;
+            // The sync below would fail, with the revert commit made.
+            ktesio_store::refuse_newer(&store.conn)?;
             // Back the named commits out first: a refusal then leaves the
             // slice open too, and the close's own records come after.
             let reverted = if reverts.is_empty() {

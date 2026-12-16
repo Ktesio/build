@@ -7948,6 +7948,14 @@ pub fn import_with(
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
+        // Before anything is written: a document that changed restates its
+        // record.
+        let old: Vec<String> = items
+            .iter()
+            .filter(|i| i.state != "same" && !i.old.is_empty())
+            .map(|i| i.old.clone())
+            .collect();
+        repo.refuse_rewrite(&old)?;
         // Before any record, so a failed import leaves no tag the config
         // does not name.
         if !adopted.is_empty() {

@@ -60,9 +60,20 @@ Ids are random, so records made on different branches never collide. A record is
 | `confidence` | assumptions only | 0 to 1. Required on assumptions. |
 | `leash` | assumptions only | The number of tasks that may build on the assumption before it is accepted or rejected. At least 1. Required on assumptions. |
 
-Any other key is an error. The body is Markdown, at most 8 KB. Split a longer record: move a part that stands alone into a record of its own (with the same `paths`, and its own `subject` or none) and link to it with `depends_on`. A pack for the files both cover finds both; a pack of the first record by id brings the part, and `recall --from ID --edge depends_on` lists it. An intent does the same with parts, as a goal does. A record that supersedes another needs only what is true now: the superseded records keep the history, and `recall --from ID --edge supersedes` walks it.
+Any other key is an error, unless a newer `ktb` set the repo up: see [Records a newer ktb wrote](#records-a-newer-ktb-wrote). The body is Markdown, at most 8 KB. Split a longer record: move a part that stands alone into a record of its own (with the same `paths`, and its own `subject` or none) and link to it with `depends_on`. A pack for the files both cover finds both; a pack of the first record by id brings the part, and `recall --from ID --edge depends_on` lists it. An intent does the same with parts, as a goal does. A record that supersedes another needs only what is true now: the superseded records keep the history, and `recall --from ID --edge supersedes` walks it.
 
 `ktb doctor` counts invalid files and `ktb check` reports each one as an `invalid` error. Every other command skips them. See [Drift](#drift).
+
+### Records a newer ktb wrote
+
+A newer `ktb` may write a key, a kind or a link relation this one does not have. When `.ktesio/installed` names a newer `ktb`, such a record is read without the part this one does not know (`dec-htxs5c`):
+
+- Its `supersedes` and links count, and search, packs and `recall` show it. A record of a new kind, in a folder of its own, has the kind `unknown`.
+- `ktb check` warns with one `newer-ktb` finding that names the records and what is not known. What this `ktb` does know must still follow the rules on this page. A link to a record of a kind this `ktb` does not have is not a `broken-link`.
+- A control's `check` runs as if the unknown key were not there, and `verify` says so in `flags`, and in the failure when the check fails: a newer `ktb` may judge it otherwise.
+- This `ktb` never writes one anew, as the part it does not know would be lost. `record --state`, `--map-status`, `accept`, an import and a record of the same kind that supersedes it exit 3 and write nothing. Status moves leave it where it is: the reply of `plan`, `verify`, `sync` or `record --state` names the move, each later `sync` names it again, and the first `sync` of an updated `ktb` makes it. `record --supersedes ID --fresh` still replaces it, taking nothing from it.
+
+Without that stamp such a record is `invalid`, as a typo is, and the error adds that a newer `ktb` may have written it.
 
 ### Superseding
 
@@ -133,6 +144,7 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | Kind | Severity | What it means | What to do |
 | --- | --- | --- | --- |
 | `invalid` | error | a record file breaks a rule on this page | repair its front matter as the message says |
+| `newer-ktb` | warn | records hold a key, a kind or a link this `ktb` does not know, and `.ktesio/installed` names a newer one ([above](#records-a-newer-ktb-wrote)) | run `ktb update`, or move the mise pin. If the newer `ktb` calls it `invalid`, it is a typo |
 | `broken-link` | error | a link or a `supersedes` entry names a record that does not exist | supersede the record without the dead link, or restore the missing record |
 | `contradiction` | error | two or more active decisions or contracts share a `subject`, and none `depends_on` the other | supersede the older ones |
 | `forked-chain` | warn | two or more records supersede one record, and their chains end in more than one live record, two of them of one kind with the same title or from the same source document, as when two branches each restated it. A split, whose parts have their own titles, is not one. A link to it reads as one of them only. The message names every live end, the one a link reads as, and the records whose links name it | write one record that supersedes every live end, with the message's `ktb record` line and its body on stdin. An intent whose body is one end's word for word keeps that end's test citations |

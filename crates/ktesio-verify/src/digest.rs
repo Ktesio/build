@@ -497,6 +497,10 @@ fn settle(
     if r.meta.kind != Kind::Assumption {
         return Err(Error::usage(format!("{asm} is not an assumption")));
     }
+    // The decision an accepted one becomes copies it.
+    if held {
+        repo.refuse_rewrite(&[asm.to_string()])?;
+    }
     let (records, _) = repo.load(&Kind::ALL)?;
     if let Some(by) = records
         .iter()

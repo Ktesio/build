@@ -35,7 +35,7 @@ Git says which files there are. When it can't read the checkout (another user's,
 
 `pack`, `plan`, `check` and `recall --text` sync before they answer, so a pack matches the tree; when git can't list the files, the reply's `warning` says it may not. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
 
-`ktb sync --full` parses every file again. Use it only when the index looks wrong.
+`ktb sync --full` parses every file again. Use it only when the index looks wrong, or to take back an index a newer `ktb` made (see [Search](@/docs/search.md#two-versions-on-one-cache)).
 
 ## Embeddings
 
@@ -114,4 +114,4 @@ On a terminal the last line reports the size, as in this example:
 -- ~3120 tokens (estimated) of 4000 · 9 records · 6 files · 14 ms
 ```
 
-Packs are cached until the index changes, or for a task id until the task is amended, so asking twice costs nothing. A sync clears the cache in the same transaction as its index writes, so one that fails part way never leaves a stale pack behind. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).
+Packs are cached until the index changes, or for a task id until the task is amended, and each `ktb` version keeps its own, so asking twice costs nothing. A sync clears the cache in the same transaction as its index writes, so one that fails part way never leaves a stale pack behind. To put a record in more packs, give it `paths`: see [Records](@/docs/records.md).

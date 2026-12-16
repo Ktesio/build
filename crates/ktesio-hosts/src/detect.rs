@@ -72,14 +72,20 @@ impl Env {
         std::env::split_paths(path).find_map(|d| exe_in(&d, bin))
     }
 
-    /// Every executable named `bin` in PATH's absolute folders, in PATH
-    /// order, each once. An empty or relative entry names the current
-    /// folder, which a cloned repo controls.
+    /// The executables named `bin` in PATH's absolute folders, in PATH
+    /// order, each folder looked at when asked for. An empty or relative
+    /// entry names the current folder, which a cloned repo controls.
+    pub fn each<'a>(&'a self, bin: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+        let dirs = self.path.iter().flat_map(std::env::split_paths);
+        dirs.filter(|d| d.is_absolute())
+            .filter_map(move |d| exe_in(&d, bin))
+    }
+
+    /// All of [`Env::each`], each once.
     pub fn which_all(&self, bin: &str) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = Vec::new();
-        let dirs = self.path.iter().flat_map(std::env::split_paths);
-        for d in dirs.filter(|d| d.is_absolute()) {
-            if let Some(p) = exe_in(&d, bin).filter(|p| !out.contains(p)) {
+        for p in self.each(bin) {
+            if !out.contains(&p) {
                 out.push(p);
             }
         }
@@ -302,7 +308,8 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
     }
 }
 
-/// `<bin> --version`, first line, with a timeout. Only doctor calls this.
+/// `<bin> --version`, first line, with a timeout. Doctor asks so, and an MCP
+/// server when a `ktb` it watches changed.
 pub fn version(cli: &Path, timeout: Duration) -> Option<String> {
     version_with(cli, timeout, &[])
 }

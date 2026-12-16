@@ -1711,6 +1711,7 @@ mod tests {
             meta,
             body,
             path: format!(".ktesio/intents/{id}.md"),
+            newer: Vec::new(),
         }
     }
 
