@@ -285,7 +285,7 @@ impl Repo {
                     "+++\nid = \"dec-aaaaaa\"\nkind = \"decision\"\ntitle = \"Keep a\"\ncreated = \"2026-01-01\"\nlinks = [\"implements:int-aaaaaa\"]\npaths = [\"src/\"]\n+++\n\nKeep it.\n",
                 );
                 r.git(&["add", "-A"]);
-                if scene == Committed {
+                if scene != Records {
                     r.git(&["commit", "-qm", "decision"]);
                 }
             }
@@ -357,7 +357,7 @@ exec '{}' "$@"
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         // A file monitor that hangs in a child of its own.
         let hook = self.dir.join("shim/hook");
-        let text = "#!/bin/sh\necho $$ >>\"$(dirname \"$0\")/git.pids\"\nsleep 300\necho late\n";
+        let text = "#!/bin/sh\nsleep 300 &\necho \"$$\n$!\" >>\"$(dirname \"$0\")/git.pids\"\nwait\necho late\n";
         std::fs::write(&hook, text).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -590,8 +590,8 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
         .collect()
 }
 
-/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8, int-t08761#ac12: every row of the table
-/// holds, four at a time.
+/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8, int-t08761#ac12: every row of
+/// the table holds, four at a time.
 #[test]
 fn every_command_holds_under_its_fault() {
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -629,6 +629,62 @@ fn a_repo_with_no_commit_verifies_as_before() {
     r.put("src/a.txt", "good\n");
     let v = r.ok(&["verify", "start", "--commit", "--tracked", "--json"], "");
     assert_eq!(v["sha"], r.state().0, "{v}");
+}
+
+/// int-t08761#ac3: with no commit yet nothing is built, which is no
+/// failure of git: `status` has none to tell, and an intent moves.
+#[test]
+fn a_repo_with_no_commit_has_nothing_built() {
+    let r = Repo::new(
+        "unbuilt",
+        "\n[[status]]\nname = \"todo\"\non = { deps-done = \"ready\" }\n[[status]]\nname = \"ready\"\n\
+         [[status]]\nname = \"done\"\ndone = true\n",
+    );
+    r.put(
+        ".ktesio/intents/int-aaaaaa.md",
+        "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Change a\"\ncreated = \"2026-01-01\"\ntags = [\"status-todo\"]\n+++\n\nWhy.\n\nac1: a is changed\n",
+    );
+    r.git(&["update-ref", "-d", "HEAD"]);
+    let v = r.ok(&["status", "--json"], "");
+    assert!(v["git"].is_null(), "{v}");
+    let v = r.ok(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            "int-aaaaaa",
+            "--state",
+            "ready",
+            "--json",
+        ],
+        "",
+    );
+    assert!(v["path"].is_string(), "{v}");
+}
+
+/// int-t08761#ac8: git warns of a `safe.directory` entry it skips, also
+/// where another one lets it in: its answers count, "no match" included.
+#[test]
+fn a_warning_of_a_safe_directory_is_no_refusal() {
+    let r = Repo::scene("warns", Planned);
+    std::fs::remove_dir_all(r.root().join("tests")).unwrap();
+    let top = r.git(&["rev-parse", "--show-toplevel"]);
+    std::fs::write(
+        r.dir.join("home/.gitconfig"),
+        format!("[safe]\n\tdirectory = relative/dir\n\tdirectory = {top}\n"),
+    )
+    .unwrap();
+    let v = reply(&r.run(&["status", "--json"], "", Some(Owner)));
+    assert!(v["git"].is_null() && v["next"].is_object(), "{v}");
+    let o = r.run(&["verify", &r.task, "--json"], "", Some(Owner));
+    let v = reply(&o);
+    assert_eq!(v["next"], "retry", "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        v["failure"]
+            .as_str()
+            .is_some_and(|f| f.starts_with("acceptance checks with no test")),
+        "{v}"
+    );
 }
 
 /// int-t08761#ac3: with no git repo there is nothing to key a pass by: the
@@ -796,4 +852,60 @@ fn an_mcp_server_outlives_a_git_that_hangs() {
     assert_ne!(next["result"]["isError"], true, "{next}");
     assert!(next.to_string().contains("Change a"), "{next}");
     assert!(r.hung().is_empty(), "the hook is gone");
+}
+
+/// int-t08761#ac12: git is waited for, not what its hook left running with
+/// git's stderr open: that is no hang.
+#[test]
+fn a_process_a_hook_leaves_behind_is_not_waited_for() {
+    let r = Repo::scene("helper", Free);
+    let pid = r.dir.join("helper.pid");
+    let hook = format!(
+        "#!/bin/sh\nif [ ! -e '{0}' ]; then sleep 300 >/dev/null & echo $! >'{0}'; fi\nprintf 'token\\0/\\0'\n",
+        pid.display()
+    );
+    std::fs::write(r.dir.join("shim/hook"), hook).unwrap();
+    let mut c = r.cmd(&["verify", "tidy a", "--json"], Some(Hook));
+    // Wide of any slow run, and well under the helper's 300 s.
+    let o = c.env("KTESIO_GIT_TIMEOUT_S", "30").output().unwrap();
+    let helper = std::fs::read_to_string(&pid).expect("the hook ran");
+    let k = Command::new("kill").arg(helper.trim()).status().unwrap();
+    assert_eq!(
+        reply(&o)["pass"],
+        true,
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(k.success(), "the helper is git's, and was left alone");
+}
+
+/// int-t08761#ac12: what ends ktb's process group, as a host does on a
+/// cancel, ends a git that hangs and its hook too.
+#[test]
+fn a_cancelled_ktb_leaves_no_git_behind() {
+    use std::os::unix::process::CommandExt;
+    let r = Repo::scene("cancel", Free);
+    let mut c = r.cmd(&["verify", "tidy a", "--json"], Some(Hook));
+    c.env("KTESIO_GIT_TIMEOUT_S", "120").process_group(0);
+    let mut child = c.spawn().unwrap();
+    let t0 = Instant::now();
+    while r.hung().len() < 2 {
+        assert!(t0.elapsed() < LIMIT, "the hook never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let group = format!("-{}", child.id());
+    let k = Command::new("kill")
+        .args(["-TERM", "--", &group])
+        .status()
+        .unwrap();
+    child.wait().unwrap();
+    let t0 = Instant::now();
+    while !r.hung().is_empty() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = r.hung();
+    for pid in &left {
+        let _ = Command::new("kill").args(["-KILL", pid]).status();
+    }
+    assert!(k.success() && left.is_empty(), "still running: {left:?}");
 }

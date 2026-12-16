@@ -6,10 +6,11 @@
 //! commit) have their own runner, with a lock wait and the commit's limit.
 
 use std::fmt;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::signal;
@@ -21,7 +22,8 @@ const LIMIT_ENV: &str = "KTESIO_GIT_TIMEOUT_S";
 /// checkout on a cold disk, and under the 60 s Codex gives a tool call.
 const LIMIT: Duration = Duration::from_secs(45);
 
-/// After SIGTERM, on which git removes its `index.lock`, and after SIGKILL.
+/// After SIGTERM, on which git removes its `index.lock`, and after SIGKILL;
+/// and what a failed git's words may take to arrive.
 const GRACE: Duration = Duration::from_secs(2);
 
 /// Why git gave no answer.
@@ -89,30 +91,40 @@ impl GitError {
         }
     }
 
-    fn timed_out(cmd: &str, limit: Duration) -> GitError {
+    /// `set` is what [`LIMIT_ENV`] holds: a value that gives no limit was
+    /// not used, and the error says so rather than ask for it again.
+    fn timed_out(cmd: &str, limit: Duration, set: Option<&str>) -> GitError {
+        let more = match set.filter(|s| seconds(s).is_none()) {
+            Some(s) => format!("{LIMIT_ENV}={s:?} was not used, as it takes seconds above 0"),
+            None => format!("{LIMIT_ENV} gives a slow repo more seconds"),
+        };
         GitError {
             fault: GitFault::TimedOut,
             code: None,
             line: format!("no answer in {} s, so it was stopped", limit.as_secs()),
             cmd: cmd.into(),
             fix: Some(format!(
-                "a `core.fsmonitor` hook or a network mount may hang: see that `git status` ends; \
-                 {LIMIT_ENV} gives a slow repo more seconds"
+                "a `core.fsmonitor` hook or a network mount may hang: see that `git status` ends; {more}"
             )),
         }
     }
 
     /// The one classifier. Git's messages follow the user's locale, so it
     /// goes by words no translation changes: the `safe.directory` command
-    /// git prints, and the names of Apple's tools.
+    /// git prints, and the names of Apple's tools. A refused checkout never
+    /// exits 1, and git also warns of a `safe.directory` entry it skips.
     fn of(root: &Path, args: &[&str], out: &Output) -> GitError {
         let err = String::from_utf8_lossy(&out.stderr);
-        let (fault, fix) = if let Some(l) = err.lines().find(|l| l.contains("safe.directory")) {
+        let refused = out.status.code() != Some(1);
+        let allow = err
+            .lines()
+            .find(|l| l.trim().starts_with("git config ") && l.contains("safe.directory"));
+        let (fault, fix) = if let Some(l) = allow.filter(|_| refused) {
             (
                 GitFault::Owner,
                 Some(format!("if you trust this checkout, run `{}`", plain(l))),
             )
-        } else if err.contains("dubious ownership") {
+        } else if refused && err.contains("dubious ownership") {
             (
                 GitFault::Owner,
                 Some(format!(
@@ -198,90 +210,125 @@ fn command(root: &Path, args: &[&str]) -> Command {
     c
 }
 
-/// Whether a git gets its own process group, so that stopping it stops the
-/// hooks it runs. Not with a terminal, where Ctrl-C must reach it.
+/// Whether a commit gets its own process group, so that stopping it stops
+/// the hooks it runs. Not with a terminal, where Ctrl-C must reach it.
 pub fn own_group() -> bool {
     !(std::io::stdin().is_terminal() || std::io::stderr().is_terminal())
 }
 
-fn limit() -> Duration {
-    std::env::var(LIMIT_ENV)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .filter(|s| *s > 0)
-        .map_or(LIMIT, Duration::from_secs)
+/// The time limit `s` gives, when it is seconds above 0.
+fn seconds(s: &str) -> Option<Duration> {
+    let n = s.trim().parse().ok().filter(|n| *n > 0)?;
+    Some(Duration::from_secs(n))
 }
 
 /// A read-only git that was started; [`GitRead::output`] waits for it.
 pub struct GitRead {
     root: PathBuf,
     cmd: String,
-    /// What [`signal::kill`] takes: minus its group, or its pid.
-    target: i32,
+    pid: i32,
     out: Receiver<std::io::Result<Output>>,
     start: Instant,
 }
 
 /// Start a read-only git in `root`, for a caller with other work to do
-/// meanwhile. One left unread ends by itself.
+/// meanwhile. One left unread ends by itself. It stays in ktb's process
+/// group, so what ends ktb's group (Ctrl-C, a host that cancels) ends it
+/// and its hooks too.
 pub fn git_start(root: &Path, args: &[&str]) -> Result<GitRead, GitError> {
     let mut c = command(root, args);
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let group = own_group();
-    #[cfg(unix)]
-    if group {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
-    }
     let start = Instant::now();
     let child = c.spawn().map_err(|e| GitError::start(args, &e))?;
     let pid = child.id() as i32;
     let (tx, out) = channel();
-    // The wait is on its own thread, as a pipe a stopped hook's child still
-    // holds, or a dead network mount, can keep it from ever ending.
+    // The wait is on its own thread, as a dead network mount can keep it
+    // from ever ending.
     std::thread::Builder::new()
         .stack_size(64 << 10)
         .spawn(move || {
-            let _ = tx.send(child.wait_with_output());
+            let _ = tx.send(wait(child));
         })
         .map_err(|e| GitError::start(args, &e))?;
     Ok(GitRead {
         root: root.into(),
         cmd: git_cmd(args).into(),
-        target: if group { -pid } else { pid },
+        pid,
         out,
         start,
+    })
+}
+
+/// Wait for git itself, not for its stderr to close: a hook may leave a
+/// process behind that holds it. A git that failed has its words read for
+/// up to [`GRACE`]; one that succeeded needs none.
+fn wait(mut child: Child) -> std::io::Result<Output> {
+    let (mut stdout, mut stderr) = (Vec::new(), child.stderr.take());
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (done, read) = channel();
+    let into = said.clone();
+    std::thread::Builder::new()
+        .stack_size(64 << 10)
+        .spawn(move || {
+            let mut b = [0; 4096];
+            while let Some(n) = stderr.as_mut().and_then(|e| e.read(&mut b).ok()) {
+                if n == 0 {
+                    break;
+                }
+                into.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&b[..n]);
+            }
+            let _ = done.send(());
+        })?;
+    if let Some(mut o) = child.stdout.take() {
+        o.read_to_end(&mut stdout)?;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        let _ = read.recv_timeout(GRACE);
+    }
+    let stderr = std::mem::take(&mut *said.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
     })
 }
 
 impl GitRead {
     /// How it ended, whatever its exit code; stopped at the time limit.
     pub fn output(self) -> Result<Output, GitError> {
-        let limit = limit();
+        let set = std::env::var(LIMIT_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let limit = set.as_deref().and_then(seconds).unwrap_or(LIMIT);
         let left = limit.saturating_sub(self.start.elapsed());
         match self.out.recv_timeout(left) {
             Ok(out) => out.map_err(|e| GitError::start(&[&self.cmd], &e)),
             Err(_) => {
                 self.stop();
-                Err(GitError::timed_out(&self.cmd, limit))
+                Err(GitError::timed_out(&self.cmd, limit, set.as_deref()))
             }
         }
     }
 
-    /// SIGTERM, a grace, then SIGKILL, to its hooks too when it has its own
-    /// group. Windows ends the whole tree at once.
+    /// SIGTERM, a grace, then SIGKILL, to git and every process under it.
+    /// Windows ends the whole tree at once.
     fn stop(&self) {
-        let asked = signal::kill(self.target, signal::SIGTERM);
-        let ended = asked && self.out.recv_timeout(GRACE).is_ok();
-        // A hook may outlive its git: the group is there while one does.
-        if !ended || self.target < 0 {
-            signal::kill(self.target, signal::SIGKILL);
+        // Listed first: the parent of a hook goes when its git ends.
+        let mut family = signal::family(self.pid);
+        let all = |of: &[i32], sig| of.iter().filter(|p| signal::kill(**p, sig)).count() > 0;
+        let ended = all(&family, signal::SIGTERM) && self.out.recv_timeout(GRACE).is_ok();
+        if ended {
+            // Reaped, so its pid is free for another process.
+            family.retain(|p| *p != self.pid);
         }
+        all(&family, signal::SIGKILL);
         if !ended {
             let _ = self.out.recv_timeout(GRACE);
             // The one read that takes the lock, to save fresh file times.
-            // At a terminal git itself ended on SIGTERM, and took it along.
-            if self.cmd == "status" && (self.target < 0 || !asked) {
+            if self.cmd == "status" {
                 let ago = SystemTime::now().checked_sub(self.start.elapsed());
                 drop_own_lock(&self.root, ago.unwrap_or_else(SystemTime::now));
             }
@@ -358,11 +405,10 @@ pub fn git_history(root: &Path, args: &[&str]) -> Result<String, GitError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     fn failed(code: i32, stderr: &str) -> GitError {
         use std::os::unix::process::ExitStatusExt;
         let out = Output {
@@ -379,7 +425,6 @@ mod tests {
 
     /// int-t08761#ac8: one classifier names the cause and its fix, with
     /// git's own line, in any locale.
-    #[cfg(unix)]
     #[test]
     fn a_failure_is_named_with_its_fix() {
         let e = failed(
@@ -403,6 +448,20 @@ mod tests {
         );
         assert_eq!(e.fault, GitFault::Owner);
         assert!(e.to_string().contains("failed: Schwerwiegend: "), "{e}");
+        // Git warns of an entry it skips, when it refuses and when it works.
+        let warns = "warning: safe.directory 'relative/dir' not absolute\n";
+        let e = failed(
+            128,
+            &format!("{warns}fatal: no\n\tgit config --global --add safe.directory /r\n"),
+        );
+        assert_eq!(
+            e.fix.as_deref(),
+            Some("if you trust this checkout, run `git config --global --add safe.directory /r`")
+        );
+        for code in [1, 128] {
+            let e = failed(code, warns);
+            assert_ne!(e.fault, GitFault::Owner, "only a warning: {e}");
+        }
 
         // Apple's shim exits 1, which is not "there is none".
         let e = failed(
@@ -428,5 +487,23 @@ mod tests {
         );
         assert_eq!(e.fault, GitFault::Missing);
         assert!(e.to_string().contains("git is not on PATH"), "{e}");
+    }
+
+    /// int-t08761#ac12: a limit that is no number of seconds is named, not
+    /// asked for again.
+    #[test]
+    fn a_limit_that_was_not_used_is_named() {
+        assert_eq!(seconds(" 120 "), Some(Duration::from_secs(120)));
+        for bad in ["120s", "0", "-1", "1.5"] {
+            let e = GitError::timed_out("status", LIMIT, Some(bad)).to_string();
+            assert!(
+                e.contains(&format!("KTESIO_GIT_TIMEOUT_S={bad:?} was not used")),
+                "{e}"
+            );
+        }
+        for good in [None, Some("120")] {
+            let e = GitError::timed_out("status", LIMIT, good).to_string();
+            assert!(e.ends_with("gives a slow repo more seconds"), "{e}");
+        }
     }
 }

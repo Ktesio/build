@@ -14,7 +14,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::{GitError, git, git_find};
+#[cfg(unix)]
+use crate::git;
+use crate::{GitError, git_find};
 
 /// More files to grep than this: one full grep is cheaper than a long
 /// pathspec list.

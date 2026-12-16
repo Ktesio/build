@@ -210,7 +210,7 @@ Variables `ktb` reads:
 | `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN`, `KTESIO_OPENCODE_BIN` | the host binary `ktb run` starts |
 | `KTESIO_LINGER_S` | seconds a finished Claude run may stay open before it is ended (default 30) |
 | `KTESIO_VERIFY_TIMEOUT_S` | seconds each verify check may run, over `[verify] timeout_s`; `verify --timeout` wins over it |
-| `KTESIO_GIT_TIMEOUT_S` | seconds one git read may take (default 45). Past it git and the hooks it runs are stopped, and the command exits 3. Raise it for a repo where `git status` is slower than that |
+| `KTESIO_GIT_TIMEOUT_S` | seconds one git read may take (default 45). Past it git and the hooks it runs are stopped, and the command exits 3. A value that is not seconds above 0 (`120s`) is not used, and that error names it. Raise it for a repo where `git status` is slower than that |
 | `KTESIO_APPS_DIR` | where `ktb` looks for `ZCode.app` (default `/Applications` on macOS) |
 
 Variables `ktb` sets for what it starts:

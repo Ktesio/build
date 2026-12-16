@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::record::{Kind, Record};
 use crate::status::{Status, Statuses};
-use crate::{GitError, git};
+use crate::{GitError, git, git_history};
 
 /// Unfinished intents listed in a `left` reply; `skip` pages to the rest.
 const LEFT_MAX: usize = 20;
@@ -482,7 +482,8 @@ fn built(
     if since.len() > "--since=T00:00:00Z".len() {
         args.push(&since);
     }
-    let out = git(root, &args)?;
+    // No commit yet is no failure: nothing is built.
+    let out = git_history(root, &args)?;
     let (mut ids, mut claimed) = (HashSet::new(), HashSet::new());
     trailers(&out, &mut ids, &mut claimed);
     Ok((ids, claimed))
