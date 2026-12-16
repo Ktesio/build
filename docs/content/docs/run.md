@@ -45,6 +45,8 @@ One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/c
 
 A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` set. It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`.
 
+Claude Code and Codex get the prompt on stdin, Copilot, ZCode and OpenCode as an argument. A prompt over 96 KiB (16 KiB on Windows) is too long for that on some systems, so Copilot and OpenCode then get it on stdin too, and ZCode is told to read it from `.ktesio/cache/prompt-<pid>.md`, which is removed when the call ends.
+
 The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and `KTESIO_OPENCODE_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
 
 ## When an attempt goes wrong

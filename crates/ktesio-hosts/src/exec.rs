@@ -261,6 +261,72 @@ const PROMPT_ARG: &str = "\u{0}prompt";
 /// In an argv: replaced by a fresh file the host writes its usage to.
 const USAGE_ARG: &str = "\u{0}usage";
 
+/// The longest prompt a host gets as an argument. Linux takes 128 KiB in
+/// one argument; Windows 32,767 characters in the whole command line.
+const ARG_PROMPT: usize = if cfg!(windows) { 16 << 10 } else { 96 << 10 };
+
+/// A prompt on disk while a host that takes it no other way runs.
+struct PromptFile(std::path::PathBuf);
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Put the prompt into an argv: in place of [`PROMPT_ARG`], or, past
+/// [`ARG_PROMPT`], as `runner` takes a long one (dec-wrbz5y). Copilot and
+/// OpenCode read it from stdin when the command line has none. ZCode reads
+/// no stdin, so its argument names a file in `root`'s cache, which the
+/// caller keeps until the call ends. Whether the prompt goes on stdin.
+fn place_prompt(
+    runner: &Runner,
+    argv: &mut Vec<String>,
+    root: &Path,
+    prompt: &str,
+) -> Result<(bool, Option<PromptFile>)> {
+    let Some(i) = argv.iter().position(|a| a == PROMPT_ARG) else {
+        return Ok((true, None));
+    };
+    if prompt.len() <= ARG_PROMPT {
+        argv[i] = prompt.to_string();
+        return Ok((false, None));
+    }
+    if matches!(runner, Runner::Copilot | Runner::Opencode) {
+        // With the `-p` or `--` before it.
+        argv.drain(i - 1..=i);
+        return Ok((true, None));
+    }
+    let f = root.join(format!(".ktesio/cache/prompt-{}.md", std::process::id()));
+    let failed = |e| Error::env(format!("{}: {e}", f.display()));
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(failed)?;
+    }
+    std::fs::write(&f, prompt).map_err(failed)?;
+    argv[i] = format!(
+        "Your task is in the file {}. Read all of it first, in parts if it is long, then do what it says. Do not change that file.",
+        f.display()
+    );
+    Ok((false, Some(PromptFile(f))))
+}
+
+/// Why a host did not start.
+fn spawn_error(bin: &str, on_stdin: bool, prompt: &str, e: &std::io::Error) -> Error {
+    // Windows says ERROR_FILENAME_EXCED_RANGE, which has no kind of its own.
+    let too_long = e.kind() == std::io::ErrorKind::ArgumentListTooLong
+        || (cfg!(windows) && e.raw_os_error() == Some(206));
+    Error::env(if !too_long {
+        format!("{bin}: {e} (is it installed and on PATH?)")
+    } else if on_stdin {
+        format!("{bin}: its arguments and environment are too long for this system: {e}")
+    } else {
+        format!(
+            "{bin}: prompt too long: its {} bytes, the other arguments and the environment are more than this system takes: {e}",
+            prompt.len()
+        )
+    })
+}
+
 /// The host's binary: `KTESIO_<HOST>_BIN` when set (an absolute path that
 /// survives a shell that resets PATH), else the name on PATH.
 fn bin(name: &str) -> String {
@@ -926,7 +992,7 @@ fn result_event(line: &[u8]) -> bool {
             .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("result"))
 }
 
-/// Run one task: prompt on stdin, in `root`. Killed after `timeout_s`, or
+/// Run one task in `root`. Killed after `timeout_s`, or
 /// after `stall_s` without any file in the work tree changing.
 pub fn exec(
     runner: &Runner,
@@ -956,7 +1022,7 @@ pub fn exec_watched(
     let timeout_s = lim.timeout_s;
     let t0 = Instant::now();
     let mut argv = runner.argv(tier_name, tier);
-    let by_arg = argv.iter().any(|a| a == PROMPT_ARG);
+    let (on_stdin, _prompt_file) = place_prompt(runner, &mut argv, root, prompt)?;
     let usage_file = argv.iter().any(|a| a == USAGE_ARG).then(|| {
         std::env::temp_dir().join(format!(
             "ktesio-usage-{}-{}.json",
@@ -965,9 +1031,7 @@ pub fn exec_watched(
         ))
     });
     for a in argv.iter_mut() {
-        if a == PROMPT_ARG {
-            *a = prompt.to_string();
-        } else if a == USAGE_ARG {
+        if a == USAGE_ARG {
             *a = usage_file.as_ref().expect("set").display().to_string();
         }
     }
@@ -993,7 +1057,7 @@ pub fn exec_watched(
     let before = tree_print(root, LOOK);
     let mut child = c
         .spawn()
-        .map_err(|e| Error::env(format!("{}: {e} (is it installed and on PATH?)", argv[0])))?;
+        .map_err(|e| spawn_error(&argv[0], on_stdin, prompt, &e))?;
     // List this process group (on Windows, this process and its tree), so
     // it can be ended even if this process is killed first. A goal session
     // goes on the list its own agents are told to use.
@@ -1006,10 +1070,10 @@ pub fn exec_watched(
         ktesio_model::signal::list(f, child.id());
     }
     let mut stdin = child.stdin.take().expect("piped");
-    let p = if by_arg {
-        String::new()
-    } else {
+    let p = if on_stdin {
         prompt.to_string()
+    } else {
+        String::new()
     };
     // Never joined: a leftover that holds stdin without reading it would
     // hold the call.
