@@ -469,7 +469,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             out.learn.push(row.map_err(st)?);
         }
     }
-    if !a.peek && store.unwritable.is_none() {
+    if !a.peek && store.unwritable.is_none() && out.stale.is_none() {
         match store.set_meta(DIGEST_KEY, &now().to_string()) {
             Err(e) if e.is_unwritable() => {
                 out.stale

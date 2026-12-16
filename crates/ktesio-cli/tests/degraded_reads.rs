@@ -327,6 +327,37 @@ fn a_full_disk_answers_as_last_synced() {
     );
 }
 
+/// int-t3qgk5#ac6: when a full disk stops sync_to_read inside `digest`
+/// after `Store::open` succeeded, the digest watermark does not advance
+/// even though updating the small `meta` row in place would fit.
+#[test]
+fn a_full_disk_does_not_advance_the_digest_mark() {
+    let r = Repo::new("digestfull", true);
+    let (repo, cfg) = (Root::new(r.root()), Config::load(&r.root()).unwrap());
+    let mut s = Store::open_to_read(&r.root()).unwrap();
+    assert!(s.unwritable.is_none());
+    s.set_meta("digest_at", "1000000000").unwrap();
+    let pages: i64 = s
+        .conn
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    s.conn.pragma_update(None, "max_page_count", pages).unwrap();
+    for i in 0..200 {
+        r.put(
+            &format!("src/f{i}.rs"),
+            &format!("/// Words for item {i}.\npub fn new_thing_{i}() {{}}\n"),
+        );
+    }
+    let out =
+        ktesio_verify::digest(&repo, &cfg, &mut s, ktesio_verify::DigestArgs::default()).unwrap();
+    assert!(out.stale.is_some(), "{out:?}");
+    assert_eq!(
+        s.meta("digest_at").unwrap().as_deref(),
+        Some("1000000000"),
+        "stale digest must not move digest_at"
+    );
+}
+
 /// int-t3qgk5#ac7: a first sync the disk has no room for leaves an empty
 /// index, and "no match" from it would be no answer.
 #[test]
