@@ -6,6 +6,7 @@
 //! derivable (superseded state, open counts) is computed, never stored.
 
 mod branch;
+mod checkout;
 mod config;
 mod drift;
 mod error;
@@ -28,6 +29,7 @@ pub use branch::{
     named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
     task_commit,
 };
+pub use checkout::{linked_worktree, own_checkout};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,

@@ -137,7 +137,9 @@ fn another_checkouts_git_dir_is_refused() {
     let all = ["mine", "other", "linked"];
     let before = s.state(&all);
     let (other, other_git) = (s.path("other"), s.path("other/.git"));
-    let mine_git = s.path("mine/.git");
+    let (mine_git, mine_index) = (s.path("mine/.git"), s.path("mine/.git/index"));
+    let other_index = s.path("other/.git/index");
+    let other_objects = s.path("other/.git/objects");
     for (at, env) in [
         ("mine", vec![("GIT_DIR", other_git.as_str())]),
         ("mine", vec![("GIT_WORK_TREE", other.as_str())]),
@@ -149,6 +151,13 @@ fn another_checkouts_git_dir_is_refused() {
             ],
         ),
         ("linked", vec![("GIT_DIR", mine_git.as_str())]),
+        ("mine", vec![("GIT_INDEX_FILE", other_index.as_str())]),
+        ("linked", vec![("GIT_INDEX_FILE", mine_index.as_str())]),
+        ("mine", vec![("GIT_COMMON_DIR", other_git.as_str())]),
+        (
+            "mine",
+            vec![("GIT_OBJECT_DIRECTORY", other_objects.as_str())],
+        ),
     ] {
         for args in [VERIFY, COMMIT] {
             let o = s.run(at, args, "", &env);

@@ -11,7 +11,6 @@ mod citations;
 mod confirm;
 mod digest;
 mod digest_text;
-mod gitread;
 mod log;
 mod quiet;
 mod revert;
@@ -2294,7 +2293,7 @@ pub fn verify(
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
     let settings = this_run(&cfg.verify, a.timeout)?;
-    gitread::own_checkout(&repo.root)?;
+    ktesio_model::own_checkout(&repo.root)?;
     // First of all that git is asked: one that can't say what changed ends
     // verify here, before a task is looked up or an attempt counted.
     let Changes {
