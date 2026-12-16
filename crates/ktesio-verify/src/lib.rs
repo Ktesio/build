@@ -2074,7 +2074,9 @@ fn git_waiting_for(
     }
 }
 
-/// Run git in the repo with `input` on stdin and its output piped back.
+/// Run git in the repo with `input` on stdin and its output piped back. A
+/// git that fails before it has read `input` closes the pipe: its own exit
+/// and words are the answer then, not the broken pipe.
 fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::process::Output> {
     std::process::Command::new("git")
         .arg("-C")
@@ -2086,11 +2088,13 @@ fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::proces
         .spawn()
         .and_then(|mut ch| {
             use std::io::Write;
-            ch.stdin
-                .take()
-                .expect("piped")
-                .write_all(input.as_bytes())?;
-            ch.wait_with_output()
+            let sent = ch.stdin.take().expect("piped").write_all(input.as_bytes());
+            let out = ch.wait_with_output()?;
+            // Success without all of `input` is no success.
+            if out.status.success() {
+                sent?;
+            }
+            Ok(out)
         })
 }
 
@@ -3368,6 +3372,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// int-7j94kj#ac1: a git that fails before it read its stdin is reported
+    /// with its own words. The input is more than a pipe holds, so the write
+    /// always meets the closed end.
+    #[test]
+    fn a_git_that_fails_early_says_why() {
+        let repo = Repo::new(std::env::temp_dir());
+        let out = piped(&repo, &["--no-such-option"], &"x\n".repeat(1 << 20)).unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("no-such-option"),
+            "{err}"
+        );
     }
 
     /// int-7j94kj#ac5: one `git status` names what `git diff HEAD` and
