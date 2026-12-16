@@ -247,3 +247,43 @@ fn verify_runs_in_a_hook() {
     }
     assert!(set > 0, "git set GIT_DIR for neither hook");
 }
+
+/// int-t08761#ac7: with the root in a subfolder of the repo, `GIT_DIR`
+/// alone makes git take that subfolder for the whole work tree. The error
+/// says what to set, and with it set the same call works.
+#[test]
+fn a_root_in_a_subfolder_is_told_to_set_the_work_tree() {
+    let s = Sandbox::new("nested");
+    // `mine` becomes a folder of a repo around it.
+    std::fs::remove_dir_all(s.dir.join("mine/.git")).unwrap();
+    std::fs::create_dir(s.dir.join("mono")).unwrap();
+    std::fs::rename(s.dir.join("mine"), s.dir.join("mono/pkg")).unwrap();
+    s.git("mono", &["init", "-q", "-b", "main"]);
+    s.git("mono", &["config", "user.email", "t@example.com"]);
+    s.git("mono", &["config", "user.name", "T"]);
+    s.git("mono", &["config", "commit.gpgsign", "false"]);
+    s.git("mono", &["add", "-A"]);
+    s.git("mono", &["commit", "-qm", "start"]);
+    s.git("mono", &["worktree", "add", "-q", "-b", "wt", "../linked"]);
+    s.put("linked", "pkg/src/a.txt", "again\n");
+    let dir = s.git("linked", &["rev-parse", "--absolute-git-dir"]);
+    let before = s.state(&["mono", "linked"]);
+    let o = s.run("linked/pkg", COMMIT, "", &[("GIT_DIR", &dir)]);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(o.status.code(), Some(3), "{said}");
+    assert!(!said.contains("another checkout"), "{said}");
+    assert_eq!(s.state(&["mono", "linked"]), before, "{said}");
+    let top = said
+        .split("GIT_WORK_TREE='")
+        .nth(1)
+        .and_then(|t| t.split('\'').next())
+        .unwrap_or_else(|| panic!("nothing to set: {said}"));
+    let v = s.ok(
+        "linked/pkg",
+        COMMIT,
+        "",
+        &[("GIT_DIR", &dir), ("GIT_WORK_TREE", top)],
+    );
+    assert_eq!(v["sha"], s.git("linked", &["rev-parse", "HEAD"]), "{v}");
+    assert_eq!(s.git("linked", &["show", "HEAD:pkg/src/a.txt"]), "again");
+}

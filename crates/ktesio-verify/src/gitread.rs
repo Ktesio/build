@@ -10,7 +10,10 @@ use ktesio_model::{Error, Result, git};
 /// them for a hook of this checkout. One `rev-parse`, only with one set;
 /// what git would find without them is read from the `.git` on disk. With no
 /// `.git` there, they say where the repo is, and its work tree must hold
-/// `root`.
+/// `root`. `GIT_DIR` alone, as git sets it for a hook in a linked worktree,
+/// makes git take the folder it runs in for the whole work tree: with the
+/// root in a subfolder of the repo that is wrong too, and the error says
+/// what to set.
 pub(crate) fn own_checkout(root: &Path) -> Result<()> {
     let set: Vec<&str> = ["GIT_DIR", "GIT_WORK_TREE"]
         .into_iter()
@@ -33,7 +36,18 @@ pub(crate) fn own_checkout(root: &Path) -> Result<()> {
     );
     let root = real(root);
     let own = match root.ancestors().find(|d| d.join(".git").exists()) {
-        Some(at) => ktesio_model::git_dir(at).is_some_and(|d| real(&d) == dir) && at == top,
+        Some(at) => {
+            let same = ktesio_model::git_dir(at).is_some_and(|d| real(&d) == dir);
+            if same && at != top && set == "GIT_DIR" {
+                return Err(Error::env(format!(
+                    "GIT_DIR is set without GIT_WORK_TREE, as in a hook git runs in a linked worktree, so git takes {} for the whole work tree, which is {}. Nothing was read or committed. Run this with `GIT_WORK_TREE='{}'` set",
+                    top.display(),
+                    at.display(),
+                    at.display()
+                )));
+            }
+            same && at == top
+        }
         None => root.starts_with(&top),
     };
     if own {

@@ -148,7 +148,7 @@ fn staged(r: &Repo) -> Vec<String> {
         .collect()
 }
 
-/// int-r3v78c#ac1: the sibling writes and stages its new file while A's
+/// int-nw3fv5#ac1: the sibling writes and stages its new file while A's
 /// checks run (the check itself does it here). A's commit, under a message
 /// of its own, holds A's change and its rename, the old name's deletion
 /// too, only; the sibling's file stays staged, is named in `left_out` and
@@ -203,7 +203,7 @@ fn a_change_staged_while_the_checks_run_stays_out() {
     assert!(staged(&r).is_empty(), "{v}");
 }
 
-/// int-r3v78c#ac2: the sibling staged its file before A's verify started.
+/// int-nw3fv5#ac2: the sibling staged its file before A's verify started.
 /// It is the sibling's, as its `files` say: A leaves it staged and names
 /// it, and B's verify commits it.
 #[test]
@@ -223,7 +223,7 @@ fn a_siblings_staged_file_is_the_siblings() {
     assert_eq!(r.committed(), ["src/b.txt"], "{v}");
 }
 
-/// int-r3v78c#ac3: a file staged by hand that no sibling names is still
+/// int-nw3fv5#ac3: a file staged by hand that no sibling names is still
 /// the task's (dec-jknh7p), and goes in with its own change.
 #[test]
 fn a_file_staged_by_hand_still_goes_in() {
@@ -238,7 +238,7 @@ fn a_file_staged_by_hand_still_goes_in() {
     assert!(staged(&r).is_empty(), "{v}");
 }
 
-/// int-r3v78c#ac1: a path under the task's own `files` staged while its
+/// int-nw3fv5#ac1: a path under the task's own `files` staged while its
 /// checks run is still its own, a path staged by hand before it started
 /// too, though a sibling's `files` are `**`, which names no file; another
 /// path staged meanwhile stays staged.

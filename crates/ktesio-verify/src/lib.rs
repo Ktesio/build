@@ -919,10 +919,11 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
 /// and textconv off never runs a repo's `diff.external` and costs no patch
 /// text on a large change (dec-41qs1f). Each entry keeps its modes, status
 /// and path; its blob ids go, since staging a file turns its zeros into an
-/// id: the key follows the content, staged or not, as the patch did. A
-/// submodule adds the commit checked out in it. None when a changed file
-/// can't be read (no access, or a name that isn't UTF-8): its bytes can't
-/// count, so its checks run uncached. None too when git can't give the diff.
+/// id: the key follows the content, staged or not, as the patch did. None
+/// when what changed can't be read as a file, so its checks run uncached: no
+/// access, a name that isn't UTF-8, or a folder, which is a submodule or a
+/// nested repo whose own changes this repo's git doesn't list. None too when
+/// git can't give the diff.
 /// `head` is None before the first commit: every file is in `files` then.
 fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
     let raw = match head {
@@ -939,6 +940,8 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",
+                // One whose changes a config hides can still break a check.
+                "--ignore-submodules=none",
                 "HEAD",
             ],
         )
@@ -946,8 +949,7 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
     };
     let mut s = head.unwrap_or_default().to_string();
     let mut paths: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-    // Changed files on disk: their bytes are all the key has of them.
-    let mut must: BTreeSet<&str> = BTreeSet::new();
+    let mut gone: BTreeSet<&str> = BTreeSet::new();
     // `:<mode> <mode> <id> <id> <status>\0<path>\0` per entry.
     let mut it = raw.split('\0');
     while let (Some(meta), Some(path)) = (it.next(), it.next()) {
@@ -955,12 +957,8 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
         if let [m1, m2, _, _, st] = f[..] {
             s.push_str(&format!("\0{m1} {m2} {st}\0{path}"));
             paths.insert(path);
-            if m2 == "160000" {
-                // A submodule's side reads as zeros too: its commit counts.
-                let at = bounded::head_commit(&repo.root.join(path))?;
-                s.push_str(&format!("\0{at}"));
-            } else if m2 != "000000" {
-                must.insert(path);
+            if m2 == "000000" {
+                gone.insert(path);
             }
         }
     }
@@ -972,8 +970,11 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
         };
         match b {
             Ok(b) => s.push_str(&format!("\0{f}\0{:016x}", xxh3_64(&b))),
-            Err(_) if must.contains(f) => return None,
-            Err(_) => {}
+            // The entry says it was deleted: nothing to read, or a folder
+            // in its place, whose files are listed on their own.
+            Err(_)
+                if gone.contains(f) && (p.is_dir() || std::fs::symlink_metadata(&p).is_err()) => {}
+            Err(_) => return None,
         }
     }
     Some(xxh3_64(s.as_bytes()))
@@ -2000,7 +2001,7 @@ fn checked(args: &[&str], out: std::process::Output) -> Result<String> {
 /// Run a git that writes the index, `input` on stdin, and return how it
 /// ended. While another git holds `index.lock` (a sibling verify's commit
 /// and its hooks), it tries again, backing off from 20 ms, for up to
-/// `wait`: verifies take no lock of their own (dec-pa55dg). Err only when
+/// `wait`: verifies take no lock of their own (dec-sra1ef). Err only when
 /// git can't start or the lock outlasts `wait`, naming the lock.
 fn git_waiting(
     repo: &Repo,
@@ -2261,6 +2262,22 @@ fn timed_out(r: &Ran, secs: u64) -> String {
     )
 }
 
+/// Why no planned task can be committed in this checkout now: a git
+/// operation stopped half way, a merge in progress or unmerged paths. It
+/// holds up every task alike, so `ktb run` asks before it pays for a host.
+pub fn unfinished(repo: &Repo) -> Result<Option<String>> {
+    let c = changes(repo)?;
+    if !c.git {
+        return Ok(None);
+    }
+    let op = stopped::operation(&repo.root)?;
+    Ok(if op == Some(stopped::Op::Merge) {
+        Some(format!("a merge is in progress: {}", stopped::MERGE_FIRST))
+    } else {
+        stopped::refusal(op, &c.unmerged, true, true)
+    })
+}
+
 pub fn verify(
     repo: &Repo,
     cfg: &Config,
@@ -2356,8 +2373,9 @@ pub fn verify(
     if merging {
         if planned.is_some() && t.status != "done" {
             return Err(Error::usage(format!(
-                "a merge is in progress and {} is not done: conclude the merge first (`ktb verify merge --commit`) or drop it (`git merge --abort`)",
-                t.id
+                "a merge is in progress and {} is not done: {}",
+                t.id,
+                stopped::MERGE_FIRST
             )));
         }
         // The merge holds what git staged plus the tracked files resolved
@@ -2372,7 +2390,7 @@ pub fn verify(
     // Another operation's commit is that operation's: a verify commit inside
     // a stopped rebase would take it over, markers and all. Like a spent
     // leash this is a pause: nothing runs and no attempt is counted.
-    if let Some(why) = stopped::refusal(op, &unmerged, a.commit) {
+    if let Some(why) = stopped::refusal(op, &unmerged, a.commit, planned.is_some()) {
         out.failure = why;
         out.next = "pause".into();
         out.ms = t0.elapsed().as_millis() as u64;
@@ -3502,7 +3520,7 @@ mod tests {
         assert_eq!(c.untracked, [".DS_Store", "src/fresh/a b.txt"]);
     }
 
-    /// int-7j94kj#ac6: the cache key comes from a raw diff: a repo's
+    /// int-7j94kj#ac6, int-t08761#ac16: the cache key comes from a raw diff: a repo's
     /// `diff.external` and textconv never run, the key still moves with
     /// each change, named in `files` or not, and staging does not move it.
     #[test]
@@ -3559,8 +3577,8 @@ mod tests {
         assert_eq!(key(&[]), key(&[]));
         assert!(!ran.exists(), "an external diff or textconv ran");
 
-        // A submodule moved to another commit reads as zeros in the raw
-        // diff whichever commit it is; the commit checked out still counts.
+        // A changed submodule, moved to another commit or edited inside, can
+        // change again unseen: no key, though a config hides the edit.
         let sub = d.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         let gs = |args: &[&str]| {
@@ -3569,13 +3587,25 @@ mod tests {
             assert!(git(&sub, &a).is_ok(), "{args:?}");
         };
         gs(&["init", "-q"]);
-        gs(&["commit", "-q", "--allow-empty", "-m", "s1"]);
+        std::fs::write(sub.join("f"), "good\n").unwrap();
+        gs(&["add", "f"]);
+        gs(&["commit", "-qm", "s1"]);
         g(&["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
         g(&["commit", "-qm", "sub"]);
-        gs(&["commit", "-q", "--allow-empty", "-m", "s2"]);
-        let k4 = key(&[]);
-        gs(&["commit", "-q", "--allow-empty", "-m", "s3"]);
-        assert_ne!(k4, key(&[]), "a submodule's commit counts");
+        key(&[]);
+        let keyed = |f: &[&str]| tree_key(&repo, head().as_deref(), &files(f)).is_some();
+        std::fs::write(sub.join("f"), "edited\n").unwrap();
+        assert!(!keyed(&[]), "an edit in a submodule");
+        g(&["config", "diff.ignoreSubmodules", "all"]);
+        assert!(!keyed(&[]), "the same, hidden by a config");
+        gs(&["commit", "-qam", "s2"]);
+        assert!(!keyed(&[]), "a submodule at another commit");
+        gs(&["checkout", "-q", "HEAD~1"]);
+        assert!(keyed(&[]), "as committed, it has a key");
+        // An untracked repo inside this one, as git status lists it.
+        std::fs::rename(&sub, d.join("nest")).unwrap();
+        std::fs::create_dir(&sub).unwrap();
+        assert!(!keyed(&["nest/"]), "a nested repo");
     }
 
     /// int-7j94kj#ac6: a changed file the key can't read (no access, or a
@@ -3613,6 +3643,13 @@ mod tests {
             assert_eq!(key(), None, "a lossy name was keyed");
             std::fs::remove_file(&odd).unwrap();
             assert!(key().is_some(), "a deletion needs no read");
+            // Untracked, only git status names it.
+            let new = d.join(std::ffi::OsStr::from_bytes(b"n\xe9w.txt"));
+            std::fs::write(&new, "one\n").unwrap();
+            let listed = changes(&repo).unwrap().files;
+            let k = tree_key(&repo, head.as_deref(), &listed);
+            assert_eq!(k, None, "an untracked lossy name was keyed");
+            std::fs::remove_file(&new).unwrap();
         }
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads any file: nothing to show there.

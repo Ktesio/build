@@ -1,5 +1,6 @@
 //! Verify never commits inside a git operation somebody has not finished:
 //! a rebase, cherry-pick, revert, am or stash pop stopped on a conflict.
+//! The way out it names works.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -308,4 +309,97 @@ fn a_reftable_repo_names_its_cherry_pick() {
     let r = Repo::new("reftable", &["--ref-format=reftable"]);
     r.stops(&["cherry-pick", "side~1"]);
     walks(&r, "a cherry-pick", &["cherry-pick", "--continue"]);
+}
+
+/// Plans one task over `src/a.txt` and returns its id.
+fn plans_a(r: &Repo) -> String {
+    let p = r.ok(
+        &["plan", "--json"],
+        &json!({"tasks": [{"goal": "Port the side change", "files": ["src/a.txt"]}]}).to_string(),
+    );
+    p["tasks"][0]["id"].as_str().unwrap().into()
+}
+
+/// The first git command the reply to `args` names, run as printed.
+fn takes_the_advice(r: &Repo, args: &[&str]) -> String {
+    let v: Value = serde_json::from_slice(&r.run(args, "").stdout).unwrap();
+    let why = v["failure"].as_str().unwrap_or_else(|| panic!("{v}"));
+    let cmd = why
+        .split('`')
+        .find(|c| c.starts_with("git ") && c.contains(" --"))
+        .unwrap_or_else(|| panic!("no command in {why}"));
+    r.git(&cmd.split(' ').skip(1).collect::<Vec<_>>());
+    cmd.into()
+}
+
+/// int-t08761#ac13: what a planned task is told leads to its own commit:
+/// `--continue` would leave it with no work to show.
+#[test]
+fn the_advice_to_a_planned_task_ends_in_its_commit() {
+    let r = Repo::new("advice", &[]);
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    r.stops(&["cherry-pick", "side~1"]);
+    r.paused(&task, &["src/a.txt", "`git cherry-pick --quit`"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(&task, &["a cherry-pick", "not the task's"]);
+    assert_eq!(takes_the_advice(&r, &task), "git cherry-pick --quit");
+    let v = r.ok(&task, "");
+    assert_eq!(
+        (&v["next"], &v["sha"]),
+        (&json!("done"), &json!(r.state().0))
+    );
+    assert!(r.git(&["log", "-1", "--format=%B"]).contains(&t));
+
+    // A revert nothing conflicted in holds its commit back the same way.
+    let r = Repo::new("advice-revert", &[]);
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    r.git(&["revert", "-n", "HEAD"]);
+    r.paused(&task, &["a revert"]);
+    assert_eq!(takes_the_advice(&r, &task), "git revert --quit");
+    let v = r.ok(&task, "");
+    assert_eq!(
+        (&v["next"], &v["sha"]),
+        (&json!("done"), &json!(r.state().0))
+    );
+
+    // A rebase has no such way out: its commits stay its own.
+    let r = Repo::new("advice-rebase", &[]);
+    r.git(&["checkout", "-q", "side"]);
+    let t = plans_a(&r);
+    r.stops(&["rebase", "main"]);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    r.paused(&task, &["`git rebase --continue`", "not this task's"]);
+}
+
+/// int-t08761#ac6: a merge that `rebase -r` makes again is the rebase's
+/// commit, under its first author, not one for verify to conclude.
+#[test]
+fn a_merge_made_again_by_a_rebase_is_the_rebases() {
+    let r = Repo::new("rebase-r", &[]);
+    r.git(&["checkout", "-qb", "topic", "main~1"]);
+    r.put("src/a.txt", "topic\n");
+    r.commit("topic");
+    assert!(!r.try_git(&["merge", "-q", "side"]).status.success());
+    r.put("src/a.txt", "topic and side\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "join", "--author", "Orig <o@example.com>"]);
+    // A new base without conflicts of its own, so only the merge stops.
+    r.git(&["checkout", "-qb", "base", "main~1"]);
+    r.put("src/base.txt", "base\n");
+    r.commit("base");
+    r.git(&["checkout", "-q", "topic"]);
+    let o = r.try_git(&["rebase", "-q", "-r", "base"]);
+    assert!(!o.status.success(), "the merge stops it");
+    assert!(r.at.join(".git/MERGE_HEAD").exists(), "on a merge");
+
+    r.paused(COMMIT, &["a rebase", "src/a.txt"]);
+    r.put("src/a.txt", "topic and side\n");
+    r.git(&["add", "-A"]);
+    r.paused(COMMIT, &["a rebase", "`git rebase --continue`"]);
+    r.git(&["rebase", "--continue"]);
+    let log = r.git(&["log", "--format=%an %s"]);
+    assert!(log.contains("Orig join"), "{log}");
 }
