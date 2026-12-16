@@ -7538,12 +7538,16 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
     // its records: match an old source whose path is gone, or is the same
     // file, by file name and section key, nearest path first. A match on
     // the file name alone (`spec.md` in another feature folder) also needs
-    // the same title. A document whose old record was already superseded
-    // stays settled under its new path too: it is not imported again.
+    // the same title, or a document beside it that moved between the same two
+    // folders (a plan's titles name its feature folder). A document whose old
+    // record was already superseded stays settled under its new path too: it
+    // is not imported again.
     let split = |l: &str| -> (String, String) {
         let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
         (path.to_string(), key.to_string())
     };
+    let folder = |p: &str| Path::new(p).parent().map(Path::to_path_buf);
+    let mut folders = std::collections::BTreeSet::new();
     for it in items.iter_mut().filter(|i| i.state == "new") {
         let (ip, ik) = split(loc(&it.source));
         let iname = Path::new(&ip).file_name();
@@ -7568,7 +7572,10 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
                 .zip(Path::new(&ip).components().rev())
                 .take_while(|(a, b)| a == b)
                 .count();
-            (common >= 2 || r.meta.title == it.title).then_some(common)
+            let known = common >= 2
+                || r.meta.title == it.title
+                || folders.contains(&(folder(&rp), folder(&ip)));
+            known.then_some(common)
         };
         let mut best: Option<(usize, &Record)> = None;
         let mut tie = false;
@@ -7598,6 +7605,7 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
             })
         };
         if let (Some((_, r)), false) = (best, tie) {
+            folders.insert((folder(&split(loc(&r.meta.source)).0), folder(&ip)));
             taken.insert(r.meta.id.clone());
             it.state = "changed";
             it.old = r.meta.id.clone();

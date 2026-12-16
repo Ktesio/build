@@ -55,13 +55,13 @@
         "changed Decision: QR labels",
         "changed Decision: SQLite",
         "changed How long is a tool held? Two days",
+        "changed Plan 002-borrow-a-tool: Clock <- Plan 001-borrow-a-tool: Clock",
+        "changed Plan 002-borrow-a-tool: Reminders <- Plan 001-borrow-a-tool: Reminders",
+        "changed Plan 002-borrow-a-tool: Storage <- Plan 001-borrow-a-tool: Storage",
         "changed Reservation",
         "changed Tool",
         "changed Who may reserve? Members only",
-        "changed how much a day?",
-        "new Plan 002-borrow-a-tool: Clock",
-        "new Plan 002-borrow-a-tool: Reminders",
-        "new Plan 002-borrow-a-tool: Storage"
+        "changed how much a day?"
       ]
     },
     {
