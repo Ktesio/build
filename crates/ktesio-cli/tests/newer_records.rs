@@ -90,6 +90,20 @@ impl Repo {
         out.sort();
         out
     }
+    /// The record as a ktb that knows its new field reads it.
+    fn known(&self, id: &str) {
+        let rel = format!(".ktesio/intents/{id}.md");
+        let text = std::fs::read_to_string(self.root().join(&rel)).unwrap();
+        self.put(&rel, &text.replace("owner = \"x\"\n", ""));
+    }
+    fn git_out(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(self.root())
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    }
     fn git(&self, args: &[&str]) {
         let o = Command::new("git")
             .args(args)
@@ -236,6 +250,74 @@ fn a_record_of_a_newer_kind_counts() {
     );
     assert!(r.findings("broken-link").is_empty());
     assert!(r.findings("invalid").is_empty());
+}
+
+/// int-755psf#ac11: a link to a newer kind's record is no broken link, also
+/// where this ktb does not find the record; one to a known kind still is.
+#[test]
+fn a_link_to_a_newer_kind_is_not_broken() {
+    let r = Repo::new("link");
+    r.stamp("99.0.0");
+    r.put(
+        ".ktesio/plans/2026/pln-aaaaaa.md",
+        &record("pln-aaaaaa", "plan", "", "Limes."),
+    );
+    let lesson = |links: &str| {
+        r.put(
+            ".ktesio/lessons/les-aaaaaa.md",
+            &record(
+                "les-aaaaaa",
+                "lesson",
+                &format!("links = [{links}]\nsupersedes = [\"pln-bbbbbb\"]\n"),
+                "Wash them.",
+            ),
+        );
+    };
+    lesson("\"implements:pln-aaaaaa\"");
+    let o = r.run(&["check", "--all", "--json"], "");
+    assert_eq!(o.status.code(), Some(0), "a warning: {o:?}");
+    assert!(r.findings("broken-link").is_empty());
+    let f = r.findings("newer-ktb");
+    let msg = f[0]["msg"].as_str().unwrap();
+    assert!(
+        msg.contains("link `implements:pln-aaaaaa`") && msg.contains("pln-bbbbbb"),
+        "{msg}"
+    );
+    lesson("\"implements:pln-aaaaaa\", \"implements:int-zzzzzz\"");
+    let f = r.findings("broken-link");
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0]["msg"].as_str().unwrap().contains("int-zzzzzz"));
+}
+
+/// int-755psf#ac11: a control runs without the field this ktb does not
+/// know, and the reply says so: in `flags`, and in the failure it causes.
+#[test]
+fn a_control_with_a_newer_field_runs_and_says_so() {
+    let r = Repo::new("control");
+    r.stamp("99.0.0");
+    let says =
+        format!("control ctl-aaaaaa holds what this ktb ({OURS}) does not know: field `when`. ");
+    for (check, pass) in [("exit 1", false), ("exit 0", true)] {
+        r.put(
+            ".ktesio/controls/ctl-aaaaaa.md",
+            &record(
+                "ctl-aaaaaa",
+                "control",
+                &format!("check = \"{check}\"\nseverity = \"error\"\nwhen = \"ci\"\n"),
+                "Only in CI.",
+            ),
+        );
+        let v = r.json(&["verify", "Change a"]);
+        assert_eq!(v["pass"], pass, "{v}");
+        let flags = v["flags"].as_array().unwrap();
+        let n = flags
+            .iter()
+            .filter(|f| f.as_str().unwrap().starts_with(&says));
+        assert_eq!(n.count(), 1, "{v}");
+        let failure = v["failure"].as_str().unwrap_or("");
+        assert_eq!(failure.contains(&says), !pass, "{v}");
+        assert_eq!(failure.contains("`ktb update`"), !pass, "{v}");
+    }
 }
 
 /// int-755psf#ac13: without a newer stamp an unknown field or kind is an
@@ -421,6 +503,104 @@ fn a_status_move_leaves_it_and_says_so() {
     );
     assert_eq!(r.records().len(), before.len() + 1);
     assert!(!r.superseded("int-bbbbbb"));
+    // Said again by each sync, until a ktb that knows all of it runs one.
+    let again = r.json(&["sync"]);
+    assert_eq!(again["warning"], s["warning"], "{again}");
+    r.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+    assert_eq!(r.json(&["sync"])["warning"], s["warning"]);
+    r.known("int-bbbbbb");
+    let s = r.json(&["sync"]);
+    assert_eq!(s["moved"][0]["from_id"], "int-bbbbbb", "{s}");
+    assert_eq!(s["moved"][0]["to"], "doing", "{s}");
+    assert!(s["warning"].is_null(), "{s}");
+    assert!(r.json(&["sync"])["warning"].is_null());
+}
+
+/// int-755psf#ac12: the commands that cause a move say when it was not
+/// made, and the next sync says it too: plan, verify, plan --close and
+/// record --state. One whose intent was moved by hand is forgotten.
+#[test]
+fn each_command_names_a_move_it_did_not_make() {
+    let r = Repo::new("commands");
+    r.stamp("99.0.0");
+    let on = |event: &str| {
+        r.put(
+            "ktesio.toml",
+            &format!("[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\ncommands = [\"true\"]\n\n[[status]]\nname = \"todo\"\nnext = true\non = {{ {event} = \"done\" }}\n\n[[status]]\nname = \"done\"\ndone = true\n"),
+        );
+    };
+    let field = "owner = \"x\"\n";
+    let tag = "tags = [\"status-todo\"]\n";
+    let write = |id: &str, extra: &str| {
+        r.put(
+            &format!(".ktesio/intents/{id}.md"),
+            &record(id, "intent", &format!("{tag}{extra}"), "Text."),
+        );
+    };
+    write("int-bbbbbb", field);
+    write("int-cccccc", "");
+    let dep = format!("links = [\"depends_on:int-cccccc\"]\n{field}");
+    write("int-dddddd", &dep);
+    on("planned");
+    r.commit();
+    r.json(&["sync"]);
+    let names = |v: &Value, id: &str| {
+        let all = format!("{} {} {}", v["warn"], v["flags"], v["warning"]);
+        all.contains(&format!("{id} (todo -> done)")) && all.contains("`ktb update`")
+    };
+    let plan = |text: &str| {
+        let tasks =
+            json!({"intent": "int-bbbbbb", "tasks": [{"goal": text, "files": ["src/a.rs"]}]});
+        let o = r.run(&["plan", "--json"], &tasks.to_string());
+        serde_json::from_slice::<Value>(&o.stdout).unwrap_or_else(|e| panic!("{e}: {o:?}"))
+    };
+    // Each starts with no move kept: the mark names HEAD alone.
+    let forget = || {
+        let head = r.git_out(&["rev-parse", "HEAD"]);
+        r.put(".ktesio/cache/moved", &head);
+        assert!(r.json(&["sync"])["warning"].is_null());
+    };
+
+    let v = plan("one");
+    assert!(names(&v, "int-bbbbbb"), "plan: {v}");
+    assert!(names(&r.json(&["sync"]), "int-bbbbbb"));
+
+    on("slice-closed");
+    r.commit();
+    forget();
+    r.put("src/a.rs", "pub fn beta() {}\n");
+    let task = v["tasks"][0]["id"].as_str().unwrap();
+    let v = r.json(&["verify", task, "--commit"]);
+    assert!(
+        v["sha"].is_string() && names(&v, "int-bbbbbb"),
+        "verify: {v}"
+    );
+    assert!(names(&r.json(&["sync"]), "int-bbbbbb"));
+
+    forget();
+    let slice = plan("two")["slice"].as_str().unwrap().to_string();
+    let v = r.json(&["plan", "--close", &slice]);
+    assert!(v["status"] == "closed" && names(&v, "int-bbbbbb"), "{v}");
+    assert!(names(&r.json(&["sync"]), "int-bbbbbb"));
+
+    on("deps-done");
+    r.commit();
+    forget();
+    let v = r.json(&[
+        "record",
+        "intent",
+        "--supersedes",
+        "int-cccccc",
+        "--state",
+        "done",
+    ]);
+    assert!(names(&v, "int-dddddd"), "record --state: {v}");
+    let s = r.json(&["sync"]);
+    assert!(names(&s, "int-dddddd"), "{s}");
+    let path = ".ktesio/intents/int-dddddd.md";
+    let text = std::fs::read_to_string(r.root().join(path)).unwrap();
+    r.put(path, &text.replace("status-todo", "status-done"));
+    assert!(r.json(&["sync"])["warning"].is_null());
 }
 
 /// int-755psf#ac12: a re-import of a document that changed restates its

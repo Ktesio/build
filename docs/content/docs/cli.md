@@ -131,7 +131,7 @@ Updates the index from changed files and records. The reply counts what changed 
 
 - `--full` parses every file again. Use it only when the index looks wrong, or to stay on this `ktb` after a newer one made the index: without it, `sync` then exits 3 and names both versions. Run state is kept. See [Two versions on one cache](@/docs/search.md#two-versions-on-one-cache).
 
-With `[[status]]` moves, `sync` first moves intents for the events in commits since its last move run (kept in `.ktesio/cache/moved`), including ones ktb didn't make, and lists them in `moved`. It leaves the new records in the tree. If the mark cannot be saved, the reply's `warning` says so and the next `sync` reads those commits again. See [Status rules](@/docs/statuses.md#events).
+With `[[status]]` moves, `sync` first moves intents for the events in commits since its last move run (kept in `.ktesio/cache/moved`), including ones ktb didn't make, and lists them in `moved`. It leaves the new records in the tree. If the mark cannot be saved, the reply's `warning` says so and the next `sync` reads those commits again. `warning` also names the moves not made because [a newer `ktb` wrote the intent](@/docs/records.md#records-a-newer-ktb-wrote). See [Status rules](@/docs/statuses.md#events).
 
 See [Context packs](@/docs/context.md).
 

@@ -612,7 +612,9 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .filter_map(|l| l.split_once(':').map(|x| x.1))
             .chain(r.meta.supersedes.iter().map(String::as_str));
         for id in refs {
-            if !ids.contains(id) {
+            // A record of a newer ktb's kind may be where this one does not
+            // look, or not read here: the warning above names the link.
+            if !ids.contains(id) && !ktesio_model::foreign_id(id) {
                 out.findings.push(f(
                     "broken-link",
                     "error",

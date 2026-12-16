@@ -145,8 +145,9 @@ pub struct VerifyOut {
 /// left in the tree for this task's intent.
 ///
 /// Each move is pushed to `written` as it lands, so the caller can remove
-/// the files when a later step fails. `changed` is the tree's changes the
-/// verify started from. Returns the paths it staged.
+/// the files when a later step fails. `kept` gets the ones an intent a newer
+/// ktb wrote does not take. `changed` is the tree's changes the verify
+/// started from. Returns the paths it staged.
 fn commit_moves(
     repo: &Repo,
     store: &Store,
@@ -154,6 +155,7 @@ fn commit_moves(
     msg: &str,
     changed: &[String],
     written: &mut Vec<ktesio_model::Move>,
+    kept: &mut Vec<ktesio_model::PendingMove>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if !ktesio_model::any_moves(&statuses) {
@@ -188,7 +190,11 @@ fn commit_moves(
         ..Default::default()
     };
     let due = ktesio_model::due(&statuses, &records, &seen);
-    ktesio_model::write_moves_into(repo, &due, "", written)?;
+    let mut out = ktesio_model::MovesWritten::default();
+    let wrote = ktesio_model::write_moves_into(repo, &due, "", &mut out);
+    written.append(&mut out.moved);
+    kept.append(&mut out.kept);
+    wrote?;
     // Stage what this wrote, and the moves still in the tree on this
     // task's intent (plan's), down its chain.
     let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
@@ -224,16 +230,16 @@ fn commit_moves(
 
 /// The move a task that stopped with its retries spent causes
 /// (`task-stopped`), written to the tree.
-fn stopped_moves(repo: &Repo, intent: &str) -> Result<Vec<ktesio_model::Move>> {
+fn stopped_moves(repo: &Repo, intent: &str) -> Result<ktesio_model::MovesWritten> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if !ktesio_model::any_moves(&statuses) {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let (records, _) = repo.load(&Kind::ALL)?;
     // A task of a slice stranded by a rewrite stopping says nothing about
     // the live intent, which the slice never built.
     if ktesio_model::stranded(&records, intent).is_some() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let live = ktesio_model::live_intent(&records, intent).to_string();
     let seen = ktesio_model::Seen {
@@ -2697,6 +2703,18 @@ pub fn verify(
             if !applies {
                 continue;
             }
+            // What this ktb does not know may say when or how the check
+            // runs. It runs as if that were not there, since a control left
+            // out in silence guards nothing, and the reply says so.
+            let newer = (!c.newer.is_empty()).then(|| {
+                format!(
+                    "control {} holds what this ktb ({}) does not know: {}. Its check ran without it, so a newer ktb may judge it otherwise: run `ktb update`",
+                    c.meta.id,
+                    ktesio_model::VERSION,
+                    c.unknown()
+                )
+            });
+            out.flags.extend(newer.clone());
             let key = check_key(key_base, &c.meta.check);
             if cache_has(store, key)? {
                 out.ran.push(Ran {
@@ -2728,9 +2746,10 @@ pub fn verify(
                 hopeless = run::cannot_pass(&c.meta.check, &text);
                 read_failure(&mut out.ran, &text);
                 failure = format!(
-                    "control {} ({}) failed\n{}",
+                    "control {} ({}) failed\n{}{}",
                     c.meta.id,
                     c.meta.title,
+                    newer.map_or(String::new(), |n| n + "\n"),
                     log::report(&repo.root, log_name, &c.meta.check, &text)
                 );
                 break;
@@ -2973,13 +2992,14 @@ pub fn verify(
             let msg = with_message(&a.message, msg);
             // The moves' paths, once staged, for a restore.
             let mut staged_moves: Vec<String> = Vec::new();
+            let mut kept = Vec::new();
             // A planned task's commit takes its own paths and the moves for
             // it. What another task or session staged since the checks
             // started is theirs: it stays staged and out of it (#266).
             let only = if merging {
                 Ok(None)
             } else {
-                commit_moves(repo, store, &t, &msg, &all, &mut out.moved)
+                commit_moves(repo, store, &t, &msg, &all, &mut out.moved, &mut kept)
                     .inspect(|moved| staged_moves.clone_from(moved))
                     .and_then(|moved| match &stray {
                         // git refuses a partial commit while a cherry-pick
@@ -3078,6 +3098,9 @@ pub fn verify(
                     return Err(restore_index(repo, index.as_deref(), &spec, e));
                 }
             }
+            // Only now: the commit is what they were due for.
+            out.flags
+                .extend(ktesio_model::keep_moves(repo, &kept, None));
             out.sha = git(&repo.root, &["rev-parse", "HEAD"])
                 .unwrap_or_default()
                 .trim()
@@ -3204,7 +3227,11 @@ pub fn verify(
     // after a commit.
     if !t.id.is_empty() && status == "stopped" && !t.intent.is_empty() {
         match stopped_moves(repo, &t.intent) {
-            Ok(m) => out.moved = m,
+            Ok(m) => {
+                out.moved = m.moved;
+                out.flags
+                    .extend(ktesio_model::keep_moves(repo, &m.kept, None));
+            }
             Err(e) => out.flags.push(format!("status move not written: {e}")),
         }
         match ktesio_guard::follow_moves(store, &t.slice, &t.intent, &out.moved) {

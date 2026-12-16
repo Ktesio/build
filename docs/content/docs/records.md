@@ -69,8 +69,9 @@ Any other key is an error, unless a newer `ktb` set the repo up: see [Records a 
 A newer `ktb` may write a key, a kind or a link relation this one does not have. When `.ktesio/installed` names a newer `ktb`, such a record is read without the part this one does not know (`dec-htxs5c`):
 
 - Its `supersedes` and links count, and search, packs and `recall` show it. A record of a new kind, in a folder of its own, has the kind `unknown`.
-- `ktb check` warns with one `newer-ktb` finding that names the records and what is not known. What this `ktb` does know must still follow the rules on this page.
-- This `ktb` never writes one anew, as the part it does not know would be lost. `record --state`, `--map-status`, `accept`, an import and a record of the same kind that supersedes it exit 3 and write nothing, and status moves leave it where it is (`sync` names it in `warning`). `record --supersedes ID --fresh` still replaces it, taking nothing from it.
+- `ktb check` warns with one `newer-ktb` finding that names the records and what is not known. What this `ktb` does know must still follow the rules on this page. A link to a record of a kind this `ktb` does not have is not a `broken-link`.
+- A control's `check` runs as if the unknown key were not there, and `verify` says so in `flags`, and in the failure when the check fails: a newer `ktb` may judge it otherwise.
+- This `ktb` never writes one anew, as the part it does not know would be lost. `record --state`, `--map-status`, `accept`, an import and a record of the same kind that supersedes it exit 3 and write nothing. Status moves leave it where it is: the reply of `plan`, `verify`, `sync` or `record --state` names the move, each later `sync` names it again, and the first `sync` of an updated `ktb` makes it. `record --supersedes ID --fresh` still replaces it, taking nothing from it.
 
 Without that stamp such a record is `invalid`, as a typo is, and the error adds that a newer `ktb` may have written it.
 

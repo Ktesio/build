@@ -78,8 +78,9 @@ pub(crate) fn read(text: &str) -> Option<(Meta, String, Vec<String>)> {
     (!unknown.is_empty() && rules(&meta, &body, true).is_ok()).then_some((meta, body, unknown))
 }
 
-/// Whether `id` names a record of a kind this build does not have.
-pub(crate) fn foreign_id(id: &str) -> bool {
+/// Whether `id` names a record of a kind this build does not have. A record
+/// with such a link loads only where a newer `ktb` set the repo up.
+pub fn foreign_id(id: &str) -> bool {
     well_formed(id) && Kind::from_id(id).is_none()
 }
 

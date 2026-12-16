@@ -90,7 +90,8 @@ pub struct SyncOut {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
     /// Set when `.ktesio/cache/moved` could not be saved: the moves stand,
-    /// and the next sync reads the same commits again.
+    /// and the next sync reads the same commits again. Names the moves not
+    /// made too, when a newer ktb wrote what this one can't read in them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
 }

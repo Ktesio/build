@@ -384,12 +384,13 @@ pub fn follow_moves(
 }
 
 /// Write the move `event` causes for the live intent of `intent`, if its
-/// status has one. `at` names the slice.
+/// status has one. `at` names the slice; `warn` gets a move not made.
 fn slice_moves(
     repo: &Repo,
     intent: &str,
     event: &'static str,
     at: &str,
+    warn: &mut Vec<String>,
 ) -> Result<Vec<ktesio_model::Move>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
     if intent.is_empty() || !ktesio_model::any_moves(&statuses) {
@@ -403,7 +404,10 @@ fn slice_moves(
         only: Some(&only),
         ..Default::default()
     };
-    ktesio_model::write_moves(repo, &ktesio_model::due(&statuses, &records, &seen), at)
+    let due = ktesio_model::due(&statuses, &records, &seen);
+    let out = ktesio_model::write_moves(repo, &due, at)?;
+    warn.extend(ktesio_model::keep_moves(repo, &out.kept, None));
+    Ok(out.moved)
 }
 
 /// Tags `[guard.risk]` in ktesio.toml gives a set of files.
@@ -1303,7 +1307,7 @@ pub fn plan(
         Vec::new()
     } else {
         // The slice exists: a failed move is a warning, not a failed plan.
-        slice_moves(repo, &a.intent, "planned", &slice).unwrap_or_else(|e| {
+        slice_moves(repo, &a.intent, "planned", &slice, &mut warn).unwrap_or_else(|e| {
             warn.push(format!("status move not written: {e}"));
             Vec::new()
         })
@@ -1439,10 +1443,11 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
                     ));
                     Vec::new()
                 }
-                None => slice_moves(repo, &intent, "slice-closed", &a.slice).unwrap_or_else(|e| {
-                    warn.push(format!("status move not written: {e}"));
-                    Vec::new()
-                }),
+                None => slice_moves(repo, &intent, "slice-closed", &a.slice, &mut warn)
+                    .unwrap_or_else(|e| {
+                        warn.push(format!("status move not written: {e}"));
+                        Vec::new()
+                    }),
             },
             Err(e) => {
                 warn.push(format!("status move not written: {e}"));
