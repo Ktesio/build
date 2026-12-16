@@ -51,6 +51,10 @@ pub struct OpenSlice {
     /// slice is not carried to the live one (dec-1tvwj2).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stranded: bool,
+    /// Why the host's CLI refused to start on it when it last ran; `next`
+    /// says it.
+    #[serde(skip)]
+    pub refused: String,
     /// With `stranded`: the live intent that replaced `intent`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub live: String,
@@ -1348,11 +1352,24 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
             ),
         }
     } else if let Some(s) = &slice {
+        let (action, cmd, first) = if s.refused.is_empty() {
+            (
+                "resume the open slice",
+                format!("ktb run {}", s.id),
+                String::new(),
+            )
+        } else {
+            (
+                "make the host's CLI and ktb fit each other",
+                "ktb doctor".into(),
+                format!("{}; then `ktb run {}` goes on: ", s.refused, s.id),
+            )
+        };
         Next {
-            action: "resume the open slice".into(),
-            cmd: format!("ktb run {}", s.id),
+            action: action.into(),
+            cmd,
             why: format!(
-                "{} planned task(s){}{}{}; if that work is done or dropped, `ktb plan --close {}`",
+                "{first}{} planned task(s){}{}{}; if that work is done or dropped, `ktb plan --close {}`",
                 s.planned,
                 if s.intent.is_empty() {
                     String::new()

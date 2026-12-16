@@ -1943,7 +1943,9 @@ fn slices_conn(
             "SELECT s.id, s.intent,
                     sum(t.status='planned'), sum(t.status='stopped'),
                     sum(t.status='done'), sum(t.status!='done'),
-                    sum(t.status='failed')
+                    sum(t.status='failed'),
+                    (SELECT substr(v, length(s.id) + 2) FROM meta
+                     WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' ')
              FROM slices s JOIN tasks t ON t.slice=s.id
              WHERE {which} AND NOT EXISTS (
                  SELECT 1 FROM tasks d
@@ -1963,6 +1965,7 @@ fn slices_conn(
             done: r.get::<_, i64>(4)? as u32,
             unfinished: r.get::<_, i64>(5)? as u32,
             failed: r.get::<_, i64>(6)? as u32,
+            refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             ..Default::default()
         })
     })
@@ -1974,6 +1977,25 @@ fn slices_conn(
 /// The `meta` row naming the slice a run stopped last and when:
 /// `<slice> <unix seconds>`.
 const STOPPED: &str = "stopped_slice";
+
+/// The `meta` row saying why the host refused to start on a slice:
+/// `<slice> <why>`.
+const REFUSED: &str = "refused_slice";
+
+/// Note that the host's CLI refused ktb's flags on `slice`, so that `status`
+/// does not say to run it as it is.
+pub fn note_refused(store: &Store, slice: &str, why: &str) -> Result<()> {
+    Ok(store.set_meta(REFUSED, &format!("{slice} {why}"))?)
+}
+
+/// Forget [`note_refused`]: a run starts, which finds out anew.
+pub fn clear_refused(store: &Store) -> Result<()> {
+    store
+        .conn
+        .execute("DELETE FROM meta WHERE k=?1", [REFUSED])
+        .map_err(st)?;
+    Ok(())
+}
 
 /// How long `status` names a stopped slice.
 const STOPPED_S: i64 = 7 * 24 * 3600;

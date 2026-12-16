@@ -100,6 +100,10 @@ pub struct ExecOut {
     /// also in a result it lingered after. Never set for a call that was
     /// stopped, timed out or interrupted.
     pub host_failed: bool,
+    /// With `host_failed`: the line by which the host's CLI refused the
+    /// command line ktb gave it ([`refused_flag`]), so a later try fails the
+    /// same way. Empty otherwise.
+    pub refused: String,
 }
 
 /// Names a file where [`exec`] lists the process group of each child it
@@ -1404,6 +1408,7 @@ pub fn exec_watched(
     // status, or no model output and no change, is the host's failure. One
     // ended after its result lingered still reported that result.
     let mut host_failed = false;
+    let mut refused = String::new();
     if !ok && (status.is_some() || lingered) && !stopped && !interrupted {
         if let Some(e) = api_error(runner, &stdout) {
             if host_error.is_empty() {
@@ -1417,6 +1422,9 @@ pub fn exec_watched(
                 _ => usage.output,
             };
             host_failed = produced == 0 && before.is_some() && tree_print(root, LOOK) == before;
+            if host_failed && !matches!(runner, Runner::Cmd(_)) {
+                refused = refused_flag(&stdout, &stderr).unwrap_or_default();
+            }
         }
     }
     Ok(ExecOut {
@@ -1428,7 +1436,35 @@ pub fn exec_watched(
         ms: t0.elapsed().saturating_sub(held).as_millis() as u64,
         interrupted,
         host_failed,
+        refused,
     })
+}
+
+/// The line of stderr that says the host's CLI does not know a flag it got,
+/// or a value of one, as Claude Code 2.1, Codex 0.177, Copilot 1.0, ZCode
+/// 0.18 and OpenCode 2.5 word it. Only from a host that printed no event:
+/// later, such a line is about a command its agent ran.
+fn refused_flag(stdout: &str, stderr: &str) -> Option<String> {
+    const SAYS: [&str; 6] = [
+        "unknown option",
+        "unexpected argument",
+        "unrecognized flag",
+        "invalid value",
+        "is invalid",
+        "unsupported --",
+    ];
+    if stdout
+        .lines()
+        .any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v.is_object()))
+    {
+        return None;
+    }
+    let flag = |w: &str| w.len() > 1 && w.starts_with('-');
+    let l = stderr.lines().map(str::trim).find(|l| {
+        let low = l.to_ascii_lowercase();
+        SAYS.iter().any(|s| low.contains(s)) && low.split([' ', '\'', '"']).any(flag)
+    })?;
+    Some(clip(l, 300))
 }
 
 /// An error the host says its model API returned with a status, which no

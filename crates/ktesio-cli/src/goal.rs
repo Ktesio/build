@@ -677,7 +677,7 @@ fn drive(
         }
         // With no error from its API, "nothing done" is read off the work
         // tree, which doesn't show the commits of the session's nested runs.
-        down = crate::runner::host_down(&ex).filter(|_| {
+        down = crate::runner::host_down(runner, &ex).filter(|_| {
             !ex.error.is_empty()
                 || ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
                     .is_ok_and(|h| h.trim() == base)

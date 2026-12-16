@@ -42,7 +42,7 @@ The reply also carries the host, the tier models, the last sync and the counts o
 
 1. Answer a goal run's open cap question (`ktb run --answer ...`). This comes from this clone's run state.
 2. Fix invalid record files (`ktb check`).
-3. Resume the newest open slice that still has tasks to run, planned or failed with another attempt to go (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped.
+3. Resume the newest open slice that still has tasks to run, planned or failed with another attempt to go (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped. When the host's CLI refused ktb's flags on that slice, it is `ktb doctor` instead, and `why` quotes the CLI.
 4. In a repo with `[[status]]`: map the status tags it does not define (`ktb record intent --map-status`). See [Status rules](@/docs/statuses.md#renaming-old-tags).
 5. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
 6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.

@@ -71,7 +71,8 @@ pub struct RunOut {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub interrupted: String,
     /// Why the run stopped early, other than a signal: `host unavailable:
-    /// <error>`, `verify failed: <error>`, or the git operation nobody
+    /// <error>`, `host refused: <why>` (its CLI does not know a flag ktb
+    /// passes), `verify failed: <error>`, or the git operation nobody
     /// finished, which keeps every task from its commit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stopped: String,
@@ -282,6 +283,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         let pids = repo.root.join(RUN_PIDS);
         crate::goal::end_left(&pids);
         crate::goal::reconcile(store)?;
+        ktesio_guard::clear_refused(store)?;
         Some(signal::Listing::at(pids))
     };
     let all = rows(store, &slice)?;
@@ -521,7 +523,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             // that exited on a signal ktb caught too was interrupted.
             let down = match &ex {
                 Err(e) => Some(format!("host unavailable: {e}")),
-                Ok(e) => host_down(e),
+                Ok(e) => host_down(&runner, e),
             };
             if let Some(why) = down {
                 tr.status = "unavailable".into();
@@ -535,6 +537,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     ms: ex.as_ref().map(|e| e.ms).unwrap_or(0),
                     failure: why.clone(),
                 });
+                // The next run would fail the same way: `status` says so.
+                if ex.as_ref().is_ok_and(|e| !e.refused.is_empty()) {
+                    ktesio_guard::note_refused(store, &slice, &why)?;
+                }
                 out.stopped = why;
                 break;
             }
@@ -756,11 +762,22 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     Ok(out)
 }
 
+/// How `stopped` starts when the host's CLI refused ktb's flags.
+const REFUSED: &str = "host refused: ";
+
 /// Why nothing more may start on this host, when a call to it failed for
 /// the host's sake (dec-y7ng4d) and not because ktb was told to stop.
-pub(crate) fn host_down(ex: &ktesio_hosts::ExecOut) -> Option<String> {
+pub(crate) fn host_down(runner: &Runner, ex: &ktesio_hosts::ExecOut) -> Option<String> {
     if !ex.host_failed || ex.interrupted || signal::caught().is_some() {
         return None;
+    }
+    if !ex.refused.is_empty() {
+        return Some(format!(
+            "{REFUSED}the {} CLI does not take the command line of ktb {}: {}. `ktb doctor` shows its version; update the CLI or ktb",
+            runner.key(),
+            env!("CARGO_PKG_VERSION"),
+            ex.refused.trim_end_matches('.')
+        ));
     }
     let why = [ex.error.trim(), ex.reply.trim()]
         .into_iter()
@@ -865,7 +882,9 @@ pub fn human(o: &RunOut) -> String {
     if !o.interrupted.is_empty() {
         s.push_str(&format!("interrupted by {}\n", o.interrupted));
     }
-    if o.tasks.iter().any(|t| t.status == "unavailable") {
+    if o.stopped.starts_with(REFUSED) {
+        s.push_str("run stopped: running it again fails the same way until the host's CLI and ktb fit each other\n");
+    } else if o.tasks.iter().any(|t| t.status == "unavailable") {
         s.push_str("run stopped: the host failed; the task is left to run again later\n");
     } else if o.stopped.starts_with("verify failed: ") {
         s.push_str("run stopped: verify failed\n");
