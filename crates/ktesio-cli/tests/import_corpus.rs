@@ -448,7 +448,13 @@ fn kept(w: &mut Wrong, what: &str, hand: &Repo, plain: &Repo, e: &Value) {
         let Some(p) = live(&plain).into_values().find(|x| at(&x)) else {
             continue;
         };
-        let said = p.supersedes.iter().filter_map(|id| plain.get(id)).find(at);
+        // A story's own file that takes over its section's record gives its
+        // own word; a document that only moved says nothing new.
+        let said = p
+            .supersedes
+            .iter()
+            .filter_map(|id| plain.get(id))
+            .find(|x| x.kind == "intent" && x.place.contains('@') == p.place.contains('@'));
         let want = match said {
             Some(s) if s.state() == p.state() && old.by_hand() => (old.state(), true),
             _ => (p.state(), false),
@@ -552,6 +558,42 @@ fn case(dir: &Path) -> Vec<String> {
         prev = Some(r);
     }
     w.0
+}
+
+/// int-15zrzw#ac7: a state set by hand follows its document to another
+/// folder, and there too a new word in the document wins.
+#[test]
+fn a_hand_state_moves_with_its_file_until_the_file_says_more() {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/import_corpus/bmad-stories/tree");
+    let r = Repo::new("bmad", &tree);
+    let folder = "_bmad-output/implementation-artifacts";
+    let leave = |r: &Repo| {
+        let all = live(&r.records()).into_iter();
+        all.filter(|(_, x)| x.title == "1.2: Leave")
+            .collect::<Vec<_>>()
+    };
+    r.import();
+    let id = leave(&r)[0].0.clone();
+    let args = ["record", "intent", "--supersedes", &id, "--state", "review"];
+    r.ktb(&args, "");
+    let (from, to) = (
+        format!("{folder}/1-2-leave.md"),
+        format!("{folder}/stories/1-2-leave.md"),
+    );
+    r.edit(&serde_json::json!({"move": [from, to]}));
+    r.import();
+    let moved = leave(&r);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0].1.place, to);
+    assert_eq!(moved[0].1.state(), ["status-review"]);
+    assert!(moved[0].1.by_hand());
+    let word = ["Status: ready-for-dev", "Status: done"];
+    r.edit(&serde_json::json!({"file": to, "swap": [word]}));
+    r.import();
+    let said = leave(&r);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].1.state(), ["status-done"]);
+    assert!(!said[0].1.by_hand());
 }
 
 /// int-15zrzw#ac7: every case of the corpus, and every invariant above.

@@ -6710,6 +6710,18 @@ fn status_of(tags: &[String]) -> String {
     s.join(" ")
 }
 
+/// Whether two sources name one place in one document, wherever its file
+/// was: the same file name and key.
+fn same_document(a: &str, b: &str) -> bool {
+    let (a, b) = (loc(a), loc(b));
+    let part = |l: &str| {
+        let (path, key) = l.split_once('@').unwrap_or((l, ""));
+        let name = path.rsplit('/').next().unwrap_or(path);
+        (name.to_string(), key.to_string())
+    };
+    a == b || part(a) == part(b)
+}
+
 /// Whether a person set the state of `r`, an imported record: it is tagged
 /// [`BY_HAND`], or it supersedes a record at the same `source`, hash and
 /// all, with another status (`record --state` before the tag; the import
@@ -6731,7 +6743,7 @@ fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>
             .find(|p| {
                 p.meta.kind == cur.meta.kind
                     && !p.meta.source.is_empty()
-                    && loc(&p.meta.source) == loc(&cur.meta.source)
+                    && same_document(&p.meta.source, &cur.meta.source)
             });
         match prior {
             Some(p) if tagged || p.meta.source == cur.meta.source => {
@@ -6750,8 +6762,8 @@ fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>
 /// (status tags, status lines and [`BY_HAND`]) and carries the rest. A new
 /// word in the document wins. Returns, for each kept state the document
 /// does not give, the item, that state, the record's status tags and the
-/// document's. A record matched at another place (a story's file taking
-/// over its epics section) takes the document's word.
+/// document's. A story's file that takes over its epics section's record
+/// takes the file's word; a document that only moved keeps the state.
 fn keep_by_hand(
     items: &mut [Item],
     by_id: &BTreeMap<&str, &Record>,
@@ -6764,12 +6776,13 @@ fn keep_by_hand(
             "changed" => &it.old,
             _ => continue,
         };
-        // At the item's place, or the place an older import keyed it by.
+        // At the item's place, the place an older import keyed it by, or the
+        // one the document had before it moved.
         let Some(r) = by_id.get(id.as_str()).filter(|r| {
             r.meta.kind == Kind::Intent
                 && !gone.contains(r.meta.id.as_str())
                 && !r.meta.source.is_empty()
-                && (loc(&r.meta.source) == loc(&it.source) || loc(&r.meta.source) == it.legacy)
+                && (loc(&r.meta.source) == it.legacy || same_document(&r.meta.source, &it.source))
         }) else {
             continue;
         };

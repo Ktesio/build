@@ -176,7 +176,7 @@ A state set by hand sticks. When the file can't be fixed, as when the documents 
 
 A restatement made before the tag counts too: one that kept the importer's `source`, hash and all, with another status. A story whose document gives no state keeps the hand state and is not listed. `ktb check` reads a kept state the same way, so it gives no `source-changed` for it.
 
-When the document later gives a new state (another word in the file, or in the tracker row when the file has none), that new word wins. The record takes it and loses `state-by-hand`, since the document made a new statement. When the document comes to give the hand state, nothing is listed. To hand the state back to the file, restate the intent with the state the file gives; its next new word then wins. A story's own file that takes over its epics-section record imports the file's word: the section record's hand state does not move to the file.
+When the document later gives a new state (another word in the file, or in the tracker row when the file has none), that new word wins. The record takes it and loses `state-by-hand`, since the document made a new statement. When the document comes to give the hand state, nothing is listed. To hand the state back to the file, restate the intent with the state the file gives; its next new word then wins. A story's own file that takes over its epics-section record imports the file's word: the section record's hand state does not move to the file. A file that only moved to another folder keeps its hand state.
 
 ## Statuses
 
