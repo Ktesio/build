@@ -13,13 +13,14 @@ use serde_json::Value;
 
 /// Stand-in host. A task attempt writes its process group to `agent.pg`
 /// and sleeps a minute, or with `FAKE_QUICK` changes `src/a.txt` and
-/// exits. A goal session plans one task for its intent and
+/// exits. With `FAKE_FIRST` only the first attempt does that. A goal session plans one task for its intent and
 /// runs it with the real `ktb run`.
 const FAKE: &str = r#"#!/bin/sh
 prompt=$(cat)
 if [ -n "$KTESIO_TASK" ]; then
   echo "ktesio-usage: 100 0.25"
   if [ -n "$FAKE_QUICK" ]; then echo two >> src/a.txt; exit 0; fi
+  if [ -n "$FAKE_FIRST" ] && mkdir "$FAKE_TMP/first" 2> /dev/null; then echo two >> src/a.txt; exit 0; fi
   ps -o pgid= -p $$ | tr -d ' ' > "$FAKE_TMP/agent.pg.new"
   mv "$FAKE_TMP/agent.pg.new" "$FAKE_TMP/agent.pg"
   sleep 60
@@ -130,6 +131,35 @@ impl Repo {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-qm", "shape"]);
         id
+    }
+    /// A slice of one task for a new intent, done once `check` passes.
+    fn slice(&self, title: &str, check: &str) -> String {
+        let intent = self.intent(title);
+        let plan = serde_json::json!({"intent": intent, "tasks": [
+            {"goal": title, "files": ["src/a.txt"], "check": check}
+        ]});
+        let v = self.stdin(&["plan"], &plan.to_string());
+        v["slice"].as_str().unwrap().to_string()
+    }
+    fn status(&self) -> Value {
+        json(self.cmd(&["status"]).output().unwrap())
+    }
+    /// The status of `slice` in the run state.
+    fn state(&self, slice: &str) -> String {
+        let sql = "SELECT status FROM slices WHERE id=?1";
+        self.db().query_row(sql, [slice], |r| r.get(0)).unwrap()
+    }
+    /// `ktb run SLICE`, sent `signal` once its agent hangs: its reply.
+    fn run_until(&self, slice: &str, env: &[(&str, &str)], name: &str) -> Value {
+        let mut c = self.cmd(&["run", slice]);
+        let child = c.envs(env.iter().copied()).spawn().unwrap();
+        let pg = self.agent();
+        gone_in_grace(pg, signal(&child, name));
+        self.settled();
+        let o = finish(child);
+        let n = if name == "HUP" { 1 } else { 2 };
+        assert_eq!(o.status.code(), Some(128 + n), "{o:?}");
+        json(o)
     }
     fn agent_file(&self) -> PathBuf {
         self.dir.join("tmp/agent.pg")
@@ -392,4 +422,68 @@ fn ctrl_c_to_a_goal_run_ends_its_agents_and_settles() {
         )
         .unwrap();
     assert_eq!((tokens, usd), (100, Some(0.25)));
+}
+
+/// int-7kc2k6#ac9: SIGHUP (a closed terminal, a lost connection) ends the
+/// agent like the other signals but leaves the slice open, and `status`
+/// leads back to it: also when the attempt it cut short was a retry.
+#[test]
+fn a_hang_up_leaves_the_slice_open() {
+    let r = Repo::new("hup");
+    r.slice("Change a", "true");
+    // `at` is in seconds, and `next` takes the newest.
+    let sql = "UPDATE slices SET at=at-60";
+    r.db().execute(sql, []).unwrap();
+    let slice = r.slice("Change a again", "false");
+    for env in [&[][..], &[("FAKE_FIRST", "1")][..]] {
+        let out = r.run_until(&slice, env, "HUP");
+        assert_eq!(out["interrupted"], "SIGHUP", "{out}");
+        assert_eq!(out["tasks"][0]["status"], "interrupted", "{out}");
+        assert_eq!(r.state(&slice), "open", "{out}");
+        let st = r.status();
+        assert_eq!(st["next"]["cmd"], format!("ktb run {slice}"), "{st}");
+        assert!(st.get("stopped").is_none(), "{st}");
+    }
+    assert_eq!(
+        r.count("SELECT attempts FROM tasks WHERE status='failed'"),
+        1
+    );
+}
+
+/// int-7kc2k6#ac9: Ctrl-C stops the slice: `next` goes to the other open
+/// one, and `status` names the stopped one and how to go on with it or drop
+/// it, until it is dropped, or for a week.
+#[test]
+fn status_names_the_slice_stopped_last() {
+    let r = Repo::new("named");
+    let open = r.slice("Change a", "true");
+    let slice = r.slice("Change a again", "true");
+    assert!(r.status().get("stopped").is_none());
+    r.run_until(&slice, &[], "INT");
+    assert_eq!(r.state(&slice), "stopped");
+    let st = r.status();
+    assert_eq!(st["next"]["cmd"], format!("ktb run {open}"), "{st}");
+    let said = st["stopped"].as_str().unwrap_or_default();
+    for part in [
+        format!("{slice} stopped with 1 task(s) left"),
+        format!("`ktb run {slice}`"),
+        format!("`ktb plan --close {slice}`"),
+    ] {
+        assert!(said.contains(&part), "{part}: {st}");
+    }
+
+    let week = 7 * 24 * 3600;
+    let back = |s: i64| {
+        let sql =
+            "UPDATE meta SET v=?1 || ' ' || (strftime('%s','now') - ?2) WHERE k='stopped_slice'";
+        let set = ktesio_store::rusqlite::params![slice, s];
+        assert_eq!(r.db().execute(sql, set).unwrap(), 1);
+    };
+    back(week + 60);
+    assert!(r.status().get("stopped").is_none(), "{}", r.status());
+    back(week - 3600);
+    assert_eq!(r.status()["stopped"], said);
+    let o = r.cmd(&["plan", "--close", &slice]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(r.status().get("stopped").is_none(), "{}", r.status());
 }

@@ -32,13 +32,17 @@ pub struct Next {
     pub why: String,
 }
 
-/// The newest open slice that still has planned tasks (from local state).
+/// A slice with a task left to do (from local state): `left` names the
+/// newest open one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct OpenSlice {
     pub id: String,
     pub intent: String,
     pub planned: u32,
     pub stopped: u32,
+    /// Tasks whose last attempt failed, with another one to go.
+    #[serde(skip_serializing_if = "no_tasks")]
+    pub failed: u32,
     /// Tasks verified and committed.
     pub done: u32,
     /// Tasks not done: planned, stopped or failed.
@@ -129,6 +133,17 @@ pub struct Left {
     /// A BMAD or SpecKit source `ktb import` would read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import: Option<String>,
+}
+
+impl OpenSlice {
+    /// Tasks `ktb run` would start: never tried, or to try again.
+    fn to_run(&self) -> u32 {
+        self.planned + self.failed
+    }
+}
+
+fn no_tasks(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -878,6 +893,8 @@ pub struct ProgressArgs<'a> {
     pub skip: usize,
     /// Open slices with a task left, newest first.
     pub slices: Vec<OpenSlice>,
+    /// The slice a run stopped last.
+    pub stopped: Option<OpenSlice>,
     pub ask: Option<CapAsk>,
     pub findings: usize,
     pub questions: usize,
@@ -1154,6 +1171,8 @@ pub struct Progress {
     pub next: Next,
     pub left: Option<Left>,
     pub table: Option<StatusTable>,
+    /// The slice a run stopped last and how to go on with it.
+    pub stopped: Option<String>,
     /// Why git could not say what is cited or built.
     pub git: Option<GitError>,
 }
@@ -1218,20 +1237,16 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
     // the old intent leaves the live one), as `graph` reads supersession.
     // A stranded slice is named while any task is unfinished, planned or
     // not (all stopped or failed): nothing else would show it. Others need
-    // a planned task to resume. Only the newest such slice is considered.
-    let slice = a
-        .slices
-        .into_iter()
-        .map(|mut s| {
-            s.intent = status_head(records, &s.intent).to_string();
-            if let Some(live) = stranded(records, &s.intent) {
-                s.stranded = true;
-                s.live = live.to_string();
-            }
-            s
-        })
-        .find(|s| s.planned > 0 || s.stranded);
-    let slice = slice.filter(|s| {
+    // a task to run. Only the newest such slice is considered.
+    let followed = |mut s: OpenSlice| {
+        s.intent = status_head(records, &s.intent).to_string();
+        if let Some(live) = stranded(records, &s.intent) {
+            s.stranded = true;
+            s.live = live.to_string();
+        }
+        s
+    };
+    let wanted = |s: &OpenSlice| {
         s.id.len() == 10
             && s.id.starts_with("slc-")
             && s.id.bytes().skip(4).all(crate::util::is_id_char)
@@ -1241,7 +1256,30 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
                     && !st
                         .iter()
                         .any(|x| x.rec.meta.id == s.intent && x.done && !x.acs.is_empty())))
-    });
+    };
+    let slice = a
+        .slices
+        .into_iter()
+        .map(followed)
+        .find(|s| s.to_run() > 0 || s.stranded)
+        .filter(wanted);
+    // Named beside `next`, not by it: someone said stop.
+    let stopped = a
+        .stopped
+        .map(followed)
+        .filter(|s| s.to_run() > 0 && !s.stranded && wanted(s))
+        .map(|s| {
+            format!(
+                "{id} stopped with {} task(s) left{}; `ktb run {id}` goes on with it, `ktb plan --close {id}` drops it",
+                s.to_run(),
+                if s.intent.is_empty() {
+                    String::new()
+                } else {
+                    format!(" for {}", s.intent)
+                },
+                id = s.id
+            )
+        });
     let unknown = if git.is_none() {
         ""
     } else {
@@ -1314,12 +1352,17 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
             action: "resume the open slice".into(),
             cmd: format!("ktb run {}", s.id),
             why: format!(
-                "{} planned task(s){}{}; if that work is done or dropped, `ktb plan --close {}`",
+                "{} planned task(s){}{}{}; if that work is done or dropped, `ktb plan --close {}`",
                 s.planned,
                 if s.intent.is_empty() {
                     String::new()
                 } else {
                     format!(" for {}", s.intent)
+                },
+                if s.failed > 0 {
+                    format!(", {} to try again", s.failed)
+                } else {
+                    String::new()
                 },
                 if s.stopped > 0 {
                     format!(", {} stopped", s.stopped)
@@ -1537,6 +1580,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
         next,
         left,
         table,
+        stopped,
         git: g.git,
     }
 }

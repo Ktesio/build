@@ -30,7 +30,7 @@ An example `next`:
 }
 ```
 
-Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state: an open cap question and an open slice. A call costs no tokens and at most two `git` processes on `main` or `master`. On another branch a third, run at the same time, reads the branch's `review`.
+Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state, an open cap question and an open slice, and so does [`stopped`](#a-stopped-slice). A call costs no tokens and at most two `git` processes on `main` or `master`. On another branch a third, run at the same time, reads the branch's `review`.
 
 Matches in tracked files are cached in `.ktesio/cache/scan` under each file's blob id from the git index, so a call greps only the files changed since the last one. With none changed, it reads the index instead of running `git grep`. The scans of a commit or of the index that `sync` and `verify` run for status moves read the same cache: a `git ls-tree` names the blobs. Since git decides per path whether a file is binary, a cached blob serves them only at the path where the index holds it, so moved files are grepped. They add a blob only when the index holds it at that path, never one from an old commit. A repo whose attributes set a `filter`, `working-tree-encoding` or `ident` greps commits in full, since its files can differ from their blobs. Deleting the cache only makes the next call slower.
 
@@ -42,7 +42,7 @@ The reply also carries the host, the tier models, the last sync and the counts o
 
 1. Answer a goal run's open cap question (`ktb run --answer ...`). This comes from this clone's run state.
 2. Fix invalid record files (`ktb check`).
-3. Resume the newest open slice that still has planned tasks (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped.
+3. Resume the newest open slice that still has tasks to run, planned or failed with another attempt to go (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped.
 4. In a repo with `[[status]]`: map the status tags it does not define (`ktb record intent --map-status`). See [Status rules](@/docs/statuses.md#renaming-old-tags).
 5. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
 6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
@@ -51,6 +51,16 @@ The reply also carries the host, the tier models, the last sync and the counts o
 A slice whose intent was rewritten with another body is stranded: its checks were the old body's, so it is not carried to the live intent. Instead of step 3, `next` is `ktb plan --close <slice>`, and `why` names the slice, the superseded intent and the live one (and another intent that supersedes it too, after a split), to close it or plan the live one, or says the live one is already done or on hold. A stranded slice is named even when its remaining tasks are all stopped or failed, with none planned. Closing it fires no `slice-closed` move, nor does verifying its last task, and `ktb plan` refuses to re-plan it under another intent: close it and plan the live one. An intent restated by status only still resumes its slice.
 
 [Change direction mid-build](@/docs/planning.md#change-direction-mid-build) has the steps. The `ktb-pivot` skill walks them.
+
+### A stopped slice
+
+A run that ends without finishing its slice marks it stopped: you pressed Ctrl-C, it got SIGTERM, a task gave up or waits on an assumption. `next` does not offer such a slice, since you may have meant to stop it. While it still has a task to run, `status` names it in `stopped`, with the commands that go on with it and drop it:
+
+```text
+stopped   slc-… stopped with 2 task(s) left for int-…; `ktb run slc-…` goes on with it, `ktb plan --close slc-…` drops it
+```
+
+Only the slice a run in this checkout stopped last is named, for a week. A slice whose run ended on a host failure or a SIGHUP stays open, so `next` resumes it.
 
 Build order walks each goal's `depends_on` links in order, parts before the goal.
 
@@ -102,7 +112,7 @@ To drop an intent, supersede it with a decision that says why.
 | `parts` | for a goal: parts done over all parts |
 | `waits` | the unfinished intents it waits on |
 
-`left` also names the open slice under `left.slice`: its `id` and `intent`, its `planned`, `stopped`, `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent. Only one slice is named: the newest open one that has planned tasks or is stranded. So an older stranded slice shows once the newer ones are done or closed. The text form prints the planned, done and unfinished counts and a `stranded: <old> was rewritten as <live>` line.
+`left` also names the open slice under `left.slice`: its `id` and `intent`, its `planned`, `stopped`, `failed` (when there are any), `done` and `unfinished` task counts and, for a stranded one, `stranded: true` and the `live` intent. Only one slice is named: the newest open one that has tasks to run or is stranded. So an older stranded slice shows once the newer ones are done or closed. The text form prints the planned, done and unfinished counts and a `stranded: <old> was rewritten as <live>` line.
 
 `left` also lists the release files the repo lacks (README, LICENSE, CHANGELOG, CI) and a BMAD or SpecKit source to import.
 

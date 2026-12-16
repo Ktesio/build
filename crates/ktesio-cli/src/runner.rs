@@ -713,8 +713,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         };
     // A host failure leaves the slice open, so a bare `ktb run` and
     // `ktb status` lead back to its planned task once the host is back. So
-    // does a git operation to finish first.
-    let waits = unfinished || out.tasks.iter().any(|t| t.status == "unavailable");
+    // does a git operation to finish first, and a hang-up: a terminal that
+    // went away, not a person who said stop (dec-xpcq01).
+    let waits = unfinished
+        || out.interrupted == signal::name(signal::SIGHUP)
+        || out.tasks.iter().any(|t| t.status == "unavailable");
     let failed = !out.interrupted.is_empty()
         || !out.stopped.is_empty()
         || out
@@ -741,10 +744,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         } else {
             "UPDATE slices SET status=?2 WHERE id=?1 AND status!='closed'"
         };
-        store
+        let set = store
             .conn
             .execute(sql, params![slice, status])
             .map_err(|e| Error::env(e.to_string()))?;
+        if set > 0 && status == "stopped" {
+            ktesio_guard::note_stopped(store, &slice)?;
+        }
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)

@@ -93,13 +93,14 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let host = ktesio_hosts::Env::from_process().active().map(|h| h.key());
-            let (slices, ask) = ktesio_guard::local_at(&repo.root);
+            let (slices, ask, stopped) = ktesio_guard::local_at(&repo.root);
             let skills = ktesio_hosts::stale_note(&repo.root);
             let args = model::StatusArgs {
                 left,
                 skip,
                 slices,
                 ask,
+                stopped,
                 skills,
             };
             let s = model::status(&repo, &cfg, host, args)?;
@@ -1347,6 +1348,9 @@ fn human_status(s: &model::StatusOut) -> String {
                 r.lenses.join(", ")
             }
         ));
+    }
+    if let Some(l) = &s.stopped {
+        o.push_str(&format!("stopped   {l}\n"));
     }
     if let Some(t) = &s.statuses {
         let mut cells: Vec<String> = t

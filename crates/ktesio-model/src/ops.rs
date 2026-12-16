@@ -41,6 +41,10 @@ pub struct StatusOut {
     /// review, from commit trailers: the same in every checkout of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::branch::BranchSlice>,
+    /// The slice a run stopped last in this checkout, with work left, and
+    /// how to go on with it or drop it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
     /// Why git gave no answer in a git checkout: nothing counts as cited or
     /// built then.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +67,9 @@ pub struct StatusArgs {
     /// A goal run's open cap question; filled by the caller.
     #[serde(skip)]
     pub ask: Option<crate::progress::CapAsk>,
+    /// The slice a run stopped last; filled by the caller.
+    #[serde(skip)]
+    pub stopped: Option<crate::progress::OpenSlice>,
     /// Stale-install note; filled by the caller.
     #[serde(skip)]
     pub skills: Option<String>,
@@ -128,6 +135,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         statuses: p.table,
         skills: a.skills,
         review,
+        stopped: p.stopped,
         git: p
             .git
             .filter(|_| crate::in_git(&repo.root))
@@ -163,6 +171,7 @@ fn progress(
             left: a.left,
             skip: a.skip.unwrap_or(0),
             slices: a.slices.clone(),
+            stopped: a.stopped.clone(),
             ask: a.ask.clone().map(|c| crate::progress::CapAsk {
                 wait_s: cfg.run.cap_wait_s,
                 ..c
