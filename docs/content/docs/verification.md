@@ -153,7 +153,7 @@ Only a merge is concluded by verify. A rebase, cherry-pick or `git am` that stop
 
 A revert keeps no author, so it is refused only while a path is unmerged or, of several commits, while some are still to be reverted. Otherwise verify commits it like any change, also one that `git revert --no-commit` left open.
 
-Go on with the command `failure` names first. For a planned task over a cherry-pick that is `git cherry-pick --quit`: it ends the operation and keeps the changes, and the next verify commits them as the task's. `--continue` makes a commit that is not the task's, so the task would have no work left to verify. When several commits were being picked, `--quit` also drops the ones not picked yet: `failure` names them and the command that picks them after the task's commit. A rebase or `git am` has no such way out: finish it with `--continue`, and make the task's change after it. A rebase stopped between commits, by `edit`, `break` or a failed `exec`, takes verify's commits as usual.
+Go on with the command `failure` names first. For a planned task over a cherry-pick that is `git cherry-pick --quit`: it ends the operation and keeps the changes, and the next verify commits them as the task's. `--continue` makes a commit that is not the task's, so the task would have no work left to verify. When several commits were being picked, `--quit` also drops the ones not picked yet: `failure` names them and the command that picks them after the task's commit. A rebase or `git am` has no such way out: finish it with `--continue`, and make the task's change after it. A rebase stopped between commits, by `edit`, `break` or a failed `exec`, takes verify's commits as usual, also over a revert or cherry-pick you make there.
 
 ## When a check fails
 

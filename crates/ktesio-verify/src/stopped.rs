@@ -37,9 +37,11 @@ pub(crate) enum To {
 
 /// The operation stopped in this checkout. One `rev-parse` for its git dir,
 /// the rest from the files git keeps there; a repo with its refs in a
-/// reftable keeps two of them as refs, and is asked. A rebase stopped with
-/// nothing to commit (`edit`, `break`, `exec`) has no `MERGE_MSG`: commits
-/// made there are the person's. A merge that `rebase -r` makes again is the
+/// reftable keeps two of them as refs, and is asked. A rebase stopped at
+/// `edit`, `break` or `exec` owes no commit: those made there are the
+/// person's, and a revert, pick or merge begun there is one of its own. One
+/// that owes a commit keeps `stopped-sha`, with no `amend` unless it stopped
+/// in a `fixup` or `squash`. A merge that `rebase -r` makes again is the
 /// rebase's, with the author of the first one.
 pub(crate) fn operation(root: &Path) -> Result<Option<Stopped>> {
     let dir = git(root, &["rev-parse", "--git-dir"])?;
@@ -50,8 +52,10 @@ pub(crate) fn operation(root: &Path) -> Result<Option<Stopped>> {
             || has("reftable")
                 && ktesio_model::git_find(root, &["rev-parse", "-q", "--verify", f])?.is_some())
     };
-    let op = if has("rebase-merge") && has("MERGE_MSG") {
-        Some(Op::Rebase)
+    let owed = (has("rebase-merge/stopped-sha") || has("rebase-merge") && has("MERGE_HEAD"))
+        && (!has("rebase-merge/amend") || has("rebase-merge/message-squash"));
+    let op = if owed {
+        has("MERGE_MSG").then_some(Op::Rebase)
     } else if has("MERGE_HEAD") {
         Some(Op::Merge)
     } else if has("rebase-apply") {
@@ -60,8 +64,6 @@ pub(crate) fn operation(root: &Path) -> Result<Option<Stopped>> {
         } else {
             Op::Rebase
         })
-    } else if has("rebase-merge") {
-        None
     } else if head("CHERRY_PICK_HEAD")? {
         Some(Op::CherryPick)
     } else if head("REVERT_HEAD")? {

@@ -365,6 +365,62 @@ fn a_rebase_stopped_between_commits_takes_one() {
     r.git(&["rebase", "--continue"]);
 }
 
+/// int-t08761#ac6, int-t08761#ac13: at an `edit` stop the rebase owes no
+/// commit, so a revert or a pick made there is settled as anywhere else. A
+/// conflict stop owes one, a `fixup`'s too, whatever is staged on top.
+#[test]
+fn a_revert_at_an_edit_stop_is_verifys_to_commit() {
+    let stops = |name: &str, script: &str, rev: &str| {
+        let r = Repo::new(name, &[]);
+        r.put("src/z.txt", "later\n");
+        r.commit("later z");
+        r.put("src/a.txt", "x\n");
+        r.commit("x");
+        r.put("src/a.txt", "y\n");
+        r.commit("y");
+        let edit = format!("sequence.editor=sed -i.bak -e '{script}'");
+        r.try_git(&["-c", &edit, "rebase", "-i", rev]);
+        assert!(r.at.join(".git/rebase-merge").exists(), "{name}: no stop");
+        r
+    };
+    let first = "1s/^pick/edit/";
+    let r = stops("edit-revert", first, "HEAD~2");
+    let p = r.ok(
+        &["plan", "--json"],
+        &json!({"tasks": [{"goal": "Undo later z", "files": ["src/z.txt"]}]}).to_string(),
+    );
+    r.git(&["revert", "-n", "HEAD~1"]);
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    let v = r.ok(&["verify", t, "--commit", "--json"], "");
+    assert_eq!(
+        (&v["next"], &v["sha"]),
+        (&json!("done"), &json!(r.state().0))
+    );
+    r.git(&["rebase", "--continue"]);
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+    assert_eq!(r.git(&["show", "HEAD:src/a.txt"]), "y");
+
+    let r = stops("edit-pick", first, "HEAD~2");
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    r.stops(&["cherry-pick", "side~1"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(&task, &["a cherry-pick"]);
+    assert_eq!(takes_the_advice(&r, &task), "git cherry-pick --quit");
+    assert_eq!(r.ok(&task, "")["next"], "done");
+    assert!(r.at.join(".git/rebase-merge").exists());
+
+    // `y` without `x` under it conflicts.
+    for (name, script) in [("owed-pick", "2d"), ("owed-fixup", "2d;3s/^pick/fixup/")] {
+        let r = stops(name, script, "HEAD~3");
+        r.put("src/a.txt", "both\n");
+        r.git(&["add", "src/a.txt"]);
+        r.git(&["revert", "-n", "main~2"]);
+        r.paused(COMMIT, &["a rebase", "`git rebase --continue`"]);
+    }
+}
+
 /// int-t08761#ac6: a repo whose refs are in a reftable keeps the picked
 /// commit there, not in a file. Skipped where git has no reftable.
 #[test]

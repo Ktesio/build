@@ -16,6 +16,6 @@ The reply names the git command to go on with. For a planned task over a cherry-
 
 `ktb run` asks the same before each agent starts, and after a pause: it ends the run with the slice open, also when git can't say. No task can be committed in that checkout, so more agents would cost money and mix their edits. Before an agent the operation is a person's, so the reply offers only its own `--continue` or `--abort`, never `--quit`.
 
-A merge is still verify's to conclude (dec-c06py5), by its own looser rule: a text file whose markers are gone counts as resolved. A merge `rebase -r` makes again is the rebase's. A rebase stopped with no commit pending (`edit`, `break`, a failed `exec`: no `MERGE_MSG`) takes verify's commits.
+A merge is still verify's to conclude (dec-c06py5), by its own looser rule: a text file whose markers are gone counts as resolved. A merge `rebase -r` makes again is the rebase's. A rebase stopped with no commit pending (`edit`, `break`, a failed `exec`) takes verify's commits, and a revert or pick begun there is settled by its own rule. `MERGE_MSG` alone does not tell: that revert writes one too.
 
 Why: the marker check ran only during a merge, so a rebase, cherry-pick or stash pop was committed with its conflict markers; even a resolved one lost its message and author. Not chosen: looking for markers in every state, which says nothing of a binary or deleted file. The operation is read from files in the git dir after one `rev-parse --git-dir`; only a reftable repo is asked for two of them.
