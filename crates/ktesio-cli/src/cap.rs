@@ -221,7 +221,7 @@ impl Asker<'_> {
 /// question is open. True when the person kept `part`'s session running.
 /// No question within a few seconds (no goal session watching) is a no,
 /// and so is Ctrl-C, SIGTERM or SIGHUP, or a goal run whose `ktb` died
-/// with the question open (its lock is free, dec-a67bmb). A paused
+/// with the question open (its lock is free, dec-mf02m6). A paused
 /// question waits as long as the goal run lives.
 pub fn wait_kept(store: &Store, run: &str, part: &str) -> Result<bool> {
     // An in-memory store has no cache folder: no lock to check.

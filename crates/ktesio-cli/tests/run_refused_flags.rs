@@ -22,8 +22,8 @@ const REFUSALS: &[(&str, i32, &str, &str, &str)] = &[
         "claude",
         1,
         "",
-        "error: unknown option '--nope-flag'\n",
-        "error: unknown option '--nope-flag'",
+        "error: unknown option '--no-session-persistence'\n",
+        "error: unknown option '--no-session-persistence'",
     ),
     (
         "claude",
@@ -36,8 +36,8 @@ const REFUSALS: &[(&str, i32, &str, &str, &str)] = &[
         "codex",
         2,
         "",
-        "error: unexpected argument '--nope-flag' found\n\n  tip: to pass '--nope-flag' as a value, use '-- --nope-flag'\n\nUsage: codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]\n\nFor more information, try '--help'.\n",
-        "error: unexpected argument '--nope-flag' found",
+        "error: unexpected argument '--json' found\n\n  tip: to pass '--json' as a value, use '-- --json'\n\nUsage: codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]\n\nFor more information, try '--help'.\n",
+        "error: unexpected argument '--json' found",
     ),
     (
         "codex",
@@ -50,22 +50,22 @@ const REFUSALS: &[(&str, i32, &str, &str, &str)] = &[
         "copilot",
         1,
         "",
-        "error: unknown option '--nope-flag'\n\nTry 'copilot --help' for more information.\n",
-        "error: unknown option '--nope-flag'",
+        "error: unknown option '--no-auto-update'\n\nTry 'copilot --help' for more information.\n",
+        "error: unknown option '--no-auto-update'",
     ),
     (
         "opencode",
         1,
         "DESCRIPTION\n  Run OpenCode with a message\n\nUSAGE\n  opencode run [flags] [<message...>]\n",
-        "\nERROR\n  Unrecognized flag: --nope-flag in command opencode run\n",
-        "Unrecognized flag: --nope-flag in command opencode run",
+        "\nERROR\n  Unrecognized flag: --standalone in command opencode run\n",
+        "Unrecognized flag: --standalone in command opencode run",
     ),
     (
         "zcode",
         1,
         "",
-        "Unknown option '--nope-flag'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--nope-flag\"\n\nzcode 0.18.4\n\nUsage:\n  zcode [command] [options]\n",
-        "Unknown option '--nope-flag'.",
+        "Unknown option '--mode'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--mode\"\n\nzcode 0.18.4\n\nUsage:\n  zcode [command] [options]\n",
+        "Unknown option '--mode'.",
     ),
 ];
 
@@ -207,15 +207,29 @@ fn a_host_that_refuses_a_flag_is_named() {
 #[test]
 fn other_failures_are_not_a_refused_flag() {
     let r = Repo::new("other", "claude");
-    r.host_says(1, "", "error: unknown option '--nope-flag'\n");
+    r.host_says(1, "", "error: unknown option '--no-session-persistence'\n");
     let slice = r.plan();
     r.ktb(&["run", &slice], "");
     for (out, err) in [
         ("", "Your x-api-key is invalid\n"),
+        (
+            "",
+            "error: your access token is invalid. Run codex login --device-auth\n",
+        ),
+        (
+            "",
+            "Error loading config.toml: invalid value for key model_reasoning_effort -- see docs\n",
+        ),
+        (
+            "",
+            "Error: your saved login token is invalid -- sign in again with copilot login\n",
+        ),
+        ("", "error: your access token is invalid. Run claude -p\n"),
+        ("", "error: unknown option '--nope-flag'\n"),
         // Claude's stream started: the line is a command's its agent ran.
         (
             "{\"type\":\"system\",\"subtype\":\"init\"}\n",
-            "ls: unknown option '--nope-flag'\n",
+            "ls: unknown option '--no-session-persistence'\n",
         ),
     ] {
         r.host_says(1, out, err);

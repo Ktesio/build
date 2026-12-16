@@ -102,7 +102,7 @@ A flag overrides the config value. With both caps set, the run stops at whicheve
 Every call the run causes is metered in the run state:
 
 - its own sessions, one per intent;
-- each attempt of the `ktb run` those sessions start. The variable `KTESIO_GOAL_RUN` names the goal run, and a nested run refuses to start when it names no running goal run in this clone;
+- each attempt of the `ktb run` those sessions start. The variable `KTESIO_GOAL_RUN` names the goal run, and a nested run refuses to start when it names no running goal run in this clone, or one whose `ktb` was killed;
 - calls that were killed or timed out.
 
 Each call is metered before it starts and settled with its tokens and cost when it ends. Claude Code streams its usage, so the cap sees a call's tokens while it runs. Other hosts report when the call ends.
@@ -122,7 +122,7 @@ A call whose host never started (its CLI is missing, say) is metered as zero, so
 
 A session you end at the cap with `kill` or `redo` reported no final usage of its own, so expect to pass `--reset-spend` on the next run.
 
-A call another run of the goal still has open counts the same way: as closed, with whatever it reported so far. A goal run holds an OS lock on `.ktesio/cache/<run>.lock` while it runs. When `ktb` dies without settling a run (a crash, `kill -9`, a reboot), the next `ktb run` in the checkout, of a goal or a slice, or `ktb run --answer`, finds that lock free, marks the run `error` with no question left open, closes its spend rows and kills the process groups its pids file lists (on Windows, each listed process with its tree), where the id still names the process that was listed. `ktb status` asks nothing for such a run. A run started by an older `ktb`, which takes no lock, is left alone.
+A call another run of the goal still has open counts the same way: as closed, with whatever it reported so far. A goal run holds an OS lock on `.ktesio/cache/<run>.lock` while it runs. When `ktb` dies without settling a run (a crash, `kill -9`, a reboot), the next `ktb run` in the checkout, of a goal or a slice, or `ktb run --answer`, finds that lock free, marks the run `error` with no question left open, closes its spend rows and kills the process groups its pids file lists (on Windows, each listed process with its tree), where the id still names the process that was listed. Run from inside the session the dead run left, `ktb` can't end that session, so it leaves the run for the next `ktb run` outside it. `ktb status` asks nothing for such a run. A run started by an older `ktb`, which takes no lock, is left alone.
 
 ### At the cap
 

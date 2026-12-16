@@ -53,7 +53,7 @@ static PIDS: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// removed, as a file per goal run would pile up.
 const PIDS_LOCK: &str = "pids.lock";
 
-/// How long a pids file's lock is waited for: more than the 2 s the
+/// How long a pids file's lock is waited for: more than the 4 s the
 /// processes of a list get to die while it is held.
 const PIDS_WAIT: Duration = Duration::from_secs(5);
 
@@ -119,7 +119,30 @@ pub fn pids_file() -> Option<PathBuf> {
 /// ended when this ktb gets SIGKILL.
 pub struct Running {
     target: i32,
-    listed: Option<PathBuf>,
+    _listed: Option<Listed>,
+}
+
+/// A process this one started and waits on, in the [`pids_file`], if any,
+/// until dropped.
+pub struct Listed {
+    file: PathBuf,
+    pid: u32,
+}
+
+impl Listed {
+    /// List `pid` when it can be ended by what a list holds: it leads its
+    /// own process group (`group`), or this is Windows.
+    pub fn new(pid: u32, group: bool) -> Option<Listed> {
+        let file = (group || cfg!(windows)).then(pids_file).flatten()?;
+        list(&file, pid);
+        Some(Listed { file, pid })
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        unlist(&self.file, self.pid);
+    }
 }
 
 impl Running {
@@ -128,20 +151,16 @@ impl Running {
         let pid = pid.min(i32::MAX as u32) as i32;
         let target = if group { -pid } else { pid };
         RUNNING.store(target, Ordering::SeqCst);
-        let listed = (group || cfg!(windows)).then(pids_file).flatten();
-        if let Some(f) = &listed {
-            list(f, pid as u32);
+        Running {
+            target,
+            _listed: Listed::new(pid as u32, group),
         }
-        Running { target, listed }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = RUNNING.compare_exchange(self.target, 0, Ordering::SeqCst, Ordering::SeqCst);
-        if let Some(f) = &self.listed {
-            unlist(f, self.target.unsigned_abs());
-        }
     }
 }
 
@@ -335,7 +354,7 @@ pub fn hang_up() {
 
 /// Send `sig` as `kill(2)` takes its target: a pid, or minus a process
 /// group. Refused, false, for a target that is 0, 1 or -1, or names ktb,
-/// its parent or either one's group (dec-dsnrsj). On Windows only
+/// its parent or either one's group (dec-wt81fg). On Windows only
 /// [`SIGKILL`] does anything: it ends the process and its whole tree.
 pub fn kill(target: i32, sig: i32) -> bool {
     let n = target.unsigned_abs();

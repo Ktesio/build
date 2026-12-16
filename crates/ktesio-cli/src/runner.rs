@@ -39,7 +39,8 @@ pub struct TaskRun {
     /// done, stopped, paused (an assumption needs settling, or a git
     /// operation finishing, which ends the run), skipped (a dependency
     /// stopped or paused), capped (a goal run's cap is reached),
-    /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
+    /// interrupted (Ctrl-C, SIGTERM or SIGHUP, or the goal run it belongs
+    /// to ended; its work stays in the tree),
     /// unavailable (the host failed: the task keeps its state, records no
     /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
     /// stays in the tree and the run stops), removed (a re-plan dropped it
@@ -72,8 +73,9 @@ pub struct RunOut {
     pub interrupted: String,
     /// Why the run stopped early, other than a signal: `host unavailable:
     /// <error>`, `host refused: <why>` (its CLI does not know a flag ktb
-    /// passes), `verify failed: <error>`, or the git operation nobody
-    /// finished, which keeps every task from its commit.
+    /// passes), `verify failed: <error>`, the goal run it belongs to
+    /// that ended, or the git operation nobody finished, which keeps every
+    /// task from its commit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stopped: String,
     pub ms: u64,
@@ -274,6 +276,14 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     } else {
         Some(run_lock(&repo.root)?)
     };
+    // Started by a goal run: meter every attempt, start none past its cap.
+    // Asked before anything is changed: a session whose goal run died gets
+    // no further than this.
+    let goal = if a.dry_run {
+        None
+    } else {
+        crate::goal::from_env(store)?
+    };
     // Holding the lock, this is the only run here: what an earlier one
     // listed and never took off was left by its death, and would work on
     // beside the agents started now.
@@ -312,12 +322,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         runner: runner.key().into(),
         ..Default::default()
     };
-    // Started by a goal run: meter every attempt, start none past its cap.
-    let goal = if a.dry_run {
-        None
-    } else {
-        crate::goal::from_env(store)?
+    // Read again around each attempt: killed, it can't end this run, which
+    // a host may have started in a process group of its own.
+    let goal_ended = |store: &Store| {
+        let (run, _) = goal.as_ref()?;
+        crate::goal::ended(store, run)
     };
+    let mut orphaned = false;
     let mut capped = false;
     // Set when a git operation half way in this checkout ends the run.
     let mut unfinished = false;
@@ -459,6 +470,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 tr.status = "interrupted".into();
                 break;
             }
+            if let Some(why) = goal_ended(store) {
+                tr.status = "interrupted".into();
+                out.stopped = why;
+                orphaned = true;
+                break;
+            }
             let env = [
                 ("KTESIO_TIER", t.tier.clone()),
                 ("KTESIO_MODEL", tier.model.clone()),
@@ -516,6 +533,25 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             } else {
                 usage.model.clone()
             };
+            // Its goal run died meanwhile: the next run may be at work in
+            // this tree by now, and may be what ended the agent. No verify,
+            // no commit, no outcome.
+            if let Some(why) = goal_ended(store).filter(|_| signal::caught().is_none()) {
+                tr.status = "interrupted".into();
+                tr.attempts.push(Attempt {
+                    tier: t.tier.clone(),
+                    model,
+                    effort: tier.effort.clone(),
+                    ok: false,
+                    tokens,
+                    usd: usage.usd,
+                    ms: ex.as_ref().map(|e| e.ms).unwrap_or(0),
+                    failure: why.clone(),
+                });
+                out.stopped = why;
+                orphaned = true;
+                break;
+            }
             // The host failed, not the model (it never started, or exited
             // with no output and no change, or its API returned an error):
             // no verify, no outcome, the task keeps its state and the run
@@ -719,9 +755,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         };
     // A host failure leaves the slice open, so a bare `ktb run` and
     // `ktb status` lead back to its planned task once the host is back. So
-    // does a git operation to finish first, and a hang-up: a terminal that
-    // went away, not a person who said stop (dec-xpcq01).
+    // does a git operation to finish first, a goal run that was killed, and
+    // a hang-up: a terminal that went away, not a person who said stop
+    // (dec-xpcq01).
     let waits = unfinished
+        || orphaned
         || out.interrupted == signal::name(signal::SIGHUP)
         || out.tasks.iter().any(|t| t.status == "unavailable");
     let failed = !out.interrupted.is_empty()
@@ -823,6 +861,16 @@ const RUN_LOCK: &str = ".ktesio/cache/run.lock";
 /// Where a run lists the agents and checks it starts, while they run.
 const RUN_PIDS: &str = ".ktesio/cache/run.pids";
 
+/// End what a killed `ktb run` left on its list, unless one runs here now:
+/// then the list is that one's.
+pub(crate) fn end_left_by_run(root: &std::path::Path) {
+    if let Ok(Some(_lock)) =
+        ktesio_model::lock_file(&root.join(RUN_LOCK), std::time::Duration::ZERO)
+    {
+        crate::goal::end_left(&root.join(RUN_PIDS));
+    }
+}
+
 /// Take the checkout's run lock at once, or say who holds it.
 fn run_lock(root: &std::path::Path) -> Result<ktesio_model::FileLock> {
     let p = root.join(RUN_LOCK);
@@ -888,6 +936,8 @@ pub fn human(o: &RunOut) -> String {
         s.push_str("run stopped: the host failed; the task is left to run again later\n");
     } else if o.stopped.starts_with("verify failed: ") {
         s.push_str("run stopped: verify failed\n");
+    } else if !o.stopped.is_empty() && o.tasks.iter().any(|t| t.status == "interrupted") {
+        s.push_str(&format!("run stopped: {}\n", o.stopped));
     } else if !o.stopped.is_empty() {
         s.push_str(
             "run stopped: a git operation in this checkout must be finished first; no other task was started\n",

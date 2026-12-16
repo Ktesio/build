@@ -119,11 +119,16 @@ pub const PIDS_ENV: &str = ktesio_model::signal::GOAL_PIDS_ENV;
 /// user, `-0` ktb's own group. A line with no start time, as older builds
 /// wrote, says nothing about who has the pid now.
 pub fn listed_groups(text: &str) -> Vec<u32> {
-    listed_alive(text, ktesio_model::signal::started)
+    let (others, _) = listed_alive(text, ktesio_model::signal::started);
+    others.into_iter().map(|(n, _)| n).collect()
 }
 
-/// [`listed_groups`], with `started` giving a pid's start time now.
-fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
+/// A line of a pids file: a pid and when its process started.
+type Line = (u32, u64);
+
+/// The lines of [`listed_groups`], then those it leaves out only because
+/// they are ktb's own or its parent's; `started` gives a pid's start now.
+fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> (Vec<Line>, Vec<Line>) {
     let own = ktesio_model::signal::protected();
     text.lines()
         .filter_map(|l| {
@@ -132,22 +137,31 @@ fn listed_alive(text: &str, started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
             let at = f.next()?.parse::<u64>().ok()?;
             f.next().is_none().then_some((pid, at))
         })
-        .filter(|(n, at)| {
-            *n > 1 && *n <= i32::MAX as u32 && !own.contains(n) && started(*n) == Some(*at)
-        })
-        .map(|(n, _)| n)
-        .collect()
+        .filter(|(n, at)| *n > 1 && *n <= i32::MAX as u32 && started(*n) == Some(*at))
+        .partition(|(n, _)| !own.contains(n))
 }
 
-/// How long what [`kill_listed`] ended gets to be gone.
+/// How long what [`kill_listed`] ends gets to be gone after SIGTERM, and
+/// again after SIGKILL.
 const GONE: Duration = Duration::from_secs(2);
 
+/// What [`kill_listed`] found running.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Left {
+    /// Process groups it ended.
+    pub ended: usize,
+    /// Those this ktb runs in itself (the goal session that started it),
+    /// which only a ktb outside them can end. They stay on the list.
+    pub kept: usize,
+}
+
 /// End the process groups a pids file lists ([`listed_groups`]; on Windows
-/// each process with its tree), wait until they are gone and remove the
-/// file; how many there were. [`exec`] takes each child off the list once
-/// it is reaped, so what is left, once the run that wrote it is gone, are
-/// orphaned agents.
-pub fn kill_listed(file: &Path) -> usize {
+/// each process with its tree) and wait until they are gone. SIGTERM comes
+/// first, on which git takes its `index.lock` away. The file is removed,
+/// unless something on it has to stay ([`Left::kept`]). [`exec`] takes each
+/// child off the list once it is reaped, so what is left, once the run that
+/// wrote it is gone, are orphans.
+pub fn kill_listed(file: &Path) -> Left {
     use ktesio_model::signal;
     let _lock = signal::lock_pids(file);
     let text = if file.is_symlink() {
@@ -156,19 +170,45 @@ pub fn kill_listed(file: &Path) -> usize {
     } else {
         std::fs::read_to_string(file).unwrap_or_default()
     };
-    let found: Vec<i32> = listed_groups(&text)
-        .into_iter()
-        .map(|n| if cfg!(windows) { n as i32 } else { -(n as i32) })
+    let (others, own) = listed_alive(&text, signal::started);
+    let mut here: Vec<i32> = others
+        .iter()
+        .map(|(n, _)| {
+            if cfg!(windows) {
+                *n as i32
+            } else {
+                -(*n as i32)
+            }
+        })
         .collect();
-    for t in &found {
-        signal::kill(*t, signal::SIGKILL);
+    let end = |here: &mut Vec<i32>, sig| {
+        here.iter().for_each(|t| {
+            signal::kill(*t, sig);
+        });
+        let asked = Instant::now();
+        loop {
+            here.retain(|t| signal::kill(*t, signal::PROBE));
+            if here.is_empty() || asked.elapsed() >= GONE {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Windows has no SIGTERM, and PROBE finds nothing there.
+    if !cfg!(windows) {
+        end(&mut here, signal::SIGTERM);
     }
-    let asked = Instant::now();
-    while found.iter().any(|t| signal::kill(*t, signal::PROBE)) && asked.elapsed() < GONE {
-        std::thread::sleep(Duration::from_millis(10));
+    end(&mut here, signal::SIGKILL);
+    let keep: String = own.iter().map(|(n, at)| format!("{n} {at}\n")).collect();
+    let _ = if keep.is_empty() {
+        std::fs::remove_file(file)
+    } else {
+        ktesio_model::write_atomic(file, keep.as_bytes())
+    };
+    Left {
+        ended: others.len(),
+        kept: own.len(),
     }
-    let _ = std::fs::remove_file(file);
-    found.len()
 }
 
 /// What a [`Watcher`] tells a running call to do.
@@ -1423,7 +1463,7 @@ pub fn exec_watched(
             };
             host_failed = produced == 0 && before.is_some() && tree_print(root, LOOK) == before;
             if host_failed && !matches!(runner, Runner::Cmd(_)) {
-                refused = refused_flag(&stdout, &stderr).unwrap_or_default();
+                refused = refused_flag(&argv, &stdout, &stderr).unwrap_or_default();
             }
         }
     }
@@ -1443,14 +1483,15 @@ pub fn exec_watched(
 /// The line of stderr that says the host's CLI does not know a flag it got,
 /// or a value of one, as Claude Code 2.1, Codex 0.177, Copilot 1.0, ZCode
 /// 0.18 and OpenCode 2.5 word it. Only from a host that printed no event:
-/// later, such a line is about a command its agent ran.
-fn refused_flag(stdout: &str, stderr: &str) -> Option<String> {
-    const SAYS: [&str; 6] = [
+/// later, such a line is about a command its agent ran. Requires the named
+/// flag to be one ktb actually put in `argv`, in the position the phrase
+/// expects, so an auth or config error that happens to mention another flag
+/// or `--` is not mistaken for a CLI version mismatch.
+fn refused_flag(argv: &[String], stdout: &str, stderr: &str) -> Option<String> {
+    const BEFORE: [&str; 4] = [
         "unknown option",
         "unexpected argument",
         "unrecognized flag",
-        "invalid value",
-        "is invalid",
         "unsupported --",
     ];
     if stdout
@@ -1459,10 +1500,44 @@ fn refused_flag(stdout: &str, stderr: &str) -> Option<String> {
     {
         return None;
     }
-    let flag = |w: &str| w.len() > 1 && w.starts_with('-');
+    let flags: Vec<String> = argv
+        .iter()
+        .skip(1)
+        .filter_map(|a| {
+            let name = a.split('=').next().unwrap_or("");
+            let rest = name.trim_start_matches('-');
+            (name.starts_with('-') && rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
+                .then(|| name.to_ascii_lowercase())
+        })
+        .collect();
+    if flags.is_empty() {
+        return None;
+    }
+    let sep = |b: u8| !b.is_ascii_alphanumeric() && b != b'-' && b != b'_';
     let l = stderr.lines().map(str::trim).find(|l| {
         let low = l.to_ascii_lowercase();
-        SAYS.iter().any(|s| low.contains(s)) && low.split([' ', '\'', '"']).any(flag)
+        let bytes = low.as_bytes();
+        flags.iter().any(|f| {
+            let mut from = 0;
+            while let Some(rel) = low[from..].find(f.as_str()) {
+                let start = from + rel;
+                let end = start + f.len();
+                let left_ok = start == 0 || sep(bytes[start - 1]);
+                let right_ok = end == bytes.len() || sep(bytes[end]);
+                if left_ok && right_ok {
+                    let before_ok = BEFORE.iter().any(|s| low[..start].contains(s));
+                    let invalid_for = low[..start]
+                        .find("invalid value")
+                        .is_some_and(|p| low[p..start].contains(" for "));
+                    let is_invalid = low[end..].contains("is invalid");
+                    if before_ok || invalid_for || is_invalid {
+                        return true;
+                    }
+                }
+                from = end;
+            }
+            false
+        })
     })?;
     Some(clip(l, 300))
 }
@@ -1637,8 +1712,12 @@ mod tests {
             p if p == b => Some(99),
             _ => Some(5),
         };
-        assert_eq!(listed_alive(&text, started), [a]);
-        assert!(listed_alive(&text, |_| None).is_empty(), "all gone");
+        let (others, kept) = listed_alive(&text, started);
+        assert_eq!(others, [(a, 7)]);
+        // A container's first process may be the parent, or its group 0.
+        let mine: Vec<Line> = own.iter().filter(|p| **p > 1).map(|p| (*p, 5)).collect();
+        assert_eq!(kept, mine);
+        assert_eq!(listed_alive(&text, |_| None), (vec![], vec![]), "all gone");
     }
 
     /// int-ctxn13#ac1, int-7kc2k6#ac4: `kill_listed` ends a listed agent's
@@ -1659,10 +1738,51 @@ mod tests {
         let file = dir.join("run.pids");
         std::fs::write(&file, format!("1 5\n0 5\n{}\n", sleeper.id())).unwrap();
         ktesio_model::signal::list(&file, sleeper.id());
-        assert_eq!(kill_listed(&file), 1);
+        assert_eq!(kill_listed(&file), Left { ended: 1, kept: 0 });
         let status = sleeper.wait().unwrap();
-        assert_eq!(status.signal(), Some(9), "{status:?}");
+        assert_eq!(status.signal(), Some(15), "{status:?}");
         assert!(!file.exists(), "the list is removed");
+    }
+
+    /// int-7kc2k6#ac3: one that ignores SIGTERM is killed all the same.
+    #[cfg(unix)]
+    #[test]
+    fn kill_listed_ends_what_ignores_sigterm() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let dir = std::env::temp_dir().join(format!("ktesio-kill-deaf-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, up) = (dir.join("run.pids"), dir.join("up"));
+        let mut deaf = Command::new("sh")
+            .args(["-c", "trap '' TERM; : > \"$0\"; sleep 30"])
+            .arg(&up)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while !up.exists() {
+            assert!(t.elapsed() < Duration::from_secs(20), "sh never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ktesio_model::signal::list(&file, deaf.id());
+        assert_eq!(kill_listed(&file), Left { ended: 1, kept: 0 });
+        let status = deaf.wait().unwrap();
+        assert_eq!(status.signal(), Some(9), "{status:?}");
+    }
+
+    /// int-7kc2k6#ac5: what ktb runs in is not ended, and stays listed for
+    /// a ktb that can.
+    #[test]
+    fn kill_listed_keeps_the_line_of_its_own_session() {
+        let dir = std::env::temp_dir().join(format!("ktesio-kill-own-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("run.pids");
+        ktesio_model::signal::list(&file, std::process::id());
+        let line = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("1 5\n{line}")).unwrap();
+        assert_eq!(kill_listed(&file), Left { ended: 0, kept: 1 });
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), line);
     }
 
     /// int-xnc5a1#ac9: a reaped pid comes off a pids file whether its line
@@ -2496,6 +2616,35 @@ mod tests {
         let route = r#"{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}"#;
         assert_eq!(api_error(&Runner::Opencode, route), None);
         assert_eq!(api_error(&Runner::Codex { profile: false }, claude), None);
+    }
+
+    /// int-7kc2k6#ac10: a symlink at `.ktesio/cache/prompt-<pid>.md` is
+    /// replaced with a new file rather than followed, so a cloned repo
+    /// cannot send the prompt to a path outside the checkout.
+    #[cfg(unix)]
+    #[test]
+    fn place_prompt_replaces_a_symlink_instead_of_following_it() {
+        let dir = std::env::temp_dir().join(format!("ktesio-prompt-link-{}", std::process::id()));
+        let _rm = Rm(dir.clone());
+        let root = dir.join("repo");
+        let cache = root.join(".ktesio/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, "keep\n").unwrap();
+        let link = cache.join(format!("prompt-{}.md", std::process::id()));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let runner = Runner::Zcode(vec!["zcode".into()]);
+        let mut argv = runner.argv("fast", &Tier::new("default", ""));
+        let prompt = "x".repeat(ARG_PROMPT + 1);
+        let (on_stdin, pf) = place_prompt(&runner, &mut argv, &root, &prompt).unwrap();
+        assert!(!on_stdin);
+        assert!(pf.is_some());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), prompt);
+        drop(pf);
+        assert!(!link.exists());
     }
 
     /// How many `ping.exe` run now.
