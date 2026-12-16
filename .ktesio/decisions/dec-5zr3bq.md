@@ -12,12 +12,12 @@ Each script that measures `ktb` itself (cold start, pack, recall, scale, system 
 
 Why artifacts: they need no new service, no commit by a bot, no branch to push to and no token that writes. 90 days is the longest a public repo keeps them.
 
-Why a baseline in days and not the last N runs: main got 85 to 110 commits a week in early December 2026, up to 45 in a day, and its last 30 green runs spanned 36 hours. A rise from the middle of the week is in all 30 by Monday, and reads 1.0 times. A baseline older than the last look holds none of it. One run a day keeps the downloads at 60 at most, and a busy day weighs no more than a quiet one. A rise that is meant keeps the job red for about five weeks, until half the baseline has it.
+Why a baseline in days and not the last N runs: main got 85 to 110 commits a week in early December 2026, up to 47 in a day, and its last 30 green runs spanned 36 hours. A rise from the middle of the week is in all 30 by Monday, and reads 1.0 times. A baseline older than the last look holds none of it. One run a day keeps the downloads at 60 at most, and a busy day weighs no more than a quiet one. A rise that is meant keeps the job red for about five weeks, until half the baseline has it.
 
 Why 2 times: hosted runners come in kinds, and the same code's `status` CPU is 5.3 ms on one and up to 10.5 ms on another (dec-ghxnrr). Seven runs on the slower kind would pass 1.5 times with nothing changed. Sizes do not depend on the runner.
 
 Limits:
 - Binary size: under 28 MB on Linux, 10% over the 25.34 MB CI built on 2026-12-13, in `scripts/cold-start.py`. Not limited elsewhere, where the file format adds its own size.
-- Peak memory: `PEAK_LIMITS_MB` in `scripts/bench-scale.py` is empty until CI has printed a figure. Set `sync (first), 5000 files` at 1.25 times that figure. An arm64 container gave 44 MB, which says nothing exact about the x86_64 runner.
+- Peak memory: the first sync of 5,000 files stays under 70 MB on Linux, `PEAK_LIMITS_MB` in `scripts/bench-scale.py`. It is loose on purpose: v0.0.35 gave 44 to 48 MB in containers, and the CI runner has printed no figure yet. Once it has, the limit becomes 1.25 times that. Holding every file's text, the fault it is there for, would pass it many times over.
 
 Not chosen: a data branch or file on main, which needs a bot that pushes past the signed-commit rule; an issue opened by the workflow, which needs a write token where a failed run already tells the owner; comparing each pull request with main, whose runner may be of another kind.

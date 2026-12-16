@@ -11,7 +11,7 @@ Usage: bench-trend.py show FILE  one run's figures as a Markdown table
        bench-trend.py DIR        compare them: DIR/<run id>/bench.jsonl
 The median of the last 7 runs is held against the median of a baseline: the
 last run of each day, from 7 to 60 days before the newest run. Days and not a
-count of runs, because main gets from 1 to 45 runs a day and the job looks once
+count of runs, because main gets from none to 47 runs a day and the job looks once
 a week: the baseline has to be older than the last look.
 Exit for DIR: 1 when that rise is at least 2 times for a time, or 1.25 times
 for a size in MB. With under 7 days in the baseline it only shows.

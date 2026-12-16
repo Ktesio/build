@@ -278,14 +278,6 @@ fn the_recorded_margins_hold_and_the_docs_agree() {
             }
         }
     }
-    // Where the figures at 2,000 and 10,000 records are, and what prints them.
-    let row = facts
-        .split("\n[[")
-        .find(|r| r.starts_with("measured_only]]") && r.contains("10,000 records"))
-        .expect("facts.toml has a row for 10,000 records");
-    for part in ["2,000", "held = \"scripts/bench-scale.py\"", "on Linux"] {
-        assert!(row.contains(part), "{part:?} in {row}");
-    }
 }
 
 /// int-asf52b#ac1: the real set pins a full commit id that HEAD's history

@@ -33,9 +33,10 @@ TIERS = {"pr": ([400, 2000], [500, 5000]), "full": ([400, 2000, 10_000], [1000, 
 # Empty: measured only. The change that makes a command stop growing with the
 # repo adds its ratio here, from the figures CI prints (dec-tbrb4j).
 LIMITS = {}
-# {"command, size axis": MB}. Set one at 1.25 times the figure CI prints for it
-# (dec-5zr3bq); "sync (first), 5000 files" is the one to start with.
-PEAK_LIMITS_MB = {}
+# {"command, size axis": MB}, for the platform CI measures (dec-5zr3bq). A loose
+# first limit: v0.0.35 peaks at 44 to 48 MB in Linux containers. Set it to 1.25
+# times the figure CI prints once there is one.
+PEAK_LIMITS_MB = {"sync (first), 5000 files": 70} if sys.platform == "linux" else {}
 # ru_maxrss in a megabyte: bytes on macOS, kilobytes elsewhere.
 RSS_UNIT = 1e6 if sys.platform == "darwin" else 1e3
 

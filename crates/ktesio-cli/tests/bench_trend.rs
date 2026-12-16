@@ -222,6 +222,25 @@ fn a_peak_over_its_limit_fails() {
     assert!(over.contains(" MB (limit 0.1 MB, OVER)\n"), "{over}");
     let (code, under) = run("100000");
     assert_eq!(code, Some(0), "{under}");
+
+    // The limit `ci` holds, and the site states: a name the script prints at
+    // a size of the small tier.
+    let source = std::fs::read_to_string(root().join("scripts/bench-scale.py")).unwrap();
+    assert!(source.contains(
+        r#"PEAK_LIMITS_MB = {"sync (first), 5000 files": 70} if sys.platform == "linux""#
+    ));
+    assert!(source.contains(r#""pr": ([400, 2000], [500, 5000])"#));
+    assert!(
+        under.contains("\n10 files: sync (first) median "),
+        "{under}"
+    );
+    let facts = std::fs::read_to_string(root().join("docs/data/facts.toml")).unwrap();
+    let row = facts
+        .split("\n[[")
+        .find(|r| r.starts_with("ceilings]]") && r.contains("scripts/bench-scale.py"))
+        .expect("facts.toml has a ceilings row for peak memory");
+    assert!(row.contains("5,000 source files"), "{row}");
+    assert!(row.contains("limit = \"under 70 MB on Linux\""), "{row}");
 }
 
 /// int-asf52b#ac13: each run of `ci` shows and keeps its figures, and the
