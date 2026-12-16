@@ -3,26 +3,15 @@
 
 use std::path::Path;
 
-use ktesio_model::{Error, Repo, Result, git};
+use ktesio_model::{Error, Repo, Result, git, git_write};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 
 use crate::st;
 
-/// Run git in `root`; stdout on success, else the first line of its stderr
-/// (empty when it said nothing), without control characters.
+/// [`git_write`], with git's own first line for an error.
 fn run(root: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-    }
-    Err(first_line(&String::from_utf8_lossy(&out.stderr)))
+    git_write(root, args).map_err(|e| e.line)
 }
 
 /// The first line git wrote to stderr (empty when it said nothing),
@@ -89,10 +78,10 @@ fn tail(why: &str) -> String {
 
 /// A revert, cherry-pick, merge or rebase the person started and has not
 /// finished: `git revert --abort` would cancel it.
-fn in_progress(root: &Path) -> Option<&'static str> {
+fn in_progress(root: &Path) -> Result<Option<&'static str>> {
     let dir = git(root, &["rev-parse", "--absolute-git-dir"])?;
-    let dir = Path::new(dir.trim());
-    [
+    let dir = Path::new(dir.trim_end_matches(['\r', '\n']));
+    Ok([
         ("REVERT_HEAD", "a revert"),
         ("CHERRY_PICK_HEAD", "a cherry-pick"),
         ("MERGE_HEAD", "a merge"),
@@ -102,18 +91,20 @@ fn in_progress(root: &Path) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|(f, _)| dir.join(f).exists())
-    .map(|(_, what)| what)
+    .map(|(_, what)| what))
 }
 
 /// Nothing may be in progress and no tracked file changed: either would end
-/// up in the revert, or be cancelled by its abort.
+/// up in the revert, or be cancelled by its abort. Git must be in this
+/// checkout.
 pub(crate) fn require_clean(root: &Path) -> Result<()> {
-    if let Some(what) = in_progress(root) {
+    ktesio_model::own_checkout(root)?;
+    if let Some(what) = in_progress(root)? {
         return Err(Error::usage(format!(
             "{what} is in progress; finish or abort it before reverting"
         )));
     }
-    let dirty = git(root, &["status", "--porcelain", "--untracked-files=no"]).unwrap_or_default();
+    let dirty = git(root, &["status", "--porcelain", "--untracked-files=no"])?;
     if dirty.trim().is_empty() {
         Ok(())
     } else {
@@ -130,17 +121,16 @@ pub(crate) fn refuse_unsafe(root: &Path, commits: &[String]) -> Result<()> {
     let mut paths: Vec<String> = Vec::new();
     for c in commits {
         let short = &c[..c.len().min(12)];
-        let parents = run(root, &["rev-list", "--parents", "-n1", c]).unwrap_or_default();
+        let parents = git(root, &["rev-list", "--parents", "-n1", c])?;
         if parents.split_whitespace().count() > 2 {
             return Err(Error::usage(format!(
                 "{short} is a merge commit; revert it by hand with -m"
             )));
         }
-        let files = run(
+        let files = git(
             root,
             &["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", c],
-        )
-        .unwrap_or_default();
+        )?;
         for f in files.split('\0').filter(|f| !f.is_empty()) {
             if !paths.iter().any(|p| p == f) {
                 paths.push(f.to_string());
@@ -159,7 +149,7 @@ pub(crate) fn refuse_unsafe(root: &Path, commits: &[String]) -> Result<()> {
             "--",
         ];
         a.extend(chunk.iter().map(String::as_str));
-        let out = run(root, &a).unwrap_or_default();
+        let out = git(root, &a)?;
         ignored.extend(
             out.split('\0')
                 .filter(|f| !f.is_empty())
@@ -207,9 +197,9 @@ pub(crate) fn revert_keep_records(
         if !add.is_empty() {
             let mut a = vec!["reset", "-q", "--"];
             a.extend(add);
-            let _ = git(root, &a);
+            let _ = git_write(root, &a);
         }
-        let _ = git(root, &["revert", "--abort"]);
+        let _ = git_write(root, &["revert", "--abort"]);
         match run(root, &["reset", "-q", "--merge", head]) {
             Ok(_) => f,
             Err(w) => Fail::Stuck(Box::new(f), w),
@@ -224,7 +214,7 @@ pub(crate) fn revert_keep_records(
         root,
         &["diff", "--cached", "--quiet", "HEAD", "--", ".ktesio"],
     )
-    .is_none()
+    .is_err()
     {
         let restore = [
             "restore",
@@ -241,7 +231,7 @@ pub(crate) fn revert_keep_records(
         a.extend(add);
         run(root, &a).map_err(|w| undo(Fail::Step("git add", w)))?;
     }
-    if git(root, &["diff", "--cached", "--quiet", "HEAD"]).is_some() {
+    if git(root, &["diff", "--cached", "--quiet", "HEAD"]).is_ok() {
         return Err(undo(Fail::Nothing));
     }
     let limit = crate::bounded::limit_in(root);
@@ -281,7 +271,7 @@ pub fn revert_slice(
     if !known {
         return Err(Error::usage(format!("unknown slice {slice}")));
     }
-    let history = ktesio_model::slice_history(&repo.root, slice);
+    let history = ktesio_model::slice_history(&repo.root, slice)?;
     let listed = &history.commits;
     let mut want = Vec::new();
     for s in shas {
@@ -289,7 +279,7 @@ pub fn revert_slice(
         let full = if s.starts_with('-') || s.is_empty() {
             None
         } else {
-            git(&repo.root, &["rev-parse", "--verify", "--quiet", &spec])
+            ktesio_model::git_find(&repo.root, &["rev-parse", "--verify", "--quiet", &spec])?
         };
         let Some(full) = full.map(|f| f.trim().to_string()) else {
             return Err(Error::usage(format!("unknown or ambiguous commit {s}")));

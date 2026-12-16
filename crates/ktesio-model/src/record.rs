@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::newer;
 use crate::util::{is_id_char, new_id};
 
 pub const KTESIO_DIR: &str = ".ktesio";
@@ -33,6 +34,10 @@ pub enum Kind {
     Question,
     Lesson,
     Control,
+    /// A kind this build has no name for, in a record a newer `ktb` wrote
+    /// ([`Record::newer`]). Not in [`Kind::ALL`], and never written.
+    #[serde(skip_deserializing)]
+    Unknown,
 }
 
 impl Kind {
@@ -55,6 +60,7 @@ impl Kind {
             Kind::Question => "question",
             Kind::Lesson => "lesson",
             Kind::Control => "control",
+            Kind::Unknown => "unknown",
         }
     }
 
@@ -68,6 +74,7 @@ impl Kind {
             Kind::Question => "qst",
             Kind::Lesson => "les",
             Kind::Control => "ctl",
+            Kind::Unknown => "",
         }
     }
 
@@ -81,6 +88,7 @@ impl Kind {
             Kind::Question => "questions",
             Kind::Lesson => "lessons",
             Kind::Control => "controls",
+            Kind::Unknown => "",
         }
     }
 
@@ -150,6 +158,22 @@ pub struct Record {
     pub body: String,
     /// Path relative to the repo root, `/`-separated.
     pub path: String,
+    /// What a newer `ktb` wrote in it that this build does not know, each
+    /// as a few words (``field `x` ``). Empty in a record read whole. One
+    /// with any is never written anew from what was read
+    /// ([`Repo::refuse_rewrite`]).
+    pub newer: Vec<String>,
+}
+
+impl Record {
+    /// [`Record::newer`] as a short list.
+    pub fn unknown(&self) -> String {
+        let more = match self.newer.len() {
+            0..=3 => String::new(),
+            n => format!(" and {} more", n - 3),
+        };
+        format!("{}{more}", self.newer[..self.newer.len().min(3)].join(", "))
+    }
 }
 
 /// `+++\n<toml>\n+++\n<body>`. CRLF files are accepted.
@@ -161,21 +185,26 @@ pub fn parse(text: &str) -> Result<(Meta, String)> {
     } else {
         text
     };
+    let (front, body) = split(text)?;
+    let meta: Meta = toml::from_str(front).map_err(|e| Error::usage(e.message().to_string()))?;
+    Ok((meta, body.trim().to_string()))
+}
+
+/// A record file's front matter and body, its line ends `\n`.
+pub(crate) fn split(text: &str) -> Result<(&str, &str)> {
     let rest = text
         .strip_prefix("+++\n")
         .ok_or_else(|| Error::usage("missing +++ front matter"))?;
-    let (front, body) = match rest.find("\n+++") {
+    match rest.find("\n+++") {
         Some(i) => {
             let after = &rest[i + 4..];
             if !(after.is_empty() || after.starts_with('\n')) {
                 return Err(Error::usage("front matter must close with a +++ line"));
             }
-            (&rest[..=i], after.strip_prefix('\n').unwrap_or(after))
+            Ok((&rest[..=i], after.strip_prefix('\n').unwrap_or(after)))
         }
-        None => return Err(Error::usage("unclosed +++ front matter")),
-    };
-    let meta: Meta = toml::from_str(front).map_err(|e| Error::usage(e.message().to_string()))?;
-    Ok((meta, body.trim().to_string()))
+        None => Err(Error::usage("unclosed +++ front matter")),
+    }
 }
 
 pub fn render(meta: &Meta, body: &str) -> String {
@@ -194,10 +223,16 @@ pub fn render(meta: &Meta, body: &str) -> String {
 }
 
 pub fn valid_id(id: &str) -> bool {
-    id.len() == 10
-        && Kind::from_id(id).is_some()
-        && id.as_bytes()[3] == b'-'
-        && id.as_bytes()[4..].iter().copied().all(is_id_char)
+    Kind::from_id(id).is_some() && well_formed(id)
+}
+
+/// Whether `id` has the shape of a record id, its prefix a kind's or not.
+pub(crate) fn well_formed(id: &str) -> bool {
+    let b = id.as_bytes();
+    b.len() == 10
+        && b[..3].iter().all(u8::is_ascii_lowercase)
+        && b[3] == b'-'
+        && b[4..].iter().copied().all(is_id_char)
 }
 
 /// Superseded id -> the live record it now stands for, following the
@@ -362,8 +397,17 @@ fn closest_rel(rel: &str) -> Option<&'static str> {
 
 /// Format rules, independent of other records.
 pub fn validate(meta: &Meta, body: &str) -> Result<()> {
+    rules(meta, body, false)
+}
+
+/// [`validate`]; with `newer`, for a record a newer `ktb` wrote: a kind, a
+/// relation and an id prefix may be ones this build does not have.
+pub(crate) fn rules(meta: &Meta, body: &str, newer: bool) -> Result<()> {
     let bad = |m: String| Err(Error::usage(format!("{}: {m}", meta.id)));
-    if !valid_id(&meta.id) || Kind::from_id(&meta.id) != Some(meta.kind) {
+    let an_id = |id: &str| valid_id(id) || (newer && well_formed(id));
+    let a_rel = |rel: &str| RELS.contains(&rel) || (newer && !rel.is_empty());
+    let unknown = newer && meta.kind == Kind::Unknown;
+    if !an_id(&meta.id) || (!unknown && Kind::from_id(&meta.id) != Some(meta.kind)) {
         return bad(format!(
             "id must be {}-<6 base32 chars>",
             meta.kind.prefix()
@@ -389,7 +433,7 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
     }
     for l in &meta.links {
         match l.split_once(':') {
-            Some((rel, id)) if RELS.contains(&rel) && valid_id(id) => {}
+            Some((rel, id)) if a_rel(rel) && an_id(id) => {}
             Some((rel, _)) if !rel.is_empty() && !RELS.contains(&rel) => {
                 let near = closest_rel(rel)
                     .map(|r| format!(" (closest: {r})"))
@@ -407,11 +451,7 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
             }
         }
     }
-    if let Some(s) = meta
-        .supersedes
-        .iter()
-        .find(|s| !valid_id(s) || **s == meta.id)
-    {
+    if let Some(s) = meta.supersedes.iter().find(|s| !an_id(s) || **s == meta.id) {
         return bad(format!("supersedes {s:?} is not another record id"));
     }
     if let Some(p) = meta
@@ -429,6 +469,10 @@ pub fn validate(meta: &Meta, body: &str) -> Result<()> {
         .find(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
     {
         return bad(format!("tag {t:?} must be [a-z0-9-]"));
+    }
+    if unknown {
+        // Which fields its kind takes is not known here.
+        return Ok(());
     }
     if !matches!(meta.severity.as_str(), "" | "error" | "warn") {
         return bad("severity must be error or warn".into());
@@ -484,6 +528,10 @@ struct Cache {
 struct Loaded {
     stamp: Stamp,
     trusted: bool,
+    /// The newer `ktb` the repo's stamp named, when some file did not read
+    /// whole: whether such a file loads hangs on it. `None` when every file
+    /// did, so the stamp was not read.
+    by: Option<Option<String>>,
     ok: Vec<Record>,
     bad: Vec<Invalid>,
 }
@@ -570,9 +618,9 @@ impl Repo {
         self.cache.parsed.load(Ordering::Relaxed)
     }
 
-    /// The `.md` entries of kind `k`'s folder, sorted by name.
-    fn stamp(&self, k: Kind) -> Result<Stamp> {
-        let rd = match fs::read_dir(self.kind_dir(k)) {
+    /// The `.md` entries of a record folder, sorted by name.
+    fn stamp(&self, dir: &Path) -> Result<Stamp> {
+        let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -610,6 +658,22 @@ impl Repo {
             return Ok(None);
         }
         let mut out = String::new();
+        let list = |out: &mut String, dir: &str, stamp: &[Entry]| {
+            for e in stamp {
+                if e.link || e.racy(now) {
+                    return false;
+                }
+                let mt = e
+                    .modified
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                out.push_str(&format!(
+                    "{dir}/{}\t{}\t{mt}\t{}\t{}.{}\n",
+                    e.name, e.len, e.ino, e.changed.0, e.changed.1
+                ));
+            }
+            true
+        };
         let mut seen: Vec<Kind> = Vec::new();
         for &k in kinds {
             if seen.contains(&k) {
@@ -619,28 +683,23 @@ impl Repo {
             if link(&self.kind_dir(k)) {
                 return Ok(None);
             }
-            let Some(stamp) = self.stamp(k)? else {
+            let Some(stamp) = self.stamp(&self.kind_dir(k))? else {
                 out.push_str(&format!("{} -\n", k.dir()));
                 continue;
             };
-            for e in &stamp {
-                if e.link || e.racy(now) {
+            if !list(&mut out, k.dir(), &stamp) {
+                return Ok(None);
+            }
+        }
+        // Whether a record this build does not know whole loads hangs on
+        // the stamp, so a newer one is part of the listing.
+        if let Some(v) = crate::stamp_newer(&self.root) {
+            for (dir, stamp) in self.foreign_dirs() {
+                if !list(&mut out, &dir, &stamp) {
                     return Ok(None);
                 }
-                let mt = e
-                    .modified
-                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                out.push_str(&format!(
-                    "{}/{}\t{}\t{mt}\t{}\t{}.{}\n",
-                    k.dir(),
-                    e.name,
-                    e.len,
-                    e.ino,
-                    e.changed.0,
-                    e.changed.1
-                ));
             }
+            out.push_str(&format!("newer {v}\n"));
         }
         Ok(Some(out))
     }
@@ -649,7 +708,7 @@ impl Repo {
     /// since the last `load`, or when that listing was not trusted.
     fn load_kind(&self, k: Kind) -> Result<Arc<Loaded>> {
         let now = SystemTime::now();
-        let stamp = self.stamp(k)?;
+        let stamp = self.stamp(&self.kind_dir(k))?;
         if let Some(l) = self
             .cache
             .kinds
@@ -658,12 +717,16 @@ impl Repo {
             .and_then(|m| m.get(&k).cloned())
             && l.trusted
             && l.stamp == stamp
+            && l.by
+                .as_ref()
+                .is_none_or(|b| *b == crate::stamp_newer(&self.root))
         {
             return Ok(l);
         }
         let trusted = stamp.iter().flatten().all(|e| !e.link && !e.racy(now));
         let mut ok = Vec::new();
         let mut bad = Vec::new();
+        let mut by = None;
         for e in stamp.iter().flatten() {
             let name = e.name.strip_suffix(".md").unwrap_or(&e.name);
             let rel = Self::rel(k, name);
@@ -694,13 +757,21 @@ impl Repo {
                 if m.id != name || m.kind != k {
                     return Err(Error::usage("id or kind does not match its file path"));
                 }
-                Ok((m, b))
+                Ok((m, b, Vec::new()))
+            });
+            let parsed = parsed.or_else(|e| {
+                let by = by.get_or_insert_with(|| crate::stamp_newer(&self.root));
+                by.as_ref()
+                    .and_then(|_| newer::read(&text))
+                    .filter(|(m, ..)| m.id == name && (m.kind == k || m.kind == Kind::Unknown))
+                    .ok_or_else(|| newer::hint(e))
             });
             match parsed {
-                Ok((meta, body)) => ok.push(Record {
+                Ok((meta, body, newer)) => ok.push(Record {
                     meta,
                     body,
                     path: rel,
+                    newer,
                 }),
                 Err(e) => bad.push((rel, e.msg().to_string())),
             }
@@ -708,6 +779,7 @@ impl Repo {
         let l = Arc::new(Loaded {
             stamp,
             trusted,
+            by,
             ok,
             bad,
         });
@@ -758,11 +830,23 @@ impl Repo {
         }
         match self.read(&self.root.join(&rel)) {
             Ok(t) => {
-                let (meta, body) = parse(&t).map_err(|e| Error::usage(format!("{rel}: {e}")))?;
+                let whole = parse(&t);
+                let fine = whole.as_ref().is_ok_and(|(m, b)| validate(m, b).is_ok());
+                let part = (!fine && crate::stamp_newer(&self.root).is_some())
+                    .then(|| newer::read(&t))
+                    .flatten();
+                let (meta, body, newer) = match (part, whole) {
+                    (Some(p), _) => p,
+                    (None, Ok((m, b))) => (m, b, Vec::new()),
+                    (None, Err(e)) => {
+                        return Err(Error::usage(format!("{rel}: {}", newer::hint(e))));
+                    }
+                };
                 Ok(Some(Record {
                     meta,
                     body,
                     path: rel,
+                    newer,
                 }))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -782,10 +866,85 @@ impl Repo {
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not UTF-8"))
     }
 
+    /// The folders under `.ktesio/` that may hold records of kinds this
+    /// build does not have, each with its listing: none unless the repo's
+    /// stamp names a newer `ktb`.
+    fn foreign_dirs(&self) -> Vec<(String, Vec<Entry>)> {
+        if crate::stamp_newer(&self.root).is_none() {
+            return Vec::new();
+        }
+        let dir = self.root.join(KTESIO_DIR);
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n != "cache" && !Kind::ALL.iter().any(|k| k.dir() == n))
+            .collect();
+        names.sort_unstable();
+        names
+            .into_iter()
+            .filter_map(|n| {
+                let mut l = self.stamp(&dir.join(&n)).ok()??;
+                l.retain(|e| e.name.strip_suffix(".md").is_some_and(newer::foreign_id));
+                (!l.is_empty()).then_some((n, l))
+            })
+            .collect()
+    }
+
+    /// The records of kinds this build does not have, in a repo a newer
+    /// `ktb` set up: what they supersede is superseded. One that does not
+    /// read is left to the `ktb` that knows its kind.
+    fn foreign(&self, base: Option<&Path>) -> Vec<Record> {
+        if linked_out(&self.root.join(KTESIO_DIR), base) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (dir, list) in self.foreign_dirs() {
+            for e in list {
+                let path = format!("{KTESIO_DIR}/{dir}/{}", e.name);
+                let Ok(text) = self.read(&self.root.join(&path)) else {
+                    continue;
+                };
+                if let Some((meta, body, newer)) = newer::read(&text)
+                    && meta.kind == Kind::Unknown
+                    && e.name.strip_suffix(".md") == Some(&meta.id)
+                {
+                    out.push(Record {
+                        meta,
+                        body,
+                        path,
+                        newer,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// An error when one of the records `ids` holds something this build
+    /// does not know: written anew from what was read here, it would lose
+    /// that.
+    pub fn refuse_rewrite(&self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            let Some(r) = self.get(id)?.filter(|r| !r.newer.is_empty()) else {
+                continue;
+            };
+            return Err(Error::env(format!(
+                "{id} holds what this ktb ({}) does not know: {}. A record written from it here would lose that. Run `ktb update` (or move the mise pin) first",
+                crate::VERSION,
+                r.unknown()
+            )));
+        }
+        Ok(())
+    }
+
     /// All records of the given kinds, sorted by id. Files that fail to
     /// parse or validate are returned separately as `(path, reason)`.
     /// A kind whose folder lists the same files, sizes and modified times
-    /// as at the last load is not parsed again.
+    /// as at the last load is not parsed again. Asked for every kind, it
+    /// also gives the records of kinds only a newer `ktb` has.
     pub fn load(&self, kinds: &[Kind]) -> Result<(Vec<Record>, Vec<Invalid>)> {
         let mut ok = Vec::new();
         let mut bad = Vec::new();
@@ -807,6 +966,9 @@ impl Repo {
             let l = self.load_kind(k)?;
             ok.extend(l.ok.iter().cloned());
             bad.extend(l.bad.iter().cloned());
+        }
+        if Kind::ALL.iter().all(|k| seen.contains(k)) {
+            ok.extend(self.foreign(base.as_deref()));
         }
         ok.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
         Ok((ok, bad))
@@ -843,6 +1005,7 @@ impl Repo {
             meta,
             body: body.trim().to_string(),
             path: rel,
+            newer: Vec::new(),
         })
     }
 }
@@ -984,6 +1147,7 @@ mod tests {
             },
             body: String::new(),
             path: String::new(),
+            newer: Vec::new(),
         };
         let h = heads(&[
             rec("int-aaaaa1", "2026-11-01", &[]),

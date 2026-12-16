@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, git};
+use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, git_history};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,11 @@ pub struct StatusMove {
 }
 
 /// Intent records committed since `since` that changed an intent's status.
-fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Vec<StatusMove> {
+fn status_moves(
+    repo: &Repo,
+    records: &[ktesio_model::Record],
+    since: i64,
+) -> Result<Vec<StatusMove>> {
     let mut args = vec!["log".to_string(), "--no-show-signature".to_string()];
     args.extend(since_arg(since));
     args.extend(
@@ -99,9 +103,7 @@ fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Ve
         .map(String::from),
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(log) = git(&repo.root, &args) else {
-        return Vec::new();
-    };
+    let log = git_history(&repo.root, &args)?;
     let word = |r: &ktesio_model::Record| {
         r.meta
             .tags
@@ -149,7 +151,7 @@ fn status_moves(repo: &Repo, records: &[ktesio_model::Record], since: i64) -> Ve
             by,
         });
     }
-    out
+    Ok(out)
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -214,7 +216,7 @@ fn since_arg(since: i64) -> Option<String> {
 }
 
 /// Commits since `since` that carry Ktesio Build trailers.
-fn built(repo: &Repo, since: i64) -> Vec<Built> {
+fn built(repo: &Repo, since: i64) -> Result<Vec<Built>> {
     let mut args = vec!["log".to_string(), "--no-show-signature".to_string()];
     args.extend(since_arg(since));
     args.extend([
@@ -223,10 +225,9 @@ fn built(repo: &Repo, since: i64) -> Vec<Built> {
         "--format=%h%x1f%s%x1f%b%x1e".into(),
     ]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(log) = git(&repo.root, &args) else {
-        return Vec::new();
-    };
-    log.split('\x1e')
+    let log = git_history(&repo.root, &args)?;
+    let commits = log
+        .split('\x1e')
         .filter_map(|c| {
             let mut it = c.splitn(3, '\x1f');
             let sha = record_sha(it.next()?);
@@ -245,7 +246,8 @@ fn built(repo: &Repo, since: i64) -> Vec<Built> {
                     .collect(),
             })
         })
-        .collect()
+        .collect();
+    Ok(commits)
 }
 
 /// The sha that starts a `%H%x1f...%x1e` log record: its last line, so
@@ -257,9 +259,9 @@ fn record_sha(field: &str) -> String {
 
 /// Commits whose message holds `grep`, newest first, with the assumptions
 /// their `Ktesio-Assumption:` trailers name: (sha, subject, assumptions).
-fn assumption_commits(repo: &Repo, grep: &str) -> Vec<(String, String, Vec<String>)> {
+fn assumption_commits(repo: &Repo, grep: &str) -> Result<Vec<(String, String, Vec<String>)>> {
     let grep = format!("--grep={grep}");
-    let log = git(
+    let log = git_history(
         &repo.root,
         &[
             "log",
@@ -268,9 +270,8 @@ fn assumption_commits(repo: &Repo, grep: &str) -> Vec<(String, String, Vec<Strin
             &grep,
             "--format=%H%x1f%s%x1f%b%x1e",
         ],
-    )
-    .unwrap_or_default();
-    parse_assumption_log(&log)
+    )?;
+    Ok(parse_assumption_log(&log))
 }
 
 fn parse_assumption_log(log: &str) -> Vec<(String, String, Vec<String>)> {
@@ -295,8 +296,8 @@ fn parse_assumption_log(log: &str) -> Vec<(String, String, Vec<String>)> {
 /// however the trailer is spaced. Git preselects on the bare id, which
 /// every such commit holds, so this keeps the commits `rollback_counts`
 /// counts for `asm`.
-pub fn rollback_list(repo: &Repo, asm: &str) -> Vec<(String, String)> {
-    rollback_filter(assumption_commits(repo, asm), asm)
+pub fn rollback_list(repo: &Repo, asm: &str) -> Result<Vec<(String, String)>> {
+    Ok(rollback_filter(assumption_commits(repo, asm)?, asm))
 }
 
 fn rollback_filter(
@@ -312,14 +313,14 @@ fn rollback_filter(
 
 /// How many commits each assumption has built on it, by the same rule as
 /// `rollback_list`, from one walk of history rather than one per assumption.
-fn rollback_counts(repo: &Repo) -> HashMap<String, usize> {
+fn rollback_counts(repo: &Repo) -> Result<HashMap<String, usize>> {
     let mut n = HashMap::new();
-    for (_, _, asms) in assumption_commits(repo, "Ktesio-Assumption:") {
+    for (_, _, asms) in assumption_commits(repo, "Ktesio-Assumption:")? {
         for a in asms {
             *n.entry(a).or_insert(0) += 1;
         }
     }
-    n
+    Ok(n)
 }
 
 pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Result<DigestOut> {
@@ -333,7 +334,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     };
     let mut out = DigestOut {
         since,
-        built: built(repo, since),
+        built: built(repo, since)?,
         ..Default::default()
     };
     let drift = check(
@@ -354,14 +355,14 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     let (records, _) = repo.load(&Kind::ALL)?;
     out.statuses = ktesio_model::status_table(&repo.root, &records);
     if out.statuses.is_some() {
-        out.moves = status_moves(repo, &records, since);
+        out.moves = status_moves(repo, &records, since)?;
     }
     let act = active(&records);
     let waiting = leashes(store, &act)?;
     let counts = if waiting.is_empty() {
         HashMap::new()
     } else {
-        rollback_counts(repo)
+        rollback_counts(repo)?
     };
     for (id, used, leash) in waiting {
         let r = act.iter().find(|r| r.meta.id == id).expect("active");
@@ -496,6 +497,10 @@ fn settle(
     if r.meta.kind != Kind::Assumption {
         return Err(Error::usage(format!("{asm} is not an assumption")));
     }
+    // The decision an accepted one becomes copies it.
+    if held {
+        repo.refuse_rewrite(&[asm.to_string()])?;
+    }
     let (records, _) = repo.load(&Kind::ALL)?;
     if let Some(by) = records
         .iter()
@@ -575,11 +580,13 @@ const QUOTE_ROOM: usize = 8000;
 /// The assumption holds: it becomes a decision that supersedes it.
 pub fn accept(repo: &Repo, asm: &str, note: &str) -> Result<SettleOut> {
     let r = repo.get(asm)?.map(|r| r.meta.title).unwrap_or_default();
+    // Read first, so a git that fails leaves the assumption unsettled.
+    let commits = rollback_list(repo, asm)?;
     let (_, d) = settle(repo, asm, r, note, true)?;
     Ok(SettleOut {
         id: d.meta.id,
         path: d.path,
-        commits: rollback_list(repo, asm).into_iter().map(|c| c.0).collect(),
+        commits: commits.into_iter().map(|c| c.0).collect(),
         reverted: false,
     })
 }
@@ -598,7 +605,7 @@ pub fn reject(
         .get(asm)?
         .map(|r| format!("Rejected: {}", r.meta.title))
         .unwrap_or_default();
-    let commits: Vec<String> = rollback_list(repo, asm).into_iter().map(|c| c.0).collect();
+    let commits: Vec<String> = rollback_list(repo, asm)?.into_iter().map(|c| c.0).collect();
     if revert && !commits.is_empty() {
         require_clean(&repo.root)?;
         refuse_unsafe(&repo.root, &commits)?;

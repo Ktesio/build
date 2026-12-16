@@ -41,6 +41,10 @@ pub struct StatusOut {
     /// review, from commit trailers: the same in every checkout of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::branch::BranchSlice>,
+    /// Why git gave no answer in a git checkout: nothing counts as cited or
+    /// built then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -102,21 +106,32 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     // The branch's slice comes from git, read while progress runs. A repo
     // with no intent has built nothing to review.
     let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
-    let ((next, left, statuses), review) = std::thread::scope(|s| {
+    let (p, review) = std::thread::scope(|s| {
         let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
         (p, review.and_then(|h| h.join().ok().flatten()))
     });
+    // Git said nothing: no state of the repo to report, and the next call
+    // would hang as long.
+    if let Some(e) = &p.git
+        && e.fault == crate::GitFault::TimedOut
+    {
+        return Err(e.clone().into());
+    }
     Ok(StatusOut {
         host: host.map(str::to_string),
         tiers,
         synced,
         open,
-        next,
-        left,
-        statuses,
+        next: p.next,
+        left: p.left,
+        statuses: p.table,
         skills: a.skills,
         review,
+        git: p
+            .git
+            .filter(|_| crate::in_git(&repo.root))
+            .map(|e| e.to_string()),
         findings: bad.len(),
         invalid: bad
             .into_iter()
@@ -134,11 +149,7 @@ fn progress(
     a: &StatusArgs,
     open: &Open,
     findings: usize,
-) -> (
-    crate::progress::Next,
-    Option<crate::progress::Left>,
-    Option<crate::progress::StatusTable>,
-) {
+) -> crate::progress::Progress {
     crate::progress::progress(
         &repo.root,
         records,
@@ -290,6 +301,10 @@ pub struct RecallOut {
     /// of the next page.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub page: String,
+    /// Git did not list the files, so a text search read the index as last
+    /// synced; with git's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// A text search's page size (default 10) and how many matches to fetch
@@ -339,7 +354,9 @@ fn first_line(body: &str) -> Option<String> {
 }
 
 fn item(r: Record, full: bool, superseded: bool, heads: &HashMap<String, String>) -> RecallItem {
-    let Record { meta, body, path } = r;
+    let Record {
+        meta, body, path, ..
+    } = r;
     // A superseded record's links are history: nothing reads them.
     let followed = meta
         .links
@@ -439,6 +456,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
             more: 0,
             total: 0,
             page: format!("{}-{end} of more matches, next skip {end}", skip + 1),
+            warning: None,
         });
     }
     let page = page_note(skip, shown, total);
@@ -448,6 +466,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
         more,
         total: if page.is_empty() { 0 } else { total },
         page,
+        warning: None,
     })
 }
 
@@ -617,6 +636,19 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
             "the title is {} bytes, over the {max} allowed: shorten it and put the detail in the body",
             title.len()
         )));
+    }
+    // A record of the same kind takes what it supersedes further: fields,
+    // and a restatement the text. One of another kind (a decision that drops
+    // an intent), or a fresh one, takes nothing that could be cut short.
+    if !a.fresh {
+        let same = |id: &&String| Kind::from_id(id) == Some(a.kind);
+        let old: Vec<String> = a.supersedes.iter().filter(same).cloned().collect();
+        repo.refuse_rewrite(&old).map_err(|e| match (a.copied, e) {
+            (false, Error::Env(m)) => Error::env(format!(
+                "{m}, or record it fresh (`--fresh`, MCP `fresh: true`) to take nothing from it"
+            )),
+            (_, e) => e,
+        })?;
     }
     let inherited = carry(repo, &mut a)?;
     let body = a.body;

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::record::{Kind, Record};
 use crate::status::{Status, Statuses};
-use crate::util::git;
+use crate::{GitError, git, git_history};
 
 /// Unfinished intents listed in a `left` reply; `skip` pages to the rest.
 const LEFT_MAX: usize = 20;
@@ -161,6 +161,7 @@ fn is_sha(s: &str) -> bool {
 }
 
 /// The commit that added each of `paths`, newest first; one `git log`.
+/// Best effort: a move is shown without its commit.
 pub(crate) fn added_in(root: &Path, paths: &[&str]) -> HashMap<String, String> {
     let mut m = HashMap::new();
     if paths.is_empty() {
@@ -175,7 +176,7 @@ pub(crate) fn added_in(root: &Path, paths: &[&str]) -> HashMap<String, String> {
         "--",
     ];
     args.extend(paths.iter().copied());
-    if let Some(out) = git(root, &args) {
+    if let Ok(out) = git(root, &args) {
         let mut at = "";
         for l in out.lines() {
             if let Some(c) = l.strip_prefix('\u{1}') {
@@ -411,8 +412,11 @@ fn location(path: &str, no: &str, text: &str) -> String {
 /// citations, and tree signals when asked. A signal under one of the paths
 /// or globs in `skip` (the repo's `[index] skip` list, not the index's
 /// built-in skips) is matched but not counted; citations count everywhere.
-/// `None` when git could not run (no git, not a repo).
-fn scan(root: &Path, signals: bool, skip: &[String]) -> Option<(HashSet<String>, Vec<Signal>)> {
+fn scan(
+    root: &Path,
+    signals: bool,
+    skip: &[String],
+) -> Result<(HashSet<String>, Vec<Signal>), GitError> {
     // Always every pattern, so one cache serves both.
     let out = crate::scan::tracked(root, &patterns(), SKIP)?;
     let mut cited = HashSet::new();
@@ -445,7 +449,7 @@ fn scan(root: &Path, signals: bool, skip: &[String]) -> Option<(HashSet<String>,
     let order = ["marker", "skipped-test", "unchecked"];
     let mut v: Vec<Signal> = sig.into_values().collect();
     v.sort_by_key(|s| order.iter().position(|o| *o == s.kind));
-    Some((cited, v))
+    Ok((cited, v))
 }
 
 fn is_date(s: &str) -> bool {
@@ -460,12 +464,12 @@ fn is_date(s: &str) -> bool {
 
 /// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a
 /// date; empty walks all history), and the checks docs and chore commits
-/// claim in `Ktesio-Checks:`. `None` when git could not run.
+/// claim in `Ktesio-Checks:`.
 fn built(
     root: &Path,
     since: &str,
     rev: Option<&str>,
-) -> Option<(HashSet<String>, HashSet<String>)> {
+) -> Result<(HashSet<String>, HashSet<String>), GitError> {
     // A bare date means that day at the current time to git: start at
     // UTC midnight, the day `created` is written in.
     let since = format!("--since={since}T00:00:00Z");
@@ -478,10 +482,11 @@ fn built(
     if since.len() > "--since=T00:00:00Z".len() {
         args.push(&since);
     }
-    let out = git(root, &args)?;
+    // No commit yet is no failure: nothing is built.
+    let out = git_history(root, &args)?;
     let (mut ids, mut claimed) = (HashSet::new(), HashSet::new());
     trailers(&out, &mut ids, &mut claimed);
-    Some((ids, claimed))
+    Ok((ids, claimed))
 }
 
 /// `Ktesio-Intent:` ids and `Ktesio-Checks:` citations in trailer lines.
@@ -498,14 +503,13 @@ fn trailers(text: &str, ids: &mut HashSet<String>, claimed: &mut HashSet<String>
     }
 }
 
-/// Citations in the tracked files of commit `rev` (no tree signals). `None`
-/// when git could not run.
-fn scan_rev(root: &Path, rev: &str) -> Option<(HashSet<String>, Vec<Signal>)> {
+/// Citations in the tracked files of commit `rev` (no tree signals).
+fn scan_rev(root: &Path, rev: &str) -> Result<(HashSet<String>, Vec<Signal>), GitError> {
     scan_blobs(root, crate::scan::Blobs::Rev(rev))
 }
 
 /// Citations in what the index holds (what a commit made now would contain).
-fn scan_staged(root: &Path) -> Option<(HashSet<String>, Vec<Signal>)> {
+fn scan_staged(root: &Path) -> Result<(HashSet<String>, Vec<Signal>), GitError> {
     scan_blobs(root, crate::scan::Blobs::Index)
 }
 
@@ -520,7 +524,10 @@ fn patterns() -> Vec<&'static str> {
 /// Citations in a commit or the index, served from the scan cache where it
 /// holds the blob. The extra patterns only add lines without a citation,
 /// so the answer is the one a grep for [`CITE`] alone gives.
-fn scan_blobs(root: &Path, target: crate::scan::Blobs) -> Option<(HashSet<String>, Vec<Signal>)> {
+fn scan_blobs(
+    root: &Path,
+    target: crate::scan::Blobs,
+) -> Result<(HashSet<String>, Vec<Signal>), GitError> {
     let out = crate::scan::blobs(root, target, &patterns(), SKIP)?;
     let mut cited = HashSet::new();
     for line in out.lines() {
@@ -529,7 +536,7 @@ fn scan_blobs(root: &Path, target: crate::scan::Blobs) -> Option<(HashSet<String
             citations(text, &mut cited);
         }
     }
-    Some((cited, Vec::new()))
+    Ok((cited, Vec::new()))
 }
 
 /// What progress reads, for moves: the work tree (with the trailers of a
@@ -561,9 +568,25 @@ pub struct Facts {
 /// [`Facts`] per active intent, as `view` shows them. One `git grep` and
 /// one `git log`.
 pub fn facts(root: &Path, records: &[Record], view: View) -> HashMap<String, Facts> {
-    graph_at(root, records, false, &[], view)
-        .st
-        .iter()
+    facts_of(&graph_at(root, records, false, &[], view))
+}
+
+/// [`facts`], or an error when git could not say: an empty answer would
+/// read as "nothing committed or cited".
+pub fn try_facts(
+    root: &Path,
+    records: &[Record],
+    view: View,
+) -> Result<HashMap<String, Facts>, GitError> {
+    let g = graph_at(root, records, false, &[], view);
+    match g.git {
+        Some(e) => Err(e),
+        None => Ok(facts_of(&g)),
+    }
+}
+
+fn facts_of(g: &Graph) -> HashMap<String, Facts> {
+    g.st.iter()
         .map(|s| {
             (
                 s.rec.meta.id.clone(),
@@ -870,7 +893,8 @@ struct Graph<'a> {
     done_of: HashMap<&'a str, bool>,
     ids: HashSet<&'a str>,
     empty: bool,
-    git_ok: bool,
+    /// Why git could not say what is cited or built.
+    git: Option<GitError>,
     signals: Vec<Signal>,
     statuses: Statuses,
 }
@@ -973,14 +997,14 @@ fn graph_at<'a>(
             (None, _) => scan(root, want_signals || empty, skip),
         };
         let logged = match log {
-            Some(h) => h.join().ok().flatten(),
-            None => Some(Default::default()),
+            Some(h) => h.join().expect("git log thread"),
+            None => Ok(Default::default()),
         };
         (scanned, logged)
     });
-    let git_ok = scanned.is_some() && logged.is_some();
-    let (mut cited, signals) = scanned.unwrap_or_default();
-    let (mut built, mut claimed) = logged.unwrap_or_default();
+    let mut git = None;
+    let (mut cited, signals) = scanned.map_err(|e| git = Some(e)).unwrap_or_default();
+    let (mut built, mut claimed) = logged.map_err(|e| git = Some(e)).unwrap_or_default();
     if let View::Work { msg } | View::Staged { msg } = view {
         // The commit about to be made counts as made.
         trailers(msg, &mut built, &mut claimed);
@@ -1062,7 +1086,7 @@ fn graph_at<'a>(
         done_of,
         ids,
         empty,
-        git_ok,
+        git,
         signals,
         statuses,
     }
@@ -1125,11 +1149,16 @@ fn table_of(g: &Graph) -> Option<StatusTable> {
     Some(t)
 }
 
-pub fn progress(
-    root: &Path,
-    records: &[Record],
-    a: ProgressArgs,
-) -> (Next, Option<Left>, Option<StatusTable>) {
+/// What `status` says of progress.
+pub struct Progress {
+    pub next: Next,
+    pub left: Option<Left>,
+    pub table: Option<StatusTable>,
+    /// Why git could not say what is cited or built.
+    pub git: Option<GitError>,
+}
+
+pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
     let g = graph(root, records, a.left, a.index_skip);
     let table = table_of(&g);
     let Graph {
@@ -1137,11 +1166,11 @@ pub fn progress(
         done_of,
         ids,
         empty,
-        git_ok,
+        git,
         signals,
         ..
     } = &g;
-    let (st, done_of, ids, empty, git_ok) = (st, done_of, ids, *empty, *git_ok);
+    let (st, done_of, ids, empty) = (st, done_of, ids, *empty);
     let signals = signals.clone();
     let total = st.len();
     let done_n = st.iter().filter(|s| s.done).count();
@@ -1213,7 +1242,7 @@ pub fn progress(
                         .iter()
                         .any(|x| x.rec.meta.id == s.intent && x.done && !x.acs.is_empty())))
     });
-    let unknown = if git_ok {
+    let unknown = if git.is_none() {
         ""
     } else {
         "; git did not run, so nothing counts as cited or built"
@@ -1504,7 +1533,12 @@ pub fn progress(
             import: import.map(str::to_string),
         }
     });
-    (next, left, table)
+    Progress {
+        next,
+        left,
+        table,
+        git: g.git,
+    }
 }
 
 /// One part of a goal to build next.
@@ -1527,8 +1561,8 @@ pub struct GoalView {
     /// Intents under the goal (itself included) and how many are done.
     pub of: usize,
     pub done_n: usize,
-    /// False when git could not run: progress is unknown.
-    pub git_ok: bool,
+    /// Why git gave no answer, when it gave none: progress is unknown.
+    pub git: Option<String>,
     /// Unfinished intents under the goal that are on hold.
     pub held: usize,
 }
@@ -1581,7 +1615,7 @@ pub fn goal_view_skipping(
         next,
         of: under.len(),
         done_n: under.iter().filter(|id| g.is_done(id)).count(),
-        git_ok: g.git_ok,
+        git: g.git.map(|e| e.to_string()),
         held: under
             .iter()
             .filter(|id| by_id.get(*id).is_some_and(|s| s.held))
@@ -1677,6 +1711,7 @@ mod tests {
             meta,
             body,
             path: format!(".ktesio/intents/{id}.md"),
+            newer: Vec::new(),
         }
     }
 
@@ -1832,7 +1867,7 @@ mod tests {
             let staged = scan_staged(&root).unwrap().0;
             assert_eq!(staged, plain("--cached"));
             assert!(staged.contains("int-aaaaaa#ac4") && staged.contains("int-bbbbbb#ac10"));
-            assert!(scan(&root, true, &[]).is_some());
+            assert!(scan(&root, true, &[]).is_ok());
         }
     }
 }

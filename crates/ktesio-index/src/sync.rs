@@ -13,7 +13,9 @@ use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ktesio_embed::{Fetch, Model, Vector, split_ident};
-use ktesio_model::{Config, Kind, Repo, git, path_matches};
+use ktesio_model::{
+    Config, GitError, GitFault, GitRead, Kind, Repo, git, git_start, in_git, path_matches,
+};
 use ktesio_store::rusqlite::{OptionalExtension, params};
 use ktesio_store::{Result, Store};
 use rayon::prelude::*;
@@ -89,10 +91,28 @@ pub struct SyncOut {
     /// Status moves `sync` wrote for commits ktb didn't make.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<ktesio_model::Move>,
-    /// Set when `.ktesio/cache/moved` could not be saved: the moves stand,
-    /// and the next sync reads the same commits again.
+    /// What this sync could not do. Git did not list the files, so the
+    /// index was kept as it is; or `.ktesio/cache/moved` could not be
+    /// saved: the moves stand, and the next sync reads the same commits
+    /// again. Names the moves not made too, when a newer ktb wrote what this
+    /// one can't read in them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Git did not list the files and nothing is indexed.
+    #[serde(skip)]
+    pub empty: bool,
+}
+
+impl SyncOut {
+    /// For a command that answers from the index: what to say of an answer
+    /// from an index git kept from being brought up to date. An error when
+    /// there is nothing in it, as "no match" would be no answer.
+    pub fn usable(self) -> Result<Option<String>> {
+        match self.warning {
+            Some(w) if self.empty => Err(ktesio_store::Error(w)),
+            w => Ok(w),
+        }
+    }
 }
 
 pub fn skipped(path: &str, extra: &[String]) -> bool {
@@ -111,16 +131,18 @@ fn indexable(path: &str) -> bool {
         || path.ends_with(".less")
 }
 
-/// Repo files to index: tracked plus untracked-not-ignored, from git when
-/// available, else a plain walk.
-pub fn list_files(root: &Path, extra: &[String]) -> Vec<String> {
+/// Repo files to index: tracked plus untracked-not-ignored, as git lists
+/// them. Only a folder outside git is walked: in a checkout a walk would
+/// take in the files git ignores, so a git that fails is an error.
+pub fn list_files(root: &Path, extra: &[String]) -> std::result::Result<Vec<String>, GitError> {
     let mut out: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]) {
-        Some(s) => s
+        Ok(s) => s
             .split('\0')
             .filter(|p| !p.is_empty())
             .map(str::to_string)
             .collect(),
-        None => {
+        Err(e) if in_git(root) => return Err(e),
+        Err(_) => {
             let mut v = Vec::new();
             walk(root, root, &mut v);
             v
@@ -129,7 +151,7 @@ pub fn list_files(root: &Path, extra: &[String]) -> Vec<String> {
     out.retain(|p| indexable(p) && !skipped(p, extra));
     out.sort_unstable();
     out.dedup();
-    out
+    Ok(out)
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -308,41 +330,6 @@ impl Models {
     }
 }
 
-/// `git rev-parse HEAD`, started before the files are listed and read after,
-/// so the two run at once. Waited on when dropped unread.
-struct Head(Option<std::process::Child>);
-
-impl Head {
-    fn start(root: &Path) -> Head {
-        Head(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(["rev-parse", "HEAD"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok(),
-        )
-    }
-
-    fn read(mut self) -> Option<String> {
-        let out = self.0.take()?.wait_with_output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-}
-
-impl Drop for Head {
-    fn drop(&mut self) {
-        if let Some(mut c) = self.0.take() {
-            let _ = c.wait();
-        }
-    }
-}
-
 struct Parsed {
     path: String,
     hash: i64,
@@ -376,15 +363,57 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
 /// [`sync_with`].
 ///
 /// A `ktb` of another version may have rebuilt the index for its own
-/// schema since this one opened the cache: the index is rebuilt for this
-/// build's first, and the write checks again under its lock, starting over
-/// when it changed meanwhile.
+/// schema since this one opened the cache. An older one is rebuilt for this
+/// build first; a newer one is an error that names both versions, and only
+/// `full` rebuilds it. The write checks again under its lock, starting over
+/// when the schema changed meanwhile.
 ///
 /// A sync with nothing to do (no file, record or HEAD changed, the model
 /// file the same and nothing waiting for a vector) takes no write lock,
 /// loads no record and no model, and writes nothing.
 pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<SyncOut> {
     sync_with(repo, cfg, store, full, &mut Models::default(), Fetch::Quick)
+}
+
+/// `ktb sync` and the MCP tool: the status moves of commits ktb didn't make
+/// first, so the index sees the records they write, then [`sync_with`] with
+/// the model's full fetch. The reply says what either could not do; when the
+/// index fails after moves were written, the error names them, since the
+/// next sync only finds them in the tree.
+pub fn sync_moved(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    full: bool,
+    models: &mut Models,
+) -> ktesio_model::Result<SyncOut> {
+    if !full {
+        ktesio_store::refuse_newer(&store.conn)?;
+    }
+    let moves = ktesio_model::sync_moves(repo)?;
+    let mut out = sync_with(repo, cfg, store, full, models, Fetch::Full).map_err(|e| {
+        let names: Vec<String> = moves
+            .moved
+            .iter()
+            .map(|m| format!("{} ({} -> {}) in {}", m.from_id, m.from, m.to, m.path))
+            .collect();
+        ktesio_model::Error::env(if names.is_empty() {
+            e.0
+        } else {
+            format!(
+                "{e}. Before that it moved these intents, left in the tree: {}",
+                names.join(", ")
+            )
+        })
+    })?;
+    let says: Vec<String> = out
+        .warning
+        .take()
+        .into_iter()
+        .chain(moves.warning)
+        .collect();
+    (out.moved, out.warning) = (moves.moved, (!says.is_empty()).then(|| says.join("; ")));
+    Ok(out)
 }
 
 /// [`sync`], loading the model into `models` only when something is to be
@@ -398,8 +427,19 @@ pub fn sync_with(
     models: &mut Models,
     fetch: Fetch,
 ) -> Result<SyncOut> {
+    // An inherited `GIT_DIR` would fill this index from another checkout.
+    ktesio_model::own_checkout(&repo.root).map_err(|e| ktesio_store::Error(e.to_string()))?;
+    if full && ktesio_store::refuse_newer(&store.conn).is_err() {
+        // Dropped only when git can list the files to fill it again from.
+        list_files(&repo.root, &cfg.index.skip).map_err(|e| {
+            ktesio_store::Error(format!(
+                "git did not list the files, so the index a newer ktb made was kept: {e}"
+            ))
+        })?;
+    }
     for _ in 0..3 {
-        store.rebuild_stale()?;
+        store.rebuild_stale(full)?;
+        ktesio_store::refuse_newer(&store.conn)?;
         match sync_once(repo, cfg, store, full, models, fetch) {
             Ok(Some(out)) => return Ok(out),
             Ok(None) => {}
@@ -442,8 +482,12 @@ fn sync_once(
     let max = cfg.index.max_file_kb as u64 * 1024;
 
     // 1. What is on disk, and HEAD alongside.
-    let head = Head::start(root);
-    let paths = list_files(root, &cfg.index.skip);
+    let head = git_start(root, &["rev-parse", "HEAD"]);
+    let paths = match list_files(root, &cfg.index.skip) {
+        Ok(p) => p,
+        Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
+        Err(e) => return kept(store, cfg, &e, t0).map(Some),
+    };
     // Read before the write lock: only to choose what to parse, never for
     // the ids the writes use.
     let known: HashMap<String, (i64, i64, i64)> = {
@@ -580,7 +624,11 @@ fn sync_once(
 
     // 2d. Nothing to do: no write lock, no write. HEAD counts only when
     // git names one, as nothing is written without it.
-    let head = head.read();
+    let head = match head.and_then(GitRead::output) {
+        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
+        _ => None,
+    };
     let marker = root.join(".ktesio/cache/synced");
     let head_same = match &head {
         None => true,
@@ -590,12 +638,16 @@ fn sync_once(
         }
     };
     let model_settled = off || (same_file && !pending) || matches!(loaded, Some(Err(_)));
+    // `full` is also the way back to an older ktb: the cache names it then.
+    let restamp =
+        full && ktesio_store::written_by(&store.conn).as_deref() != Some(ktesio_model::VERSION);
     if parsed.is_empty()
         && removed.is_empty()
         && recs_same
         && !print_stale
         && head_same
         && model_settled
+        && !restamp
     {
         out.embeddings = match &loaded {
             Some(Err(e)) => format!("off ({e})"),
@@ -872,6 +924,7 @@ fn sync_once(
         }
         _ => {}
     }
+    ktesio_store::stamp(&tx, full)?;
     tx.commit()?;
     if let Some(h) = moved {
         let _ = fs::write(&marker, h);
@@ -880,6 +933,38 @@ fn sync_once(
     (out.symbols, out.edges) = counts(store)?;
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(Some(out))
+}
+
+/// The reply of a sync git gave no files for: the index as it is, nothing
+/// written, and why. It is empty before the first sync, and after the open
+/// that rebuilt it for this ktb's schema.
+fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOut> {
+    let spec = cfg.index.model.trim();
+    let (symbols, edges) = counts(store)?;
+    let empty = store.conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM files) AND NOT EXISTS(SELECT 1 FROM recs)",
+        [],
+        |r| r.get(0),
+    )?;
+    let what = if empty {
+        "and nothing is indexed here yet (or this ktb had to start the index again)"
+    } else {
+        "so the index was kept as it was"
+    };
+    Ok(SyncOut {
+        empty,
+        symbols,
+        edges,
+        synced: meta(&store.conn, "synced")?,
+        embeddings: if spec.is_empty() || spec == "off" {
+            format!("off ({OFF})")
+        } else {
+            "as last synced".into()
+        },
+        warning: Some(format!("git did not list the files, {what}: {e}")),
+        ms: t0.elapsed().as_millis() as u64,
+        ..Default::default()
+    })
 }
 
 /// Symbols and module edges in the index.
@@ -1675,6 +1760,35 @@ mod tests {
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
         assert_eq!(out.records, 1);
         assert_eq!(n(&s, "SELECT count(*) FROM recs"), 1);
+    }
+
+    /// int-t08761#ac9, int-t08761#ac15: git lists no files: the reply says
+    /// whether an index is left to answer from. One this build had to start
+    /// again for its own schema has nothing in it.
+    #[test]
+    fn a_refused_sync_says_when_nothing_is_indexed() {
+        let (t, cfg) = quiet_repo("refused");
+        let repo = Repo::new(&t.0);
+        let mut s = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        // A worktree whose repo is gone.
+        fs::remove_dir_all(t.0.join(".git")).unwrap();
+        fs::write(t.0.join(".git"), "gitdir: /nonexistent\n").unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let said = out.warning.clone().unwrap_or_default();
+        assert!(said.contains("the index was kept"), "{said}");
+        assert_eq!(out.usable().unwrap(), Some(said));
+
+        s.conn
+            .execute("UPDATE meta SET v='0' WHERE k='schema'", [])
+            .unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let said = out.warning.clone().unwrap_or_default();
+        assert!(
+            said.contains("nothing is indexed") && !said.contains("was kept"),
+            "{said}"
+        );
+        assert!(out.usable().is_err());
     }
 
     #[test]

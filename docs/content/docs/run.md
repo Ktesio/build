@@ -59,6 +59,8 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | the host exits but leaves processes behind (a shell it moved to the background) | on Unix each host runs in its own process group, and what is left in it is killed as the host exits. A process that left the group keeps running, but `ktb` waits at most 5 s more for the output it still holds |
 | you press Ctrl-C, or `ktb` gets SIGTERM or SIGHUP | the agent's process group gets SIGTERM, then SIGKILL if any of it is still there after 10 s, and nothing new starts. The attempt isn't verified and records no outcome; its work stays in the tree. A check that was running is killed with its group. Spend is settled, the slice is marked `stopped` (after a re-plan, only if it is still open), the reply is printed with `interrupted` naming the signal, and `ktb` exits 128 plus the signal (130 for Ctrl-C) |
 | a re-plan changes the slice while the run goes on (`ktb plan` on the same slice, or `--close`) | a dropped task is `removed`: one not yet started never starts, and one that was running isn't verified and records no outcome; its work is stashed as `ktb: removed <task>` and its `stash` is set. The run goes on with the tasks it read at the start; tasks the re-plan added wait for the next run. The run then passes only when the slice still has tasks and every one is done (`ktb run <task>` passes only when its task is done), and it changes the slice status only while the slice is open, so a closed slice stays closed and one with added tasks stays open |
+| a rebase, cherry-pick, merge or stash pop is unfinished in the checkout, before an agent starts or because one left it | no task can be committed there, so the run ends and no other agent starts. The task is `paused`, `stopped` names the operation and the command to go on with, and the slice stays open: run `ktb run` again once it is finished. One that was there before the agent is nobody's task: finish it with its own `--continue`, or drop it. So is a revert not committed yet, when it changes files the next task does not name |
+| git can't say what is in the checkout before an agent starts (another user's, an inherited `GIT_DIR` of another repo) | the same: the task is `paused`, `stopped` says `no agent was started:` and git's error with its fix, and the slice stays open |
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
 | the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 
@@ -70,7 +72,7 @@ Each task in the reply has a `status`:
 | --- | --- |
 | `done` | verified and committed |
 | `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash`, at the sha in `stash` |
-| `paused` | an assumption must be settled first, or its commit is held over changes it would leave out |
+| `paused` | an assumption must be settled first, a stopped rebase, cherry-pick or the like finished first (that ends the run), or its commit is held over changes it would leave out |
 | `skipped` | a task it depends on stopped or paused |
 | `capped` | a goal run's cap was reached before it started |
 | `interrupted` | Ctrl-C, SIGTERM or SIGHUP stopped it. Its work is in the tree |

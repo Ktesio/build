@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use ktesio_hosts::{Runner, Usage};
-use ktesio_model::{Config, Error, Repo, Result, Tier, git, signal};
+use ktesio_model::{Config, Error, Repo, Result, Tier, git, git_write, signal};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::Serialize;
@@ -36,8 +36,9 @@ pub struct TaskRun {
     pub id: String,
     pub goal: String,
     pub group: i64,
-    /// done, stopped, paused (an assumption needs settling), skipped (a
-    /// dependency stopped or paused), capped (a goal run's cap is reached),
+    /// done, stopped, paused (an assumption needs settling, or a git
+    /// operation finishing, which ends the run), skipped (a dependency
+    /// stopped or paused), capped (a goal run's cap is reached),
     /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
     /// unavailable (the host failed: the task keeps its state, records no
     /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
@@ -70,7 +71,9 @@ pub struct RunOut {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub interrupted: String,
     /// Why the run stopped early, other than a signal: `host unavailable:
-    /// <error>` or `verify failed: <error>`.
+    /// <error>`, `verify failed: <error>`, `no agent was started: <git's
+    /// error>`, or the git operation nobody finished, which keeps every task
+    /// from its commit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stopped: String,
     pub ms: u64,
@@ -304,6 +307,8 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         crate::goal::from_env(store)?
     };
     let mut capped = false;
+    // Set when a git operation half way in this checkout ends the run.
+    let mut unfinished = false;
     let mut blocked: BTreeSet<i64> = all
         .iter()
         .filter(|r| r.status == "stopped")
@@ -404,6 +409,29 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                         ..Default::default()
                     });
                     blocked.insert(row.idx);
+                    break;
+                }
+                // Not only this task's: no commit can be made here, so no
+                // host is paid for work that would be mixed in.
+                // Nor can a git that gives no answer say there is none.
+                let when = if tr.attempts.is_empty() {
+                    ktesio_verify::When::First(&t.files)
+                } else {
+                    ktesio_verify::When::Again
+                };
+                let held = match ktesio_verify::unfinished(repo, when) {
+                    Ok(held) => held,
+                    Err(e) => Some(format!("{NO_ANSWER}{e}")),
+                };
+                if let Some(why) = held {
+                    unfinished = true;
+                    tr.status = "paused".into();
+                    tr.attempts.push(Attempt {
+                        tier: t.tier.clone(),
+                        failure: why.clone(),
+                        ..Default::default()
+                    });
+                    out.stopped = why;
                     break;
                 }
             }
@@ -636,6 +664,14 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 "pause" => {
                     tr.status = "paused".into();
                     blocked.insert(row.idx);
+                    // The agent left a git operation half way: it would
+                    // hold up every task after this one too.
+                    if let Ok(Some(why)) =
+                        ktesio_verify::unfinished(repo, ktesio_verify::When::Paused)
+                    {
+                        unfinished = true;
+                        out.stopped = why;
+                    }
                     break;
                 }
                 _ => {
@@ -678,8 +714,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 && now.iter().all(|r| r.status == "done")
         };
     // A host failure leaves the slice open, so a bare `ktb run` and
-    // `ktb status` lead back to its planned task once the host is back.
-    let host_down = out.tasks.iter().any(|t| t.status == "unavailable");
+    // `ktb status` lead back to its planned task once the host is back. So
+    // does a git operation to finish first.
+    let waits = unfinished || out.tasks.iter().any(|t| t.status == "unavailable");
     let failed = !out.interrupted.is_empty()
         || !out.stopped.is_empty()
         || out
@@ -688,7 +725,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             .any(|t| !matches!(t.status.as_str(), "done" | "removed" | "unavailable"));
     let status = if out.pass {
         Some("done")
-    } else if host_down {
+    } else if waits {
         Some("open")
     } else if failed || !replanned {
         Some("stopped")
@@ -719,7 +756,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
 /// the stash commit's sha, or None when nothing was stashed. The sha keeps
 /// naming this stash after later stashes shift `stash@{0}`.
 pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
-    let push = git(
+    let push = git_write(
         root,
         &[
             "stash",
@@ -731,19 +768,24 @@ pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
             ".",
             ":(exclude).ktesio",
         ],
-    )?;
+    )
+    .ok()?;
     // "No local changes to save" makes no stash, so an older one with the
     // same message must not be taken for it.
     if !push.contains(msg) {
         return None;
     }
-    let top = git(root, &["stash", "list", "-1", "--format=%H %s"])?;
+    let top = git(root, &["stash", "list", "-1", "--format=%H %s"]).ok()?;
     let (sha, subject) = top.trim().split_once(' ')?;
     subject.ends_with(msg).then(|| sha.to_string())
 }
 
 /// Why a task is `removed`: a re-plan dropped it while the run went on.
 const REMOVED: &str = "removed by a re-plan";
+
+/// Opens `stopped` when git could not say whether an operation is
+/// unfinished here.
+const NO_ANSWER: &str = "no agent was started: ";
 
 /// Where the run lock lives: beside the state it guards.
 const RUN_LOCK: &str = ".ktesio/cache/run.lock";
@@ -809,8 +851,14 @@ pub fn human(o: &RunOut) -> String {
     }
     if o.tasks.iter().any(|t| t.status == "unavailable") {
         s.push_str("run stopped: the host failed; the task is left to run again later\n");
-    } else if !o.stopped.is_empty() {
+    } else if o.stopped.starts_with("verify failed: ") {
         s.push_str("run stopped: verify failed\n");
+    } else if o.stopped.starts_with(NO_ANSWER) {
+        s.push_str("run stopped: git gave no answer in this checkout\n");
+    } else if !o.stopped.is_empty() {
+        s.push_str(
+            "run stopped: a git operation in this checkout must be finished first; no other task was started\n",
+        );
     }
     s.push_str(&format!(
         "{} · {} · {} tokens · {usd} · {:.1} s\n",

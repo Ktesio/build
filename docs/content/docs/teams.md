@@ -33,7 +33,7 @@ Two things follow from the split:
 ## Add an engineer
 
 1. Install `ktb`. If the repo pins a version, `mise install` does it.
-2. Clone the repo and run `ktb doctor` in it. Exit 0 means `ktb` is on PATH, the config parses and the MCP server answers.
+2. Clone the repo and run `ktb doctor` in it. Exit 0 means `ktb` is on PATH, the config parses, git can read the checkout, this `ktb` can use the index and the MCP server answers.
 3. Restart the host session. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
 On Codex, also run `ktb init --yes` once per machine: it writes the three tier profiles to `~/.codex/`, which a clone can't carry.
@@ -75,7 +75,7 @@ What can still clash is the meaning. If two branches each record a decision with
 
 The default tiers for Codex, Copilot CLI, ZCode and OpenCode use `model = "default"`, the host's own model, so no machine-specific model name is committed. Pin a model per tier when the team wants the same one everywhere.
 
-An unknown key in `ktesio.toml` is an error. A key that a newer `ktb` understands stops an older one, which is one more reason to pin the version.
+An unknown key in `ktesio.toml` is an error. A key that a newer `ktb` understands stops an older one, which is one more reason to pin the version. Records are read more loosely: once `.ktesio/installed` names the newer `ktb`, an older one reads its records without the parts it does not know, and does not restate them (see [Records a newer ktb wrote](@/docs/records.md#records-a-newer-ktb-wrote)).
 
 ## Keep everyone on the same ktb
 
@@ -87,10 +87,11 @@ The skills and agents are files in the repo, so they have a version too. `ktb in
 | --- | --- | --- |
 | your `ktb` is newer than the files | a `skills` line in `status`, an `installed files` row in `ktb doctor`, one line on stderr on a terminal | `ktb init`, then commit |
 | a teammate's newer `ktb` wrote the files | the same places say the files are from a newer `ktb` | `ktb update`, or `mise install` when the repo pins |
+| a newer `ktb` on this machine made the index | `sync`, `pack` and the other commands that need the index exit 3 and name both versions | the same, or `ktb sync --full` to stay on the older one |
 
 `ktb init` from the older `ktb` stops before it writes older files over newer ones, so two engineers on different versions don't rewrite each other's skills.
 
-After an update, restart your agent sessions. A session keeps the `ktb mcp` server it started until it ends.
+After an update, restart your agent sessions. A session keeps the `ktb mcp` server it started until it ends; its replies say so once a newer `ktb` is installed or wrote the repo's index, and it stops writing then.
 
 ## After a pull
 

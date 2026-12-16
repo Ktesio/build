@@ -342,6 +342,15 @@ pub fn validate(list: &[Status]) -> std::result::Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The first event listed wins, so the table's order must last.
+    #[test]
+    fn moves_keep_the_order_they_are_listed_in() {
+        let t = "[[status]]\nname = \"a\"\non = { slice-closed = \"b\", committed = \"c\", built = \"b\" }\n";
+        let c: Config = toml::from_str(t).unwrap();
+        let on: Vec<&str> = c.statuses[0].on.iter().map(|(e, _)| e.as_str()).collect();
+        assert_eq!(on, ["slice-closed", "committed", "built"]);
+    }
+
     #[test]
     fn words_and_resolution() {
         assert_eq!(status_word(" Ready for_Dev "), "ready-for-dev");

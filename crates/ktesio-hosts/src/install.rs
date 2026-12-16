@@ -1023,7 +1023,8 @@ pub fn codex_deleted(root: &Path) -> Option<String> {
             "--",
             CODEX_TOML,
         ],
-    )?;
+    )
+    .ok()?;
     let mut lines = out.lines().filter(|l| !l.trim().is_empty());
     let h = lines.next()?.trim();
     let deleted = lines.next()?.starts_with("D\t");

@@ -6,12 +6,15 @@
 //! derivable (superseded state, open counts) is computed, never stored.
 
 mod branch;
+mod checkout;
 mod config;
 mod drift;
 mod error;
+mod git;
 mod impact;
 mod lock;
 mod moves;
+mod newer;
 mod ops;
 mod progress;
 mod record;
@@ -26,19 +29,26 @@ pub use branch::{
     named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
     task_commit,
 };
+pub use checkout::{linked_worktree, own_checkout};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,
 };
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
+pub use git::{
+    GitError, GitFault, GitRead, drop_own_lock, git, git_cmd, git_dir, git_find, git_history,
+    git_start, git_write, in_git, own_group, partial_clone,
+};
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
 pub use lock::{FileLock, lock_file, lock_held, lock_holder};
 pub use moves::{
-    Due, MOVED_BY_KTB, Move, MovesLock, Seen, Synced as MovesSynced, any as any_moves, due,
-    moved_line, moved_of, same_intent, strip_moved, sync as sync_moves, write as write_moves,
+    Due, MOVED_BY_KTB, Move, MovesLock, Pending as PendingMove, Seen, Synced as MovesSynced,
+    Written as MovesWritten, any as any_moves, due, keep as keep_moves, moved_line, moved_of,
+    same_intent, strip_moved, sync as sync_moves, write as write_moves,
     write_held as write_moves_held, write_into as write_moves_into,
 };
+pub use newer::foreign_id;
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
     record, search_window, status,
@@ -47,7 +57,7 @@ pub use progress::{
     CapAsk, Facts, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount,
     StatusTable, View, WordCount, ac_bare, ac_id, acs_of, done_and_built, done_intents, facts,
     goal_view, goal_view_skipping, import_source, live_intent, missing_release_files,
-    status_aliases, status_head, status_table, stranded,
+    status_aliases, status_head, status_table, stranded, try_facts,
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,
@@ -55,7 +65,7 @@ pub use record::{
 };
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
-    closed_mark, date, est_tokens, framework_block, git, given_up, new_id, path_matches, printable,
+    closed_mark, date, est_tokens, framework_block, given_up, new_id, path_matches, printable,
     resolved_label, resolved_line, status_dropped, title_given_up, today, untracked,
 };
 pub use util::{read_repo_file, repo_file};

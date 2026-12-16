@@ -14,7 +14,7 @@ Git is the source of truth. [Records](@/docs/records.md) are Markdown files with
 
 `.ktesio/cache/index.db` is one SQLite file. It is git-ignored and holds two kinds of tables (`dec-c01ssz`).
 
-Index tables are rebuilt from git, and dropped when the cache holds another schema than the running `ktb`'s, older or newer. Open checks, and so does every sync, so a `ktb` that has the cache open rebuilds an index another version rewrote meanwhile:
+Index tables are rebuilt from git, and dropped when the cache holds an older schema than the running `ktb`'s. Open checks, and so does every sync, so a `ktb` that has the cache open sees what another version did meanwhile. An index with a newer schema is left alone ([below](#two-versions-on-one-cache)):
 
 | Table | Holds |
 | --- | --- |
@@ -34,7 +34,7 @@ Run state is never dropped, only added to:
 
 The MCP server keeps its connection open between calls. Before each call it checks that the file at `.ktesio/cache/index.db` is still the one it opened (the same device and inode). If the file was deleted (`rm -rf .ktesio/cache`, `git clean -fdx`), replaced, or turned into a symlink, the server opens the cache again. Otherwise SQLite would keep writing run state into the deleted file, where no other `ktb` sees it.
 
-A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. Where git cannot answer (no checkout, git missing), a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-8d5hnj`).
+A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. With no git checkout to ask, a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. The line says how to take the run state in it back. In a checkout where git gives no answer (it hangs, is missing or refuses the folder) nothing is moved: the command exits 3 with git's error, and the cache is used once git answers (`dec-1jaaz6`). A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-1jaaz6`).
 
 A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite says `index.db` is not a database or is malformed, any command that writes or reads the index or run state (`sync`, `pack`, `plan`, `verify`, `run` and the rest) exits 3 with an error that names the file and the remedy, and the `index` row of `ktb doctor` says `no`. `status` reads the cache read-only and shows no run state from a damaged file instead of failing. The remedy: stop ktb (end the host session that runs `ktb mcp`, which would keep writing to the moved file), then, from the repo root, move the file and its `-wal` and `-shm` into a new folder and rebuild the index:
 
@@ -43,6 +43,15 @@ A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite say
 ```
 
 The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. Busy, locked and I/O errors are not damage and keep their own message.
+
+### Two versions on one cache
+
+The index only moves forward (`dec-63s3da`). When a newer `ktb` made the index with a schema this one does not know, `sync`, `pack`, `plan`, `check`, `digest`, `import` and `recall --text` exit 3 with an error that names both versions, and write nothing. `status`, `recall <id>` and the run state still work, and so does `verify`: its commit lands, with that error in `index_error`. The ways out:
+
+- `ktb update`, then restart sessions whose `ktb mcp` is older.
+- To stay on the older `ktb`, its `ktb sync --full`. It rebuilds the index for that version and keeps the run state. The newer `ktb` rebuilds it again when it next syncs, so use one version per checkout.
+
+`meta` names the newest `ktb` that wrote the index. The name moves forward with a sync that has something to write; only `sync --full` moves it back.
 
 ## What gets a vector
 

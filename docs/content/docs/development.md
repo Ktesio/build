@@ -58,11 +58,13 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Context pack on a 100k-line repo | < 1 s wall, end to end | `scripts/bench-pack.py` |
 | Retrieval quality | recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
-| Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 16 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
+| Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 14 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
 `cold-start.py` also times `ktb status` and `ktb recall <id>` in a git repo with 400 generated records (embeddings off) and prints the median CPU time (user plus system) of each. The `status` figure fails the script at 30 ms CPU or more, or 80 ms on macOS, where the same work costs three to five times the CPU; `COLD_START_CPU_LIMIT_MS` overrides that limit, for tests. The `recall <id>` figure is measured only. `COLD_START_RUNS` sets the runs per command (default 50). Hosted CI runners print about 5 to 12 ms for `status`, and a loaded Apple silicon Mac about 20 to 45 ms.
 
 `bench-pack.py` then adds the same 400 generated records (`scripts/bench_records.py`) to its 100k-line repo and prints two more lines, measured only: the median wall and CPU time of a `ktb sync` with nothing to do (`BENCH_PACK_RUNS` runs, default 5), and the wall time until 8 `ktb recall --text` calls started at once have all answered, next to one call alone. `BENCH_PACK_MODEL` sets the bench repo's `[index] model`. Without Python's `resource` module (Windows), both lines print `CPU n/a` and the pack budget still holds.
+
+`faults.rs` (Unix) runs commands under a `git` that fails, is missing or is slow, from one table of command, repo state, fault and what must hold: add a row for a new case. Git reads go through `ktesio_model::git`, which returns git's words and the fix; write `.ok()` where a command can do without the answer.
 
 `spawns.rs` puts a `git` shim first on `PATH` that logs each call, runs each command once in a small repo and fails when one starts more git processes than its cap, listing the calls. It also fails when a command starts fewer than its cap, so a change that cuts a count must lower the cap in the same PR.
 

@@ -131,29 +131,32 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let (mut limit, searched) = (limit, text.is_some());
+            let mut warning = None;
             if let Some(t) = &text {
                 let (page, fetch) = model::search_window(limit, skip);
                 limit = Some(page);
                 let mut store = ktesio_store::Store::open(&repo.root)?;
                 let mut models = ktesio_index::Models::default();
-                ktesio_index::sync_with(
+                warning = ktesio_index::sync_with(
                     &repo,
                     &cfg,
                     &mut store,
                     false,
                     &mut models,
                     ktesio_index::Fetch::Quick,
-                )?;
+                )?
+                .usable()?;
                 let m = models.get(&store, &cfg);
                 ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
-            let out = if text.is_some() && ids.is_empty() {
+            let mut out = if text.is_some() && ids.is_empty() {
                 model::RecallOut {
                     records: vec![],
                     missing: vec![],
                     more: 0,
                     total: 0,
                     page: String::new(),
+                    warning: None,
                 }
             } else {
                 model::recall(
@@ -173,6 +176,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     cfg.budgets.reply,
                 )?
             };
+            out.warning = warning;
             emit(json, &out, || human_recall(&out))?;
             0
         }
@@ -328,17 +332,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let mut store = ktesio_store::Store::open(&repo.root)?;
-            // Moves first, so the index sees the records they write.
-            let moves = ktesio_model::sync_moves(&repo)?;
-            let mut out = ktesio_index::sync_with(
+            let out = ktesio_index::sync_moved(
                 &repo,
                 &cfg,
                 &mut store,
                 full,
                 &mut ktesio_index::Models::default(),
-                ktesio_index::Fetch::Full,
             )?;
-            (out.moved, out.warning) = (moves.moved, moves.warning);
             emit(json, &out, || {
                 let mut s = format!(
                     "synced {} changed, {} removed · {} symbols · {} edges · {} new vectors · {} records · {} ms\nembeddings {}\n",
@@ -388,14 +388,15 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             )?;
             emit(json, &out, || {
                 format!(
-                    "{}\n-- ~{} tokens (estimated) of {} · {} records · {} files · {} ms{}\n",
+                    "{}\n-- ~{} tokens (estimated) of {} · {} records · {} files · {} ms{}\n{}",
                     out.pack.trim_end(),
                     out.tokens,
                     out.budget,
                     out.ids.len(),
                     out.files.len(),
                     out.ms,
-                    if out.cached { " · cached" } else { "" }
+                    if out.cached { " · cached" } else { "" },
+                    warned(&out.warning)
                 )
             })?;
             0
@@ -465,6 +466,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     "{}: run `ktb update` (or move the mise pin), or pass --force to import with this ktb",
                     import::newer_say(v)
                 )));
+            }
+            // The sync after it would fail, with the records written.
+            if !dry && let Some(Ok(conn)) = ktesio_store::open_read_only(&repo.root) {
+                ktesio_store::refuse_newer(&conn)?;
             }
             let mut out =
                 import::import_with(&repo, &from, dry, cleanup, &only, &refs, !no_statuses)?;
@@ -889,6 +894,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 })?
             };
             let (repo, cfg, mut store) = open(&cwd)?;
+            // The sync below would fail, with the revert commit made.
+            ktesio_store::refuse_newer(&store.conn)?;
             // Back the named commits out first: a refusal then leaves the
             // slice open too, and the close's own records come after.
             let reverted = if reverts.is_empty() {
@@ -1174,8 +1181,14 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
         s.push_str(&c.human());
     }
     if !v.index_error.is_empty() {
+        // A newer ktb's index names its own ways out: a plain sync is none.
+        let retry = if v.index_error.contains("`ktb sync --full`") {
+            ""
+        } else {
+            "; `ktb sync` retries the index"
+        };
         s.push_str(&format!(
-            "  committed, but the cache was not updated after it: {}; `ktb sync` retries the index\n",
+            "  committed, but the cache was not updated after it: {}{retry}\n",
             v.index_error
         ));
     }
@@ -1314,6 +1327,9 @@ fn human_status(s: &model::StatusOut) -> String {
     if let Some(n) = &s.skills {
         o.push_str(&format!("skills    {n}\n"));
     }
+    if let Some(e) = &s.git {
+        o.push_str(&format!("git       {e}\n"));
+    }
     if let Some(r) = &s.review {
         let of = if r.intent.is_empty() {
             String::new()
@@ -1431,8 +1447,13 @@ fn human_status(s: &model::StatusOut) -> String {
     o
 }
 
+/// The line for an answer read from an index git kept from its sync.
+fn warned(w: &Option<String>) -> String {
+    w.iter().map(|w| format!("warning: {w}\n")).collect()
+}
+
 fn human_recall(r: &model::RecallOut) -> String {
-    let mut o = String::new();
+    let mut o = warned(&r.warning);
     for it in &r.records {
         let sup = if it.superseded { "  (superseded)" } else { "" };
         o.push_str(&format!("{}  {}{sup}\n", it.id, it.title));

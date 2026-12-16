@@ -524,12 +524,14 @@ fn merged_open(
         return Vec::new();
     }
     // An older plan in the same history may have used the same numbers.
+    // Best effort: no history, no hint.
     let since = ktesio_model::git(root, &["log", "--format=%H", "--diff-filter=A", "--", file])
+        .ok()
         .and_then(|l| l.lines().last().map(|h| format!("{h}..HEAD")));
     let cap = format!("-n{MERGE_LOG}");
     let mut args = vec!["log", "--format=%h %s", cap.as_str()];
     args.extend(since.as_deref());
-    let Some(log) = ktesio_model::git(root, &args) else {
+    let Ok(log) = ktesio_model::git(root, &args) else {
         return Vec::new();
     };
     // The story numbers a squash subject names: its last group before the
@@ -6215,10 +6217,15 @@ fn mentions(text: &str, p: &str) -> bool {
 /// `git grep` for all of them, then an exact match per file. Files inside
 /// the scaffolding, the imported document folders, `.ktesio/`, Ktesio
 /// Build's own installed skills and the framework's rules block do not
-/// count.
-fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) -> Vec<Mention> {
-    if scaffolding.is_empty() {
-        return Vec::new();
+/// count. None outside a git repo.
+fn references(
+    root: &Path,
+    from: &str,
+    scaffolding: &[String],
+    docs: &[String],
+) -> Result<Vec<Mention>> {
+    if scaffolding.is_empty() || !ktesio_model::in_git(root) {
+        return Ok(Vec::new());
     }
     let mut args: Vec<String> = ["grep", "-l", "-z", "-I", "-F"].map(String::from).to_vec();
     for p in scaffolding {
@@ -6237,8 +6244,8 @@ fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) 
             .map(|p| format!(":(exclude){p}")),
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(out) = ktesio_model::git(root, &args) else {
-        return Vec::new();
+    let Some(out) = ktesio_model::git_find(root, &args)? else {
+        return Ok(Vec::new());
     };
     // (file, whether every line naming the path is a comment)
     let mut hits: Vec<Vec<(String, bool)>> = vec![Vec::new(); scaffolding.len()];
@@ -6271,7 +6278,7 @@ fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) 
             }
         }
     }
-    scaffolding
+    Ok(scaffolding
         .iter()
         .zip(hits)
         .filter(|(_, files)| !files.is_empty())
@@ -6287,7 +6294,7 @@ fn references(root: &Path, from: &str, scaffolding: &[String], docs: &[String]) 
                 more,
             }
         })
-        .collect()
+        .collect())
 }
 
 /// A comment line in `file`, by its kind: `#` in shell, Python, YAML,
@@ -6546,7 +6553,7 @@ fn source_refs(root: &Path, refs: &[String]) -> Result<Vec<String>> {
             if r.starts_with('-') {
                 return Err(Error::usage(format!("--source-ref {r}: not a commit")));
             }
-            ktesio_model::git(
+            ktesio_model::git_find(
                 root,
                 &[
                     "rev-parse",
@@ -6554,7 +6561,7 @@ fn source_refs(root: &Path, refs: &[String]) -> Result<Vec<String>> {
                     "--quiet",
                     &format!("{r}^{{commit}}"),
                 ],
-            )
+            )?
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::usage(format!("--source-ref {r}: no such commit here")))
@@ -6576,8 +6583,7 @@ fn pins(
         return out;
     }
     let mut commits = commits.to_vec();
-    if let Some(h) = ktesio_model::git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-    {
+    if let Ok(h) = ktesio_model::git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
         commits.push(h.trim().to_string());
     }
     let files: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -6612,7 +6618,7 @@ fn pins(
     let read: BTreeMap<&str, &str> = files.iter().copied().zip(blobs.lines()).collect();
     for c in commits.iter().filter(|c| c.len() >= 12) {
         // The whole tree under this folder, read once per commit.
-        let Some(tree) = ktesio_model::git(root, &["ls-tree", "-r", "-z", c.as_str()]) else {
+        let Ok(tree) = ktesio_model::git(root, &["ls-tree", "-r", "-z", c.as_str()]) else {
             continue;
         };
         for e in tree.split('\0') {
@@ -7942,6 +7948,14 @@ pub fn import_with(
         if !repo.root.join(ktesio_model::KTESIO_DIR).is_dir() {
             return Err(Error::env("no .ktesio/ folder; run `ktb init` first"));
         }
+        // Before anything is written: a document that changed restates its
+        // record.
+        let old: Vec<String> = items
+            .iter()
+            .filter(|i| i.state != "same" && !i.old.is_empty())
+            .map(|i| i.old.clone())
+            .collect();
+        repo.refuse_rewrite(&old)?;
         // Before any record, so a failed import leaves no tag the config
         // does not name.
         if !adopted.is_empty() {
@@ -8136,7 +8150,7 @@ pub fn import_with(
         if from == "speckit" {
             docs.extend(["specs".to_string(), ".specify/memory".to_string()]);
         }
-        references(&repo.root, from, &scaffolding, &docs)
+        references(&repo.root, from, &scaffolding, &docs)?
     } else {
         Vec::new()
     };
