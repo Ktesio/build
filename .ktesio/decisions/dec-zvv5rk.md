@@ -10,7 +10,7 @@ tags = ["verify"]
 
 The next commit in a stopped rebase, cherry-pick or `git am` belongs to that operation: it has the message and author git kept for it. So verify makes none there. With a path unmerged (status DD, AU, UD, UA, DU, AA, UU) it refuses with or without `--commit`; with every conflict added it refuses `--commit` only. Unmerged paths with no operation (a `git stash pop`) are refused until each is added. The reply is `pause`: nothing runs and no attempt is counted.
 
-A revert keeps no author, only git's usual message, and `git revert --no-commit` writes `REVERT_HEAD` with nothing stopped. It is refused only with a path unmerged or, of several, with commits still in `sequencer/todo`; else the next commit is verify's.
+A revert keeps no author, only git's usual message, and `git revert --no-commit` writes `REVERT_HEAD` with nothing stopped. It is refused only with a path unmerged or, of several, with commits still in `sequencer/todo`; else the next commit is verify's. `git cherry-pick --no-commit` of several leaves no head file, only that list: while it names more commits verify refuses, and the reply brings them into the one commit, as `--continue` can't. A list whose verb is not the operation's is an older one's, left when its commit was made by hand.
 
 The reply names the git command to go on with. For a planned task over a cherry-pick that is `--quit`, which keeps the changes for the task's commit: what `--continue` commits has no trailer, and the task would have no work left to show. `--quit` also drops the commits not picked yet, so the reply lists them and the command that picks them after. A rebase and an am have no such way out, so their commits stay outside the task.
 

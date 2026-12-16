@@ -300,6 +300,52 @@ fn the_advice_names_the_picks_quit_drops() {
     assert!(r.at.join("src/s.txt").exists() && r.at.join("src/p.txt").exists());
 }
 
+/// int-t08761#ac6, int-t08761#ac13: `--no-commit` over several commits puts
+/// them all in one, and `--continue` can't go on from a conflict there. Git
+/// keeps no `CHERRY_PICK_HEAD` for it, so the list says what is missing. The
+/// commands named bring in the rest and end in verify's commit.
+#[test]
+fn a_pick_of_several_without_commits_is_not_cut_short() {
+    let r = Repo::new("no-commit", &[]);
+    r.git(&["checkout", "-q", "side"]);
+    r.put("src/p.txt", "p\n");
+    r.commit("add p");
+    r.git(&["checkout", "-q", "main"]);
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    for args in [COMMIT, &task] {
+        r.stops(&["cherry-pick", "-n", "side~2", "side~1", "side"]);
+        r.paused(args, &["a cherry-pick", "src/a.txt", "more", "add p"]);
+        r.put("src/a.txt", "both\n");
+        r.git(&["add", "src/a.txt"]);
+        r.paused(args, &["2 commit(s) not picked yet", "more", "add p"]);
+        let v: Value = serde_json::from_slice(&r.run(args, "").stdout).unwrap();
+        let why = v["failure"].as_str().unwrap().to_string();
+        assert!(!why.contains("--continue"), "{why}");
+        assert_eq!(takes_the_advice(&r, args), "git cherry-pick --quit");
+        let rest = why
+            .split('`')
+            .find(|c| c.starts_with("git cherry-pick --no-commit "))
+            .unwrap_or_else(|| panic!("no way to the rest in {why}"));
+        r.git(&rest.split(' ').skip(1).collect::<Vec<_>>());
+        let v = r.ok(args, "");
+        assert_eq!(v["sha"], r.state().0, "{v}");
+        assert_eq!(r.git(&["show", "HEAD:src/a.txt"]), "both");
+        assert_eq!(r.git(&["show", "HEAD:src/p.txt"]), "p");
+        if args == COMMIT {
+            r.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        }
+    }
+
+    // The last one's conflict leaves nothing out.
+    let r = Repo::new("no-commit-last", &[]);
+    r.stops(&["cherry-pick", "-n", "side", "side~1"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    let v = r.ok(COMMIT, "");
+    assert_eq!(r.git(&["show", "HEAD:src/s.txt"]), "side", "{v}");
+}
+
 /// int-t08761#ac6, int-t08761#ac20: a list left by a pick or revert whose
 /// stopped commit was made by hand is not a later single one's: a revert
 /// beside left picks is verify's, and what a pick's `--quit` drops is named

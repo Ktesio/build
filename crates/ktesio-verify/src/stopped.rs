@@ -27,6 +27,9 @@ pub(crate) struct Stopped {
 struct List {
     /// Commits to revert, not to pick.
     revert: bool,
+    /// Asked for with `--no-commit`: they all go in one commit, and
+    /// `--continue` does not go on from a conflict.
+    no_commit: bool,
     /// The ones it has not come to yet, each its id and subject.
     rest: Vec<String>,
 }
@@ -59,6 +62,7 @@ pub(crate) fn operation(root: &Path) -> Result<Option<Stopped>> {
             || has("reftable")
                 && ktesio_model::git_find(root, &["rev-parse", "-q", "--verify", f])?.is_some())
     };
+    let list = List::read(&dir);
     let owed = (has("rebase-merge/stopped-sha") || has("rebase-merge") && has("MERGE_HEAD"))
         && (!has("rebase-merge/amend") || has("rebase-merge/message-squash"));
     let op = if owed {
@@ -73,17 +77,22 @@ pub(crate) fn operation(root: &Path) -> Result<Option<Stopped>> {
         })
     } else if head("CHERRY_PICK_HEAD")? {
         Some(Op::CherryPick)
+    } else if list.no_commit && !list.rest.is_empty() {
+        // `git cherry-pick --no-commit` leaves no CHERRY_PICK_HEAD.
+        Some(if list.revert {
+            Op::Revert
+        } else {
+            Op::CherryPick
+        })
     } else if head("REVERT_HEAD")? {
         Some(Op::Revert)
     } else {
         None
     };
     let list = match op {
-        Some(Op::CherryPick) => List::read(&dir),
+        Some(Op::CherryPick) => list,
         // `git revert` of one commit leaves a list of picks as it was.
-        Some(Op::Revert) => Some(List::read(&dir))
-            .filter(|l| l.revert)
-            .unwrap_or_default(),
+        Some(Op::Revert) if list.revert => list,
         _ => List::default(),
     };
     Ok(op.map(|op| Stopped { op, list }))
@@ -98,7 +107,9 @@ impl List {
             .lines()
             .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
             .peekable();
+        let opts = std::fs::read_to_string(dir.join("sequencer/opts")).unwrap_or_default();
         List {
+            no_commit: opts.lines().any(|l| l.trim() == "no-commit = true"),
             revert: lines.peek().is_some_and(|l| l.starts_with("revert ")),
             rest: lines
                 .skip(1)
@@ -175,15 +186,34 @@ pub(crate) fn refusal(
     } else {
         return None;
     };
+    let (done, again) = match stopped.is_some_and(|s| s.list.revert) {
+        true => ("reverted", "git revert"),
+        false => ("picked", "git cherry-pick"),
+    };
+    let ids: Vec<&str> = rest.iter().filter_map(|c| c.split(' ').next()).collect();
+    if !rest.is_empty() && stopped.is_some_and(|s| s.list.no_commit) {
+        let bring = if ids.len() > SHOWN {
+            format!(
+                "(copy the rest from `sequencer/todo` in the git dir first), then `{again} --no-commit` with them"
+            )
+        } else {
+            format!("then `{again} --no-commit {}`", ids.join(" "))
+        };
+        return Some(format!(
+            "{why} run `{git} --quit`, which ends it and keeps the changes, {bring} to have the {} commit(s) not {done} yet in the same commit too ({}), and {}. `{git} --abort` drops the changes",
+            rest.len(),
+            some(rest, "; "),
+            match to {
+                To::Run =>
+                    "commit it all, then run again: no task's work is in it yet, so no agent was started",
+                _ => "verify again",
+            }
+        ));
+    }
     // What `--quit` forgets, with the command that does it after all.
     let dropped = if rest.is_empty() {
         String::new()
     } else {
-        let (done, again) = match stopped.is_some_and(|s| s.list.revert) {
-            true => ("reverted", "git revert"),
-            false => ("picked", "git cherry-pick"),
-        };
-        let ids: Vec<&str> = rest.iter().filter_map(|c| c.split(' ').next()).collect();
         format!(
             ". `--quit` also drops the {} commit(s) not {done} yet ({}): {}",
             rest.len(),
