@@ -26,6 +26,8 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | `check` | drift between records and code |
 | `digest` | the one screen since the last digest. Given `accept` or `reject` and an assumption id, it settles that assumption |
 
+When the cache can't be written (a full disk, a read-only checkout), `recall` with text, `pack`, `check` and `digest` still answer: `stale` in the reply says why the index is as last synced. See [When the cache can't be written](@/docs/search.md#when-the-cache-can-t-be-written).
+
 `recall` cuts its reply to `[budgets] reply` tokens (2,000 by default). `pack` is cut to its tier's budget.
 
 A reply that holds only part of what matched is a page. It has `total`, `more` (what comes after it) and a `page` note such as `1-20 of 45, next skip 20`. Call again with `skip` for the next page.

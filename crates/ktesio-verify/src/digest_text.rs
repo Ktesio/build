@@ -652,7 +652,11 @@ fn actions(d: &DigestOut, drift: &[Finding]) -> String {
 /// `drift` is `check`'s findings without the leashes, which the
 /// assumptions table shows.
 pub(crate) fn render(d: &DigestOut, drift: &[Finding], start: Start) -> String {
-    let mut parts = vec![built(d, start)];
+    let mut parts: Vec<String> = [("stale", &d.stale), ("warning", &d.warning)]
+        .into_iter()
+        .filter_map(|(k, v)| Some(format!("> {k}: {}\n", v.as_ref()?)))
+        .collect();
+    parts.push(built(d, start));
     parts.extend(statuses(d));
     parts.extend(moves(d));
     parts.extend(waiting(d));

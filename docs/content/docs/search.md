@@ -44,7 +44,13 @@ A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite say
 (cd .ktesio/cache && d=damaged-$(date +%Y%m%d%H%M%S) && mkdir $d && for f in index.db index.db-wal index.db-shm; do [ ! -e $f ] || mv $f $d/ || exit 1; done) && ktb sync
 ```
 
-The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. Busy, locked and I/O errors are not damage and keep their own message.
+The three files keep their names in the new folder, so SQLite pairs them again and commits still in the write-ahead log stay with the moved file. Don't delete `.ktesio/cache/` or move `index.db` alone: the run state in it can't be rebuilt. A busy or locked cache is not damage and keeps its own message.
+
+### When the cache can't be written
+
+A full disk, a read-only checkout or a failed write doesn't stop the commands that only read (`dec-jkfn4m`). `recall --text`, `pack`, `check` and `digest` skip the sync, answer from the index as last synced and exit 0; the reply's `stale` says why and at which commit. With no index to read (no cache yet, one from a clone, or one of an older schema), they build one in memory for the call, without run state or a model fetch. That answer is current, so the reason is in `warning` instead. Nothing is written to a temp folder. `digest` does not move its mark then.
+
+`sync`, `plan`, `verify`, `run`, `share`, `accept` and `reject` need to write, so they exit 3. The error, like `stale`, names the cause, the free space and what to do: free some space, or make the folder writable. `status` reads the run state from a read-only cache too.
 
 ### Two versions on one cache
 

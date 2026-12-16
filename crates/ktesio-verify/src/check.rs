@@ -58,6 +58,13 @@ pub struct CheckOut {
     pub scope: String,
     pub records: usize,
     pub findings: Vec<Finding>,
+    /// Why the index, and so what is `gone`, is as last synced: the cache
+    /// can't be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
+    /// What the sync before the check could not do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub ms: u64,
 }
 
@@ -558,11 +565,13 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     let t0 = Instant::now();
     let all = a.scope == "all";
     // Keep the cache in step first; it is incremental and usually a no-op.
-    ktesio_index::sync(repo, cfg, store, false)?;
+    let said = ktesio_index::sync_to_read(repo, cfg, store, &mut ktesio_index::Models::default())?;
     let (records, bad) = repo.load(&Kind::ALL)?;
     let mut out = CheckOut {
         scope: if all { "all".into() } else { "touched".into() },
         records: records.len(),
+        stale: said.stale,
+        warning: said.warning,
         ..Default::default()
     };
     for (path, why) in &bad {

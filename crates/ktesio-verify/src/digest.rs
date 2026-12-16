@@ -178,6 +178,13 @@ pub struct DigestOut {
     /// and a person's `--state`. Only with `[[status]]`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<StatusMove>,
+    /// Why drift comes from the index as last synced, or this digest is not
+    /// remembered as the last one: the cache can't be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
+    /// What the sync before it could not do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub text: String,
     pub ms: u64,
 }
@@ -345,6 +352,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             scope: "touched".into(),
         },
     )?;
+    (out.stale, out.warning) = (drift.stale, drift.warning);
     // A spent leash shows with the assumptions to settle.
     let drift: Vec<Finding> = drift
         .findings
@@ -461,10 +469,16 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             out.learn.push(row.map_err(st)?);
         }
     }
-    out.text = render(&out, &drift, start);
-    if !a.peek {
-        store.set_meta(DIGEST_KEY, &now().to_string())?;
+    if !a.peek && store.unwritable.is_none() {
+        match store.set_meta(DIGEST_KEY, &now().to_string()) {
+            Err(e) if e.is_unwritable() => {
+                out.stale
+                    .get_or_insert(format!("{e}. The next digest starts where this one did"));
+            }
+            r => r?,
+        }
     }
+    out.text = render(&out, &drift, start);
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
 }

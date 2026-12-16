@@ -117,6 +117,73 @@ impl SyncOut {
     }
 }
 
+/// What a command that only reads has to say of the index it answers from.
+#[derive(Debug, Default)]
+pub struct Said {
+    /// Why the index could not be brought up to date, when the answer comes
+    /// from it as last synced.
+    pub stale: Option<String>,
+    /// Anything else the reader should know: see [`SyncOut::warning`], or
+    /// that the index is one in memory.
+    pub warning: Option<String>,
+}
+
+/// Bring the index in step for a command that only reads, from a store of
+/// [`Store::open_to_read`] or the one a server keeps. When the cache can't
+/// be written, the index answers as it was last synced. With nothing in it,
+/// "no match" would be no answer: `store` becomes an index in memory.
+pub fn sync_to_read(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    models: &mut Models,
+) -> Result<Said> {
+    let why = match &store.unwritable {
+        Some(why) => why.clone(),
+        None => match sync_with(repo, cfg, store, false, models, Fetch::Quick) {
+            Err(e) if e.is_unwritable() => e.0,
+            r => {
+                return Ok(Said {
+                    stale: None,
+                    warning: r?.usable()?,
+                });
+            }
+        },
+    };
+    if !store.in_memory() {
+        if !bare(store)? {
+            let at = meta(&store.conn, "synced")?
+                .map_or(String::new(), |h| format!(" at {}", &h[..h.len().min(12)]));
+            return Ok(Said {
+                stale: Some(format!("{why}. Answered from the index as last synced{at}")),
+                warning: None,
+            });
+        }
+        *store = Store::memory()?;
+        store.unwritable = Some(why.clone());
+    }
+    let out = sync_with(repo, cfg, store, false, models, Fetch::No)?.usable()?;
+    let mut warning =
+        format!("{why}. Answered from an index built in memory, without this checkout's run state");
+    if let Some(w) = out {
+        warning = format!("{w}. {warning}");
+    }
+    Ok(Said {
+        stale: None,
+        warning: Some(warning),
+    })
+}
+
+/// Nothing is indexed: before the first sync, and after the open that
+/// rebuilt the index for this ktb's schema.
+fn bare(store: &Store) -> Result<bool> {
+    Ok(store.conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM files) AND NOT EXISTS(SELECT 1 FROM recs)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn skipped(path: &str, extra: &[String]) -> bool {
     path.split('/')
         .rev()
@@ -714,12 +781,14 @@ fn sync_once(
         Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
         _ => None,
     };
+    // An index in memory leaves the cache's own marker alone.
+    let in_memory = store.in_memory();
     let marker = root.join(".ktesio/cache/synced");
     let head_same = match &head {
         None => true,
         Some(h) => {
             meta(&store.conn, "synced")?.as_ref() == Some(h)
-                && fs::read_to_string(&marker).is_ok_and(|m| m == *h)
+                && (in_memory || fs::read_to_string(&marker).is_ok_and(|m| m == *h))
         }
     };
     let model_settled = off || (same_file && !pending) || matches!(loaded, Some(Err(_)));
@@ -1013,7 +1082,7 @@ fn sync_once(
     }
     ktesio_store::stamp(&tx, full)?;
     tx.commit()?;
-    if let Some(h) = moved {
+    if let Some(h) = moved.filter(|_| !in_memory) {
         let _ = ktesio_model::write_atomic(&marker, h.as_bytes());
     }
     out.synced = head;
@@ -1023,16 +1092,11 @@ fn sync_once(
 }
 
 /// The reply of a sync git gave no files for: the index as it is, nothing
-/// written, and why. It is empty before the first sync, and after the open
-/// that rebuilt it for this ktb's schema.
+/// written, and why.
 fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOut> {
     let spec = cfg.index.model.trim();
     let (symbols, edges) = counts(store)?;
-    let empty = store.conn.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM files) AND NOT EXISTS(SELECT 1 FROM recs)",
-        [],
-        |r| r.get(0),
-    )?;
+    let empty = bare(store)?;
     let what = if empty {
         "and nothing is indexed here yet (or this ktb had to start the index again)"
     } else {

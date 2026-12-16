@@ -132,21 +132,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let (mut limit, searched) = (limit, text.is_some());
-            let mut warning = None;
+            let mut said = ktesio_index::Said::default();
             if let Some(t) = &text {
                 let (page, fetch) = model::search_window(limit, skip);
                 limit = Some(page);
-                let mut store = ktesio_store::Store::open(&repo.root)?;
+                let mut store = ktesio_store::Store::open_to_read(&repo.root)?;
                 let mut models = ktesio_index::Models::default();
-                warning = ktesio_index::sync_with(
-                    &repo,
-                    &cfg,
-                    &mut store,
-                    false,
-                    &mut models,
-                    ktesio_index::Fetch::Quick,
-                )?
-                .usable()?;
+                said = ktesio_index::sync_to_read(&repo, &cfg, &mut store, &mut models)?;
                 let m = models.get(&store, &cfg);
                 ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
@@ -158,6 +150,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     total: 0,
                     page: String::new(),
                     warning: None,
+                    stale: None,
                 }
             } else {
                 model::recall(
@@ -177,7 +170,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     cfg.budgets.reply,
                 )?
             };
-            out.warning = warning;
+            (out.warning, out.stale) = (said.warning, said.stale);
             emit(json, &out, || human_recall(&out))?;
             0
         }
@@ -382,8 +375,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let task = a.rest()?.join(" ");
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
-            let mut store = ktesio_store::Store::open(&repo.root)?;
-            let out = ktesio_context::pack(
+            let mut store = ktesio_store::Store::open_to_read(&repo.root)?;
+            let out = ktesio_context::pack_with(
                 &repo,
                 &cfg,
                 &mut store,
@@ -393,6 +386,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     ids,
                     tier,
                 },
+                &mut ktesio_index::Models::default(),
             )?;
             emit(json, &out, || {
                 format!(
@@ -404,7 +398,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     out.files.len(),
                     out.ms,
                     if out.cached { " · cached" } else { "" },
-                    warned(&out.warning)
+                    warned(&out.warning, &out.stale)
                 )
             })?;
             0
@@ -1019,11 +1013,11 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             if !note.is_empty() {
                 return Err(Error::usage("--note goes with --confirm ID"));
             }
-            let (repo, cfg, mut store) = open(&cwd)?;
+            let (repo, cfg, mut store) = open_to_read(&cwd)?;
             let out =
                 ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
             emit(json, &out, || {
-                let mut s = String::new();
+                let mut s = warned(&out.warning, &out.stale);
                 for f in &out.findings {
                     s.push_str(&format!("{:<5} {:<13} {}\n", f.severity, f.kind, f.msg));
                 }
@@ -1058,7 +1052,11 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     )));
                 }
             };
-            let (repo, cfg, mut store) = open(&cwd)?;
+            let (repo, cfg, mut store) = if id.is_none() {
+                open_to_read(&cwd)?
+            } else {
+                open(&cwd)?
+            };
             let din = ktesio_mcp::DigestIn {
                 since,
                 peek,
@@ -1100,6 +1098,15 @@ fn open(cwd: &std::path::Path) -> Result<(Repo, Config, ktesio_store::Store)> {
     let repo = Repo::discover(cwd)?;
     let cfg = Config::load(&repo.root)?;
     let store = ktesio_store::Store::open(&repo.root)?;
+    Ok((repo, cfg, store))
+}
+
+/// [`open`] for a command that only reads the cache, so one that can't be
+/// written is no reason to fail.
+fn open_to_read(cwd: &std::path::Path) -> Result<(Repo, Config, ktesio_store::Store)> {
+    let repo = Repo::discover(cwd)?;
+    let cfg = Config::load(&repo.root)?;
+    let store = ktesio_store::Store::open_to_read(&repo.root)?;
     Ok((repo, cfg, store))
 }
 
@@ -1453,12 +1460,14 @@ fn human_status(s: &model::StatusOut) -> String {
 }
 
 /// The line for an answer read from an index git kept from its sync.
-fn warned(w: &Option<String>) -> String {
-    w.iter().map(|w| format!("warning: {w}\n")).collect()
+fn warned(warning: &Option<String>, stale: &Option<String>) -> String {
+    let line = |k: &str, v: &Option<String>| v.iter().map(|v| format!("{k}: {v}\n")).collect();
+    let s: String = line("stale", stale);
+    s + &line("warning", warning)
 }
 
 fn human_recall(r: &model::RecallOut) -> String {
-    let mut o = warned(&r.warning);
+    let mut o = warned(&r.warning, &r.stale);
     for it in &r.records {
         let sup = if it.superseded { "  (superseded)" } else { "" };
         o.push_str(&format!("{}  {}{sup}\n", it.id, it.title));

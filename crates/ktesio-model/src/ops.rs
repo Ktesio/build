@@ -319,6 +319,10 @@ pub struct RecallOut {
     /// synced; with git's words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Why a text search read the index as last synced: the cache can't be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
 }
 
 /// A text search's page size (default 10) and how many matches to fetch
@@ -471,6 +475,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
             total: 0,
             page: format!("{}-{end} of more matches, next skip {end}", skip + 1),
             warning: None,
+            stale: None,
         });
     }
     let page = page_note(skip, shown, total);
@@ -481,6 +486,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
         total: if page.is_empty() { 0 } else { total },
         page,
         warning: None,
+        stale: None,
     })
 }
 

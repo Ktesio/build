@@ -93,12 +93,121 @@ pub fn damaged(e: &rusqlite::Error) -> bool {
     )
 }
 
-/// A SQLite error as a message after `prefix`: a damaged cache names the
-/// file and [`DAMAGED_REMEDY`], so every caller that reads the cache says
-/// the same, whichever table the bad page belongs to.
+/// Says of a message that the cache took no write: see
+/// [`Error::is_unwritable`].
+const UNWRITABLE: &str = ".ktesio/cache can't be written";
+
+/// Why a write to the cache failed, where SQLite or the system says so.
+#[derive(Clone, Copy)]
+enum NoWrite {
+    Full,
+    ReadOnly,
+    /// A failed write, or no way to make the files SQLite wants beside the
+    /// cache: either of the two above can be behind it (see
+    /// [`NoWrite::probe`]).
+    Failed,
+}
+
+impl NoWrite {
+    fn of_sql(e: &rusqlite::Error) -> Option<NoWrite> {
+        use rusqlite::{ErrorCode, ffi};
+        const WRITES: [i32; 8] = [
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_IOERR_FSYNC,
+            ffi::SQLITE_IOERR_DIR_FSYNC,
+            ffi::SQLITE_IOERR_TRUNCATE,
+            ffi::SQLITE_IOERR_DELETE,
+            ffi::SQLITE_IOERR_SHMOPEN,
+            ffi::SQLITE_IOERR_SHMSIZE,
+            ffi::SQLITE_IOERR_SHMMAP,
+        ];
+        match e.sqlite_error()? {
+            f if f.code == ErrorCode::DiskFull => Some(NoWrite::Full),
+            f if f.code == ErrorCode::ReadOnly => Some(NoWrite::ReadOnly),
+            f if f.code == ErrorCode::CannotOpen || WRITES.contains(&f.extended_code) => {
+                Some(NoWrite::Failed)
+            }
+            _ => None,
+        }
+    }
+
+    fn of_io(e: &std::io::Error) -> Option<NoWrite> {
+        use std::io::ErrorKind;
+        match e.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(NoWrite::Full),
+            ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Some(NoWrite::ReadOnly),
+            _ => None,
+        }
+    }
+
+    /// What the system says to a small file beside the cache, where SQLite
+    /// only says it can't open one. `-shm`, the first it needs, is 32 KB.
+    fn probe() -> Option<NoWrite> {
+        use std::io::Write;
+        let at = AT.lock().ok()?.clone()?;
+        let p = at
+            .join(".ktesio/cache")
+            .join(format!("probe.tmp{}", std::process::id()));
+        let made = std::fs::File::create_new(&p);
+        let wrote = made.and_then(|mut f| f.write_all(&[0; 64 * 1024]).and_then(|_| f.sync_all()));
+        let _ = std::fs::remove_file(&p);
+        NoWrite::of_io(&wrote.err()?)
+    }
+
+    /// The message: what SQLite or the system said, and what to do.
+    fn say(self, e: &dyn std::fmt::Display) -> String {
+        let cause = match self {
+            NoWrite::Failed => NoWrite::probe().unwrap_or(self),
+            no => no,
+        };
+        let (why, fix) = match cause {
+            NoWrite::Full => ("the disk is full", "free some space"),
+            NoWrite::ReadOnly => (
+                "it is read-only for this user",
+                "make the folder writable, or run ktb in a checkout that is",
+            ),
+            NoWrite::Failed => (
+                "the disk or the folder refused it",
+                "free some space, or make the folder writable",
+            ),
+        };
+        format!("{UNWRITABLE}: {why} ({e}{}); {fix}", free())
+    }
+}
+
+/// The repo whose cache this process opened last, for [`free`].
+static AT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+fn opening(root: &Path) {
+    if let Ok(mut at) = AT.lock() {
+        *at = Some(root.to_path_buf());
+    }
+}
+
+/// `, 12 MB free` where the cache is; empty when unknown. Runs `df`, so only
+/// for an error.
+fn free() -> String {
+    let at = AT.lock().ok().and_then(|at| at.clone());
+    match at.and_then(|root| ktesio_model::free_kb(&root)) {
+        Some(kb) if kb < 10 * 1024 => format!(", {kb} KB free"),
+        Some(kb) => format!(", {} MB free", kb / 1024),
+        None => String::new(),
+    }
+}
+
+/// A SQLite error as a message after `prefix`. A damaged cache names the
+/// file and [`DAMAGED_REMEDY`], and one that can't be written says why and
+/// what to do, so every caller that uses the cache says the same.
 pub fn sql_error(prefix: &str, e: &rusqlite::Error) -> String {
     if damaged(e) {
         format!("{prefix}: .ktesio/cache/{DB_FILE} is damaged ({e}); {DAMAGED_REMEDY}")
+    } else if let Some(no) = NoWrite::of_sql(e) {
+        format!("{prefix}: {}", no.say(e))
+    } else if e.sqlite_error_code() == Some(rusqlite::ErrorCode::SystemIoFailure) {
+        format!(
+            "{prefix}: the disk failed to read .ktesio/cache/{DB_FILE} ({e}{}); check the disk",
+            free()
+        )
     } else {
         format!("{prefix}: {e}")
     }
@@ -108,6 +217,12 @@ impl Error {
     /// This error says the cache file is damaged (see [`damaged`]).
     pub fn is_damaged(&self) -> bool {
         self.0.ends_with(DAMAGED_REMEDY)
+    }
+
+    /// This error says the cache can't be written: a full disk, a read-only
+    /// folder or a failed write. What is in it may still be read.
+    pub fn is_unwritable(&self) -> bool {
+        self.0.contains(UNWRITABLE)
     }
 }
 
@@ -119,7 +234,10 @@ impl From<rusqlite::Error> for Error {
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
-        Error(format!("index: {e}"))
+        Error(match NoWrite::of_io(&e) {
+            Some(no) => format!("index: {}", no.say(&e)),
+            None => format!("index: {e}"),
+        })
     }
 }
 
@@ -131,11 +249,17 @@ impl From<Error> for ktesio_model::Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The path of a store in memory.
+const MEMORY: &str = ":memory:";
+
 pub struct Store {
     pub conn: Connection,
     pub path: PathBuf,
     /// The cache file's [`file_id`] when this store opened it.
     opened: Option<String>,
+    /// Why the cache takes no write: this store is then the cache opened
+    /// read-only, or an index in memory (see [`Store::open_to_read`]).
+    pub unwritable: Option<String>,
 }
 
 /// The index: derived from git and the working tree, dropped and rebuilt
@@ -346,6 +470,7 @@ impl VetLock {
                     BUSY.as_secs()
                 )))
             }
+            Err(e) if NoWrite::of_io(&e).is_some() => Err(e.into()),
             Err(e) => Err(Error(format!(".ktesio/cache/{LOCK}: {e}"))),
         }
     }
@@ -377,6 +502,7 @@ fn move_aside(dir: &Path, path: &Path, to: &str) -> Result<()> {
 /// move it). An untracked one is vetted here, so git runs once. A cache
 /// another ktb holds is waited for, up to rusqlite's own 5 s.
 pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
+    opening(root);
     let dir = root.join(".ktesio/cache");
     let path = dir.join(DB_FILE);
     if linked_dir(root).is_some() || is_link(&path) || !path.is_file() {
@@ -450,6 +576,7 @@ fn harden(conn: &Connection) -> rusqlite::Result<()> {
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
     pub fn open(root: &Path) -> Result<Store> {
+        opening(root);
         if let Some(rel) = linked_dir(root) {
             return Err(Error(format!(
                 "{rel} is a symlink; ktb keeps its cache in a real folder inside the repo: \
@@ -502,9 +629,49 @@ impl Store {
         // the index's) for as long as a `ktb mcp` has the cache open.
         conn.pragma_update(None, "journal_size_limit", WAL_KEPT)?;
         let opened = file_id(&path);
-        let mut s = Store { conn, path, opened };
+        let mut s = Store {
+            conn,
+            path,
+            opened,
+            unwritable: None,
+        };
         s.migrate()?;
         Ok(s)
+    }
+
+    /// [`Store::open`] for a command that only reads. A cache that can't be
+    /// written is opened read-only; where there is none to read (or only one
+    /// this ktb can't use: not vetted, or an older schema), the store is in
+    /// memory, empty. Either way `unwritable` says why. Never a file
+    /// somewhere else: in a shared temp folder another user could plant it.
+    pub fn open_to_read(root: &Path) -> Result<Store> {
+        let why = match Store::open(root) {
+            Err(e) if e.is_unwritable() => e.0,
+            r => return r,
+        };
+        let mut s = Store::memory()?;
+        if let Some(conn) = open_read_only(root) {
+            // Damage is said as ever. A cache with no schema, or none that
+            // SQLite opens for this user, holds nothing to read.
+            let found = conn.map_err(Error::from).and_then(|c| Ok((schema(&c)?, c)));
+            match found {
+                Err(e) if e.is_damaged() => return Err(e),
+                Ok((v, conn)) if v >= Some(SCHEMA) => {
+                    refuse_newer(&conn)?;
+                    s.path = root.join(".ktesio/cache").join(DB_FILE);
+                    s.opened = file_id(&s.path);
+                    s.conn = conn;
+                }
+                _ => {}
+            }
+        }
+        s.unwritable = Some(why);
+        Ok(s)
+    }
+
+    /// Whether this is no cache file but an index kept in memory.
+    pub fn in_memory(&self) -> bool {
+        self.opened.is_none() && self.path.as_os_str() == MEMORY
     }
 
     /// Whether the file this store opened is no longer at its path:
@@ -521,14 +688,16 @@ impl Store {
             }
     }
 
-    /// An in-memory store, for tests.
+    /// An in-memory store: for tests, and to read from when there is no
+    /// cache and none can be made.
     pub fn memory() -> Result<Store> {
         let conn = Connection::open_in_memory()?;
         harden(&conn)?;
         let mut s = Store {
             conn,
-            path: PathBuf::from(":memory:"),
+            path: PathBuf::from(MEMORY),
             opened: None,
+            unwritable: None,
         };
         s.migrate()?;
         Ok(s)
@@ -834,7 +1003,9 @@ mod tests {
     }
 
     /// int-gr9eha#ac5: only "not a database" and "malformed" name the file
-    /// as damaged; busy, locked and I/O errors keep the plain message.
+    /// as damaged. int-t3qgk5#ac8: a full disk, a read-only cache and a
+    /// failed write or read are named, with the free space and what to do;
+    /// busy and locked keep the plain message.
     #[test]
     fn only_damage_names_the_remedy() {
         let sq = |c: i32| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(c), None);
@@ -852,16 +1023,54 @@ mod tests {
                 "{m}"
             );
         }
-        for c in [
-            rusqlite::ffi::SQLITE_BUSY,
-            rusqlite::ffi::SQLITE_LOCKED,
-            rusqlite::ffi::SQLITE_IOERR,
-            rusqlite::ffi::SQLITE_FULL,
+        for c in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {
+            let e = Error::from(sq(c));
+            assert!(!e.is_damaged() && !e.is_unwritable(), "{e}");
+            assert!(!e.0.contains("damaged"), "{e}");
+            assert_eq!(sql_error("state", &sq(c)), format!("state: {}", sq(c)));
+        }
+        opening(Path::new(env!("CARGO_MANIFEST_DIR")));
+        for (c, why, fix) in [
+            (
+                rusqlite::ffi::SQLITE_FULL,
+                "the disk is full",
+                "free some space",
+            ),
+            (
+                rusqlite::ffi::SQLITE_READONLY,
+                "read-only for this user",
+                "make the folder writable",
+            ),
+            (
+                rusqlite::ffi::SQLITE_IOERR_WRITE,
+                "refused it",
+                "free some space",
+            ),
+            (
+                rusqlite::ffi::SQLITE_CANTOPEN,
+                "refused it",
+                "make the folder writable",
+            ),
+            (
+                rusqlite::ffi::SQLITE_IOERR_READ,
+                "the disk failed to read",
+                "check the disk",
+            ),
         ] {
             let e = Error::from(sq(c));
             assert!(!e.is_damaged(), "{e}");
-            assert!(!e.0.contains("damaged"), "{e}");
-            assert_eq!(sql_error("state", &sq(c)), format!("state: {}", sq(c)));
+            assert_eq!(e.is_unwritable(), c != rusqlite::ffi::SQLITE_IOERR_READ);
+            assert!(e.0.contains(why) && e.0.contains(fix), "{e}");
+            assert!(cfg!(windows) || e.0.contains("B free)"), "{e}");
+            assert!(sql_error("state", &sq(c)).starts_with("state: "));
+        }
+        for (kind, why) in [
+            (std::io::ErrorKind::StorageFull, "the disk is full"),
+            (std::io::ErrorKind::ReadOnlyFilesystem, "read-only"),
+            (std::io::ErrorKind::PermissionDenied, "read-only"),
+        ] {
+            let e = Error::from(std::io::Error::from(kind));
+            assert!(e.is_unwritable() && e.0.contains(why), "{e}");
         }
         assert!(DAMAGED_REMEDY.contains(DAMAGED_MOVE), "{DAMAGED_REMEDY}");
         assert_eq!(Store::memory().unwrap().damage(), None);

@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
@@ -983,7 +982,7 @@ fn git_row(root: &Path) -> Cap {
             how.push_str(&format!("; {key} {}", v.trim()));
         }
     }
-    if let Some(kb) = free_kb(root) {
+    if let Some(kb) = ktesio_model::free_kb(root) {
         how.push_str(&format!("; {:.1} GB free", kb as f64 / 1024.0 / 1024.0));
         if kb < 1024 * 1024 {
             fix.push("free some disk space: git and the index stop when it runs out");
@@ -995,23 +994,6 @@ fn git_row(root: &Path) -> Cap {
         State::Partial
     };
     row("git", state, how, fix.join("; "))
-}
-
-/// Free space where `root` is, in KB, as `df` tells it; none on Windows.
-fn free_kb(root: &Path) -> Option<u64> {
-    let o = Command::new("df").arg("-Pk").arg(root).output().ok()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    // "/dev/disk1 971350180 478233028 434907848 53% /": from the percent
-    // back, as a device or a mount point may hold spaces.
-    let mut cols = text.lines().nth(1)?.split_whitespace();
-    let mut last = None;
-    loop {
-        let c = cols.next()?;
-        if c.ends_with('%') && last.is_some() {
-            return last;
-        }
-        last = c.parse().ok();
-    }
 }
 
 /// Index and embedding rows. Opening the cache is cheap; no sync runs here.
