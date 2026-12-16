@@ -11,7 +11,6 @@ mod citations;
 mod confirm;
 mod digest;
 mod digest_text;
-mod gitread;
 mod log;
 mod quiet;
 mod revert;
@@ -23,7 +22,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use ktesio_guard::{Task, tier_up};
-use ktesio_model::{Config, Error, Kind, Repo, Result, git, path_matches};
+use ktesio_model::{Config, Error, GitFault, Kind, Repo, Result, git, path_matches};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -147,9 +146,11 @@ pub struct VerifyOut {
 /// written and staged so that commit carries them; with the moves `plan`
 /// left in the tree for this task's intent.
 ///
-/// Each move is pushed to `written` as it lands, so the caller can remove
+/// Each move is pushed to `out.moved` as it lands, so the caller can remove
 /// the files when a later step fails. `kept` gets the ones an intent a newer
-/// ktb wrote does not take. `changed` is the tree's changes the verify
+/// ktb wrote does not take. In a partial clone that can't fetch what the
+/// events are read from, the commit is made without the moves they cause, or
+/// may have caused first, and `out.flags` says so. `changed` is the tree's changes the verify
 /// started from, with whether HEAD names a commit. Returns the paths it
 /// staged.
 fn commit_moves(
@@ -158,7 +159,7 @@ fn commit_moves(
     t: &Task,
     msg: &str,
     (changed, born): (&[String], bool),
-    written: &mut Vec<ktesio_model::Move>,
+    out: &mut VerifyOut,
     kept: &mut Vec<ktesio_model::PendingMove>,
 ) -> Result<Vec<String>> {
     let statuses = ktesio_model::Statuses::try_load(&repo.root)?;
@@ -192,21 +193,57 @@ fn commit_moves(
         Err(_) if !born => Ok(ktesio_model::facts(root, &records, view)),
         f => f,
     };
-    let seen = ktesio_model::Seen {
-        before: facts(ktesio_model::View::Rev("HEAD"))?,
-        after: facts(ktesio_model::View::Staged { msg })?,
+    let seen = facts(ktesio_model::View::Rev("HEAD"))
+        .and_then(|before| Ok((before, facts(ktesio_model::View::Staged { msg })?)));
+    let mut unread = None;
+    let (before, after) = match seen {
+        Ok(seen) => seen,
+        Err(e)
+            if matches!(e.fault, GitFault::Other | GitFault::TimedOut)
+                && ktesio_model::partial_clone(root) =>
+        {
+            unread = Some(e.line);
+            Default::default()
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut seen = ktesio_model::Seen {
+        before,
+        after,
         local,
+        unread: unread.is_some(),
         ..Default::default()
     };
     let due = ktesio_model::due(&statuses, &records, &seen);
-    let mut out = ktesio_model::MovesWritten::default();
-    let wrote = ktesio_model::write_moves_into(repo, &due, "", &mut out);
-    written.append(&mut out.moved);
-    kept.append(&mut out.kept);
-    wrote?;
+    if let Some(why) = unread {
+        let other = if due.is_empty() { "" } else { "other " };
+        // The slice closing, where the status lists another event first.
+        seen.unread = false;
+        let held: Vec<String> = ktesio_model::due(&statuses, &records, &seen)
+            .iter()
+            .filter(|h| !due.iter().any(|d| d.rec.meta.id == h.rec.meta.id))
+            .map(|h| format!("{} ({} -> {} on {})", h.rec.meta.id, h.from, h.to, h.event))
+            .collect();
+        let held = if held.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ". Not moved either, as an event its status lists first may have happened: {}; if that sync does not move it, do it with `ktb record intent --supersedes ID --state STATUS`",
+                held.join(", ")
+            )
+        };
+        out.flags.push(format!(
+            "no {other}status move was made for this commit: it takes files this partial clone lacks, and git could not fetch them ({why}). `ktb sync` reads the commit again once the remote answers{held}"
+        ));
+    }
+    let mut wrote = ktesio_model::MovesWritten::default();
+    let done = ktesio_model::write_moves_into(repo, &due, "", &mut wrote);
+    out.moved.append(&mut wrote.moved);
+    kept.append(&mut wrote.kept);
+    done?;
     // Stage what this wrote, and the moves still in the tree on this
     // task's intent (plan's), down its chain.
-    let mut paths: Vec<String> = written.iter().map(|m| m.path.clone()).collect();
+    let mut paths: Vec<String> = out.moved.iter().map(|m| m.path.clone()).collect();
     if !t.intent.is_empty() && ktesio_model::stranded(&records, &t.intent).is_none() {
         let (records, _) = repo.load(&Kind::ALL)?;
         let loose: BTreeSet<&String> = changed
@@ -284,6 +321,9 @@ pub struct Changes {
     pub removed: Vec<String>,
     /// New paths marked with `git add -N`: tracked, with nothing staged.
     pub noted: Vec<String>,
+    /// Staged paths with no file on disk that git does not call deleted:
+    /// outside what a sparse checkout holds.
+    pub sparse: Vec<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -332,6 +372,11 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         if matches!(xy, " A" | " R" | " C") {
             c.noted.push(path.to_string());
+        }
+        if matches!(xy, "M " | "A " | "T " | "R " | "C ")
+            && std::fs::symlink_metadata(repo.root.join(path)).is_err()
+        {
+            c.sparse.push(path.to_string());
         }
         c.files.push(path.to_string());
     }
@@ -953,8 +998,10 @@ fn junk_of(untracked: &[String]) -> Vec<String> {
 /// id: the key follows the content, staged or not, as the patch did. None
 /// when what changed can't be read as a file, so its checks run uncached: no
 /// access, a name that isn't UTF-8, or a folder, which is a submodule or a
-/// nested repo whose own changes this repo's git doesn't list. None too when
-/// git can't give the diff.
+/// nested repo whose own changes this repo's git doesn't list. A linked
+/// worktree of this repo kept inside it is another checkout, no part of the
+/// tree under test, and is passed over. None too when git can't give the
+/// diff.
 /// `head` is None before the first commit: every file is in `files` then.
 fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
     let raw = match head {
@@ -1005,6 +1052,8 @@ fn tree_key(repo: &Repo, head: Option<&str>, files: &[String]) -> Option<u64> {
             // in its place, whose files are listed on their own.
             Err(_)
                 if gone.contains(f) && (p.is_dir() || std::fs::symlink_metadata(&p).is_err()) => {}
+            // Git status lists an untracked one as a folder, with its `/`.
+            Err(_) if f.ends_with('/') && ktesio_model::linked_worktree(&repo.root, &p) => {}
             Err(_) => return None,
         }
     }
@@ -1914,8 +1963,10 @@ fn read_failure(ran: &mut [Ran], text: &str) {
 /// own paths ([`Staging`]). A file the checks made is in neither.
 /// `wrote` turns true once a git call of it may have written the index: a
 /// `git add` that refuses one path has staged the others. One that only
-/// waited for another git's lock has written nothing.
-fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
+/// waited for another git's lock has written nothing. A `sparse` path is
+/// staged as it should be: an older git would take `git rm --cached` of it
+/// for its deletion.
+fn stage(repo: &Repo, how: &Staging, sparse: &[String], wrote: &mut bool) -> Result<()> {
     let spec =
         |ps: &[&String]| -> String { ps.iter().map(|p| format!(":(literal){p}\0")).collect() };
     let calls: [(&[&str], String); 2] = match how {
@@ -1941,7 +1992,7 @@ fn stage(repo: &Repo, how: &Staging, wrote: &mut bool) -> Result<()> {
             // still be there.
             let (here, gone): (Vec<&String>, Vec<&String>) = own
                 .iter()
-                .filter(|p| !removed.contains(p))
+                .filter(|p| !removed.contains(p) && !sparse.contains(p))
                 .partition(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok());
             [
                 (&["add", "-A"], spec(&here)),
@@ -2330,18 +2381,55 @@ fn timed_out(r: &Ran, secs: u64) -> String {
 
 /// Why no planned task can be committed in this checkout now: a git
 /// operation stopped half way, a merge in progress or unmerged paths. It
-/// holds up every task alike, so `ktb run` asks before it pays for a host.
-pub fn unfinished(repo: &Repo) -> Result<Option<String>> {
+/// holds up every task alike, so `ktb run` asks before it pays for a host,
+/// and again when a task paused: `when` says whose its changes are. An error
+/// when git answers for another checkout, or not at all.
+pub fn unfinished(repo: &Repo, when: When) -> Result<Option<String>> {
+    ktesio_model::own_checkout(&repo.root)?;
     let c = changes(repo)?;
     if !c.git {
         return Ok(None);
     }
     let op = stopped::operation(&repo.root)?;
-    Ok(if op == Some(stopped::Op::Merge) {
-        Some(format!("a merge is in progress: {}", stopped::MERGE_FIRST))
-    } else {
-        stopped::refusal(op, &c.unmerged, true, true)
-    })
+    let to = match when {
+        When::Paused => stopped::To::Task,
+        When::First(_) | When::Again => stopped::To::Run,
+    };
+    let is = |o| op.as_ref().is_some_and(|s| s.op == o);
+    if is(stopped::Op::Merge) {
+        return Ok(Some(format!(
+            "a merge is in progress: {}",
+            stopped::MERGE_FIRST
+        )));
+    }
+    let why = stopped::refusal(op.as_ref(), &c.unmerged, true, to);
+    // A revert ready to commit would go into the next commit made, the
+    // task's. What else a person staged can't be told from its work.
+    if let (None, true, When::First(files)) = (&why, is(stopped::Op::Revert), when) {
+        let scope: Vec<&str> = files
+            .iter()
+            .map(|p| p.trim().trim_start_matches("./").trim_end_matches('/'))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let mut theirs = names(repo, &["diff", "--cached", "--name-only", "-z"])?;
+        theirs.retain(|f| !scope.iter().any(|s| *s == "." || path_matches(s, f)));
+        if !theirs.is_empty() {
+            return Ok(Some(stopped::not_its_revert(&theirs)));
+        }
+    }
+    Ok(why)
+}
+
+/// When `ktb run` asks whether something is [`unfinished`].
+#[derive(Clone, Copy, Debug)]
+pub enum When<'a> {
+    /// Before the first agent of a task that names these files: what is
+    /// there is a person's, or an earlier task's.
+    First(&'a [String]),
+    /// Before another agent of it, whose own changes are in the tree.
+    Again,
+    /// After it paused: its agent left it.
+    Paused,
 }
 
 pub fn verify(
@@ -2354,7 +2442,7 @@ pub fn verify(
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
     let settings = this_run(&cfg.verify, a.timeout)?;
-    gitread::own_checkout(&repo.root)?;
+    ktesio_model::own_checkout(&repo.root)?;
     // First of all that git is asked: one that can't say what changed ends
     // verify here, before a task is looked up or an attempt counted.
     let Changes {
@@ -2363,6 +2451,7 @@ pub fn verify(
         unmerged,
         removed,
         noted,
+        sparse,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -2437,7 +2526,7 @@ pub fn verify(
     } else {
         None
     };
-    let merging = op == Some(stopped::Op::Merge);
+    let merging = op.as_ref().is_some_and(|s| s.op == stopped::Op::Merge);
     if merging {
         if planned.is_some() && t.status != "done" {
             return Err(Error::usage(format!(
@@ -2458,7 +2547,12 @@ pub fn verify(
     // Another operation's commit is that operation's: a verify commit inside
     // a stopped rebase would take it over, markers and all. Like a spent
     // leash this is a pause: nothing runs and no attempt is counted.
-    if let Some(why) = stopped::refusal(op, &unmerged, a.commit, planned.is_some()) {
+    let to = if planned.is_some() {
+        stopped::To::Task
+    } else {
+        stopped::To::Free
+    };
+    if let Some(why) = stopped::refusal(op.as_ref(), &unmerged, a.commit, to) {
         out.failure = why;
         out.next = "pause".into();
         out.ms = t0.elapsed().as_millis() as u64;
@@ -3139,7 +3233,7 @@ pub fn verify(
             // A staging step that fails after another wrote the index
             // restores too.
             let mut wrote = false;
-            if let Err(e) = stage(repo, &stray, &mut wrote) {
+            if let Err(e) = stage(repo, &stray, &sparse, &mut wrote) {
                 return Err(if wrote {
                     restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), &noted, e)
                 } else {
@@ -3162,7 +3256,7 @@ pub fn verify(
                     &t,
                     &msg,
                     (&all, head.is_some()),
-                    &mut out.moved,
+                    &mut out,
                     &mut kept,
                 )
                 .inspect(|moved| staged_moves.clone_from(moved))
@@ -3726,6 +3820,23 @@ mod tests {
         std::fs::rename(&sub, d.join("nest")).unwrap();
         std::fs::create_dir(&sub).unwrap();
         assert!(!keyed(&["nest/"]), "a nested repo");
+    }
+
+    /// int-t08761#ac2: a diff git can't give leaves no key, whatever the
+    /// files git status named.
+    #[test]
+    fn tree_key_needs_the_diff() {
+        let d = std::env::temp_dir().join(format!("kt-tree-nodiff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        std::fs::create_dir_all(&d).unwrap();
+        let repo = Repo::new(d.clone());
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        assert!(git(&d, &["init", "-q"]).is_ok());
+        let files = ["a.txt".to_string()];
+        assert!(tree_key(&repo, None, &files).is_some());
+        // No commit for `git diff HEAD` to read.
+        assert_eq!(tree_key(&repo, Some("gone"), &files), None);
     }
 
     /// int-7j94kj#ac6: a changed file the key can't read (no access, or a

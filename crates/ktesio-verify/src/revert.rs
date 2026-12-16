@@ -98,7 +98,7 @@ fn in_progress(root: &Path) -> Result<Option<&'static str>> {
 /// up in the revert, or be cancelled by its abort. Git must be in this
 /// checkout.
 pub(crate) fn require_clean(root: &Path) -> Result<()> {
-    crate::gitread::own_checkout(root)?;
+    ktesio_model::own_checkout(root)?;
     if let Some(what) = in_progress(root)? {
         return Err(Error::usage(format!(
             "{what} is in progress; finish or abort it before reverting"

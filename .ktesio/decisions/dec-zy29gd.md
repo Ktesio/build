@@ -8,7 +8,7 @@ paths = ["crates/ktesio-index/src/sync.rs", "crates/ktesio-context/src/lib.rs", 
 tags = ["git"]
 +++
 
-When git can't list the files of a checkout, `sync` writes nothing, keeps the index as it was and says why in `warning`, with exit 0. Only a folder outside git is walked: in a checkout the walk took in the files git ignores (build output, local settings) and they stayed until the next good sync. Records are not copied either: one rule, nothing written, is easier to trust than half a sync.
+When git can't list the files of a checkout, `sync` writes nothing, keeps the index as it was and says why in `warning`, with exit 0. Only a folder outside git is walked: in a checkout the walk took in the files git ignores (build output, local settings) and they stayed until the next good sync. Records are not copied either: one rule, nothing written, is easier to trust than half a sync. `sync --full` over a newer ktb's index asks git first and exits 3, since what it dropped could not be filled again.
 
 `pack` and `recall --text` answer from that index and carry the `warning`. When nothing is in it (never synced, or started again for this ktb's schema) they exit 3 with git's words, as "no match" would read as "nothing was decided".
 

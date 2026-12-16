@@ -57,6 +57,8 @@ impl Repo {
         let o = Command::new("git")
             .args(args)
             .current_dir(self.root())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap();
         assert!(
@@ -436,6 +438,8 @@ fn a_newer_index_is_kept_and_named() {
     assert_eq!(rec["records"][0]["id"], "dec-abc234", "{rec}");
     let o = r.run(&["doctor", "--json"], "");
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    // What fails every command that reads the index fails doctor.
+    assert_eq!((o.status.code(), &v["ok"]), (Some(3), &json!(false)));
     let row = v["ktesio"]
         .as_array()
         .unwrap()
@@ -460,6 +464,14 @@ fn a_newer_index_is_kept_and_named() {
         "{v}"
     );
     assert_eq!(r.task_status(&id), "done");
+    // For a person: no way out is named that gets the same refusal.
+    r.put("src/a.txt", "three\n");
+    let o = r.run(&["verify", "change a", "--commit", "--tracked"], "");
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        said.contains("ktb sync --full") && !said.contains("retries the index"),
+        "{said}"
+    );
 
     // Closing a slice syncs too: refused before its revert commit is made.
     r.git(&["checkout", "-q", "--", "."]);
@@ -527,6 +539,24 @@ fn a_newer_index_is_kept_by_a_server_that_had_it_open() {
     }
     m.call("status", json!({}));
     m.call("recall", json!({"ids": ["dec-abc234"]}));
+}
+
+/// int-755psf#ac9, int-t08761#ac9: a git that can't list the files can't
+/// fill the index again, so `sync --full` leaves the newer one as it is.
+#[test]
+fn a_full_sync_git_refuses_keeps_a_newer_index() {
+    let r = Repo::new("back-refused");
+    r.newer();
+    let o = r
+        .cmd(&["sync", "--full", "--json"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("safe.directory"), "{err}");
+    r.is_newer("a refused full sync");
 }
 
 /// int-755psf#ac9: the deliberate way back to an older ktb.

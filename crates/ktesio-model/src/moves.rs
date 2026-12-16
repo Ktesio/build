@@ -172,7 +172,13 @@ pub struct Seen<'a> {
     pub only: Option<&'a [&'a str]>,
     /// Intents left alone (for sync: they entered their status after HEAD).
     pub skip: HashSet<String>,
+    /// The facts could not be read: an event they tell may have happened, so
+    /// one a status lists after it moves nothing.
+    pub unread: bool,
 }
+
+/// The events read from [`Facts`]; a command does the others itself.
+const READ: [&str; 4] = ["committed", "checks-cited", "built", "deps-done"];
 
 /// One move due: the live intent `rec`, in status `from`, goes to `to`
 /// because `event` happened.
@@ -225,9 +231,11 @@ pub fn due<'r>(statuses: &Statuses, records: &'r [Record], seen: &Seen) -> Vec<D
             *to != s.name
                 && EVENTS.contains(&e.as_str())
                 && seen.only.is_none_or(|o| o.contains(&e.as_str()))
-                && (fired(e, b, a) || seen.local.iter().any(|(i, l)| i == id && l == e))
+                && (fired(e, b, a)
+                    || (seen.unread && READ.contains(&e.as_str()))
+                    || seen.local.iter().any(|(i, l)| i == id && l == e))
         });
-        if let Some((e, to)) = hit {
+        if let Some((e, to)) = hit.filter(|(e, _)| !seen.unread || !READ.contains(&e.as_str())) {
             out.push(Due {
                 rec: r,
                 from: s.name.clone(),
@@ -586,7 +594,7 @@ impl Mark {
     }
 }
 
-/// What `sync` moved, and why its mark was not saved, when it was not.
+/// What `sync` moved, and what it could not do.
 #[derive(Debug, Default)]
 pub struct Synced {
     pub moved: Vec<Move>,
@@ -702,11 +710,31 @@ fn path_set(out: &str) -> HashSet<String> {
 /// tree and left for the person or the next task commit; a move of an
 /// earlier run that is gone from the tree uncommitted (`git clean`) is
 /// written again. A first run only marks HEAD. Runs under the move lock.
+///
+/// Only a broken status table is an error. When the commits can't be read (a
+/// partial clone with no way to its remote, say), the mark stays, so the
+/// next `sync` reads them again, and `warning` says why: the caller's own
+/// work goes on. Moves written before that are still in `moved`.
 pub fn sync(repo: &Repo) -> Result<Synced> {
     let statuses = Statuses::try_load(&repo.root)?;
     if !any(&statuses) {
         return Ok(Synced::default());
     }
+    let mut out = Written::default();
+    Ok(
+        read_commits(repo, statuses, &mut out).unwrap_or_else(|e| Synced {
+            moved: out.moved,
+            warning: Some(format!(
+                "status moves not read, so the next sync reads these commits again: {e}"
+            )),
+        }),
+    )
+}
+
+/// [`sync`] for a repo whose `statuses` have moves; each is in `out` once
+/// written, until the reply takes them.
+fn read_commits(repo: &Repo, statuses: Statuses, out: &mut Written) -> Result<Synced> {
+    crate::own_checkout(&repo.root)?;
     let root = &repo.root;
     // No git or no commit: no event to read, and the mark stays.
     let Some(head) = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
@@ -724,7 +752,6 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         &["diff", "--name-only", "-z", "HEAD", "--", ".ktesio/intents"],
     )?);
     let (mut records, _) = repo.load(&Kind::ALL)?;
-    let mut out = Written::default();
     // An earlier run's moves: committed ones are settled once this window
     // is read (they entered their status at the mark, not at the commit
     // that added them); ones gone from the tree are written again, for the
@@ -752,14 +779,15 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
                     to: p.to.clone(),
                     event: p.event.clone(),
                 };
-                write_locked(repo, std::slice::from_ref(&d), &p.commit, &mut out)?;
+                write_locked(repo, std::slice::from_ref(&d), &p.commit, out)?;
             }
         }
         records = repo.load(&Kind::ALL)?.0;
     }
     // The moves are written either way; a mark that was not saved is
     // reported, since the next sync then reads this window again.
-    let finish = |pending: Vec<Pending>, out: Written| {
+    let finish = |pending: Vec<Pending>, out: &mut Written| {
+        let out = std::mem::take(out);
         let mut mark = Mark {
             rev: head.clone(),
             pending,
@@ -873,7 +901,7 @@ pub fn sync(repo: &Repo) -> Result<Synced> {
         seen.own_before.insert(id, v);
     }
     let due = due(&statuses, &records, &seen);
-    write_locked(repo, &due, &head[..7], &mut out)?;
+    write_locked(repo, &due, &head[..7], out)?;
     pending.extend(unlisted(&tree, &gone, &range)?);
     Ok(finish(pending, out))
 }

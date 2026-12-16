@@ -61,6 +61,9 @@ impl Repo {
             .args(args)
             .current_dir(&self.at)
             .env("GIT_EDITOR", "true")
+            // Not the machine's git settings: signing, hooks, rerere.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap()
     }
@@ -202,19 +205,12 @@ fn a_stopped_rebase_gets_no_verify_commit() {
     }
 }
 
-/// int-t08761#ac5, int-t08761#ac6: the same for a cherry-pick, a revert
-/// and an am.
+/// int-t08761#ac5, int-t08761#ac6: the same for a cherry-pick and an am.
 #[test]
-fn a_stopped_pick_revert_or_am_gets_no_verify_commit() {
+fn a_stopped_pick_or_am_gets_no_verify_commit() {
     let r = Repo::new("pick", &[]);
     r.stops(&["cherry-pick", "side~1"]);
     walks(&r, "a cherry-pick", &["cherry-pick", "--continue"]);
-
-    let r = Repo::new("revert", &[]);
-    r.put("src/a.txt", "later\n");
-    r.commit("later");
-    r.stops(&["revert", "--no-edit", "HEAD~1"]);
-    walks(&r, "a revert", &["revert", "--continue"]);
 
     let r = Repo::new("am", &[]);
     let patch = r.dir.join("patch");
@@ -222,6 +218,173 @@ fn a_stopped_pick_revert_or_am_gets_no_verify_commit() {
     std::fs::write(&patch, mail + "\n\n").unwrap();
     r.stops(&["am", "-3", patch.to_str().unwrap()]);
     walks(&r, "a `git am`", &["am", "--continue"]);
+}
+
+/// int-t08761#ac5, int-t08761#ac6: a revert keeps nobody's author, so it is
+/// refused while a path is unmerged and, of several, while one is still to
+/// do: the last one's changes are the next commit's.
+#[test]
+fn a_stopped_revert_is_committed_once_resolved() {
+    let r = Repo::new("revert", &[]);
+    r.put("src/a.txt", "later\n");
+    r.commit("later");
+    r.stops(&["revert", "--no-edit", "HEAD~1"]);
+    for args in [VERIFY, COMMIT] {
+        r.paused(args, &["a revert", "src/a.txt", "git add"]);
+    }
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    let v = r.ok(COMMIT, "");
+    assert_eq!(v["sha"], r.state().0, "{v}");
+    assert!(r.git(&["status"]).contains("nothing to commit"));
+
+    let r = Repo::new("reverts", &[]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later z");
+    r.put("src/a.txt", "later\n");
+    r.commit("later a");
+    r.stops(&["revert", "--no-edit", "HEAD~2", "HEAD~1"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(COMMIT, &["a revert", "later z", "`git revert --continue`"]);
+    r.git(&["revert", "--continue"]);
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+}
+
+/// int-t08761#ac6: `git revert --no-commit` stops on nothing and leaves its
+/// commit to the caller, as does one dropped from the tree by hand.
+#[test]
+fn a_clean_revert_left_uncommitted_is_verifys_to_commit() {
+    let r = Repo::new("clean-revert", &[]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later");
+    r.git(&["revert", "--no-commit", "HEAD"]);
+    assert!(r.at.join(".git/REVERT_HEAD").exists());
+    let v = r.ok(COMMIT, "");
+    assert_eq!(v["sha"], r.state().0, "{v}");
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+
+    r.git(&["revert", "--no-commit", "HEAD", "HEAD~1"]);
+    r.git(&["restore", "--staged", "--worktree", "."]);
+    assert!(r.at.join(".git/REVERT_HEAD").exists());
+    r.put("src/a.txt", "other\n");
+    let v = r.ok(COMMIT, "");
+    assert_eq!(v["sha"], r.state().0, "{v}");
+}
+
+/// int-t08761#ac20: `--quit` also drops the picks not made yet, so the
+/// advice names them and the command that makes them after.
+#[test]
+fn the_advice_names_the_picks_quit_drops() {
+    let r = Repo::new("rest", &[]);
+    r.git(&["checkout", "-q", "side"]);
+    r.put("src/p.txt", "p\n");
+    r.commit("add p");
+    r.git(&["checkout", "-q", "main"]);
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    r.stops(&["cherry-pick", "side~2", "side~1", "side"]);
+    r.paused(&task, &["2 commit(s) not picked yet", "more", "add p"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(COMMIT, &["2 commit(s) not picked yet", "add p"]);
+    let v: Value = serde_json::from_slice(&r.run(&task, "").stdout).unwrap();
+    let why = v["failure"].as_str().unwrap().to_string();
+    assert_eq!(takes_the_advice(&r, &task), "git cherry-pick --quit");
+    assert_eq!(r.ok(&task, "")["next"], "done");
+    let again = why
+        .split('`')
+        .find(|c| c.starts_with("git cherry-pick ") && !c.contains(" --"))
+        .unwrap_or_else(|| panic!("no way to the rest in {why}"));
+    r.git(&again.split(' ').skip(1).collect::<Vec<_>>());
+    assert!(r.at.join("src/s.txt").exists() && r.at.join("src/p.txt").exists());
+}
+
+/// int-t08761#ac6, int-t08761#ac13: `--no-commit` over several commits puts
+/// them all in one, and `--continue` can't go on from a conflict there. Git
+/// keeps no `CHERRY_PICK_HEAD` for it, so the list says what is missing. The
+/// commands named bring in the rest and end in verify's commit.
+#[test]
+fn a_pick_of_several_without_commits_is_not_cut_short() {
+    let r = Repo::new("no-commit", &[]);
+    r.git(&["checkout", "-q", "side"]);
+    r.put("src/p.txt", "p\n");
+    r.commit("add p");
+    r.git(&["checkout", "-q", "main"]);
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    for args in [COMMIT, &task] {
+        r.stops(&["cherry-pick", "-n", "side~2", "side~1", "side"]);
+        r.paused(args, &["a cherry-pick", "src/a.txt", "more", "add p"]);
+        r.put("src/a.txt", "both\n");
+        r.git(&["add", "src/a.txt"]);
+        r.paused(args, &["2 commit(s) not picked yet", "more", "add p"]);
+        let v: Value = serde_json::from_slice(&r.run(args, "").stdout).unwrap();
+        let why = v["failure"].as_str().unwrap().to_string();
+        assert!(!why.contains("--continue"), "{why}");
+        assert_eq!(takes_the_advice(&r, args), "git cherry-pick --quit");
+        let rest = why
+            .split('`')
+            .find(|c| c.starts_with("git cherry-pick --no-commit "))
+            .unwrap_or_else(|| panic!("no way to the rest in {why}"));
+        r.git(&rest.split(' ').skip(1).collect::<Vec<_>>());
+        let v = r.ok(args, "");
+        assert_eq!(v["sha"], r.state().0, "{v}");
+        assert_eq!(r.git(&["show", "HEAD:src/a.txt"]), "both");
+        assert_eq!(r.git(&["show", "HEAD:src/p.txt"]), "p");
+        if args == COMMIT {
+            r.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        }
+    }
+
+    // The last one's conflict leaves nothing out.
+    let r = Repo::new("no-commit-last", &[]);
+    r.stops(&["cherry-pick", "-n", "side", "side~1"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    let v = r.ok(COMMIT, "");
+    assert_eq!(r.git(&["show", "HEAD:src/s.txt"]), "side", "{v}");
+}
+
+/// int-t08761#ac6, int-t08761#ac20: a list left by a pick or revert whose
+/// stopped commit was made by hand is not a later single one's: a revert
+/// beside left picks is verify's, and what a pick's `--quit` drops is named
+/// with the command its own lines say.
+#[test]
+fn a_list_left_behind_keeps_its_own_verb() {
+    let r = Repo::new("left-picks", &[]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later z");
+    r.stops(&["cherry-pick", "side~1", "side"]);
+    r.put("src/a.txt", "both\n");
+    r.commit("by hand");
+    r.git(&["revert", "-n", "HEAD~1"]);
+    let v = r.ok(COMMIT, "");
+    assert_eq!(v["sha"], r.state().0, "{v}");
+    r.git(&["cherry-pick", "--continue"]);
+    assert_eq!(r.git(&["show", "HEAD:src/s.txt"]), "side");
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+
+    let r = Repo::new("left-reverts", &[]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later z");
+    r.put("src/a.txt", "later\n");
+    r.commit("later a");
+    r.stops(&["revert", "--no-edit", "HEAD~2", "HEAD~1"]);
+    r.put("src/a.txt", "both\n");
+    r.commit("by hand");
+    r.stops(&["cherry-pick", "side~1"]);
+    r.put("src/a.txt", "picked\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(
+        COMMIT,
+        &[
+            "a cherry-pick",
+            "not reverted yet",
+            "later z",
+            "run `git revert ",
+        ],
+    );
 }
 
 /// int-t08761#ac5: a stash pop leaves no operation behind, only its
@@ -289,6 +452,62 @@ fn a_rebase_stopped_between_commits_takes_one() {
     r.git(&["rebase", "--continue"]);
 }
 
+/// int-t08761#ac6, int-t08761#ac13: at an `edit` stop the rebase owes no
+/// commit, so a revert or a pick made there is settled as anywhere else. A
+/// conflict stop owes one, a `fixup`'s too, whatever is staged on top.
+#[test]
+fn a_revert_at_an_edit_stop_is_verifys_to_commit() {
+    let stops = |name: &str, script: &str, rev: &str| {
+        let r = Repo::new(name, &[]);
+        r.put("src/z.txt", "later\n");
+        r.commit("later z");
+        r.put("src/a.txt", "x\n");
+        r.commit("x");
+        r.put("src/a.txt", "y\n");
+        r.commit("y");
+        let edit = format!("sequence.editor=sed -i.bak -e '{script}'");
+        r.try_git(&["-c", &edit, "rebase", "-i", rev]);
+        assert!(r.at.join(".git/rebase-merge").exists(), "{name}: no stop");
+        r
+    };
+    let first = "1s/^pick/edit/";
+    let r = stops("edit-revert", first, "HEAD~2");
+    let p = r.ok(
+        &["plan", "--json"],
+        &json!({"tasks": [{"goal": "Undo later z", "files": ["src/z.txt"]}]}).to_string(),
+    );
+    r.git(&["revert", "-n", "HEAD~1"]);
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    let v = r.ok(&["verify", t, "--commit", "--json"], "");
+    assert_eq!(
+        (&v["next"], &v["sha"]),
+        (&json!("done"), &json!(r.state().0))
+    );
+    r.git(&["rebase", "--continue"]);
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+    assert_eq!(r.git(&["show", "HEAD:src/a.txt"]), "y");
+
+    let r = stops("edit-pick", first, "HEAD~2");
+    let t = plans_a(&r);
+    let task = ["verify", t.as_str(), "--commit", "--json"];
+    r.stops(&["cherry-pick", "side~1"]);
+    r.put("src/a.txt", "both\n");
+    r.git(&["add", "src/a.txt"]);
+    r.paused(&task, &["a cherry-pick"]);
+    assert_eq!(takes_the_advice(&r, &task), "git cherry-pick --quit");
+    assert_eq!(r.ok(&task, "")["next"], "done");
+    assert!(r.at.join(".git/rebase-merge").exists());
+
+    // `y` without `x` under it conflicts.
+    for (name, script) in [("owed-pick", "2d"), ("owed-fixup", "2d;3s/^pick/fixup/")] {
+        let r = stops(name, script, "HEAD~3");
+        r.put("src/a.txt", "both\n");
+        r.git(&["add", "src/a.txt"]);
+        r.git(&["revert", "-n", "main~2"]);
+        r.paused(COMMIT, &["a rebase", "`git rebase --continue`"]);
+    }
+}
+
 /// int-t08761#ac6: a repo whose refs are in a reftable keeps the picked
 /// commit there, not in a file. Skipped where git has no reftable.
 #[test]
@@ -352,14 +571,11 @@ fn the_advice_to_a_planned_task_ends_in_its_commit() {
     );
     assert!(r.git(&["log", "-1", "--format=%B"]).contains(&t));
 
-    // A revert nothing conflicted in holds its commit back the same way.
+    // A revert nothing conflicted in is the task's to commit at once.
     let r = Repo::new("advice-revert", &[]);
     let t = plans_a(&r);
-    let task = ["verify", t.as_str(), "--commit", "--json"];
     r.git(&["revert", "-n", "HEAD"]);
-    r.paused(&task, &["a revert"]);
-    assert_eq!(takes_the_advice(&r, &task), "git revert --quit");
-    let v = r.ok(&task, "");
+    let v = r.ok(&["verify", t.as_str(), "--commit", "--json"], "");
     assert_eq!(
         (&v["next"], &v["sha"]),
         (&json!("done"), &json!(r.state().0))
@@ -447,9 +663,16 @@ fn a_run_stops_at_an_operation_nobody_finished() {
         assert_eq!(v["tasks"][0]["status"], "paused", "{v}");
     };
 
-    // It is there before the run: no agent starts.
+    // It is there before the run: no agent starts, and the way out is the
+    // pick's own commit, as no task made it.
     r.stops(&["cherry-pick", "side~1"]);
-    stopped(&run());
+    let v = run();
+    stopped(&v);
+    let why = v["stopped"].as_str().unwrap();
+    assert!(
+        why.contains("`git cherry-pick --continue`") && !why.contains("--quit"),
+        "{why}"
+    );
     assert_eq!(agents(), 0);
     r.git(&["cherry-pick", "--abort"]);
 
@@ -463,4 +686,122 @@ fn a_run_stops_at_an_operation_nobody_finished() {
     let v = run();
     assert_eq!(v["pass"], true, "{v}");
     assert_eq!(agents(), 4);
+}
+
+/// int-t08761#ac6, int-t08761#ac14: an agent told not to commit reverts with
+/// `git revert --no-commit`: its task is committed, and the run goes on.
+#[test]
+fn a_run_commits_a_revert_its_agent_left_uncommitted() {
+    let r = Repo::new("run-revert", &[]);
+    let host = r.dir.join("host.sh");
+    std::fs::write(
+        &host,
+        "cat >/dev/null\nif [ \"$KTESIO_TASK_IDX\" = 0 ]; then git revert --no-commit HEAD; else echo work >src/two.txt; fi\necho did it\n",
+    )
+    .unwrap();
+    let cfg = std::fs::read_to_string(r.at.join("ktesio.toml")).unwrap();
+    r.put(
+        "ktesio.toml",
+        &format!("{cfg}\n[run]\ncmd = \"sh {}\"\n", host.display()),
+    );
+    r.commit("run");
+    r.put("src/z.txt", "bad\n");
+    r.commit("bad");
+    r.ok(
+        &["plan", "--json"],
+        &json!({"tasks": [
+            {"goal": "Undo bad", "files": ["src/z.txt"]},
+            {"goal": "Write two", "files": ["src/two.txt"], "depends": [0]}
+        ]})
+        .to_string(),
+    );
+    let v = r.ok(&["run", "--json"], "");
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "start");
+    assert_eq!(r.git(&["show", "HEAD:src/two.txt"]), "work");
+}
+
+/// int-t08761#ac14: before an agent starts, a revert of files the task
+/// doesn't name is somebody's own, conflict resolved or none hit: it is not
+/// folded into the task's commit. One of the task's own files, as a paused
+/// task's resolved one, is its work, and so is what this run's agent left
+/// before another attempt.
+#[test]
+fn a_run_leaves_a_persons_revert_alone() {
+    let r = Repo::new("persons-revert", &[]);
+    let host = r.dir.join("host.sh");
+    std::fs::write(
+        &host,
+        "cat >/dev/null\nif [ -e ../slip ]; then rm ../slip; git revert -n HEAD; : >../broken; exit 0; fi\nrm -f ../broken\necho x >>../started\necho work >>src/two.txt\necho did it\n",
+    )
+    .unwrap();
+    r.put(
+        "ktesio.toml",
+        &format!(
+            "[index]\nmodel = \"off\"\n\n[verify]\ndetect = false\ncommands = [\"test ! -e ../broken\"]\n\n[run]\ncmd = \"sh {}\"\n",
+            host.display()
+        ),
+    );
+    r.commit("run");
+    r.put("src/z.txt", "bad\n");
+    r.commit("bad");
+    let plan = |files: &[&str]| {
+        r.ok(
+            &["plan", "--json"],
+            &json!({"tasks": [{"goal": "Write two", "files": files}]}).to_string(),
+        );
+    };
+    let run = || -> Value {
+        let o = r.run(&["run", "--json"], "");
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{said}"))
+    };
+    let held = || {
+        let before = r.state();
+        let v = run();
+        let why = v["stopped"].as_str().unwrap_or_default();
+        assert!(
+            why.contains("src/z.txt") && why.contains("`git revert --continue`"),
+            "{v}"
+        );
+        assert_eq!(v["tasks"][0]["status"], "paused", "{v}");
+        assert!(!r.dir.join("started").exists(), "{v}");
+        assert_eq!(r.state(), before, "{v}");
+    };
+    plan(&["src/two.txt"]);
+    r.git(&["revert", "-n", "HEAD"]);
+    held();
+    r.git(&["revert", "--abort"]);
+    r.put("src/z.txt", "later\n");
+    r.commit("later");
+    r.stops(&["revert", "--no-edit", "HEAD~1"]);
+    r.put("src/z.txt", "both\n");
+    r.git(&["add", "src/z.txt"]);
+    held();
+    r.git(&["revert", "--continue"]);
+    assert_eq!(run()["pass"], true);
+    assert_eq!(
+        r.git(&["show", "--format=", "--name-only", "HEAD"]),
+        "src/two.txt"
+    );
+
+    // The task's own file.
+    plan(&["src"]);
+    r.git(&["revert", "-n", "HEAD~1"]);
+    let v = run();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(r.git(&["show", "HEAD:src/z.txt"]), "later");
+
+    // The agent's own, when its first attempt failed the check.
+    r.put("src/z.txt", "worse\n");
+    r.commit("worse");
+    plan(&["src/two.txt"]);
+    std::fs::write(r.dir.join("slip"), "").unwrap();
+    let v = run();
+    assert_eq!(v["pass"], true, "{v}");
+    assert_eq!(
+        v["tasks"][0]["attempts"].as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
 }

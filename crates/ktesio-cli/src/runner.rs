@@ -71,8 +71,9 @@ pub struct RunOut {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub interrupted: String,
     /// Why the run stopped early, other than a signal: `host unavailable:
-    /// <error>`, `verify failed: <error>`, or the git operation nobody
-    /// finished, which keeps every task from its commit.
+    /// <error>`, `verify failed: <error>`, `no agent was started: <git's
+    /// error>`, or the git operation nobody finished, which keeps every task
+    /// from its commit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stopped: String,
     pub ms: u64,
@@ -412,14 +413,19 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 }
                 // Not only this task's: no commit can be made here, so no
                 // host is paid for work that would be mixed in.
-                let held = match ktesio_verify::unfinished(repo) {
-                    Ok(None) => None,
-                    Ok(Some(why)) => Some(("paused", why)),
-                    Err(e) => Some(("error", format!("verify failed: {e}"))),
+                // Nor can a git that gives no answer say there is none.
+                let when = if tr.attempts.is_empty() {
+                    ktesio_verify::When::First(&t.files)
+                } else {
+                    ktesio_verify::When::Again
                 };
-                if let Some((status, why)) = held {
-                    unfinished = status == "paused";
-                    tr.status = status.into();
+                let held = match ktesio_verify::unfinished(repo, when) {
+                    Ok(held) => held,
+                    Err(e) => Some(format!("{NO_ANSWER}{e}")),
+                };
+                if let Some(why) = held {
+                    unfinished = true;
+                    tr.status = "paused".into();
                     tr.attempts.push(Attempt {
                         tier: t.tier.clone(),
                         failure: why.clone(),
@@ -660,7 +666,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     blocked.insert(row.idx);
                     // The agent left a git operation half way: it would
                     // hold up every task after this one too.
-                    if let Ok(Some(why)) = ktesio_verify::unfinished(repo) {
+                    if let Ok(Some(why)) =
+                        ktesio_verify::unfinished(repo, ktesio_verify::When::Paused)
+                    {
                         unfinished = true;
                         out.stopped = why;
                     }
@@ -775,6 +783,10 @@ pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
 /// Why a task is `removed`: a re-plan dropped it while the run went on.
 const REMOVED: &str = "removed by a re-plan";
 
+/// Opens `stopped` when git could not say whether an operation is
+/// unfinished here.
+const NO_ANSWER: &str = "no agent was started: ";
+
 /// Where the run lock lives: beside the state it guards.
 const RUN_LOCK: &str = ".ktesio/cache/run.lock";
 
@@ -841,6 +853,8 @@ pub fn human(o: &RunOut) -> String {
         s.push_str("run stopped: the host failed; the task is left to run again later\n");
     } else if o.stopped.starts_with("verify failed: ") {
         s.push_str("run stopped: verify failed\n");
+    } else if o.stopped.starts_with(NO_ANSWER) {
+        s.push_str("run stopped: git gave no answer in this checkout\n");
     } else if !o.stopped.is_empty() {
         s.push_str(
             "run stopped: a git operation in this checkout must be finished first; no other task was started\n",

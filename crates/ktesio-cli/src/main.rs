@@ -332,20 +332,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let mut store = ktesio_store::Store::open(&repo.root)?;
-            if !full {
-                ktesio_store::refuse_newer(&store.conn)?;
-            }
-            // Moves first, so the index sees the records they write.
-            let moves = ktesio_model::sync_moves(&repo)?;
-            let mut out = ktesio_index::sync_with(
+            let out = ktesio_index::sync_moved(
                 &repo,
                 &cfg,
                 &mut store,
                 full,
                 &mut ktesio_index::Models::default(),
-                ktesio_index::Fetch::Full,
             )?;
-            (out.moved, out.warning) = (moves.moved, out.warning.or(moves.warning));
             emit(json, &out, || {
                 let mut s = format!(
                     "synced {} changed, {} removed · {} symbols · {} edges · {} new vectors · {} records · {} ms\nembeddings {}\n",
@@ -1188,8 +1181,14 @@ fn human_verify(v: &ktesio_verify::VerifyOut) -> String {
         s.push_str(&c.human());
     }
     if !v.index_error.is_empty() {
+        // A newer ktb's index names its own ways out: a plain sync is none.
+        let retry = if v.index_error.contains("`ktb sync --full`") {
+            ""
+        } else {
+            "; `ktb sync` retries the index"
+        };
         s.push_str(&format!(
-            "  committed, but the cache was not updated after it: {}; `ktb sync` retries the index\n",
+            "  committed, but the cache was not updated after it: {}{retry}\n",
             v.index_error
         ));
     }

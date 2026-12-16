@@ -276,8 +276,8 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     let git = git_row(&root);
     let unread = git.state == State::No;
     k.push(git);
-    // A damaged cache fails every command that syncs, so it fails doctor.
-    let damaged = match (&repo, &cfg) {
+    // A cache no command can sync, damaged or a newer ktb's, fails doctor.
+    let unusable = match (&repo, &cfg) {
         (Some(r), Some(c)) => index_rows(r, c, &mut k),
         _ => false,
     };
@@ -365,7 +365,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     }
 
     let critical = ["config", "on PATH", "mcp server", "git"];
-    let ok = !damaged
+    let ok = !unusable
         && k.iter()
             .all(|c| !(critical.contains(&c.name) && c.state == State::No));
     let out = Out {
@@ -1015,8 +1015,9 @@ fn free_kb(root: &Path) -> Option<u64> {
 }
 
 /// Index and embedding rows. Opening the cache is cheap; no sync runs here.
-/// True when the cache file is damaged: the row names it and the remedy,
-/// and nothing moves or repairs it (dec-q1k2qb).
+/// True when no command can use the index: the cache file is damaged, which
+/// nothing here moves or repairs (dec-q1k2qb), or a newer ktb made it. The
+/// row names the remedy.
 fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
     let db = repo.root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
     if !db.is_file() {
@@ -1052,7 +1053,7 @@ fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
                 let (what, fix) = e.0.split_once(". ").unwrap_or((&e.0, ""));
                 let what = what.strip_prefix("index: ").unwrap_or(what);
                 k.push(row("index", State::No, what, fix));
-                return false;
+                return true;
             }
             let (f, s, e, v) = st.counts().unwrap_or_default();
             let synced = st

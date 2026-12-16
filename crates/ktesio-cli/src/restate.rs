@@ -166,7 +166,7 @@ fn facts(
         Err(_) if !ktesio_model::in_git(&repo.root) => {
             Ok(ktesio_model::facts(&repo.root, all, view))
         }
-        f => f,
+        f => Ok(f?),
     }
 }
 
