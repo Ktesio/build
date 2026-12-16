@@ -14,6 +14,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use rusqlite;
 
 pub const DB_FILE: &str = "index.db";
+/// The `meta` key that holds the version of the newest `ktb` that wrote
+/// the cache.
+pub const META_KTB: &str = "ktb";
 /// How long a `ktb` waits for another one's lock on the cache.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -385,6 +388,14 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
         )
         .and_then(|c| harden(&c).map(|_| c)),
     )
+}
+
+/// The newest `ktb` that wrote the cache behind `conn`, as its
+/// [`META_KTB`] names it; `None` without one, or when it can't be read.
+pub fn written_by(conn: &Connection) -> Option<String> {
+    conn.prepare_cached("SELECT v FROM meta WHERE k=?1")
+        .and_then(|mut q| q.query_row([META_KTB], |r| r.get(0)))
+        .ok()
 }
 
 /// What a cache file may make SQLite do: no SQL functions with side

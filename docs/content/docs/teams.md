@@ -90,7 +90,7 @@ The skills and agents are files in the repo, so they have a version too. `ktb in
 
 `ktb init` from the older `ktb` stops before it writes older files over newer ones, so two engineers on different versions don't rewrite each other's skills.
 
-After an update, restart your agent sessions. A session keeps the `ktb mcp` server it started until it ends.
+After an update, restart your agent sessions. A session keeps the `ktb mcp` server it started until it ends; its replies say so once a newer `ktb` is installed or wrote the repo's index, and it stops writing then.
 
 ## After a pull
 

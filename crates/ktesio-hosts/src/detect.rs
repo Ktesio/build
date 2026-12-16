@@ -302,7 +302,8 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
     }
 }
 
-/// `<bin> --version`, first line, with a timeout. Only doctor calls this.
+/// `<bin> --version`, first line, with a timeout. Doctor asks so, and an MCP
+/// server when a `ktb` it watches changed.
 pub fn version(cli: &Path, timeout: Duration) -> Option<String> {
     version_with(cli, timeout, &[])
 }
