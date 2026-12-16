@@ -137,6 +137,14 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 REINIT,
             )
         });
+        if let Some(i) = ignored_records(&r.root) {
+            k.push(row(
+                "records in git",
+                if i.private { State::Partial } else { State::No },
+                i.say(),
+                Ignored::FIX,
+            ));
+        }
     }
     if let Some(r) = &repo {
         k.push(
@@ -363,7 +371,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         });
     }
 
-    let critical = ["config", "on PATH", "mcp server", "git"];
+    let critical = ["config", "on PATH", "mcp server", "git", "records in git"];
     let ok = !damaged
         && k.iter()
             .all(|c| !(critical.contains(&c.name) && c.state == State::No));
@@ -939,6 +947,53 @@ fn human(o: &Out) -> String {
         "\nproblems found (exit 3)\n"
     });
     s
+}
+
+/// The ignore rule that keeps new records out of git.
+pub struct Ignored {
+    rule: String,
+    file: String,
+    line: String,
+    /// It is in `.git/info/exclude`, this clone's own list, where someone
+    /// puts it who means to keep the records to themselves.
+    private: bool,
+}
+
+impl Ignored {
+    pub const FIX: &'static str = "remove or narrow that rule, then commit .ktesio/";
+
+    pub fn say(&self) -> String {
+        format!(
+            "git ignores new records (`{}`, line {} of {}), so they are never committed and no other clone sees them",
+            self.rule, self.line, self.file
+        )
+    }
+}
+
+/// Whether git ignores a new record of any kind. One git call, for `init`
+/// and `doctor` only; `None` when git can't say.
+pub fn ignored_records(root: &Path) -> Option<Ignored> {
+    let paths: Vec<String> = Kind::ALL
+        .iter()
+        .map(|k| format!("{}/{}/x.md", ktesio_model::KTESIO_DIR, k.dir()))
+        .collect();
+    let mut args = vec!["check-ignore", "-v", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let out = git_find(root, &args).ok()??;
+    // `<file>:<line>:<rule>\t<path>`, and the file may be `C:\...`. A `!` rule
+    // that lets a path in is listed too.
+    out.lines().find_map(|l| {
+        let (at, _) = l.rsplit_once('\t')?;
+        let parts: Vec<&str> = at.split(':').collect();
+        let n = (1..parts.len()).find(|&i| parts[i].parse::<usize>().is_ok())?;
+        let (file, rule) = (parts[..n].join(":"), parts[n + 1..].join(":"));
+        (!rule.starts_with('!')).then(|| Ignored {
+            private: file.replace('\\', "/").ends_with("info/exclude"),
+            line: parts[n].into(),
+            file,
+            rule,
+        })
+    })
 }
 
 /// Git as ktb's reads find it: its version, why it can't read this
