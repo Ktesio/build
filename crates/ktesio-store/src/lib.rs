@@ -528,7 +528,7 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
         // it can't make in a read-only folder or on a full disk. With no
         // commit left in a `-wal`, the file is all there is to read.
         let wal = dir.join(format!("{DB_FILE}-wal"));
-        let logged = std::fs::metadata(wal).is_ok_and(|m| m.len() > 0);
+        let logged = wal_logged(&wal);
         match (e.sqlite_error_code(), immutable(&path)) {
             (Some(CannotOpen | DiskFull | ReadOnly | SystemIoFailure), Some(uri)) if !logged => {
                 open(&uri, OpenFlags::SQLITE_OPEN_URI).map_err(|_| e)
@@ -538,22 +538,53 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
     }))
 }
 
-/// `path` as an SQLite URI that reads the file alone: no lock, no `-shm`.
-fn immutable(path: &Path) -> Option<PathBuf> {
-    let mut uri = String::from("file:");
-    let p = path.to_str()?;
-    if cfg!(windows) {
-        uri.push('/');
+/// Whether a WAL beside the cache may hold uncheckpointed commits. Any error
+/// other than `NotFound` counts as logged: we must not open `immutable=1`
+/// without knowing the WAL is absent or empty.
+fn wal_logged(wal: &Path) -> bool {
+    match std::fs::metadata(wal) {
+        Ok(m) => m.len() > 0,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
     }
-    for c in p.chars() {
+}
+
+fn immutable_uri(p: &str, windows: bool) -> String {
+    let mut uri = String::from("file:");
+    let body = if windows {
+        if let Some(unc) = p
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| p.strip_prefix(r"\\?\unc\"))
+        {
+            uri.push_str("//");
+            unc
+        } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+            uri.push('/');
+            rest
+        } else if let Some(unc) = p.strip_prefix(r"\\") {
+            uri.push_str("//");
+            unc
+        } else {
+            uri.push('/');
+            p
+        }
+    } else {
+        p
+    };
+    for c in body.chars() {
         match c {
-            '\\' if cfg!(windows) => uri.push('/'),
+            '\\' if windows => uri.push('/'),
             '%' | '?' | '#' => uri.push_str(&format!("%{:02x}", c as u32)),
             c => uri.push(c),
         }
     }
     uri.push_str("?immutable=1");
-    Some(uri.into())
+    uri
+}
+
+/// `path` as an SQLite URI that reads the file alone: no lock, no `-shm`.
+fn immutable(path: &Path) -> Option<PathBuf> {
+    Some(immutable_uri(path.to_str()?, cfg!(windows)).into())
 }
 
 /// The newest `ktb` that wrote the cache behind `conn`, as its
@@ -1074,5 +1105,57 @@ mod tests {
         }
         assert!(DAMAGED_REMEDY.contains(DAMAGED_MOVE), "{DAMAGED_REMEDY}");
         assert_eq!(Store::memory().unwrap().damage(), None);
+    }
+
+    #[test]
+    fn immutable_uri_strips_windows_verbatim_and_handles_unc() {
+        assert_eq!(
+            immutable_uri("/tmp/a%b?c#d/index.db", false),
+            "file:/tmp/a%25b%3fc%23d/index.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(r"C:\repo\.ktesio\cache\index.db", true),
+            "file:/C:/repo/.ktesio/cache/index.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(r"\\?\C:\repo\.ktesio\cache\index.db", true),
+            "file:/C:/repo/.ktesio/cache/index.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(r"\\?\C:\a#b\index.db", true),
+            "file:/C:/a%23b/index.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(r"\\?\UNC\srv\share\repo\index.db", true),
+            "file://srv/share/repo/index.db?immutable=1"
+        );
+        assert_eq!(
+            immutable_uri(r"\\srv\share\repo\index.db", true),
+            "file://srv/share/repo/index.db?immutable=1"
+        );
+    }
+
+    #[test]
+    fn wal_logged_treats_non_notfound_errors_as_logged() {
+        let dir = std::env::temp_dir().join(format!("ktesio-wal-logged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Rm(PathBuf);
+        impl Drop for Rm {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _rm = Rm(dir.clone());
+
+        assert!(!wal_logged(&dir.join("missing-wal")));
+        let empty = dir.join("empty-wal");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!wal_logged(&empty));
+        let nonempty = dir.join("full-wal");
+        std::fs::write(&nonempty, b"x").unwrap();
+        assert!(wal_logged(&nonempty));
+        // Stat under a regular file yields NotADirectory (not NotFound): must count as logged.
+        assert!(wal_logged(&empty.join("index.db-wal")));
     }
 }
