@@ -97,6 +97,21 @@ pub struct SyncOut {
     /// again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Git did not list the files and nothing is indexed.
+    #[serde(skip)]
+    pub empty: bool,
+}
+
+impl SyncOut {
+    /// For a command that answers from the index: what to say of an answer
+    /// from an index git kept from being brought up to date. An error when
+    /// there is nothing in it, as "no match" would be no answer.
+    pub fn usable(self) -> Result<Option<String>> {
+        match self.warning {
+            Some(w) if self.empty => Err(ktesio_store::Error(w)),
+            w => Ok(w),
+        }
+    }
 }
 
 pub fn skipped(path: &str, extra: &[String]) -> bool {
@@ -861,13 +876,24 @@ fn sync_once(
     Ok(Some(out))
 }
 
-/// Symbols and module edges in the index.
 /// The reply of a sync git gave no files for: the index as it is, nothing
-/// written, and why.
+/// written, and why. It is empty before the first sync, and after the open
+/// that rebuilt it for this ktb's schema.
 fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOut> {
     let spec = cfg.index.model.trim();
     let (symbols, edges) = counts(store)?;
+    let empty = store.conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM files) AND NOT EXISTS(SELECT 1 FROM recs)",
+        [],
+        |r| r.get(0),
+    )?;
+    let what = if empty {
+        "and nothing is indexed here yet (or this ktb had to start the index again)"
+    } else {
+        "so the index was kept as it was"
+    };
     Ok(SyncOut {
+        empty,
         symbols,
         edges,
         synced: meta(&store.conn, "synced")?,
@@ -876,14 +902,13 @@ fn kept(store: &Store, cfg: &Config, e: &GitError, t0: Instant) -> Result<SyncOu
         } else {
             "as last synced".into()
         },
-        warning: Some(format!(
-            "git did not list the files, so the index was kept as it was: {e}"
-        )),
+        warning: Some(format!("git did not list the files, {what}: {e}")),
         ms: t0.elapsed().as_millis() as u64,
         ..Default::default()
     })
 }
 
+/// Symbols and module edges in the index.
 fn counts(store: &Store) -> Result<(u64, u64)> {
     let c = |t: &str| -> Result<u64> {
         let n: i64 = store
@@ -1676,6 +1701,35 @@ mod tests {
         let out = sync(&repo, &cfg, &mut s, false).unwrap();
         assert_eq!(out.records, 1);
         assert_eq!(n(&s, "SELECT count(*) FROM recs"), 1);
+    }
+
+    /// int-t08761#ac9, int-t08761#ac15: git lists no files: the reply says
+    /// whether an index is left to answer from. One this build had to start
+    /// again for its own schema has nothing in it.
+    #[test]
+    fn a_refused_sync_says_when_nothing_is_indexed() {
+        let (t, cfg) = quiet_repo("refused");
+        let repo = Repo::new(&t.0);
+        let mut s = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        // A worktree whose repo is gone.
+        fs::remove_dir_all(t.0.join(".git")).unwrap();
+        fs::write(t.0.join(".git"), "gitdir: /nonexistent\n").unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let said = out.warning.clone().unwrap_or_default();
+        assert!(said.contains("the index was kept"), "{said}");
+        assert_eq!(out.usable().unwrap(), Some(said));
+
+        s.conn
+            .execute("UPDATE meta SET v='0' WHERE k='schema'", [])
+            .unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        let said = out.warning.clone().unwrap_or_default();
+        assert!(
+            said.contains("nothing is indexed") && !said.contains("was kept"),
+            "{said}"
+        );
+        assert!(out.usable().is_err());
     }
 
     #[test]

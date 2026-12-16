@@ -131,29 +131,32 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let repo = Repo::discover(&cwd)?;
             let cfg = Config::load(&repo.root)?;
             let (mut limit, searched) = (limit, text.is_some());
+            let mut warning = None;
             if let Some(t) = &text {
                 let (page, fetch) = model::search_window(limit, skip);
                 limit = Some(page);
                 let mut store = ktesio_store::Store::open(&repo.root)?;
                 let mut models = ktesio_index::Models::default();
-                ktesio_index::sync_with(
+                warning = ktesio_index::sync_with(
                     &repo,
                     &cfg,
                     &mut store,
                     false,
                     &mut models,
                     ktesio_index::Fetch::Quick,
-                )?;
+                )?
+                .usable()?;
                 let m = models.get(&store, &cfg);
                 ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
-            let out = if text.is_some() && ids.is_empty() {
+            let mut out = if text.is_some() && ids.is_empty() {
                 model::RecallOut {
                     records: vec![],
                     missing: vec![],
                     more: 0,
                     total: 0,
                     page: String::new(),
+                    warning: None,
                 }
             } else {
                 model::recall(
@@ -173,6 +176,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     cfg.budgets.reply,
                 )?
             };
+            out.warning = warning;
             emit(json, &out, || human_recall(&out))?;
             0
         }
@@ -388,14 +392,15 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             )?;
             emit(json, &out, || {
                 format!(
-                    "{}\n-- ~{} tokens (estimated) of {} · {} records · {} files · {} ms{}\n",
+                    "{}\n-- ~{} tokens (estimated) of {} · {} records · {} files · {} ms{}\n{}",
                     out.pack.trim_end(),
                     out.tokens,
                     out.budget,
                     out.ids.len(),
                     out.files.len(),
                     out.ms,
-                    if out.cached { " · cached" } else { "" }
+                    if out.cached { " · cached" } else { "" },
+                    warned(&out.warning)
                 )
             })?;
             0
@@ -1434,8 +1439,13 @@ fn human_status(s: &model::StatusOut) -> String {
     o
 }
 
+/// The line for an answer read from an index git kept from its sync.
+fn warned(w: &Option<String>) -> String {
+    w.iter().map(|w| format!("warning: {w}\n")).collect()
+}
+
 fn human_recall(r: &model::RecallOut) -> String {
-    let mut o = String::new();
+    let mut o = warned(&r.warning);
     for it in &r.records {
         let sup = if it.superseded { "  (superseded)" } else { "" };
         o.push_str(&format!("{}  {}{sup}\n", it.id, it.title));

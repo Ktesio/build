@@ -944,9 +944,6 @@ fn human(o: &Out) -> String {
     s
 }
 
-/// Index and embedding rows. Opening the cache is cheap; no sync runs here.
-/// True when the cache file is damaged: the row names it and the remedy,
-/// and nothing moves or repairs it (dec-q1k2qb).
 /// Git as ktb's reads find it: its version, why it can't read this
 /// checkout, and the settings and disk space that slow or stop it. `no`
 /// only in a checkout git can't read, where commands stop or go stale.
@@ -1019,6 +1016,9 @@ fn free_kb(root: &Path) -> Option<u64> {
     }
 }
 
+/// Index and embedding rows. Opening the cache is cheap; no sync runs here.
+/// True when the cache file is damaged: the row names it and the remedy,
+/// and nothing moves or repairs it (dec-q1k2qb).
 fn index_rows(repo: &Repo, cfg: &Config, k: &mut Vec<Cap>) -> bool {
     let db = repo.root.join(".ktesio/cache").join(ktesio_store::DB_FILE);
     if !db.is_file() {

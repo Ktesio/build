@@ -61,6 +61,8 @@ enum Scene {
     Records,
     /// The same decision over `src/`, committed.
     Committed,
+    /// The same, in a checkout nothing was indexed in.
+    Unsynced,
     /// AGENTS.md without its Ktesio Build block.
     Agents,
     /// A branch whose last commit carries a task this checkout never planned.
@@ -98,6 +100,8 @@ const REJECT: &[&str] = &["reject", "asm-aaaaaa", "--revert"];
 const PLAN: &[&str] = &["plan"];
 const STATUS: &[&str] = &["status"];
 const SYNC: &[&str] = &["sync"];
+const PACK: &[&str] = &["pack", "change a"];
+const RECALL: &[&str] = &["recall", "--text", "change a"];
 
 /// `TASK` stands for the scene's task id, or free text.
 const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
@@ -127,6 +131,14 @@ const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     (SYNC, Planned, Owner, Says(SAFE)),
     (SYNC, Planned, Missing, Says(NO_GIT)),
     (SYNC, Planned, FailOn(" ls-files "), Says(OWNER)),
+    (PACK, Planned, Owner, Says(SAFE)),
+    (RECALL, Planned, Owner, Says(SAFE)),
+    (RECALL, Planned, Missing, Says(NO_GIT)),
+    (SYNC, Unsynced, Owner, Says("nothing is indexed")),
+    (PACK, Unsynced, Owner, Env(SAFE)),
+    (PACK, Unsynced, Missing, Env(NO_GIT)),
+    (RECALL, Unsynced, Owner, Env(SAFE)),
+    (RECALL, Unsynced, Xcrun, Env("xcode-select --install")),
     // Git hangs.
     (STATUS, Planned, Hook, Env(HANGS)),
     (SYNC, Planned, Hook, Env(HANGS)),
@@ -241,7 +253,7 @@ impl Repo {
                 r.put("src/c.txt", "main\n");
                 r.git(&["commit", "-qam", "main"]);
             }
-            Records | Committed => {
+            Records | Committed | Unsynced => {
                 r.put(
                     ".ktesio/intents/int-aaaaaa.md",
                     "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Change a\"\ncreated = \"2026-01-01\"\n+++\n\nWhy.\n\nac1: a is changed\n",
@@ -278,7 +290,7 @@ impl Repo {
                 let o = r.git_out(&["merge", "-q", "--no-commit", "side"]);
                 assert!(!o.status.success(), "the merge stops on c.txt");
             }
-            Records | Committed => {
+            Records | Committed | Unsynced => {
                 r.put("src/a.txt", "start\n");
                 r.put(
                     ".ktesio/decisions/dec-aaaaaa.md",
@@ -287,6 +299,9 @@ impl Repo {
                 r.git(&["add", "-A"]);
                 if scene != Records {
                     r.git(&["commit", "-qm", "decision"]);
+                }
+                if scene == Unsynced {
+                    std::fs::remove_dir_all(r.root().join(".ktesio/cache")).unwrap();
                 }
             }
             Elsewhere => {
@@ -590,7 +605,7 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
         .collect()
 }
 
-/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8, int-t08761#ac12: every row of
+/// int-t08761#ac1, int-t08761#ac2, int-t08761#ac4, int-t08761#ac8, int-t08761#ac12, int-t08761#ac15: every row of
 /// the table holds, four at a time.
 #[test]
 fn every_command_holds_under_its_fault() {

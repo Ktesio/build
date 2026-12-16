@@ -367,26 +367,33 @@ impl Server {
             }
             "recall" => {
                 let mut a: model::RecallArgs = serde_json::from_value(args).map_err(bad)?;
+                let mut warning = None;
                 if let Some(t) = a.text.take() {
                     let (page, fetch) = model::search_window(a.limit, a.skip);
                     (a.limit, a.searched) = (Some(page), true);
                     let store = open_store(&mut self.store, repo)?;
-                    ktesio_index::sync_with(
+                    warning = ktesio_index::sync_with(
                         repo,
                         cfg,
                         store,
                         false,
                         &mut self.models,
                         Fetch::Quick,
-                    )?;
+                    )?
+                    .usable()?;
                     let m = self.models.get(store, cfg);
                     let found = ktesio_context::recall_text(store, m, &t, fetch)?;
                     a.ids.extend(found);
                     if a.ids.is_empty() {
-                        return Ok(serde_json::json!({ "records": [] }));
+                        return Ok(match warning {
+                            Some(w) => serde_json::json!({ "records": [], "warning": w }),
+                            None => serde_json::json!({ "records": [] }),
+                        });
                     }
                 }
-                serde_json::to_value(model::recall(repo, a, cfg.budgets.reply)?)
+                let mut out = model::recall(repo, a, cfg.budgets.reply)?;
+                out.warning = warning;
+                serde_json::to_value(out)
             }
             "record" => {
                 let a = serde_json::from_value(args).map_err(bad)?;

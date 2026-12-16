@@ -68,6 +68,10 @@ pub struct PackOut {
     pub budget: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub cached: bool,
+    /// Git did not list the files, so this comes from the index as last
+    /// synced; with git's words.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub warning: Option<String>,
     pub ms: u64,
 }
 
@@ -422,7 +426,9 @@ pub fn pack_with(
 ) -> Result<PackOut> {
     let t0 = Instant::now();
     let budget = budget(cfg, args.tier.as_deref())?;
-    ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?;
+    let warning =
+        ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?
+            .usable()?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
     // A task's plan lives in run state, which no sync sees change: the
@@ -437,16 +443,17 @@ pub fn pack_with(
     ) as i64;
     if let Some(hit) = store.cached_pack(key)? {
         if let Ok(mut out) = serde_json::from_str::<PackOut>(&hit) {
-            out.cached = true;
+            (out.cached, out.warning) = (true, warning);
             out.ms = t0.elapsed().as_millis() as u64;
             return Ok(out);
         }
     }
     let model = models.get(store, cfg);
-    let out = build(store, model, &args, task.as_ref(), budget, t0)?;
+    let mut out = build(store, model, &args, task.as_ref(), budget, t0)?;
     // Only a speed-up: a pack that could not be kept (another ktb holding
     // the write lock past the busy wait) is still the answer.
     let _ = store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default());
+    out.warning = warning;
     Ok(out)
 }
 
@@ -1069,6 +1076,7 @@ fn build(
         estimated: true,
         budget,
         cached: false,
+        warning: None,
         ms: t0.elapsed().as_millis() as u64,
     })
 }

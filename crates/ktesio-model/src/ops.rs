@@ -301,6 +301,10 @@ pub struct RecallOut {
     /// of the next page.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub page: String,
+    /// Git did not list the files, so a text search read the index as last
+    /// synced; with git's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// A text search's page size (default 10) and how many matches to fetch
@@ -450,6 +454,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
             more: 0,
             total: 0,
             page: format!("{}-{end} of more matches, next skip {end}", skip + 1),
+            warning: None,
         });
     }
     let page = page_note(skip, shown, total);
@@ -459,6 +464,7 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
         more,
         total: if page.is_empty() { 0 } else { total },
         page,
+        warning: None,
     })
 }
 
