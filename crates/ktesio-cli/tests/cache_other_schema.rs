@@ -156,6 +156,36 @@ impl Repo {
         self.rebuilt_by("99", "head, words, refs");
         self.set_ktb("99.0.0");
     }
+    /// An intent a commit moves, and that commit made by hand: the next
+    /// sync has a move to write. Returns what a refused one leaves as is.
+    fn move_due(&self) -> (String, usize) {
+        let cfg = std::fs::read_to_string(self.root().join("ktesio.toml")).unwrap();
+        self.put(
+            "ktesio.toml",
+            &format!("{cfg}\n[[status]]\nname = \"todo\"\non = {{ committed = \"doing\" }}\n\n[[status]]\nname = \"doing\"\nactive = true\n"),
+        );
+        self.put(
+            ".ktesio/intents/int-abc234.md",
+            "+++\nid = \"int-abc234\"\nkind = \"intent\"\ntitle = \"Widgets save\"\ncreated = \"2026-12-01\"\ntags = [\"status-todo\"]\n+++\n\nac1: x\n",
+        );
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", "an intent"]);
+        self.ok(&["sync", "--json"], "");
+        self.git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "by hand\n\nKtesio-Intent: int-abc234",
+        ]);
+        self.moves()
+    }
+    /// The moves mark, and how many intent records there are.
+    fn moves(&self) -> (String, usize) {
+        let mark = std::fs::read_to_string(self.root().join(".ktesio/cache/moved")).unwrap();
+        let dir = std::fs::read_dir(self.root().join(".ktesio/intents")).unwrap();
+        (mark, dir.count())
+    }
     /// The index is still the one [`Repo::newer`] made.
     fn is_newer(&self, after: &str) {
         assert_eq!(self.schema(), "99", "after {after}");
@@ -244,7 +274,7 @@ impl Drop for Mcp {
 
 #[test]
 fn an_index_error_after_the_commit_keeps_the_reply() {
-    // int-jcpzfq#ac1: the commit landed, the sync after it failed. The
+    // int-x1zf0g#ac1: the commit landed, the sync after it failed. The
     // reply still says pass and the sha, with the error beside them.
     let r = Repo::new("cli");
     let id = r.task();
@@ -272,7 +302,7 @@ fn an_index_error_after_the_commit_keeps_the_reply() {
 
 #[test]
 fn an_index_error_after_the_commit_keeps_the_reply_over_mcp() {
-    // int-jcpzfq#ac1: the same over MCP.
+    // int-x1zf0g#ac1: the same over MCP.
     let r = Repo::new("mcp");
     let id = r.task();
     r.rebuilt_by(&r.schema(), "words");
@@ -288,7 +318,7 @@ fn an_index_error_after_the_commit_keeps_the_reply_over_mcp() {
 
 #[test]
 fn a_state_error_after_the_commit_keeps_the_reply() {
-    // int-jcpzfq#ac1: a run-state write after the commit fails (here the
+    // int-x1zf0g#ac1: a run-state write after the commit fails (here the
     // outcome row); the reply names it beside the pass and the sha.
     let r = Repo::new("state");
     let id = r.task();
@@ -314,7 +344,7 @@ fn a_state_error_after_the_commit_keeps_the_reply() {
 
 #[test]
 fn an_open_cache_an_older_version_rebuilt_is_rebuilt_at_the_next_sync() {
-    // int-jcpzfq#ac2, its older half: an MCP server holds the cache open
+    // int-x1zf0g#ac2: an MCP server holds the cache open
     // while an older ktb (schema 4) rebuilds the index for its own schema.
     // Its next sync rebuilds it for this build's, and run state stays.
     let r = Repo::new("open");
@@ -335,7 +365,7 @@ fn an_open_cache_an_older_version_rebuilt_is_rebuilt_at_the_next_sync() {
 
 #[test]
 fn opening_a_cache_of_an_older_schema_rebuilds_its_index() {
-    // int-jcpzfq#ac3, its older half, and int-755psf#ac7: on open, an
+    // int-x1zf0g#ac3 and int-755psf#ac7: on open, an
     // older index is rebuilt, run state stays and the cache names this ktb.
     let r = Repo::new("open-cli");
     let id = r.task();
@@ -443,6 +473,30 @@ fn a_newer_index_is_kept_and_named() {
     );
     assert_eq!(r.head(), head, "nothing was reverted");
     r.is_newer("close");
+}
+
+/// int-755psf#ac7: a refused sync writes no status move first, on the
+/// command line and over MCP; the sync that takes the index back does.
+#[test]
+fn a_refused_sync_moves_no_intent() {
+    let r = Repo::new("newer-moves");
+    let before = r.move_due();
+    let mut m = Mcp::start(&r);
+    r.newer();
+    // Not named, or the server would refuse before its sync starts.
+    r.db()
+        .execute("DELETE FROM meta WHERE k='ktb'", [])
+        .unwrap();
+    let o = r.run(&["sync"], "");
+    assert_eq!(o.status.code(), Some(3), "{o:?}");
+    assert_eq!(r.moves(), before, "the command line");
+    let v = m.send("tools/call", json!({"name": "sync", "arguments": {}}));
+    let text = v["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("a newer ktb made"), "{text}");
+    assert_eq!(r.moves(), before, "over MCP");
+    let s = r.ok(&["sync", "--full", "--json"], "");
+    assert_eq!(s["moved"][0]["from_id"], "int-abc234", "{s}");
+    assert_ne!(r.moves(), before);
 }
 
 /// int-755psf#ac7: a server that had the cache open, and an index whose

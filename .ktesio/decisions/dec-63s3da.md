@@ -18,4 +18,4 @@ An index whose schema is older than this ktb's is rebuilt; one that is newer is 
 
 Why: rebuilding in turn, as dec-dsqac3 had it, cost 0.8-1.1 s CPU and every vector on each call on 273 files while an old `ktb mcp` lived beside a newer command line. Not chosen: refusing to open the cache, which would stop run state too.
 
-Still holds from dec-dsqac3: every sync checks the schema on open and again under its write lock, starting over when it changed; a cache update that fails after verify's commit goes in `index_error`, and the reply and exit code stand. This ends the "or newer" half of int-jcpzfq's ac2 and ac3.
+Still holds from dec-dsqac3: every sync checks the schema on open and again under its write lock, starting over when it changed; a cache update that fails after verify's commit goes in `index_error`, and the reply and exit code stand. int-x1zf0g restates int-jcpzfq without the rebuild of a newer index.
