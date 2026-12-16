@@ -1196,6 +1196,14 @@ fn a_linked_worktree_inside_keeps_the_cache() {
     r.put("src/a.txt", "edited\n");
     assert!(!cached(&r.ok(&verify, "")));
     assert!(cached(&r.ok(&verify, "")), "a linked worktree");
+    // A copy of one's `.git` file makes no worktree of the folder it is in.
+    let link = r.root().join(".claude/worktrees/x/.git");
+    r.put("src/fake/.git", &std::fs::read_to_string(link).unwrap());
+    r.put("src/fake/f", "x\n");
+    r.ok(&verify, "");
+    assert!(!cached(&r.ok(&verify, "")), "a copied .git file");
+    std::fs::remove_dir_all(r.root().join("src/fake")).unwrap();
+    assert!(cached(&r.ok(&verify, "")));
     r.git(&["init", "-q", "nest"]);
     r.put("nest/f", "x\n");
     r.ok(&verify, "");

@@ -17,7 +17,9 @@ fn shared(dir: &Path) -> PathBuf {
 
 /// Whether the folder `at` is a linked worktree of the repo `root` is in:
 /// its own checkout, kept inside this one, as agents do under
-/// `.claude/worktrees/`.
+/// `.claude/worktrees/`. The git dir its `.git` file names must name that
+/// file back (`gitdir`): a copy of the file, or a worktree moved by hand
+/// until `git worktree repair`, is none.
 pub fn linked_worktree(root: &Path, at: &Path) -> bool {
     let Some(top) = root.ancestors().find(|d| d.join(".git").exists()) else {
         return false;
@@ -25,8 +27,11 @@ pub fn linked_worktree(root: &Path, at: &Path) -> bool {
     let (Some(ours), Some(theirs)) = (git_dir(top), git_dir(at)) else {
         return false;
     };
-    at.join(".git").is_file()
-        && real(&theirs).parent() == Some(&shared(&real(&ours)).join("worktrees"))
+    let dot = at.join(".git");
+    // Full, or from the git dir with `worktree.useRelativePaths`.
+    let back = std::fs::read_to_string(theirs.join("gitdir"))
+        .is_ok_and(|g| real(&real(&theirs).join(g.trim())) == real(&dot));
+    dot.is_file() && back && real(&theirs).parent() == Some(&shared(&real(&ours)).join("worktrees"))
 }
 
 /// The inherited variables that say where git reads and writes.
