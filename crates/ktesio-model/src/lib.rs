@@ -17,6 +17,7 @@ mod moves;
 mod newer;
 mod ops;
 mod progress;
+mod rec_cache;
 mod record;
 mod scan;
 pub mod signal;

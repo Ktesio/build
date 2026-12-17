@@ -852,17 +852,18 @@ const NONBLOCK_NOCTTY: i32 = 0x0004 | 0x20000;
 ))]
 const NONBLOCK_NOCTTY: i32 = 0;
 
-/// The bytes of a [`repo_file`], at most `max` of them: a longer file is
-/// an `InvalidInput` error, read no further than one byte past `max`.
-pub fn read_repo_file(
-    root: &std::path::Path,
+/// The bytes of a regular file whose metadata was already stat'd (`meta_len`,
+/// and `(dev, ino)` on Unix), at most `max` of them. Avoids a second `lstat`
+/// while still checking that the opened descriptor matches the stat'd file.
+pub(crate) fn read_regular_file(
     path: &std::path::Path,
     max: u64,
+    meta_len: u64,
+    #[allow(unused_variables)] dev_ino: Option<(u64, u64)>,
 ) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
     let too_large = || Error::new(ErrorKind::InvalidInput, format!("over {max} bytes"));
-    let meta = repo_file(root, path)?;
-    if meta.len() > max {
+    if meta_len > max {
         return Err(too_large());
     }
     let mut opts = std::fs::OpenOptions::new();
@@ -880,19 +881,37 @@ pub fn read_repo_file(
         return Err(Error::new(ErrorKind::InvalidInput, "changed while read"));
     }
     #[cfg(unix)]
-    {
+    if let Some((dev, ino)) = dev_ino {
         use std::os::unix::fs::MetadataExt;
         // The file opened is the one checked, not one swapped in since.
-        if (got.dev(), got.ino()) != (meta.dev(), meta.ino()) {
+        if (got.dev(), got.ino()) != (dev, ino) {
             return Err(Error::new(ErrorKind::InvalidInput, "changed while read"));
         }
     }
-    let mut buf = Vec::with_capacity(got.len() as usize);
+    let mut buf = Vec::with_capacity(got.len() as usize + 1);
     f.take(max + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > max {
         return Err(too_large());
     }
     Ok(buf)
+}
+
+/// The bytes of a [`repo_file`], at most `max` of them: a longer file is
+/// an `InvalidInput` error, read no further than one byte past `max`.
+pub fn read_repo_file(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    max: u64,
+) -> std::io::Result<Vec<u8>> {
+    let meta = repo_file(root, path)?;
+    #[cfg(unix)]
+    let dev_ino = {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let dev_ino = None;
+    read_regular_file(path, max, meta.len(), dev_ino)
 }
 
 #[cfg(test)]

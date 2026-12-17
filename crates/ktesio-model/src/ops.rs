@@ -393,43 +393,49 @@ pub fn recall(repo: &Repo, args: RecallArgs, reply_tokens: u32) -> Result<Recall
         .unwrap_or(if by_name { usize::MAX } else { 20 })
         .max(1);
     let skip = args.skip.unwrap_or(0);
-    let (all, _bad) = repo.load(&Kind::ALL)?;
-    let gone: HashSet<String> = superseded(&all).into_iter().map(str::to_string).collect();
-    let heads = heads(&all);
-    let mut args = args;
-    if let Some(f) = args.from.take() {
-        if !all.iter().any(|r| r.meta.id == f) {
-            return Err(Error::usage(format!("unknown record {f}")));
-        }
-        for id in walk(
-            &all,
-            &heads,
-            &f,
-            args.edge.as_deref(),
-            args.depth.unwrap_or(2),
-        ) {
-            if !args.ids.contains(&id) {
-                args.ids.push(id);
-            }
-        }
-    }
-    let mut missing = Vec::new();
-    let picked: Vec<Record> = if args.ids.is_empty() {
-        all.into_iter()
-            .filter(|r| args.kind.is_none_or(|k| r.meta.kind == k))
-            .filter(|r| !gone.contains(&r.meta.id))
-            .collect()
+    let (picked, missing, gone, heads) = if args.from.is_none() && !args.ids.is_empty() {
+        let r = repo.recall_ids(&args.ids)?;
+        (r.records, r.missing, r.superseded, r.heads)
     } else {
-        let mut by_id: BTreeMap<String, Record> =
-            all.into_iter().map(|r| (r.meta.id.clone(), r)).collect();
-        let mut v = Vec::new();
-        for id in &args.ids {
-            match by_id.remove(id) {
-                Some(r) => v.push(r),
-                None => missing.push(id.clone()),
+        let (all, _bad) = repo.load(&Kind::ALL)?;
+        let gone: HashSet<String> = superseded(&all).into_iter().map(str::to_string).collect();
+        let heads = heads(&all);
+        let mut args_ids = args.ids;
+        if let Some(f) = args.from {
+            if !all.iter().any(|r| r.meta.id == f) {
+                return Err(Error::usage(format!("unknown record {f}")));
+            }
+            for id in walk(
+                &all,
+                &heads,
+                &f,
+                args.edge.as_deref(),
+                args.depth.unwrap_or(2),
+            ) {
+                if !args_ids.contains(&id) {
+                    args_ids.push(id);
+                }
             }
         }
-        v
+        let mut missing = Vec::new();
+        let picked: Vec<Record> = if args_ids.is_empty() {
+            all.into_iter()
+                .filter(|r| args.kind.is_none_or(|k| r.meta.kind == k))
+                .filter(|r| !gone.contains(&r.meta.id))
+                .collect()
+        } else {
+            let mut by_id: BTreeMap<String, Record> =
+                all.into_iter().map(|r| (r.meta.id.clone(), r)).collect();
+            let mut v = Vec::new();
+            for id in &args_ids {
+                match by_id.remove(id) {
+                    Some(r) => v.push(r),
+                    None => missing.push(id.clone()),
+                }
+            }
+            v
+        };
+        (picked, missing, gone, heads)
     };
     let cap = reply_tokens as usize * 7 / 2; // bytes, matching est_tokens
     let total = picked.len();
