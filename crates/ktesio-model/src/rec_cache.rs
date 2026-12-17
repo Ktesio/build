@@ -136,9 +136,12 @@ fn decode_file(buf: &[u8], stamp_text: &str) -> Option<DiskCache> {
     }
     let written_secs = r.read_u64()?;
     let written_nanos = r.read_u32()?;
+    if written_nanos >= 1_000_000_000 {
+        return None;
+    }
     let entry_count = r.read_u32()? as usize;
-    // Sanity bound before allocating from an untrusted file.
-    if entry_count > body_len / 32 + 1 {
+    // Sanity bound before allocating from an untrusted file (each index row is at least 56 bytes).
+    if entry_count > (r.buf.len() - r.pos) / 56 {
         return None;
     }
     let mut entries = Vec::with_capacity(entry_count);
@@ -147,6 +150,9 @@ fn decode_file(buf: &[u8], stamp_text: &str) -> Option<DiskCache> {
         let len = r.read_u64()?;
         let m_secs = r.read_u64()?;
         let m_nanos = r.read_u32()?;
+        if m_nanos >= 1_000_000_000 {
+            return None;
+        }
         let ino = r.read_u64()?;
         let c_secs = r.read_i64()?;
         let c_nanos = r.read_i64()?;
@@ -200,7 +206,15 @@ fn decode_file(buf: &[u8], stamp_text: &str) -> Option<DiskCache> {
 
 /// Write `.ktesio/cache/records-<kind>` atomically, best-effort. Never fails a
 /// read command (read-only checkout, full disk, or symlinked cache are ignored).
-pub(crate) fn write(root: &Path, k: Kind, stamp_text: &str, items: &[(Entry, Record)]) {
+/// `snapshot_at` must be captured *before* `stamp()` so files mutated after the
+/// snapshot cannot appear older than the cache write timestamp.
+pub(crate) fn write(
+    root: &Path,
+    k: Kind,
+    stamp_text: &str,
+    snapshot_at: SystemTime,
+    items: &[(Entry, Record)],
+) {
     let ktesio = root.join(KTESIO_DIR);
     if !is_real_dir(&ktesio) {
         return;
@@ -227,10 +241,10 @@ pub(crate) fn write(root: &Path, k: Kind, stamp_text: &str, items: &[(Entry, Rec
         let _ = fs::remove_file(&path);
         return;
     }
-    let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
+    let Ok(at) = snapshot_at.duration_since(SystemTime::UNIX_EPOCH) else {
         return;
     };
-    let Some(bytes) = encode_file(stamp_text, now.as_secs(), now.subsec_nanos(), items) else {
+    let Some(bytes) = encode_file(stamp_text, at.as_secs(), at.subsec_nanos(), items) else {
         return;
     };
     if bytes.len() as u64 > MAX_CACHE_FILE {
@@ -501,5 +515,54 @@ impl<'a> Reader<'a> {
             v.push(self.read_string()?);
         }
         Some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finish_with_checksum(mut body: Vec<u8>) -> Vec<u8> {
+        let c = fnv1a(&body);
+        body.extend_from_slice(&c.to_le_bytes());
+        body
+    }
+
+    #[test]
+    fn decode_rejects_out_of_range_nanos_without_panicking() {
+        // written_nanos >= 1_000_000_000
+        let mut bad_written = Vec::new();
+        bad_written.extend_from_slice(MAGIC);
+        write_u32(&mut bad_written, FORMAT_VERSION);
+        write_str(&mut bad_written, crate::VERSION).unwrap();
+        write_str(&mut bad_written, "stamp").unwrap();
+        write_u64(&mut bad_written, 100);
+        write_u32(&mut bad_written, 1_000_000_000);
+        write_u32(&mut bad_written, 0);
+        write_u32(&mut bad_written, 0);
+        write_u32(&mut bad_written, 0);
+        assert!(decode_file(&finish_with_checksum(bad_written), "stamp").is_none());
+
+        // m_secs == u64::MAX with m_nanos >= 1_000_000_000 would panic in Duration::new
+        let mut bad_entry = Vec::new();
+        bad_entry.extend_from_slice(MAGIC);
+        write_u32(&mut bad_entry, FORMAT_VERSION);
+        write_str(&mut bad_entry, crate::VERSION).unwrap();
+        write_str(&mut bad_entry, "stamp").unwrap();
+        write_u64(&mut bad_entry, 100);
+        write_u32(&mut bad_entry, 0);
+        write_u32(&mut bad_entry, 1);
+        write_str(&mut bad_entry, "dec-aaaaaa").unwrap();
+        write_u64(&mut bad_entry, 10);
+        write_u64(&mut bad_entry, u64::MAX);
+        write_u32(&mut bad_entry, 1_000_000_000);
+        write_u64(&mut bad_entry, 1);
+        write_i64(&mut bad_entry, 0);
+        write_i64(&mut bad_entry, 0);
+        write_u32(&mut bad_entry, 0);
+        write_u32(&mut bad_entry, 0);
+        write_u32(&mut bad_entry, 0);
+        write_u32(&mut bad_entry, 0);
+        assert!(decode_file(&finish_with_checksum(bad_entry), "stamp").is_none());
     }
 }

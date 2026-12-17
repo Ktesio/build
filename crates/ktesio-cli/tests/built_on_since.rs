@@ -193,6 +193,7 @@ fn built_on_bounds_adding_commit_walk_with_since() {
         Some("2026-12-12T12:00:00Z"),
     );
 
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let (v, calls) = r.record_supersedes("dec-aaaaaa", "Use beta");
     let built = &v["built_on"][0];
     assert_eq!(built["id"], "dec-aaaaaa", "{v}");
@@ -242,6 +243,7 @@ fn built_on_falls_back_when_adding_commit_predates_created() {
         Some("2026-06-02T12:00:00Z"),
     );
 
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let (v, calls) = r.record_supersedes("dec-bbbbbb", "Use gamma");
     let built = &v["built_on"][0];
     assert_eq!(built["id"], "dec-bbbbbb", "{v}");

@@ -947,10 +947,10 @@ impl Repo {
                 (None, None) => !ok_entries.is_empty(),
             };
         if need_write {
-            crate::rec_cache::write(&self.root, k, stamp_text, &ok_entries);
+            crate::rec_cache::write(&self.root, k, stamp_text, now, &ok_entries);
         }
 
-        let (at_secs, at_nanos) = SystemTime::now()
+        let (at_secs, at_nanos) = now
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
         let trusted = !folder_linked && entries.iter().all(|e| !e.link && !e.racy(now));
@@ -1398,8 +1398,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let Some(name) = real.file_name() else {
         return Err(named(std::io::ErrorKind::InvalidInput.into()));
     };
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
     let mut name = name.to_os_string();
-    name.push(format!(".tmp{}", std::process::id()));
+    name.push(format!(
+        ".tmp{}.{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = real.with_file_name(name);
     let res = (|| {
         let mut o = fs::OpenOptions::new();

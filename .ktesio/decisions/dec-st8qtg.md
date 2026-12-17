@@ -4,7 +4,7 @@ kind = "decision"
 title = "Persist parsed records per entry in binary .ktesio/cache/records-<kind> files"
 created = "2026-12-17"
 links = ["implements:int-5npzcx", "depends_on:dec-8sgkq6"]
-paths = ["crates/ktesio-model/src/record.rs", "crates/ktesio-model/src/ops.rs", "crates/ktesio-model/src/util.rs"]
+paths = ["crates/ktesio-model/src/rec_cache.rs", "crates/ktesio-model/src/record.rs", "crates/ktesio-model/src/ops.rs", "crates/ktesio-model/src/util.rs"]
 tags = ["perf"]
 +++
 

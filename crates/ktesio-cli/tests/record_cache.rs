@@ -31,6 +31,7 @@ impl Scratch {
         self.dir.join("repo")
     }
 
+    #[cfg(unix)]
     fn outside(&self) -> PathBuf {
         self.dir.join("outside")
     }

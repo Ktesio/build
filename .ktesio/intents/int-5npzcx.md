@@ -3,7 +3,7 @@ id = "int-5npzcx"
 kind = "intent"
 title = "Persist per-entry record cache and bound built_on history walk"
 created = "2026-12-17"
-paths = ["crates/ktesio-model/src/record.rs", "crates/ktesio-model/src/ops.rs", "crates/ktesio-model/src/impact.rs"]
+paths = ["crates/ktesio-model/src/rec_cache.rs", "crates/ktesio-model/src/record.rs", "crates/ktesio-model/src/ops.rs", "crates/ktesio-model/src/impact.rs"]
 tags = ["perf"]
 +++
 
