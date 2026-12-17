@@ -1935,4 +1935,143 @@ mod tests {
             1
         );
     }
+
+    /// int-gc2p19#ac2: a linked worktree with no cache seeds from its vetted
+    /// sibling, inherits zero sibling run state, skips re-parsing unchanged
+    /// files on its first sync, and matches a full sync row-for-row.
+    #[test]
+    fn seeded_worktree_sync_skips_unchanged_files_and_matches_full_sync() {
+        let base = std::env::temp_dir().join(format!("ktesio-wt-seed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(base.clone());
+        let main = base.join("main");
+        let wt = base.join("wt1");
+        fs::create_dir_all(main.join("src")).unwrap();
+        fs::write(main.join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+        for i in 0..15 {
+            let next = (i + 1) % 15;
+            fs::write(
+                main.join(format!("src/m{i}.rs")),
+                format!("//! Module {i}.\npub fn alpha_{i}() {{ alpha_{next}(); }}\n"),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(main.join(".ktesio/decisions")).unwrap();
+        fs::write(
+            main.join(".ktesio/decisions/dec-111111.md"),
+            "+++\nid = \"dec-111111\"\nkind = \"decision\"\ntitle = \"Seed decision\"\n+++\n\nKeep state local.\n",
+        )
+        .unwrap();
+        git_in(&main, &["init", "-q"]);
+        git_in(&main, &["config", "user.email", "t@example.com"]);
+        git_in(&main, &["config", "user.name", "T"]);
+        git_in(&main, &["add", "src", "ktesio.toml", ".ktesio/decisions"]);
+        git_in(&main, &["commit", "-qm", "start"]);
+
+        let cfg = Config::load(&main).unwrap();
+        let mut ms = Store::open(&main).unwrap();
+        let out = sync(&Repo::new(&main), &cfg, &mut ms, false).unwrap();
+        assert_eq!(out.files, 15);
+        // Add sibling run state that MUST NOT leak into wt1.
+        ms.conn
+            .execute(
+                "INSERT INTO slices(id, intent, at, base, status) VALUES('slc-1', 'int-1', 1, 'abc', 'open')",
+                [],
+            )
+            .unwrap();
+        ms.conn
+            .execute(
+                "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status) \
+                 VALUES('tsk-1', 'slc-1', 0, 'g', '[]', '', '[]', 'code', 'fast', '[]', '[]', 0, 'open')",
+                [],
+            )
+            .unwrap();
+        fs::write(main.join(".ktesio/cache/scan"), "ktb-scan deadbeef\n").unwrap();
+
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "wt1", wt.to_str().unwrap()],
+        );
+        // Edit 1 of 15 files in wt1; the other 14 are unchanged in content.
+        fs::write(
+            wt.join("src/m0.rs"),
+            "//! Module 0 edited.\npub fn alpha_0() { alpha_1(); }\npub fn extra_0() {}\n",
+        )
+        .unwrap();
+
+        let wt_cfg = Config::load(&wt).unwrap();
+        let mut ws = Store::open(&wt).unwrap();
+        assert_eq!(n(&ws, "SELECT count(*) FROM slices"), 0);
+        assert_eq!(n(&ws, "SELECT count(*) FROM tasks"), 0);
+        assert_eq!(
+            fs::read_to_string(wt.join(".ktesio/cache/scan")).unwrap_or_default(),
+            "ktb-scan deadbeef\n"
+        );
+        let wt_out = sync(&Repo::new(&wt), &wt_cfg, &mut ws, false).unwrap();
+        assert_eq!(wt_out.files, 1, "only the 1 edited file should be parsed");
+
+        let dump = |s: &Store| {
+            let files: Vec<(String, i64, String, i64, String, Vec<u8>)> = s
+                .conn
+                .prepare("SELECT path, hash, lang, lines, doc, tokens FROM files ORDER BY path")
+                .unwrap()
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            let syms: Vec<(String, String, String, String, i64, bool, String)> = s
+                .conn
+                .prepare(
+                    "SELECT f.path, s.name, s.kind, s.sig, s.line, s.exported, s.doc \
+                     FROM syms s JOIN files f ON f.id=s.file ORDER BY f.path, s.line, s.name",
+                )
+                .unwrap()
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            let edges: Vec<(String, String, i64)> = s
+                .conn
+                .prepare(
+                    "SELECT a.path, b.path, e.w FROM edges e \
+                     JOIN files a ON a.id=e.src JOIN files b ON b.id=e.dst \
+                     ORDER BY a.path, b.path",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            (files, syms, edges)
+        };
+        let seeded_rows = dump(&ws);
+        sync(&Repo::new(&wt), &wt_cfg, &mut ws, true).unwrap();
+        let full_rows = dump(&ws);
+        assert_eq!(seeded_rows, full_rows);
+    }
 }

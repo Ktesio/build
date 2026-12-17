@@ -317,7 +317,13 @@ fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<Option<String
     };
     let fp = fingerprint(patterns);
     let file = root.join(CACHE);
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let (text, seeded) = match std::fs::read_to_string(&file) {
+        Ok(t) => (t, false),
+        Err(_) => match seed_scan_from_sibling(root, fp) {
+            Some(t) => (t, true),
+            None => (String::new(), false),
+        },
+    };
     let old = parse(&text, fp);
     // Per entry: its blob id when the file is clean.
     let mut seen = HashSet::new();
@@ -366,10 +372,30 @@ fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<Option<String
     }
     keep.sort_by_key(|k| k.0);
     keep.dedup_by_key(|k| k.0);
-    if added || keep.len() != old.len() {
+    if seeded || added || keep.len() != old.len() {
         store(root, fp, &keep);
     }
     Ok(Some(out))
+}
+
+/// Read a sibling worktree's blob-keyed scan cache when this checkout has none
+/// yet. Never follows a symlink for `.ktesio`, `.ktesio/cache`, or `scan`.
+fn seed_scan_from_sibling(root: &Path, fp: u64) -> Option<String> {
+    let header = format!("ktb-scan {fp:x}");
+    for sib in crate::sibling_worktrees(root) {
+        if [".ktesio", ".ktesio/cache", CACHE].iter().any(|rel| {
+            std::fs::symlink_metadata(sib.join(rel)).is_ok_and(|m| m.file_type().is_symlink())
+        }) {
+            continue;
+        }
+        let Ok(t) = std::fs::read_to_string(sib.join(CACHE)) else {
+            continue;
+        };
+        if t.lines().next() == Some(header.as_str()) {
+            return Some(t);
+        }
+    }
+    None
 }
 
 /// Write the cache: lines per blob id, sorted by id.
