@@ -281,6 +281,46 @@ fn commits(repo: &Repo, d: &Record, paths: &[String], c: &Cites, limit: usize) -
     }
 }
 
+/// Find the commit that added `own`, bounding the walk with
+/// `--since=<created - 1 day>T00:00:00Z` when `created` is a valid date and
+/// falling back to the unbounded walk when that returns empty (clock skew,
+/// backdated commit, or an uncommitted record).
+fn adding_commit(root: &Path, own: &str, created: &str) -> std::result::Result<String, GitError> {
+    if let Some(prev) = crate::util::prev_day(created) {
+        let since = format!("--since={prev}T00:00:00Z");
+        let hit = git(
+            root,
+            &[
+                "log",
+                "--no-show-signature",
+                &since,
+                "--diff-filter=A",
+                "--format=%H",
+                "-n1",
+                "--",
+                own,
+            ],
+        )?;
+        let hit = hit.trim();
+        if !hit.is_empty() {
+            return Ok(hit.to_string());
+        }
+    }
+    let hit = git(
+        root,
+        &[
+            "log",
+            "--no-show-signature",
+            "--diff-filter=A",
+            "--format=%H",
+            "-n1",
+            "--",
+            own,
+        ],
+    )?;
+    Ok(hit.trim().to_string())
+}
+
 fn walk(
     repo: &Repo,
     d: &Record,
@@ -295,19 +335,8 @@ fn walk(
         return Ok(Walk::default());
     }
     let own = format!(":(literal){}", d.path);
-    let added = git(
-        root,
-        &[
-            "log",
-            "--no-show-signature",
-            "--diff-filter=A",
-            "--format=%H",
-            "-n1",
-            "--",
-            &own,
-        ],
-    )?;
-    let added = added.trim();
+    let added = adding_commit(root, &own, &d.meta.created)?;
+    let added = added.as_str();
     let range = format!("{added}..HEAD");
     let mut args = vec!["log", "--no-show-signature", "--format=%H%x1f%ct"];
     if !added.is_empty() {

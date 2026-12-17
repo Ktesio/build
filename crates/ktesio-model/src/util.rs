@@ -90,6 +90,46 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
+// Howard Hinnant's civil-to-days algorithm (inverse of civil_from_days).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// The UTC calendar day before `s` when `s` is a valid `YYYY-MM-DD` date.
+pub(crate) fn prev_day(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: u32 = s[5..7].parse().ok()?;
+    let d: u32 = s[8..10].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    if civil_from_days(days) != (y, m, d) {
+        return None;
+    }
+    let (py, pm, pd) = civil_from_days(days - 1);
+    (0..=9999)
+        .contains(&py)
+        .then(|| format!("{py:04}-{pm:02}-{pd:02}"))
+}
+
 /// A framework's own workflow block in the repo's agent rules, with the file
 /// it is in (AGENTS.md or CLAUDE.md): `BMAD` for a `<!-- bmad:context -->`
 /// block, `SpecKit` for a `<!-- SPECKIT START -->` block. Only the markers
@@ -715,6 +755,24 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_417), (2025, 11, 25));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        // int-5npzcx#ac6: prev_day handles leap years, month/year boundaries and rejects invalid dates.
+        assert_eq!(prev_day("2026-12-10").as_deref(), Some("2026-12-09"));
+        assert_eq!(prev_day("2026-03-01").as_deref(), Some("2026-02-28"));
+        assert_eq!(prev_day("2024-03-01").as_deref(), Some("2024-02-29"));
+        assert_eq!(prev_day("2000-03-01").as_deref(), Some("2000-02-29"));
+        assert_eq!(prev_day("1900-03-01").as_deref(), Some("1900-02-28"));
+        assert_eq!(prev_day("2026-01-01").as_deref(), Some("2025-12-31"));
+        assert_eq!(prev_day("1970-01-01").as_deref(), Some("1969-12-31"));
+        for bad in [
+            "",
+            "2026-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "not-a-date",
+        ] {
+            assert_eq!(prev_day(bad), None, "{bad}");
+        }
     }
 
     #[test]
