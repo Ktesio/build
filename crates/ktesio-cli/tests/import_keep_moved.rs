@@ -190,6 +190,37 @@ fn a_move_survives_a_reimport_of_an_unchanged_status() {
     assert!(all_same(&again), "{again}");
 }
 
+/// int-15zrzw#ac7: the move stays through every later rewrite too: the
+/// second edit of the document, and its file in another folder.
+#[test]
+fn a_move_survives_a_second_rewrite_and_a_moved_file() {
+    let (r, doc) = moved("import-keep-moved-twice");
+    let checks = [
+        "A user signs in.",
+        "A wrong password is refused.",
+        "So is none.",
+    ];
+    let to = format!("{IA}/stories/1-1-login.md");
+    for (at, n) in [(&doc, 2), (&doc, 3), (&to, 3), (&to, 1)] {
+        if at == &to {
+            let _ = std::fs::remove_file(r.root().join(&doc));
+        }
+        r.put(at, &story("ready-for-dev", &checks[..n]));
+        r.import();
+        let rec = r.live(at);
+        assert!(tags(&rec).contains("status-in-progress"), "{at} {n}: {rec}");
+        assert!(tags(&rec).contains("\"moved-by-ktb\""), "{at} {n}: {rec}");
+        assert!(rec.trim_end().ends_with(MOVED), "{at} {n}: {rec}");
+        assert!(all_same(&r.dry()));
+    }
+    // And there too the document's next word wins.
+    r.put(&to, &story("done", &checks));
+    r.import();
+    let rec = r.live(&to);
+    assert!(tags(&rec).contains("status-done"), "{rec}");
+    assert!(!rec.contains("Moved:"), "{rec}");
+}
+
 /// int-qn0s8w#ac10: a kept move is named as ktb's, not as a hand state.
 #[test]
 fn a_kept_move_is_reported_as_ktb() {

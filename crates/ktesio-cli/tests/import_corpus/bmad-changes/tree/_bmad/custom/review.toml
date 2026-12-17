@@ -1,0 +1,7 @@
+[review]
+require = "two keepers"
+days = 2
+
+[names]
+tool = "tool"
+shelf = "shelf"

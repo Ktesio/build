@@ -1,0 +1,91 @@
+{
+  "about": "An epics file whose stories have no file yet, with the tracker's states.",
+  "from": "bmad",
+  "items": 6,
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["### Story 1.3:", "### Story 1.4: Lost card\n\nAs a member, I want a new card.\n\n**Acceptance Criteria:**\n\n- the old card stops working\n\n### Story 1.3:"]],
+      "expect": ["changed 1: Members", "new 1.4: Lost card"]
+    },
+    {
+      "edit": "shifted",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["# Toolshed - Epic Breakdown\n", "# Toolshed - Epic Breakdown\n\n"]],
+      "expect": []
+    },
+    {
+      "edit": "reworded",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["- a card has a number", "- a card has a name and a number"]],
+      "expect": ["changed 1.1: Join"]
+    },
+    {
+      "edit": "moved",
+      "why": "stories in another order",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "above": ["### Story 1.2:", "### Story 1.3:", "### Story 1.1:"],
+      "expect": []
+    },
+    {
+      "edit": "moved",
+      "why": "a story goes to another epic",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [
+        ["### Story 1.3: Change address\n\nAs a member, I want my mail at my new place.\n\n**Acceptance Criteria:**\n\n- the next mail goes to the new address\n\n", ""],
+        ["- the tool gets a label\n", "- the tool gets a label\n\n### Story 1.3: Change address\n\nAs a member, I want my mail at my new place.\n\n**Acceptance Criteria:**\n\n- the next mail goes to the new address\n"]
+      ],
+      "expect": ["changed 1.3: Change address", "changed 1: Members", "changed 2: Tools"]
+    },
+    {
+      "edit": "renamed",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["### Story 1.2: Leave", "### Story 1.2: End membership"]],
+      "expect": ["changed 1: Members", "new 1.2: End membership", "stale 1.2: Leave"]
+    },
+    {
+      "edit": "split",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["- a card has a number\n", "\n### Story 1.1a: Card number\n\nAs a keeper, I want to tell cards apart.\n\n**Acceptance Criteria:**\n\n- a card has a number\n"]],
+      "expect": ["changed 1.1: Join", "changed 1: Members", "new 1.1a: Card number"]
+    },
+    {
+      "edit": "status",
+      "file": "_bmad-output/implementation-artifacts/sprint-status.yaml",
+      "swap": [["1-2-leave: in-progress", "1-2-leave: done"]],
+      "expect": ["changed 1.2: Leave"]
+    },
+    {
+      "edit": "dropped",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["### Story 1.3: Change address", "### Story 1.3: Change address — NOT PURSUED"]],
+      "expect": [
+        "changed 1: Members",
+        "new 1.3: Change address — NOT PURSUED",
+        "new Dropped: 1.3: Change address — NOT PURSUED <- 1.3: Change address — NOT PURSUED",
+        "stale 1.3: Change address"
+      ]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["### Story 1.2: Leave\n\nAs a member, I want to leave.\n\n**Acceptance Criteria:**\n\n- the card stops working\n", "### Story 1.2: Print a card\n\nAs a keeper, I want to print cards.\n\n**Acceptance Criteria:**\n\n- a card comes out of the printer\n"]],
+      "expect": ["changed 1: Members", "new 1.2: Print a card", "stale 1.2: Leave"]
+    },
+    {
+      "edit": "removed",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "swap": [["### Story 1.2: Leave\n\nAs a member, I want to leave.\n\n**Acceptance Criteria:**\n\n- the card stops working\n\n", ""]],
+      "expect": ["changed 1: Members", "stale 1.2: Leave"]
+    },
+    {
+      "edit": "settled",
+      "why": "a story a decision settled, and stories in another order",
+      "file": "_bmad-output/planning-artifacts/epics.md",
+      "by_hand": ["1.2: Leave"],
+      "above": ["### Story 1.2:", "### Story 1.3:", "### Story 1.1:"],
+      "expect": []
+    }
+  ]
+}

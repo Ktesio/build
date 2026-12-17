@@ -347,8 +347,8 @@ CREATE TABLE IF NOT EXISTS team(
 const VETTED: &str = "index.db.vetted";
 /// Where a cache that git tracks is moved, to start a new one.
 const FROM_GIT: &str = "index.db.from-git";
-/// Where a cache git cannot vouch for (no git here, or not a checkout), or
-/// one that is a symlink, is moved, to start a new one.
+/// Where a cache nothing can vouch for (no git checkout here), or one that
+/// is a symlink, is moved, to start a new one.
 const UNVETTED: &str = "index.db.unvetted";
 /// Held while a cache file is vetted, moved or created; never on the usual
 /// open of a vetted cache. The file stays; only its OS lock comes and goes.
@@ -412,15 +412,23 @@ fn mark(root: &Path, path: &Path) {
 enum Git {
     Tracked,
     Untracked,
-    /// No answer: git missing or failing, or no git checkout here.
+    /// No git checkout here, so nothing to ask.
     Unknown,
+    /// There is a checkout, and git gave no answer, or would answer for
+    /// another one: why.
+    Silent(String),
 }
 
 fn tracked(root: &Path) -> Git {
     let names = [DB_FILE, "index.db-wal", "index.db-shm"].map(|n| format!(".ktesio/cache/{n}"));
     let mut args = vec!["ls-files", "-z", "--"];
     args.extend(names.iter().map(String::as_str));
-    match ktesio_model::git(root, &args) {
+    // With an inherited `GIT_INDEX_FILE` or `GIT_DIR` of another repo, the
+    // listing is that repo's, which tracks no cache of this one: no answer.
+    let listed = ktesio_model::own_checkout(root)
+        .and_then(|()| ktesio_model::git(root, &args).map_err(Into::into));
+    match listed {
+        Err(e) if ktesio_model::in_git(root) => Git::Silent(e.to_string()),
         Err(_) => Git::Unknown,
         Ok(o) if o.is_empty() => Git::Untracked,
         Ok(_) => Git::Tracked,
@@ -436,25 +444,39 @@ fn linked_dir(root: &Path) -> Option<&'static str> {
         .find(|rel| is_link(&root.join(rel)))
 }
 
-/// Why a cache file not vetted here must not be used, and where it goes.
-fn untrusted(root: &Path, path: &Path) -> Option<(&'static str, String)> {
+/// Why a cache file not vetted here must not be used, where it goes, and
+/// what makes it usable again. An error when a git that should know does not
+/// answer (it hangs, or refuses the checkout): the file may be this
+/// checkout's own, with a plan in it, so it is neither read nor moved.
+fn untrusted(root: &Path, path: &Path) -> Result<Option<(&'static str, String, &'static str)>> {
     let p = format!(".ktesio/cache/{DB_FILE}");
     if is_link(path) {
-        return Some((UNVETTED, format!("{p} is a symlink")));
+        return Ok(Some((
+            UNVETTED,
+            format!("{p} is a symlink"),
+            "put the file itself in place of the link",
+        )));
     }
-    match tracked(root) {
+    Ok(match tracked(root) {
         Git::Untracked => None,
         Git::Tracked => Some((
             FROM_GIT,
             format!("git tracks {p}; a cache from a clone is not trusted"),
+            "untrack it (`git rm -r --cached .ktesio/cache`)",
         )),
         Git::Unknown => Some((
             UNVETTED,
             format!(
-                "git could not say whether it tracks {p} (no git, or no checkout here), and this machine did not make it"
+                "there is no git checkout here to vouch for {p}, and this machine did not make it"
             ),
+            "run ktb in a git checkout that doesn't track it",
         )),
-    }
+        Git::Silent(why) => {
+            return Err(Error(format!(
+                "{p} is not used until git can say whether it tracks it, and was left where it is: {why}"
+            )));
+        }
+    })
 }
 
 /// An OS lock on [`LOCK`], held until dropped; the OS lets go of it when
@@ -639,11 +661,12 @@ impl Store {
                 }
                 _ if vetted(&dir, &path) => {}
                 _ => {
-                    if let Some((to, why)) = untrusted(root, &path) {
+                    if let Some((to, why, fix)) = untrusted(root, &path)? {
                         move_aside(&dir, &path, to)?;
                         eprintln!(
                             "ktb: {why}, so it was moved to .ktesio/cache/{to} and a new one started. \
-                             If git tracks it, untrack it: git rm -r --cached .ktesio/cache"
+                             It holds run state (plans, tasks, spend): if it is yours and you want that back, {fix}, \
+                             then move it, its -wal and its -shm back over {DB_FILE}"
                         );
                     }
                 }

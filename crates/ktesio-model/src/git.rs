@@ -240,6 +240,14 @@ fn takes_lock(args: &[&str]) -> bool {
     git_cmd(args) == "status" && !args.contains(&"--no-optional-locks")
 }
 
+/// Whether the repo at `root` is a partial clone: git fetches a file it
+/// lacks when a read wants it, so such a read can fail with nothing wrong
+/// here but the way to the remote.
+pub fn partial_clone(root: &Path) -> bool {
+    let key = r"^(extensions\.partialclone|remote\..*\.promisor)$";
+    git(root, &["config", "--get-regexp", key]).is_ok()
+}
+
 /// Start a read-only git in `root`, for a caller with other work to do
 /// meanwhile. One left unread ends by itself. It stays in ktb's process
 /// group, so what ends ktb's group (Ctrl-C, a host that cancels) ends it

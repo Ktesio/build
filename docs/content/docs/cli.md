@@ -59,7 +59,7 @@ Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and 
 ktb doctor
 ```
 
-Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH`, `mcp server`, `git` or `records in git` is `no`, or when `.ktesio/cache/index.db` is damaged. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
+Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH`, `mcp server`, `git` or `records in git` is `no`, or when `.ktesio/cache/index.db` is damaged or a newer `ktb` made it. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
 
 ### status
 
@@ -131,7 +131,7 @@ Updates the index from changed files and records. The reply counts what changed 
 
 - `--full` parses every file again. Use it only when the index looks wrong, or to stay on this `ktb` after a newer one made the index: without it, `sync` then exits 3 and names both versions. Run state is kept. See [Two versions on one cache](@/docs/search.md#two-versions-on-one-cache).
 
-With `[[status]]` moves, `sync` first moves intents for the events in commits since its last move run (kept in `.ktesio/cache/moved`), including ones ktb didn't make, and lists them in `moved`. It leaves the new records in the tree. If the mark cannot be saved, the reply's `warning` says so and the next `sync` reads those commits again. `warning` also names the moves not made because [a newer `ktb` wrote the intent](@/docs/records.md#records-a-newer-ktb-wrote). See [Status rules](@/docs/statuses.md#events).
+With `[[status]]` moves, `sync` first moves intents for the events in commits since its last move run (kept in `.ktesio/cache/moved`), including ones ktb didn't make, and lists them in `moved`. It leaves the new records in the tree. If git can't read those commits (offline in a partial clone) or the mark cannot be saved, the reply's `warning` says so, the index is still updated and the next `sync` reads them again. `warning` also names the moves not made because [a newer `ktb` wrote the intent](@/docs/records.md#records-a-newer-ktb-wrote). See [Status rules](@/docs/statuses.md#events).
 
 See [Context packs](@/docs/context.md).
 

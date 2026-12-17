@@ -40,6 +40,9 @@ enum Fault {
     /// `git status` takes the index lock and ends on SIGKILL only, with
     /// 2 s to a call.
     Stuck,
+    /// Only the calls that match this shell pattern never answer, with 2 s
+    /// to a call.
+    HangOn(&'static str),
 }
 use Fault::*;
 
@@ -71,6 +74,11 @@ enum Scene {
     Elsewhere,
     /// An assumption with one commit built on it.
     Assumed,
+    /// The planned task in a sparse checkout, its staged `src/d.rs` outside
+    /// what is checked out.
+    Sparse,
+    /// The planned task, its cache copied from elsewhere: not vetted yet.
+    Unvetted,
 }
 use Scene::*;
 
@@ -157,6 +165,9 @@ const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     (TASK_COMMIT, Planned, FailOn(" --name-status "), Env(OWNER)),
     (TASK_COMMIT, Planned, FailOn(" write-tree "), Env(OWNER)),
     (TASK_COMMIT, Planned, FailOn(" grep "), Env(OWNER)),
+    // A path out of a sparse checkout is not asked to go: older gits drop
+    // it from the commit then.
+    (TASK_COMMIT, Sparse, FailOn(" rm "), Sha),
     (TASK_COMMIT, Import, FailOn(" diff* -U0 "), Env(OWNER)),
     (TASK_COMMIT, Landed, FailOn(" log "), Env(OWNER)),
     (TASK_COMMIT, Moves, FailOn(" log* HEAD "), Env(OWNER)),
@@ -172,7 +183,11 @@ const ROWS: &[(&[&str], Scene, Fault, Want)] = &[
     (PLAN, Free, FailOn(" --others "), Env(OWNER)),
     (REJECT, Assumed, FailOn(" log "), Env(OWNER)),
     (REJECT, Assumed, FailOn(" status "), Env(OWNER)),
-    (SYNC, Moves, FailOn(" -- .ktesio/intents "), Env(OWNER)),
+    (SYNC, Moves, FailOn(" -- .ktesio/intents "), Says(OWNER)),
+    (RECALL, Unvetted, Hook, Env(HANGS)),
+    (RECALL, Unvetted, Owner, Env(SAFE)),
+    (PACK, Unvetted, Missing, Env(NO_GIT)),
+    (TASK_COMMIT, Unvetted, Xcrun, Env("xcode-select --install")),
     (STATUS, Planned, FailOn(" log "), Says(OWNER)),
 ];
 
@@ -228,7 +243,7 @@ impl Repo {
         let mut r = Repo::new(name, if scene == Moves { MOVES } else { "" });
         match scene {
             Free => {}
-            Planned | Import | Landed | Moves => {
+            Planned | Import | Landed | Moves | Sparse | Unvetted => {
                 r.put(
                     ".ktesio/intents/int-aaaaaa.md",
                     "+++\nid = \"int-aaaaaa\"\nkind = \"intent\"\ntitle = \"Change a\"\ncreated = \"2026-01-01\"\ntags = [\"status-todo\"]\n+++\n\nWhy.\n\nac1: a is changed\n",
@@ -274,9 +289,19 @@ impl Repo {
         }
         r.put("src/a.txt", "edited\n");
         match scene {
-            Planned | Moves => {
+            Planned | Moves | Unvetted => {
                 r.put("src/b.txt", "the sibling's\n");
                 r.git(&["add", "src/b.txt"]);
+                if scene == Unvetted {
+                    let vetted = r.root().join(".ktesio/cache/index.db.vetted");
+                    std::fs::write(vetted, "0:0").unwrap();
+                }
+            }
+            Sparse => {
+                r.put("src/d.rs", "edited\n");
+                r.git(&["add", "src/d.rs"]);
+                r.git(&["update-index", "--skip-worktree", "src/d.rs"]);
+                std::fs::remove_file(r.root().join("src/d.rs")).unwrap();
             }
             Import => {
                 r.put("src/d.rs", "import \"./helper\"\n");
@@ -339,6 +364,13 @@ impl Repo {
                 r#"#!/bin/sh
 all=" $* "
 case "$FAULT" in
+hang)
+    case "$all" in *$FAULT_ON*)
+        echo $$ >>"$0.pids"
+        exec sleep 300
+        ;;
+    esac
+    ;;
 stuck)
     case "$all" in *" status "*)
         trap '' TERM
@@ -376,6 +408,19 @@ exec '{}' "$@"
         exe::write_exe(&hook, text);
     }
 
+    /// [`Repo::hung`] once what was killed had 10 s to be reaped: until
+    /// then a busy machine still lists it.
+    fn still_hung(&self) -> Vec<String> {
+        let t0 = Instant::now();
+        loop {
+            let left = self.hung();
+            if left.is_empty() || t0.elapsed() > Duration::from_secs(10) {
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Those of the hanging gits and hooks still there.
     fn hung(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("shim/git.pids"))
@@ -401,6 +446,9 @@ exec '{}' "$@"
         Command::new("git")
             .args(args)
             .current_dir(self.root())
+            // Nor the machine's settings here: signing, hooks, rerere.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("no-config"))
             .output()
             .unwrap()
     }
@@ -456,6 +504,11 @@ exec '{}' "$@"
                 ("KTESIO_GIT_TIMEOUT_S", "2"),
             ],
             Some(Stuck) => vec![("FAULT", "stuck"), ("KTESIO_GIT_TIMEOUT_S", "2")],
+            Some(HangOn(on)) => vec![
+                ("FAULT", "hang"),
+                ("FAULT_ON", on),
+                ("KTESIO_GIT_TIMEOUT_S", "2"),
+            ],
         };
         let mut c = Command::new(bin);
         c.args(args)
@@ -550,10 +603,10 @@ fn check_row(n: usize, (args, scene, fault, want): (&[&str], Scene, Fault, Want)
     if t0.elapsed() > LIMIT {
         bad.push(format!("answered after {:?}", t0.elapsed()));
     }
-    if matches!(fault, Hook | Stuck) && !r.dir.join("shim/git.pids").exists() {
+    if matches!(fault, Hook | Stuck | HangOn(_)) && !r.dir.join("shim/git.pids").exists() {
         bad.push("nothing hung".into());
     }
-    let hung = r.hung();
+    let hung = r.still_hung();
     if !hung.is_empty() {
         bad.push(format!("still running: {hung:?}"));
     }
@@ -868,7 +921,7 @@ fn an_mcp_server_outlives_a_git_that_hangs() {
     let next = reply(3);
     assert_ne!(next["result"]["isError"], true, "{next}");
     assert!(next.to_string().contains("Change a"), "{next}");
-    assert!(r.hung().is_empty(), "the hook is gone");
+    assert!(r.still_hung().is_empty(), "the hook is gone");
 }
 
 /// int-t08761#ac12: git is waited for, not what its hook left running with
@@ -916,13 +969,242 @@ fn a_cancelled_ktb_leaves_no_git_behind() {
         .status()
         .unwrap();
     child.wait().unwrap();
-    let t0 = Instant::now();
-    while !r.hung().is_empty() && t0.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let left = r.hung();
+    let left = r.still_hung();
     for pid in &left {
         let _ = Command::new("kill").args(["-KILL", pid]).status();
     }
     assert!(k.success() && left.is_empty(), "still running: {left:?}");
+}
+
+/// int-t08761#ac17: a cache this machine has not vetted stays where it is
+/// while git can't say whether it is tracked: the plan in it is still there
+/// once git answers.
+#[test]
+fn an_unvetted_cache_waits_for_git() {
+    let r = Repo::scene("unvetted", Unvetted);
+    let aside = r.root().join(".ktesio/cache/index.db.unvetted");
+    for fault in [Hook, Owner, Missing, Xcrun] {
+        let o = r.run(&["recall", "--text", "a", "--json"], "", Some(fault));
+        assert_eq!(o.status.code(), Some(3), "{fault:?}: {o:?}");
+        assert!(!aside.exists(), "{fault:?}: moved aside");
+    }
+    let v = r.ok(&["verify", &r.task, "--commit", "--json"], "");
+    assert_eq!(v["next"], "done", "{v}");
+}
+
+/// [`Repo::scene`] `Moves` with `statuses`, made a sparse blobless clone
+/// whose remote (`gone`, `origin` before) is out of reach.
+fn offline(name: &str, statuses: &str) -> Repo {
+    let r = Repo::scene(name, Moves);
+    let cfg = std::fs::read_to_string(r.root().join("ktesio.toml")).unwrap();
+    r.put("ktesio.toml", &cfg.replace(MOVES, statuses));
+    r.put("out/far.txt", "#ac int-aaaaaa#ac1\n");
+    r.commit("far");
+    r.git(&["config", "uploadpack.allowFilter", "true"]);
+    std::fs::rename(r.root(), r.dir.join("origin")).unwrap();
+    let run = |at: &Path, args: &[&str]| {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(at)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", r.dir.join("no-config"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {o:?}");
+    };
+    let from = format!("file://{}", r.dir.join("origin").display());
+    run(
+        &r.dir,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--sparse",
+            &from,
+            "repo",
+        ],
+    );
+    let root = r.root();
+    run(&root, &["sparse-checkout", "set", "src", ".ktesio"]);
+    run(&root, &["config", "user.email", "t@example.com"]);
+    run(&root, &["config", "user.name", "T"]);
+    r.ok(&["sync", "--json"], "");
+    std::fs::rename(r.dir.join("origin"), r.dir.join("gone")).unwrap();
+    r
+}
+
+/// int-t08761#ac18: a commit's status moves rest on every blob of HEAD. In a
+/// sparse clone without them and no way to its remote, the commit is made
+/// and the reply says no move was; `sync` still updates the index.
+#[test]
+fn a_partial_clone_offline_commits_and_syncs() {
+    let r = offline("partial", MOVES);
+    r.put("src/a.txt", "offline\n");
+    let msg = "by ktb\n\nKtesio-Intent: int-aaaaaa";
+    let v = r.ok(
+        &[
+            "verify",
+            "change a",
+            "--commit",
+            "--tracked",
+            "--message",
+            msg,
+            "--json",
+        ],
+        "",
+    );
+    assert_eq!(v["sha"], r.git(&["rev-parse", "HEAD"]), "{v}");
+    let flags = v["flags"].to_string();
+    assert!(flags.contains("no status move was made"), "{v}");
+    assert!(r.git(&["status", "--porcelain"]).is_empty(), "{v}");
+
+    r.put("src/new.rs", "pub fn fresh() {}\n");
+    let v = r.ok(&["sync", "--json"], "");
+    assert_eq!(v["files"], 1, "{v}");
+    let said = v["warning"].as_str().unwrap_or_default();
+    assert!(said.contains("status moves"), "{v}");
+
+    // Online again, the next sync makes the move.
+    std::fs::rename(r.dir.join("gone"), r.dir.join("origin")).unwrap();
+    let v = r.ok(&["sync", "--json"], "");
+    assert_eq!(v["moved"][0]["from_id"], "int-aaaaaa", "{v}");
+    assert!(v["warning"].is_null(), "{v}");
+}
+
+/// int-t08761#ac18: a slice that closes offline makes its move only when no
+/// event the status lists before it may have happened unread; the reply and
+/// the moves then say the same, and the next `sync` makes the other one.
+#[test]
+fn a_slice_closed_offline_moves_as_its_status_lists() {
+    let last = "[[status]]\nname = \"doing\"\nactive = true\n[[status]]\nname = \"shut\"\n\
+        [[status]]\nname = \"done\"\ndone = true\n";
+    for (name, on, moves) in [
+        (
+            "shut-after",
+            "committed = \"doing\", slice-closed = \"shut\"",
+            false,
+        ),
+        (
+            "shut-first",
+            "slice-closed = \"shut\", committed = \"doing\"",
+            true,
+        ),
+    ] {
+        let r = offline(
+            name,
+            &format!("\n[[status]]\nname = \"todo\"\non = {{ {on} }}\n{last}"),
+        );
+        let p = r.ok(
+            &["plan", "--json"],
+            &json!({"intent": "int-aaaaaa", "tasks": [{"goal": "Change a", "files": ["src/a.txt"]}]})
+                .to_string(),
+        );
+        r.put("src/a.txt", "offline\n");
+        let t = p["tasks"][0]["id"].as_str().unwrap();
+        let v = r.ok(&["verify", t, "--commit", "--json"], "");
+        assert_eq!(v["sha"], r.git(&["rev-parse", "HEAD"]), "{v}");
+        let flags = v["flags"].to_string();
+        if moves {
+            assert_eq!(v["moved"][0]["to"], "shut", "{v}");
+            assert!(flags.contains("no other status move was made"), "{v}");
+            continue;
+        }
+        assert!(v["moved"].is_null(), "{v}");
+        assert!(
+            flags.contains("no status move was made")
+                && flags.contains("int-aaaaaa (todo -> shut on slice-closed)"),
+            "{v}"
+        );
+        std::fs::rename(r.dir.join("gone"), r.dir.join("origin")).unwrap();
+        let v = r.ok(&["sync", "--json"], "");
+        assert_eq!(v["moved"][0]["to"], "doing", "{v}");
+    }
+}
+
+/// int-t08761#ac19: what the moves step did is said when the listing after
+/// it fails: a refusal joins its warning, a hang names the moves in the
+/// tree.
+#[test]
+fn a_sync_names_its_moves_when_the_listing_fails() {
+    let r = Repo::scene("listing", Moves);
+    r.commit("work");
+    r.ok(&["sync", "--json"], "");
+    r.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "by hand\n\nKtesio-Intent: int-aaaaaa",
+    ]);
+    let o = r.run(&["sync", "--json"], "", Some(HangOn(" ls-files -z -co ")));
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(
+        err.contains("no answer in 2 s") && err.contains("int-aaaaaa (todo -> doing)"),
+        "{err}"
+    );
+
+    // A mark that can't be saved, and a listing git refuses.
+    let mark = r.root().join(".ktesio/cache/moved");
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::create_dir(&mark).unwrap();
+    let v = reply(&r.run(&["sync", "--json"], "", Some(FailOn(" ls-files -z -co "))));
+    let said = v["warning"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("git did not list the files") && said.contains("moves mark not saved"),
+        "{v}"
+    );
+}
+
+/// int-t08761#ac14: a git that can't say what is unfinished ends a run as
+/// an unfinished operation does: no agent starts, nothing is called a
+/// failed verify, and the slice waits, open.
+#[test]
+fn a_run_git_refuses_leaves_the_slice_open() {
+    let r = Repo::scene("run", Planned);
+    let cfg = std::fs::read_to_string(r.root().join("ktesio.toml")).unwrap();
+    let started = r.dir.join("started");
+    r.put(
+        "ktesio.toml",
+        &format!(
+            "{cfg}\n[run]\ncmd = \"cat >/dev/null; echo x >>'{}'\"\n",
+            started.display()
+        ),
+    );
+    let o = r.run(&["run", "--json"], "", Some(Owner));
+    let v = reply(&o);
+    assert!(!started.exists(), "{v}");
+    let said = v["stopped"].as_str().unwrap_or_default();
+    assert!(
+        said.contains(SAFE) && !said.contains("verify failed"),
+        "{v}"
+    );
+    assert_eq!(v["tasks"][0]["status"], "paused", "{v}");
+    let o = r.run(&["run", "--json"], "", None);
+    assert!(started.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// int-t08761#ac16: another worktree of this repo, kept in an ignored or
+/// untracked folder of it, is no part of the tree under test: a pass is
+/// still cached. A repo of its own in there still turns the cache off.
+#[test]
+fn a_linked_worktree_inside_keeps_the_cache() {
+    let r = Repo::new("inside", "");
+    r.git(&["worktree", "add", "-q", "-b", "x", ".claude/worktrees/x"]);
+    let verify = ["verify", "tidy a", "--json"];
+    r.put("src/a.txt", "edited\n");
+    assert!(!cached(&r.ok(&verify, "")));
+    assert!(cached(&r.ok(&verify, "")), "a linked worktree");
+    // A copy of one's `.git` file makes no worktree of the folder it is in.
+    let link = r.root().join(".claude/worktrees/x/.git");
+    r.put("src/fake/.git", &std::fs::read_to_string(link).unwrap());
+    r.put("src/fake/f", "x\n");
+    r.ok(&verify, "");
+    assert!(!cached(&r.ok(&verify, "")), "a copied .git file");
+    std::fs::remove_dir_all(r.root().join("src/fake")).unwrap();
+    assert!(cached(&r.ok(&verify, "")));
+    r.git(&["init", "-q", "nest"]);
+    r.put("nest/f", "x\n");
+    r.ok(&verify, "");
+    assert!(!cached(&r.ok(&verify, "")), "a nested repo");
 }

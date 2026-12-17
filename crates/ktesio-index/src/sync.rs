@@ -536,6 +536,47 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     sync_with(repo, cfg, store, full, &mut Models::default(), Fetch::Quick)
 }
 
+/// `ktb sync` and the MCP tool: the status moves of commits ktb didn't make
+/// first, so the index sees the records they write, then [`sync_with`] with
+/// the model's full fetch. The reply says what either could not do; when the
+/// index fails after moves were written, the error names them, since the
+/// next sync only finds them in the tree.
+pub fn sync_moved(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    full: bool,
+    models: &mut Models,
+) -> ktesio_model::Result<SyncOut> {
+    if !full {
+        ktesio_store::refuse_newer(&store.conn)?;
+    }
+    let moves = ktesio_model::sync_moves(repo)?;
+    let mut out = sync_with(repo, cfg, store, full, models, Fetch::Full).map_err(|e| {
+        let names: Vec<String> = moves
+            .moved
+            .iter()
+            .map(|m| format!("{} ({} -> {}) in {}", m.from_id, m.from, m.to, m.path))
+            .collect();
+        ktesio_model::Error::env(if names.is_empty() {
+            e.0
+        } else {
+            format!(
+                "{e}. Before that it moved these intents, left in the tree: {}",
+                names.join(", ")
+            )
+        })
+    })?;
+    let says: Vec<String> = out
+        .warning
+        .take()
+        .into_iter()
+        .chain(moves.warning)
+        .collect();
+    (out.moved, out.warning) = (moves.moved, (!says.is_empty()).then(|| says.join("; ")));
+    Ok(out)
+}
+
 /// [`sync`], loading the model into `models` only when something is to be
 /// embedded, and reusing the one kept there. A missing model is fetched as
 /// `fetch` allows.
@@ -547,6 +588,16 @@ pub fn sync_with(
     models: &mut Models,
     fetch: Fetch,
 ) -> Result<SyncOut> {
+    // An inherited `GIT_DIR` would fill this index from another checkout.
+    ktesio_model::own_checkout(&repo.root).map_err(|e| ktesio_store::Error(e.to_string()))?;
+    if full && ktesio_store::refuse_newer(&store.conn).is_err() {
+        // Dropped only when git can list the files to fill it again from.
+        list_files(&repo.root, &cfg.index.skip).map_err(|e| {
+            ktesio_store::Error(format!(
+                "git did not list the files, so the index a newer ktb made was kept: {e}"
+            ))
+        })?;
+    }
     for _ in 0..3 {
         store.rebuild_stale(full)?;
         ktesio_store::refuse_newer(&store.conn)?;

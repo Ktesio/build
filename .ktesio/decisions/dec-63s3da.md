@@ -12,7 +12,7 @@ subject = "index-forward"
 
 An index whose schema is older than this ktb's is rebuilt; one that is newer is left alone: `sync`, `pack`, `plan`, `check`, `digest`, `import` and text recall fail with an env error (exit 3) naming both versions, `ktb update` with a session restart, and `ktb sync --full`. They fail ahead of any write (moves, imported records, a slice revert). `status`, recall by id and run state go on, as state tables only gain columns (dec-c01ssz); `verify` commits and puts the refusal in `index_error`.
 
-`ktb sync --full` is the deliberate way back (a pin moved back, a bisect): it rebuilds a newer index, keeps run state and lowers `meta.ktb`, also when the schema is the same.
+`ktb sync --full` is the deliberate way back (a pin moved back, a bisect): it rebuilds a newer index, keeps run state and lowers `meta.ktb`, also when the schema is the same. Until then `ktb doctor` fails, as with a damaged cache: exit 3 sends people to it.
 
 `meta.ktb` names the newest ktb that wrote the index, for this error and for an outlived server (dec-k2q99f). It is set only inside another write, and only when the stored version is older, missing or junk: a sync with nothing to do writes nothing (dec-w48jmf). The pack cache key holds the version, as another version may rank or render differently.
 

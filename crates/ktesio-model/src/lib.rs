@@ -6,6 +6,7 @@
 //! derivable (superseded state, open counts) is computed, never stored.
 
 mod branch;
+mod checkout;
 mod config;
 mod drift;
 mod error;
@@ -28,6 +29,7 @@ pub use branch::{
     named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
     task_commit,
 };
+pub use checkout::{linked_worktree, own_checkout};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,
@@ -36,7 +38,7 @@ pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
 pub use git::{
     GitError, GitFault, GitRead, drop_own_lock, git, git_cmd, git_dir, git_find, git_find_stdin,
-    git_history, git_start, git_write, in_git, own_group,
+    git_history, git_start, git_write, in_git, own_group, partial_clone,
 };
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
 pub use lock::{FileLock, lock_file, lock_held, lock_holder};

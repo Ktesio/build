@@ -1,0 +1,64 @@
+{
+  "about": "An architecture document: one decision a section, known by its heading.",
+  "from": "bmad",
+  "items": 3,
+  "none": {"status": "a section of an architecture has no state"},
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "swap": [["## Mail", "## Labels\n\nLabels are printed at the desk.\nA label holds a number.\n\n## Mail"]],
+      "expect": ["new Architecture: Labels"]
+    },
+    {
+      "edit": "reworded",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "swap": [["A copy is made each night.", "A copy is made each hour."]],
+      "expect": ["changed Architecture: Storage"]
+    },
+    {
+      "edit": "moved",
+      "why": "a section",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "above": ["## Mail", "END", "## Runtime"],
+      "expect": []
+    },
+    {
+      "edit": "moved",
+      "why": "the file goes to a folder of its own",
+      "move": [
+        "_bmad-output/planning-artifacts/architecture.md",
+        "_bmad-output/planning-artifacts/architecture/toolshed/architecture.md"
+      ],
+      "expect": [
+        "changed Architecture: Mail",
+        "changed Architecture: Runtime",
+        "changed Architecture: Storage"
+      ]
+    },
+    {
+      "edit": "renamed",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "swap": [["## Storage", "## Data"]],
+      "expect": ["new Architecture: Data", "stale Architecture: Storage"]
+    },
+    {
+      "edit": "split",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "swap": [["A copy is made each night.", "It is never shared.\n\n## Backups\n\nA copy is made each night.\nOne is kept for a year."]],
+      "expect": ["changed Architecture: Storage", "new Architecture: Backups"]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "swap": [["One program serves the desk and the phone.\nIt runs on the shed's own machine.", "Two programs share one queue.\nEach runs on its own machine."]],
+      "expect": ["changed Architecture: Runtime"]
+    },
+    {
+      "edit": "removed",
+      "file": "_bmad-output/planning-artifacts/architecture.md",
+      "swap": [["## Storage\n\nEverything is in one SQLite file.\nA copy is made each night.\n\n", ""]],
+      "expect": ["stale Architecture: Storage"]
+    }
+  ]
+}

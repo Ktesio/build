@@ -1,0 +1,80 @@
+{
+  "about": "A change proposal, a course correction and BMAD's own overrides: one decision each, and one a table.",
+  "from": "bmad",
+  "items": 4,
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad/custom/review.toml",
+      "swap": [["[names]", "[mail]\nfrom = \"desk\"\nretries = 3\n\n[names]"]],
+      "expect": ["new BMAD customisation review: mail"]
+    },
+    {
+      "edit": "reworded",
+      "why": "its summary",
+      "file": "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
+      "swap": [["The kiosk is not built.", "The kiosk is not built this year."]],
+      "expect": ["changed Change proposal: Drop the kiosk"]
+    },
+    {
+      "edit": "reworded",
+      "why": "a section no record holds",
+      "file": "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
+      "swap": [["The kiosk was planned in January.", "The kiosk was planned in March."]],
+      "expect": []
+    },
+    {
+      "edit": "moved",
+      "why": "a table",
+      "file": "_bmad/custom/review.toml",
+      "above": ["[names]", "END", "[review]"],
+      "expect": []
+    },
+    {
+      "edit": "moved",
+      "why": "the file goes to a folder of its own",
+      "move": [
+        "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
+        "_bmad-output/planning-artifacts/change-proposals/sprint-change-proposal-2026-04-01.md"
+      ],
+      "expect": ["changed Change proposal: Drop the kiosk"]
+    },
+    {
+      "edit": "renamed",
+      "why": "the title alone: no hash holds it, so the record keeps the old one",
+      "file": "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
+      "swap": [["Drop the kiosk", "No kiosk"]],
+      "expect": []
+    },
+    {
+      "edit": "split",
+      "file": "_bmad/custom/review.toml",
+      "swap": [["days = 2", "\n[review.time]\ndays = 2\nhours = 48"]],
+      "expect": [
+        "changed BMAD customisation review: review",
+        "new BMAD customisation review: review.time"
+      ]
+    },
+    {
+      "edit": "status",
+      "file": "_bmad-output/implementation-artifacts/course-correction-labels.md",
+      "swap": [["Status: approved", "Status: done"]],
+      "expect": ["changed Course correction: Labels first"]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
+      "swap": [
+        ["Drop the kiosk", "Print a catalogue"],
+        ["The kiosk is not built.", "A catalogue is printed each spring."],
+        ["Members use their own phone.", "It is free."]
+      ],
+      "expect": ["changed Change proposal: Print a catalogue <- Change proposal: Drop the kiosk"]
+    },
+    {
+      "edit": "removed",
+      "delete": "_bmad-output/planning-artifacts/sprint-change-proposal-2026-04-01.md",
+      "expect": []
+    }
+  ]
+}

@@ -33,7 +33,7 @@ Two things follow from the split:
 ## Add an engineer
 
 1. Install `ktb`. If the repo pins a version, `mise install` does it.
-2. Clone the repo and run `ktb doctor` in it. Exit 0 means `ktb` is on PATH, the config parses, git can read the checkout and the MCP server answers.
+2. Clone the repo and run `ktb doctor` in it. Exit 0 means `ktb` is on PATH, the config parses, git can read the checkout, this `ktb` can use the index and the MCP server answers.
 3. Restart the host session. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
 On Codex, also run `ktb init --yes` once per machine: it writes the three tier profiles to `~/.codex/`, which a clone can't carry.
