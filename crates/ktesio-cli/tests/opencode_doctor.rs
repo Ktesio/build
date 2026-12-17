@@ -1,6 +1,9 @@
 //! `ktb doctor` on OpenCode: its capability rows and the version check
 //! (int-14vtd1#ac1, #ac2). A fake `opencode` stands in for the real one.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -27,12 +30,7 @@ impl Repo {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("repo/ktesio.toml"), OFF).unwrap();
         let fake = dir.join("bin/opencode");
-        std::fs::write(&fake, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        exe::write_exe(&fake, format!("#!/bin/sh\necho '{version}'\n"));
         let r = Repo { dir };
         let o = r.run(&["init", "--host", "opencode", "--json"]);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

@@ -1,0 +1,79 @@
+{
+  "about": "A small PRD: one intent, its requirements the checks.",
+  "from": "bmad",
+  "items": 1,
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-3:", "### FR-4: Repair\n\nA member can report a broken tool.\n\n### FR-3:"]],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "shifted",
+      "why": "a blank line moves every line number",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["# PRD: Toolshed\n", "# PRD: Toolshed\n\n"]],
+      "expect": []
+    },
+    {
+      "edit": "reworded",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["held for two days", "held for three days"]],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "moved",
+      "why": "a requirement: its check is in another place",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "above": ["### FR-3:", "END", "### FR-1:"],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "moved",
+      "why": "the file goes to a folder of its own",
+      "move": [
+        "_bmad-output/planning-artifacts/prd.md",
+        "_bmad-output/planning-artifacts/prds/toolshed/prd.md"
+      ],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "renamed",
+      "why": "the title alone: no hash holds it, so the record keeps the old one",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["# PRD: Toolshed", "# PRD: Tool library"]],
+      "expect": []
+    },
+    {
+      "edit": "split",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-2: Return\n\nA member can return a tool.", "### FR-2a: Return\n\nA member can return a tool.\n\n### FR-2b: Scan\n\nThe desk scans it."]],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "status",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["**Status:** Draft", "**Status:** In progress"]],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "dropped",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["**Status:** Draft", "**Status:** Cancelled"]],
+      "expect": ["changed Toolshed", "new Dropped: Toolshed <- Toolshed"]
+    },
+    {
+      "edit": "reused",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-2: Return\n\nA member can return a tool.", "### FR-2: Waiting list\n\nA member can wait for a tool."]],
+      "expect": ["changed Toolshed"]
+    },
+    {
+      "edit": "removed",
+      "file": "_bmad-output/planning-artifacts/prd.md",
+      "swap": [["### FR-2: Return\n\nA member can return a tool.\n\n", ""]],
+      "expect": ["changed Toolshed"]
+    }
+  ]
+}

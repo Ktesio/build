@@ -1,0 +1,74 @@
+name: scale
+# How the main commands grow with the repo, at sizes too big for every pull
+# request: 10,000 records and 50,000 files (dec-tbrb4j). Weekly on main, when
+# the benchmark changes, and on demand for a branch whose change needs figures
+# at these sizes: `gh workflow run scale.yml --ref <branch>`.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/scale.yml, scripts/bench-scale.py, scripts/bench_records.py]
+permissions:
+  contents: read
+concurrency:
+  group: scale-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  full:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - name: Keep the figures
+        run: echo "BENCH_OUT=$RUNNER_TEMP/bench.jsonl" >> "$GITHUB_ENV"
+      - name: Up to 10,000 records and 50,000 files (measured only)
+        run: python3 scripts/bench-scale.py target/release/ktb --tier full
+      - name: The same with the embedding model on (measured only)
+        run: python3 scripts/bench-scale.py target/release/ktb --tier full --model minishlab/potion-base-8M
+      - name: Benchmark figures of this run
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        run: python3 scripts/bench-trend.py show "$BENCH_OUT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        with:
+          name: bench-scale
+          path: ${{ env.BENCH_OUT }}
+          if-no-files-found: ignore
+          overwrite: true # by a re-run
+          retention-days: 90
+
+  trend:
+    # Reads the figures `ci` kept for main's last 7 green runs and for one run a
+    # day of the weeks before, and fails when one rose (dec-5zr3bq). Runs from
+    # before they were kept have none.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Figures of main's last green runs and of the weeks before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir history
+          gh run list --workflow ci.yml --branch main --event push --status success --limit 1000 \
+            --created ">=$(date -u -d '61 days ago' +%F)" --json databaseId,createdAt > history/runs.json
+          for id in $(python3 scripts/bench-trend.py pick history); do
+            gh run download "$id" --name bench --dir "history/$id" || echo "run $id kept no figures"
+          done
+      - name: No figure rose
+        run: python3 scripts/bench-trend.py history >> "$GITHUB_STEP_SUMMARY"

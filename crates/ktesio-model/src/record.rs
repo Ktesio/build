@@ -1312,6 +1312,7 @@ mod tests {
         let d = Scratch::new("perms");
         let p = d.0.join("run.sh");
         fs::write(&p, "old").unwrap();
+        // Not run: only its mode is read.
         fs::set_permissions(&p, fs::Permissions::from_mode(0o751)).unwrap();
         write_atomic(&p, b"new").unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "new");

@@ -3,6 +3,9 @@
 //! and each way a release download can fail. Nothing reaches the network:
 //! the index and releases are file:// folders, or a stand-in `curl`.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -62,16 +65,8 @@ impl Sandbox {
             .stderr(Stdio::piped());
         c
     }
-    /// Run, retrying briefly when a freshly written binary is still busy.
-    fn out(mut c: impl FnMut() -> Command) -> Output {
-        for _ in 0..50 {
-            match c().output() {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                r => return r.unwrap(),
-            }
-        }
+    /// Run the command `c` makes.
+    fn out(c: impl FnOnce() -> Command) -> Output {
         c().output().unwrap()
     }
     fn run(&self, exe: &Path, args: &[&str]) -> Output {
@@ -117,7 +112,7 @@ fn stderr(o: &Output) -> String {
 fn install_copy(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let to = dir.join(ktb().file_name().unwrap());
-    std::fs::copy(ktb(), &to).unwrap();
+    exe::copy_exe(ktb(), &to);
     to
 }
 
@@ -277,8 +272,7 @@ mod unix {
 
     fn exec(path: &Path, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(path, body);
     }
 
     /// `PATH` with the sandbox's stand-ins first.
@@ -455,6 +449,7 @@ mod unix {
     struct Writable(PathBuf);
     impl Drop for Writable {
         fn drop(&mut self) {
+            // Not run: a folder.
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         }
     }

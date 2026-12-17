@@ -1440,6 +1440,7 @@ mod tests {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let cache = self.0.join(".ktesio/cache");
+                // Not run: a folder.
                 let _ = fs::set_permissions(cache, fs::Permissions::from_mode(0o755));
             }
             let _ = fs::remove_dir_all(&self.0);

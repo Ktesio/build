@@ -1,4 +1,10 @@
 {
+  "corpus": "37a6724c5a8eadcdbbff7c14ce51f323d8cffb11",
+  "measured": {
+    "date": "2026-12-16",
+    "on": {"recall": {"1": 36, "3": 44, "5": 49}, "pack": {"1": 27, "3": 35, "5": 37}},
+    "off": {"recall": {"1": 31, "3": 39, "5": 41}, "pack": {"1": 16, "3": 29, "5": 32}}
+  },
   "recall": [
     ["why is the tool server written by hand instead of using a library", ["dec-06c2yb", "dec-10ynjm"]],
     ["where do embedding vectors get stored and why not a separate vector database", ["dec-0ncvrj"]],

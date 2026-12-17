@@ -132,6 +132,7 @@ A tool that sits in every session has to be cheap to keep there. CI fails a chan
 | --- | --- | --- |
 | Cold start: `ktb status`, median of 50 runs | under 20 ms | 3.5 ms |
 | CPU time of `ktb status` on 400 records, median of 50 runs | under 30 ms, 80 ms on macOS | 5 to 12 ms on CI, 28 ms on macOS |
+| Size of the `ktb` binary | under 28 MB on Linux | 25.3 MB |
 | A context pack on a 100k-line repo | under 1 s | 34 ms |
 | All nine MCP tool schemas together | under 1,500 tokens | |
 | Each skill or agent file | under 1,200 tokens | |

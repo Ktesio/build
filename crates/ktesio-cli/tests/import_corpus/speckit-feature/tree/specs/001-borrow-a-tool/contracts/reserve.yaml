@@ -1,0 +1,7 @@
+openapi: 3.0.0
+paths:
+  /tools/{id}/reserve:
+    post:
+      responses:
+        "201":
+          description: held for two days

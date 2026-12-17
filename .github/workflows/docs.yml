@@ -13,8 +13,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: docs-${{ github.ref }}
-  cancel-in-progress: true
+  group: docs-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   ZOLA_VERSION: 0.23.6
   # SHA-256 of zola-v0.23.6-x86_64-unknown-linux-musl.tar.gz.

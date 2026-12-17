@@ -2,6 +2,9 @@
 //! checks of one verify, never written to the repo, and a check stopped at
 //! the timeout told apart from one that failed.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -177,12 +180,7 @@ fn run_refuses_a_bad_variable_before_any_host() {
     let r = Repo::new("run", "true");
     let host = r.dir.join("host.sh");
     let mark = r.dir.join("host-started");
-    std::fs::write(&host, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    exe::write_exe(&host, format!("#!/bin/sh\ntouch {}\n", mark.display()));
     r.put(
         "plan.json",
         r#"{"tasks": [{"goal": "Change a", "files": ["src/a.txt"], "check": "true"}]}"#,

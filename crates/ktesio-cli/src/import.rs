@@ -2785,6 +2785,8 @@ struct Ctx<'a> {
     hand: Vec<Hand>,
     /// Source locations (`path@key`) of live imported records.
     live_locs: std::collections::BTreeSet<String>,
+    /// The section digest of each, when its `source` has one.
+    live_digests: BTreeMap<String, String>,
     /// Stories a hand-written intent stands for.
     matched: Vec<Matched>,
     /// The checks of each live imported intent (its parts' with them), by
@@ -2935,6 +2937,7 @@ impl<'a> Ctx<'a> {
             epics: Vec::new(),
             hand: Vec::new(),
             live_locs: Default::default(),
+            live_digests: BTreeMap::new(),
             matched: Vec::new(),
             priors: Default::default(),
             ledger: Vec::new(),
@@ -3038,6 +3041,10 @@ impl<'a> Ctx<'a> {
             let tags = &r.meta.tags;
             if !r.meta.source.is_empty() {
                 self.live_locs.insert(loc(&r.meta.source).to_string());
+                if let Some(d) = section_digest(&r.meta.source).1 {
+                    self.live_digests
+                        .insert(loc(&r.meta.source).to_string(), d.to_string());
+                }
                 if r.meta.kind == Kind::Intent && !tags.iter().any(|t| t == "part") {
                     let mut p = Prior::default();
                     p.add(&r.body);
@@ -4423,19 +4430,26 @@ impl<'a> Ctx<'a> {
                 !(digests.is_empty() && hand_digests.is_empty())
                     && i.tags.iter().any(|t| t == "epic")
             }) {
-                let join =
-                    |ds: &[String]| format!("{:08x}", xxh3_64(ds.join(" ").as_bytes()) as u32);
-                let files = if digests.is_empty() {
-                    String::new()
-                } else {
-                    join(&digests)
+                let join = |files: &[String], hand: &[String]| -> String {
+                    let one = |ds: &[String]| match ds {
+                        [] => String::new(),
+                        _ => format!("{:08x}", xxh3_64(ds.join(" ").as_bytes()) as u32),
+                    };
+                    match hand {
+                        [] => one(files),
+                        _ => format!("{}h{}", one(files), one(hand)),
+                    }
                 };
-                let hand = if hand_digests.is_empty() {
-                    String::new()
-                } else {
-                    format!("h{}", join(&hand_digests))
-                };
-                it.source = format!("{}.{files}{hand}", it.source);
+                // Sorted, so stories in another order are no change. A
+                // record from before that keeps the order it was read in.
+                let mut d = join(&digests, &hand_digests);
+                let was = self.live_digests.get(loc(&it.source));
+                if !was.is_some_and(|w| digests_agree(w, &d)) {
+                    digests.sort();
+                    hand_digests.sort();
+                    d = join(&digests, &hand_digests);
+                }
+                it.source = format!("{}.{d}", it.source);
                 it.section = format!("{}@{}", e.src, clip(&e.key, 60));
             }
         }
@@ -6696,19 +6710,35 @@ fn status_of(tags: &[String]) -> String {
     s.join(" ")
 }
 
-/// Whether a person set the state of `r`, an imported record: it is tagged
-/// [`BY_HAND`], or it supersedes a record at the same `source`, hash and
-/// all, with another status (`record --state` before the tag; the import
-/// never writes a record at the source it supersedes). Then the status
-/// tags its document gave before that (empty: none): those of the newest
-/// record up its line at that place that neither mark covers, which the
-/// import wrote from the document; `None` when the line ends at a tagged
-/// record, so nobody knows.
+/// Whether two sources name one place in one document, wherever its file
+/// was: the same file name and key.
+fn same_document(a: &str, b: &str) -> bool {
+    let (a, b) = (loc(a), loc(b));
+    let part = |l: &str| {
+        let (path, key) = l.split_once('@').unwrap_or((l, ""));
+        let name = path.rsplit('/').next().unwrap_or(path);
+        (name.to_string(), key.to_string())
+    };
+    a == b || part(a) == part(b)
+}
+
+/// Whether a person or a ktb move set the state of `r`, an imported record:
+/// it is tagged [`BY_HAND`] or [`MOVED_BY_KTB`], or it supersedes a record at
+/// the same `source`, hash and all, with another status (`record --state`
+/// before the tag; the import never writes a record at the source it
+/// supersedes). Then the status tags its document gave before that (empty:
+/// none): those of the newest record up its line, in that document, that
+/// neither mark covers, which the import wrote from the document; `None`
+/// when the line ends at a tagged record, so nobody knows.
 fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>> {
     let mut cur = r;
     let mut hand = false;
     for _ in 0..64 {
-        let tagged = cur.meta.tags.iter().any(|t| t == BY_HAND);
+        let tagged = cur
+            .meta
+            .tags
+            .iter()
+            .any(|t| t == BY_HAND || t == MOVED_BY_KTB);
         let prior = cur
             .meta
             .supersedes
@@ -6717,7 +6747,7 @@ fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>
             .find(|p| {
                 p.meta.kind == cur.meta.kind
                     && !p.meta.source.is_empty()
-                    && loc(&p.meta.source) == loc(&cur.meta.source)
+                    && same_document(&p.meta.source, &cur.meta.source)
             });
         match prior {
             Some(p) if tagged || p.meta.source == cur.meta.source => {
@@ -6736,8 +6766,8 @@ fn by_hand(r: &Record, by_id: &BTreeMap<&str, &Record>) -> Option<Option<String>
 /// (status tags, status lines and [`BY_HAND`]) and carries the rest. A new
 /// word in the document wins. Returns, for each kept state the document
 /// does not give, the item, that state, the record's status tags and the
-/// document's. A record matched at another place (a story's file taking
-/// over its epics section) takes the document's word.
+/// document's. A story's file that takes over its epics section's record
+/// takes the file's word; a document that only moved keeps the state.
 fn keep_by_hand(
     items: &mut [Item],
     by_id: &BTreeMap<&str, &Record>,
@@ -6750,12 +6780,13 @@ fn keep_by_hand(
             "changed" => &it.old,
             _ => continue,
         };
-        // At the item's place, or the place an older import keyed it by.
+        // At the item's place, the place an older import keyed it by, or the
+        // one the document had before it moved.
         let Some(r) = by_id.get(id.as_str()).filter(|r| {
             r.meta.kind == Kind::Intent
                 && !gone.contains(r.meta.id.as_str())
                 && !r.meta.source.is_empty()
-                && (loc(&r.meta.source) == loc(&it.source) || loc(&r.meta.source) == it.legacy)
+                && (loc(&r.meta.source) == it.legacy || same_document(&r.meta.source, &it.source))
         }) else {
             continue;
         };
@@ -7286,6 +7317,535 @@ fn keep_same(items: &mut [Item], by_loc: &BTreeMap<&str, &Record>, heads: &Heads
     }
 }
 
+/// What [`compare`] found, for the import to write from.
+struct Compared<'a> {
+    /// Live records with a `source`, and the one that stands for each place.
+    live: Vec<&'a Record>,
+    by_loc: BTreeMap<&'a str, &'a Record>,
+    by_id: BTreeMap<&'a str, &'a Record>,
+    /// Superseded ids.
+    gone: std::collections::BTreeSet<&'a str>,
+    /// Records an item keeps or rewrites.
+    taken: std::collections::BTreeSet<String>,
+    heads: Heads,
+    /// States kept as set by hand ([`keep_by_hand`]).
+    kept: Vec<(usize, String, String, String, &'static str)>,
+}
+
+/// Compare the `items` read from the documents with `records`: each item's
+/// `state`, the record it keeps (`id`) or rewrites (`old`), and what else
+/// its rewrite supersedes. The one rule of what is the same, what is carried
+/// and what is settled: [`import_with`] writes what it says and [`drift`]
+/// reports from it, so the two can't differ.
+fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Compared<'a> {
+    let gone: std::collections::BTreeSet<&str> = records
+        .iter()
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    let live: Vec<&Record> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
+        .collect();
+    let (by_loc, forks) = places(&live, items);
+    // Only the importer's own history records (they have a `source`) say
+    // "dropped": one written by hand settles what it supersedes.
+    let dropped_ids: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && r.meta.tags.iter().any(|t| t == "history"))
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    // What a history record superseded, or any record written by hand.
+    let retired_ids: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|r| r.meta.source.is_empty() || r.meta.tags.iter().any(|t| t == "history"))
+        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
+        .collect();
+    // A document whose records were all superseded by another document (an
+    // ADR replaced by a later one) stays settled: it is never revived. A
+    // part its own document's rewrite retired is not: a later split that
+    // needs that section again writes a new part.
+    let settled: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| !r.meta.source.is_empty() && !by_loc.contains_key(loc(&r.meta.source)))
+        .filter(|r| {
+            !r.meta.tags.iter().any(|t| t == "part") || retired_ids.contains(r.meta.id.as_str())
+        })
+        .map(|r| (loc(&r.meta.source), r))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    items.retain(|i| seen.insert(i.source.clone()));
+    // Unless it was only dropped (a history record superseded it) and the
+    // document is live again: then it is imported anew.
+    let was_dropped: BTreeMap<&str, &Record> = records
+        .iter()
+        .filter(|r| dropped_ids.contains(r.meta.id.as_str()))
+        .map(|r| (loc(&r.meta.source), r))
+        .collect();
+    // With the location an older import keyed each one by (`legacy`).
+    let mut dropped_now: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.tags.iter().any(|t| t == "history"))
+        .flat_map(|i| i.replaces.iter().cloned())
+        .collect();
+    for it in items.iter().filter(|i| !i.legacy.is_empty()) {
+        if dropped_now.contains(loc(&it.source)) {
+            dropped_now.insert(it.legacy.clone());
+        }
+    }
+    let mut taken = std::collections::BTreeSet::new();
+    for it in items.iter_mut() {
+        let at = |l: &str| settled.contains_key(l) || by_loc.contains_key(l);
+        let l = if at(loc(&it.source)) || it.legacy.is_empty() {
+            loc(&it.source).to_string()
+        } else {
+            it.legacy.clone()
+        };
+        let l = l.as_str();
+        if let Some(r) = by_loc.get(l) {
+            taken.insert(r.meta.id.clone());
+            if same_source(&r.meta.source, &it.source) {
+                it.state = "same";
+                it.id = r.meta.id.clone();
+            } else {
+                it.state = "changed";
+                it.old = r.meta.id.clone();
+            }
+            // The other records at its place (two branches each imported
+            // it): its rewrite supersedes them too.
+            for f in forked(&forks, l, r, it.kind) {
+                if taken.insert(f.clone()) {
+                    it.retires.push(f);
+                }
+            }
+            if it.state == "same" && !it.retires.is_empty() {
+                it.state = "changed";
+                it.old = std::mem::take(&mut it.id);
+            }
+        } else if let Some(r) = settled.get(l) {
+            if let Some(d) = was_dropped.get(l).filter(|_| !dropped_now.contains(l)) {
+                it.state = "changed";
+                it.old = d.meta.id.clone();
+            } else if it.replaces.iter().any(|l| by_loc.contains_key(l.as_str())) {
+                // Dropped again after a revival: its history record ended
+                // with that revival, so a new one is written.
+                it.state = "changed";
+                it.old = r.meta.id.clone();
+            } else {
+                it.state = "same";
+                it.id = r.meta.id.clone();
+            }
+        }
+    }
+    // A deferred entry marked given up whose live record is closed already
+    // gets no dropped copy: a done record keeps no history record over it
+    // either, a dropped one gets only that.
+    let mut done = None;
+    let mut closed_locs = std::collections::BTreeSet::new();
+    // Not over other records at its place: its rewrite retires them.
+    for it in items
+        .iter_mut()
+        .filter(|i| i.state == "changed" && i.retires.is_empty())
+    {
+        let Some(r) = by_loc
+            .get(loc(&it.source))
+            .or_else(|| by_loc.get(it.legacy.as_str()))
+        else {
+            continue;
+        };
+        let Some(how) = closed_already(it, r, &mut done, root, records) else {
+            continue;
+        };
+        it.state = "same";
+        it.id = r.meta.id.clone();
+        it.old.clear();
+        if how == "done" {
+            closed_locs.insert(loc(&it.source).to_string());
+        }
+    }
+    items.retain(|i| {
+        i.state == "same"
+            || !i.tags.iter().any(|t| t == "history")
+            || i.replaces.is_empty()
+            || !i.replaces.iter().all(|l| closed_locs.contains(l))
+    });
+    // A story that has a file now takes over the record its section had.
+    // Its parts go with it; a section that was dropped is revived by the
+    // file, so its history record ends too (the revive loop below).
+    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
+    let heads = ktesio_model::heads(records);
+    // The text of each part this import writes, by place: a story file's
+    // record holds its parts' text too.
+    let part_text: BTreeMap<String, String> = items
+        .iter()
+        .filter(|i| i.tags.iter().any(|t| t == "part"))
+        .map(|i| (loc(&i.source).to_string(), i.body.clone()))
+        .collect();
+    for it in items.iter_mut().filter(|i| i.state == "new") {
+        // A location, or `id:` an intent written by hand the story had.
+        let live = it
+            .was
+            .iter()
+            .filter_map(|l| match l.strip_prefix("id:") {
+                Some(id) if !gone.contains(id) => by_id.get(id),
+                Some(_) => None,
+                None => by_loc.get(l.as_str()),
+            })
+            .find(|r| !taken.contains(&r.meta.id));
+        let r = live.or_else(|| it.was.iter().find_map(|l| was_dropped.get(l.as_str())));
+        let Some(r) = r else {
+            continue;
+        };
+        taken.insert(r.meta.id.clone());
+        it.state = "changed";
+        it.old = r.meta.id.clone();
+        // Its epics-file section's lines that its own record (and its
+        // parts) will not hold, whatever wrote the record it takes over:
+        // only that record's checks count, as `describe_changes` lists
+        // them as kept or removed (its parts' too, when either side has
+        // checks). Prose that record held goes with it. A label such as
+        // `**Acceptance Criteria:**` says nothing.
+        let mine: Vec<&str> = std::iter::once(it.body.as_str())
+            .chain(
+                it.parts
+                    .iter()
+                    .filter_map(|l| part_text.get(l).map(String::as_str)),
+            )
+            .collect();
+        let mut checks: Vec<&str> = r.body.lines().filter_map(check_text).collect();
+        if !checks.is_empty() || it.body.lines().any(|l| check_text(l).is_some()) {
+            for l in &r.meta.links {
+                let l = live_link(l, &heads);
+                if let Some(p) = l
+                    .strip_prefix("depends_on:")
+                    .and_then(|id| by_id.get(id))
+                    .filter(|p| p.meta.tags.iter().any(|t| t == "part"))
+                {
+                    checks.extend(p.body.lines().filter_map(check_text));
+                }
+            }
+        }
+        let held = loose(&format!("{}\n{}", mine.join("\n"), checks.join("\n")));
+        it.unheld = it
+            .section_lines
+            .iter()
+            .filter(|l| {
+                let t = loose(l.trim_start_matches(['>', '-', '*', '#', ' ']));
+                let label = t.ends_with(':') && t.split(' ').count() <= 3;
+                t.len() >= 12 && !label && !held.contains(&t)
+            })
+            .map(|l| clip(l, 100))
+            .collect();
+        for id in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+        {
+            if by_id
+                .get(id)
+                .is_some_and(|p| p.meta.tags.iter().any(|t| t == "part"))
+                && !gone.contains(id)
+                && taken.insert(id.to_string())
+            {
+                it.revives.push(id.to_string());
+            }
+        }
+    }
+    // A file that moved (a renamed output folder, a removed symlink) keeps
+    // its records: match an old source whose path is gone, or is the same
+    // file, by file name and section key, nearest path first. A match on
+    // the file name alone (`spec.md` in another feature folder) also needs
+    // the same title, or a document beside it that moved between the same two
+    // folders (a plan's titles name its feature folder). A document whose old
+    // record was already superseded stays settled under its new path too: it
+    // is not imported again.
+    let split = |l: &str| -> (String, String) {
+        let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
+        (path.to_string(), key.to_string())
+    };
+    let folder = |p: &str| Path::new(p).parent().map(Path::to_path_buf);
+    let mut folders = std::collections::BTreeSet::new();
+    for it in items.iter_mut().filter(|i| i.state == "new") {
+        let (ip, ik) = split(loc(&it.source));
+        let iname = Path::new(&ip).file_name();
+        let canon = std::fs::canonicalize(root.join(&ip)).ok();
+        // How much of its path an old record shares with this item, when it
+        // may be the same document.
+        let shared = |r: &Record| -> Option<usize> {
+            if r.meta.kind != it.kind {
+                return None;
+            }
+            let (rp, rk) = split(loc(&r.meta.source));
+            if rk != ik || Path::new(&rp).file_name() != iname {
+                return None;
+            }
+            let old = root.join(&rp);
+            if old.exists() && std::fs::canonicalize(&old).ok() != canon {
+                return None;
+            }
+            let common = Path::new(&rp)
+                .components()
+                .rev()
+                .zip(Path::new(&ip).components().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let known = common >= 2
+                || r.meta.title == it.title
+                || folders.contains(&(folder(&rp), folder(&ip)));
+            known.then_some(common)
+        };
+        let mut best: Option<(usize, &Record)> = None;
+        let mut tie = false;
+        for r in &live {
+            if taken.contains(&r.meta.id) {
+                continue;
+            }
+            let Some(common) = shared(r) else {
+                continue;
+            };
+            match best {
+                Some((n, _)) if n == common => tie = true,
+                Some((n, _)) if n > common => {}
+                _ => {
+                    best = Some((common, r));
+                    tie = false;
+                }
+            }
+        }
+        let settled_as = || {
+            records.iter().find(|r| {
+                !r.meta.source.is_empty()
+                    && gone.contains(r.meta.id.as_str())
+                    && (!r.meta.tags.iter().any(|t| t == "part")
+                        || retired_ids.contains(r.meta.id.as_str()))
+                    && shared(r).is_some()
+            })
+        };
+        if let (Some((_, r)), false) = (best, tie) {
+            // Only a whole-document match (not one shared section heading or
+            // clarification) is evidence that the folder itself moved.
+            if ik.is_empty() {
+                folders.insert((folder(&split(loc(&r.meta.source)).0), folder(&ip)));
+            }
+            taken.insert(r.meta.id.clone());
+            it.state = "changed";
+            it.old = r.meta.id.clone();
+        } else if let (None, Some(r)) = (best, settled_as()) {
+            it.state = "same";
+            it.id = r.meta.id.clone();
+        }
+    }
+    // A history record whose document is live again is superseded by the
+    // document's new intent, so nothing active still calls it dropped.
+    for r in &live {
+        let l = loc(&r.meta.source);
+        let path = l.split('@').next().unwrap_or("");
+        if r.meta.tags.iter().any(|t| t == "history")
+            && !taken.contains(&r.meta.id)
+            && l != path
+            && !items.iter().any(|i| loc(&i.source) == l)
+            && let Some(it) = {
+                let hit = |i: &Item| {
+                    i.state != "same"
+                        && (loc(&i.source) == path || r.meta.supersedes.contains(&i.old))
+                };
+                let part = |i: &Item| i.tags.iter().any(|t| t == "part");
+                let at = items
+                    .iter()
+                    .position(|i| hit(i) && !part(i))
+                    .or_else(|| items.iter().position(hit));
+                at.map(|n| &mut items[n])
+            }
+        {
+            it.revives.push(r.meta.id.clone());
+            taken.insert(r.meta.id.clone());
+        }
+    }
+    // A rewrite supersedes the parts its old record depended on that the
+    // document no longer has, as when its checks now fit one record.
+    // A part another live record (with a source or not) depends on is
+    // left to `stale`.
+    let produced: std::collections::BTreeSet<String> =
+        items.iter().map(|i| loc(&i.source).to_string()).collect();
+    let mut needed_by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in records
+        .iter()
+        .filter(|r| !gone.contains(r.meta.id.as_str()))
+    {
+        for id in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+        {
+            needed_by.entry(id).or_default().push(r.meta.id.as_str());
+        }
+    }
+    for it in items.iter_mut().filter(|i| i.state == "changed") {
+        let Some(r) = by_id.get(it.old.as_str()) else {
+            continue;
+        };
+        let path = loc(&r.meta.source).split('@').next().unwrap_or("");
+        for id in r
+            .meta
+            .links
+            .iter()
+            .filter_map(|l| l.strip_prefix("depends_on:"))
+        {
+            if let Some(p) = by_id.get(id)
+                && p.meta.tags.iter().any(|t| t == "part")
+                && loc(&p.meta.source).split('@').next() == Some(path)
+                && !produced.contains(loc(&p.meta.source))
+                && !gone.contains(id)
+                && needed_by
+                    .get(id)
+                    .is_none_or(|v| v.iter().all(|d| *d == r.meta.id))
+                && taken.insert(id.to_string())
+            {
+                it.retires.push(id.to_string());
+            }
+        }
+    }
+    // A document whose record an intent recorded by hand superseded stays
+    // `same`; when it has new parts, that live intent is restated to depend
+    // on them, keeping all else it holds.
+    let mut restated: Vec<Item> = Vec::new();
+    for it in items
+        .iter()
+        .filter(|i| i.state == "same" && gone.contains(i.id.as_str()))
+    {
+        let fresh: Vec<String> = it
+            .parts
+            .iter()
+            .filter(|l| {
+                items
+                    .iter()
+                    .any(|p| p.state == "new" && loc(&p.source) == *l)
+            })
+            .cloned()
+            .collect();
+        let Some(h) = heads.get(&it.id).and_then(|h| by_id.get(h.as_str())) else {
+            continue;
+        };
+        let dropped = h.meta.tags.iter().any(|t| {
+            t == "history"
+                || t.strip_prefix("status-")
+                    .is_some_and(ktesio_model::status_dropped)
+        });
+        if fresh.is_empty() || h.meta.kind != Kind::Intent || !h.meta.source.is_empty() || dropped {
+            continue;
+        }
+        // Two documents under one head: one restatement takes both.
+        if let Some(r) = restated.iter_mut().find(|r| r.old == h.meta.id) {
+            r.parts.extend(fresh);
+            continue;
+        }
+        if !taken.insert(h.meta.id.clone()) {
+            continue;
+        }
+        restated.push(Item {
+            kind: Kind::Intent,
+            title: h.meta.title.clone(),
+            source: String::new(),
+            state: "changed",
+            id: String::new(),
+            old: h.meta.id.clone(),
+            body: h.body.clone(),
+            tags: h.meta.tags.clone(),
+            replaces: Vec::new(),
+            parts: fresh,
+            touches: Vec::new(),
+            revives: Vec::new(),
+            retires: Vec::new(),
+            was: Vec::new(),
+            legacy: String::new(),
+            section: String::new(),
+            section_lines: Vec::new(),
+            unheld: Vec::new(),
+            changes: None,
+        });
+    }
+    // Any other settled document stays as it is: the parts a new cut
+    // gives it, and a history record over records already past, are not
+    // written. Its epic's new stories are.
+    let restated_parts: std::collections::BTreeSet<String> =
+        restated.iter().flat_map(|r| r.parts.clone()).collect();
+    items.extend(restated);
+    let unwritten: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| i.state == "same" && gone.contains(i.id.as_str()))
+        .flat_map(|i| i.parts.iter())
+        .filter(|l| !restated_parts.contains(*l))
+        .cloned()
+        .collect();
+    items.retain(|i| {
+        !(i.state == "new"
+            && i.tags.iter().any(|t| t == "part")
+            && unwritten.contains(loc(&i.source)))
+    });
+    // Past: superseded, and what stands for it now is no live intent that
+    // is still pursued (one restated by hand is dropped with its document;
+    // a done one keeps no history record over it, as `closed_already`).
+    let history_new = items
+        .iter()
+        .any(|i| i.state == "new" && i.tags.iter().any(|t| t == "history"));
+    let finished = if history_new {
+        done.get_or_insert_with(|| ktesio_model::done_intents(root, records))
+            .clone()
+    } else {
+        Default::default()
+    };
+    let past_id = |id: &str| {
+        gone.contains(id)
+            && heads
+                .get(id)
+                .and_then(|h| by_id.get(h.as_str()))
+                .is_none_or(|h| {
+                    h.meta.kind != Kind::Intent
+                        || finished.contains(&h.meta.id)
+                        || h.meta.tags.iter().any(|t| {
+                            t == "history"
+                                || t == "status-done"
+                                || t.strip_prefix("status-")
+                                    .is_some_and(ktesio_model::status_dropped)
+                        })
+                })
+    };
+    let settled_at = |l: &str| {
+        !l.starts_with("id:")
+            && !by_loc.contains_key(l)
+            && items
+                .iter()
+                .find(|i| loc(&i.source) == l)
+                .is_none_or(|i| i.state == "same" && past_id(&i.id))
+    };
+    let past: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter(|i| {
+            i.state == "new"
+                && i.tags.iter().any(|t| t == "history")
+                && !i.replaces.is_empty()
+                && i.replaces.iter().all(|l| settled_at(l))
+        })
+        .map(|i| i.source.clone())
+        .collect();
+    items.retain(|i| !past.contains(&i.source));
+    let kept = keep_by_hand(items, &by_id, &gone);
+    // A record whose rewrite would differ from the live one only in its
+    // hash (a copy kept by hand after its links were changed) stays: it is
+    // `same`.
+    keep_same(items, &by_loc, &heads);
+    Compared {
+        live,
+        by_loc,
+        by_id,
+        gone,
+        taken,
+        heads,
+        kept,
+    }
+}
+
 /// Import the documents of `from`; with `only` (files or folders), only
 /// those under it.
 /// Each written record's document is pinned to the first of `refs`
@@ -7402,493 +7962,16 @@ pub fn import_with(
             }
         }
     }
-    // Match against earlier imports by source location.
-    let gone: std::collections::BTreeSet<&str> = records
-        .iter()
-        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
-        .collect();
-    let live: Vec<&Record> = records
-        .iter()
-        .filter(|r| !r.meta.source.is_empty() && !gone.contains(r.meta.id.as_str()))
-        .collect();
-    let (by_loc, forks) = places(&live, &items);
-    // Only the importer's own history records (they have a `source`) say
-    // "dropped": one written by hand settles what it supersedes.
-    let dropped_ids: std::collections::BTreeSet<&str> = records
-        .iter()
-        .filter(|r| !r.meta.source.is_empty() && r.meta.tags.iter().any(|t| t == "history"))
-        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
-        .collect();
-    // What any history record superseded, by the importer or by hand.
-    let retired_ids: std::collections::BTreeSet<&str> = records
-        .iter()
-        .filter(|r| r.meta.tags.iter().any(|t| t == "history"))
-        .flat_map(|r| r.meta.supersedes.iter().map(String::as_str))
-        .collect();
-    // A document whose records were all superseded by another document (an
-    // ADR replaced by a later one) stays settled: it is never revived. A
-    // part its own document's rewrite retired is not: a later split that
-    // needs that section again writes a new part.
-    let settled: BTreeMap<&str, &Record> = records
-        .iter()
-        .filter(|r| !r.meta.source.is_empty() && !by_loc.contains_key(loc(&r.meta.source)))
-        .filter(|r| {
-            !r.meta.tags.iter().any(|t| t == "part") || retired_ids.contains(r.meta.id.as_str())
-        })
-        .map(|r| (loc(&r.meta.source), r))
-        .collect();
-    let mut seen = std::collections::BTreeSet::new();
-    items.retain(|i| seen.insert(i.source.clone()));
-    // Unless it was only dropped (a history record superseded it) and the
-    // document is live again: then it is imported anew.
-    let was_dropped: BTreeMap<&str, &Record> = records
-        .iter()
-        .filter(|r| dropped_ids.contains(r.meta.id.as_str()))
-        .map(|r| (loc(&r.meta.source), r))
-        .collect();
-    // With the location an older import keyed each one by (`legacy`).
-    let mut dropped_now: std::collections::BTreeSet<String> = items
-        .iter()
-        .filter(|i| i.tags.iter().any(|t| t == "history"))
-        .flat_map(|i| i.replaces.iter().cloned())
-        .collect();
-    for it in items.iter().filter(|i| !i.legacy.is_empty()) {
-        if dropped_now.contains(loc(&it.source)) {
-            dropped_now.insert(it.legacy.clone());
-        }
-    }
-    let mut taken = std::collections::BTreeSet::new();
-    for it in &mut items {
-        let at = |l: &str| settled.contains_key(l) || by_loc.contains_key(l);
-        let l = if at(loc(&it.source)) || it.legacy.is_empty() {
-            loc(&it.source).to_string()
-        } else {
-            it.legacy.clone()
-        };
-        let l = l.as_str();
-        if let Some(r) = by_loc.get(l) {
-            taken.insert(r.meta.id.clone());
-            if same_source(&r.meta.source, &it.source) {
-                it.state = "same";
-                it.id = r.meta.id.clone();
-            } else {
-                it.state = "changed";
-                it.old = r.meta.id.clone();
-            }
-            // The other records at its place (two branches each imported
-            // it): its rewrite supersedes them too.
-            for f in forked(&forks, l, r, it.kind) {
-                if taken.insert(f.clone()) {
-                    it.retires.push(f);
-                }
-            }
-            if it.state == "same" && !it.retires.is_empty() {
-                it.state = "changed";
-                it.old = std::mem::take(&mut it.id);
-            }
-        } else if let Some(r) = settled.get(l) {
-            if let Some(d) = was_dropped.get(l).filter(|_| !dropped_now.contains(l)) {
-                it.state = "changed";
-                it.old = d.meta.id.clone();
-            } else if it.replaces.iter().any(|l| by_loc.contains_key(l.as_str())) {
-                // Dropped again after a revival: its history record ended
-                // with that revival, so a new one is written.
-                it.state = "changed";
-                it.old = r.meta.id.clone();
-            } else {
-                it.state = "same";
-                it.id = r.meta.id.clone();
-            }
-        }
-    }
-    // A deferred entry marked given up whose live record is closed already
-    // gets no dropped copy: a done record keeps no history record over it
-    // either, a dropped one gets only that.
-    let mut done = None;
-    let mut closed_locs = std::collections::BTreeSet::new();
-    // Not over other records at its place: its rewrite retires them.
-    for it in items
-        .iter_mut()
-        .filter(|i| i.state == "changed" && i.retires.is_empty())
-    {
-        let Some(r) = by_loc
-            .get(loc(&it.source))
-            .or_else(|| by_loc.get(it.legacy.as_str()))
-        else {
-            continue;
-        };
-        let Some(how) = closed_already(it, r, &mut done, &repo.root, &records) else {
-            continue;
-        };
-        it.state = "same";
-        it.id = r.meta.id.clone();
-        it.old.clear();
-        if how == "done" {
-            closed_locs.insert(loc(&it.source).to_string());
-        }
-    }
-    items.retain(|i| {
-        i.state == "same"
-            || !i.tags.iter().any(|t| t == "history")
-            || i.replaces.is_empty()
-            || !i.replaces.iter().all(|l| closed_locs.contains(l))
-    });
-    // A story that has a file now takes over the record its section had.
-    // Its parts go with it; a section that was dropped is revived by the
-    // file, so its history record ends too (the revive loop below).
-    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
-    let live_heads = ktesio_model::heads(&records);
-    // The text of each part this import writes, by place: a story file's
-    // record holds its parts' text too.
-    let part_text: BTreeMap<String, String> = items
-        .iter()
-        .filter(|i| i.tags.iter().any(|t| t == "part"))
-        .map(|i| (loc(&i.source).to_string(), i.body.clone()))
-        .collect();
-    for it in items.iter_mut().filter(|i| i.state == "new") {
-        // A location, or `id:` an intent written by hand the story had.
-        let live = it
-            .was
-            .iter()
-            .filter_map(|l| match l.strip_prefix("id:") {
-                Some(id) if !gone.contains(id) => by_id.get(id),
-                Some(_) => None,
-                None => by_loc.get(l.as_str()),
-            })
-            .find(|r| !taken.contains(&r.meta.id));
-        let r = live.or_else(|| it.was.iter().find_map(|l| was_dropped.get(l.as_str())));
-        let Some(r) = r else {
-            continue;
-        };
-        taken.insert(r.meta.id.clone());
-        it.state = "changed";
-        it.old = r.meta.id.clone();
-        // Its epics-file section's lines that its own record (and its
-        // parts) will not hold, whatever wrote the record it takes over:
-        // only that record's checks count, as `describe_changes` lists
-        // them as kept or removed (its parts' too, when either side has
-        // checks). Prose that record held goes with it. A label such as
-        // `**Acceptance Criteria:**` says nothing.
-        let mine: Vec<&str> = std::iter::once(it.body.as_str())
-            .chain(
-                it.parts
-                    .iter()
-                    .filter_map(|l| part_text.get(l).map(String::as_str)),
-            )
-            .collect();
-        let mut checks: Vec<&str> = r.body.lines().filter_map(check_text).collect();
-        if !checks.is_empty() || it.body.lines().any(|l| check_text(l).is_some()) {
-            for l in &r.meta.links {
-                let l = live_link(l, &live_heads);
-                if let Some(p) = l
-                    .strip_prefix("depends_on:")
-                    .and_then(|id| by_id.get(id))
-                    .filter(|p| p.meta.tags.iter().any(|t| t == "part"))
-                {
-                    checks.extend(p.body.lines().filter_map(check_text));
-                }
-            }
-        }
-        let held = loose(&format!("{}\n{}", mine.join("\n"), checks.join("\n")));
-        it.unheld = it
-            .section_lines
-            .iter()
-            .filter(|l| {
-                let t = loose(l.trim_start_matches(['>', '-', '*', '#', ' ']));
-                let label = t.ends_with(':') && t.split(' ').count() <= 3;
-                t.len() >= 12 && !label && !held.contains(&t)
-            })
-            .map(|l| clip(l, 100))
-            .collect();
-        for id in r
-            .meta
-            .links
-            .iter()
-            .filter_map(|l| l.strip_prefix("depends_on:"))
-        {
-            if by_id
-                .get(id)
-                .is_some_and(|p| p.meta.tags.iter().any(|t| t == "part"))
-                && !gone.contains(id)
-                && taken.insert(id.to_string())
-            {
-                it.revives.push(id.to_string());
-            }
-        }
-    }
-    // A file that moved (a renamed output folder, a removed symlink) keeps
-    // its records: match an old source whose path is gone, or is the same
-    // file, by file name and section key, nearest path first. A match on
-    // the file name alone (`spec.md` in another feature folder) also needs
-    // the same title. A document whose old record was already superseded
-    // stays settled under its new path too: it is not imported again.
-    let split = |l: &str| -> (String, String) {
-        let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
-        (path.to_string(), key.to_string())
-    };
-    for it in items.iter_mut().filter(|i| i.state == "new") {
-        let (ip, ik) = split(loc(&it.source));
-        let iname = Path::new(&ip).file_name();
-        let canon = std::fs::canonicalize(repo.root.join(&ip)).ok();
-        // How much of its path an old record shares with this item, when it
-        // may be the same document.
-        let shared = |r: &Record| -> Option<usize> {
-            if r.meta.kind != it.kind {
-                return None;
-            }
-            let (rp, rk) = split(loc(&r.meta.source));
-            if rk != ik || Path::new(&rp).file_name() != iname {
-                return None;
-            }
-            let old = repo.root.join(&rp);
-            if old.exists() && std::fs::canonicalize(&old).ok() != canon {
-                return None;
-            }
-            let common = Path::new(&rp)
-                .components()
-                .rev()
-                .zip(Path::new(&ip).components().rev())
-                .take_while(|(a, b)| a == b)
-                .count();
-            (common >= 2 || r.meta.title == it.title).then_some(common)
-        };
-        let mut best: Option<(usize, &Record)> = None;
-        let mut tie = false;
-        for r in &live {
-            if taken.contains(&r.meta.id) {
-                continue;
-            }
-            let Some(common) = shared(r) else {
-                continue;
-            };
-            match best {
-                Some((n, _)) if n == common => tie = true,
-                Some((n, _)) if n > common => {}
-                _ => {
-                    best = Some((common, r));
-                    tie = false;
-                }
-            }
-        }
-        let settled_as = || {
-            records.iter().find(|r| {
-                !r.meta.source.is_empty()
-                    && gone.contains(r.meta.id.as_str())
-                    && (!r.meta.tags.iter().any(|t| t == "part")
-                        || retired_ids.contains(r.meta.id.as_str()))
-                    && shared(r).is_some()
-            })
-        };
-        if let (Some((_, r)), false) = (best, tie) {
-            taken.insert(r.meta.id.clone());
-            it.state = "changed";
-            it.old = r.meta.id.clone();
-        } else if let (None, Some(r)) = (best, settled_as()) {
-            it.state = "same";
-            it.id = r.meta.id.clone();
-        }
-    }
-    // A history record whose document is live again is superseded by the
-    // document's new intent, so nothing active still calls it dropped.
-    for r in &live {
-        let l = loc(&r.meta.source);
-        let path = l.split('@').next().unwrap_or("");
-        if r.meta.tags.iter().any(|t| t == "history")
-            && !taken.contains(&r.meta.id)
-            && l != path
-            && !items.iter().any(|i| loc(&i.source) == l)
-            && let Some(it) = {
-                let hit = |i: &Item| {
-                    i.state != "same"
-                        && (loc(&i.source) == path || r.meta.supersedes.contains(&i.old))
-                };
-                let part = |i: &Item| i.tags.iter().any(|t| t == "part");
-                let at = items
-                    .iter()
-                    .position(|i| hit(i) && !part(i))
-                    .or_else(|| items.iter().position(hit));
-                at.map(|n| &mut items[n])
-            }
-        {
-            it.revives.push(r.meta.id.clone());
-            taken.insert(r.meta.id.clone());
-        }
-    }
-    // A rewrite supersedes the parts its old record depended on that the
-    // document no longer has, as when its checks now fit one record.
-    // A part another live record (with a source or not) depends on is
-    // left to `stale`.
-    let produced: std::collections::BTreeSet<String> =
-        items.iter().map(|i| loc(&i.source).to_string()).collect();
-    let mut needed_by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for r in records
-        .iter()
-        .filter(|r| !gone.contains(r.meta.id.as_str()))
-    {
-        for id in r
-            .meta
-            .links
-            .iter()
-            .filter_map(|l| l.strip_prefix("depends_on:"))
-        {
-            needed_by.entry(id).or_default().push(r.meta.id.as_str());
-        }
-    }
-    for it in items.iter_mut().filter(|i| i.state == "changed") {
-        let Some(r) = by_id.get(it.old.as_str()) else {
-            continue;
-        };
-        let path = loc(&r.meta.source).split('@').next().unwrap_or("");
-        for id in r
-            .meta
-            .links
-            .iter()
-            .filter_map(|l| l.strip_prefix("depends_on:"))
-        {
-            if let Some(p) = by_id.get(id)
-                && p.meta.tags.iter().any(|t| t == "part")
-                && loc(&p.meta.source).split('@').next() == Some(path)
-                && !produced.contains(loc(&p.meta.source))
-                && !gone.contains(id)
-                && needed_by
-                    .get(id)
-                    .is_none_or(|v| v.iter().all(|d| *d == r.meta.id))
-                && taken.insert(id.to_string())
-            {
-                it.retires.push(id.to_string());
-            }
-        }
-    }
-    // A record whose rewrite would differ from the live one only in its
-    // hash (a copy kept by hand after its links were changed) stays: it is
-    // `same`.
-    let heads = ktesio_model::heads(&records);
-    // A document whose record an intent recorded by hand superseded stays
-    // `same`; when it has new parts, that live intent is restated to depend
-    // on them, keeping all else it holds.
-    let mut restated: Vec<Item> = Vec::new();
-    for it in items
-        .iter()
-        .filter(|i| i.state == "same" && gone.contains(i.id.as_str()))
-    {
-        let fresh: Vec<String> = it
-            .parts
-            .iter()
-            .filter(|l| {
-                items
-                    .iter()
-                    .any(|p| p.state == "new" && loc(&p.source) == *l)
-            })
-            .cloned()
-            .collect();
-        let Some(h) = heads.get(&it.id).and_then(|h| by_id.get(h.as_str())) else {
-            continue;
-        };
-        let dropped = h.meta.tags.iter().any(|t| {
-            t == "history"
-                || t.strip_prefix("status-")
-                    .is_some_and(ktesio_model::status_dropped)
-        });
-        if fresh.is_empty() || h.meta.kind != Kind::Intent || !h.meta.source.is_empty() || dropped {
-            continue;
-        }
-        // Two documents under one head: one restatement takes both.
-        if let Some(r) = restated.iter_mut().find(|r| r.old == h.meta.id) {
-            r.parts.extend(fresh);
-            continue;
-        }
-        if !taken.insert(h.meta.id.clone()) {
-            continue;
-        }
-        restated.push(Item {
-            kind: Kind::Intent,
-            title: h.meta.title.clone(),
-            source: String::new(),
-            state: "changed",
-            id: String::new(),
-            old: h.meta.id.clone(),
-            body: h.body.clone(),
-            tags: h.meta.tags.clone(),
-            replaces: Vec::new(),
-            parts: fresh,
-            touches: Vec::new(),
-            revives: Vec::new(),
-            retires: Vec::new(),
-            was: Vec::new(),
-            legacy: String::new(),
-            section: String::new(),
-            section_lines: Vec::new(),
-            unheld: Vec::new(),
-            changes: None,
-        });
-    }
-    // Any other settled document stays as it is: the parts a new cut
-    // gives it, and a history record over records already past, are not
-    // written. Its epic's new stories are.
-    let restated_parts: std::collections::BTreeSet<String> =
-        restated.iter().flat_map(|r| r.parts.clone()).collect();
-    items.extend(restated);
-    let unwritten: std::collections::BTreeSet<String> = items
-        .iter()
-        .filter(|i| i.state == "same" && gone.contains(i.id.as_str()))
-        .flat_map(|i| i.parts.iter())
-        .filter(|l| !restated_parts.contains(*l))
-        .cloned()
-        .collect();
-    items.retain(|i| {
-        !(i.state == "new"
-            && i.tags.iter().any(|t| t == "part")
-            && unwritten.contains(loc(&i.source)))
-    });
-    // Past: superseded, and what stands for it now is no live intent that
-    // is still pursued (one restated by hand is dropped with its document;
-    // a done one keeps no history record over it, as `closed_already`).
-    let history_new = items
-        .iter()
-        .any(|i| i.state == "new" && i.tags.iter().any(|t| t == "history"));
-    let finished = if history_new {
-        done.get_or_insert_with(|| ktesio_model::done_intents(&repo.root, &records))
-            .clone()
-    } else {
-        Default::default()
-    };
-    let past_id = |id: &str| {
-        gone.contains(id)
-            && heads
-                .get(id)
-                .and_then(|h| by_id.get(h.as_str()))
-                .is_none_or(|h| {
-                    h.meta.kind != Kind::Intent
-                        || finished.contains(&h.meta.id)
-                        || h.meta.tags.iter().any(|t| {
-                            t == "history"
-                                || t == "status-done"
-                                || t.strip_prefix("status-")
-                                    .is_some_and(ktesio_model::status_dropped)
-                        })
-                })
-    };
-    let settled_at = |l: &str| {
-        !l.starts_with("id:")
-            && !by_loc.contains_key(l)
-            && items
-                .iter()
-                .find(|i| loc(&i.source) == l)
-                .is_none_or(|i| i.state == "same" && past_id(&i.id))
-    };
-    let past: std::collections::BTreeSet<String> = items
-        .iter()
-        .filter(|i| {
-            i.state == "new"
-                && i.tags.iter().any(|t| t == "history")
-                && !i.replaces.is_empty()
-                && i.replaces.iter().all(|l| settled_at(l))
-        })
-        .map(|i| i.source.clone())
-        .collect();
-    items.retain(|i| !past.contains(&i.source));
-    let by_hand_kept = keep_by_hand(&mut items, &by_id, &gone);
-    keep_same(&mut items, &by_loc, &heads);
+    let found = compare(&repo.root, &records, &mut items);
+    let Compared {
+        live,
+        by_loc,
+        by_id,
+        gone,
+        taken,
+        heads,
+        kept: by_hand_kept,
+    } = found;
     describe_changes(&mut items, &records, &by_loc, &heads);
     // Documents whose lines moved under records that stay as they are: text
     // was added or removed that no record holds.
@@ -8268,8 +8351,9 @@ fn closed_already(
 }
 
 /// Documents whose live imported records no longer match them: the
-/// documents are read again and each item's `source` is compared with the
-/// live record at the same location (`path@key`). Only the frameworks
+/// documents are read again and compared as an import compares them
+/// ([`compare`]); one it would rewrite at its own location (`path@key`) is
+/// reported. Only the frameworks
 /// whose records are here are read (with only ADR records, the ones
 /// `detect` finds). A document or section that is gone or moved is not
 /// reported, nor is a dropped document made live again: `import` handles
@@ -8300,8 +8384,6 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         live.iter()
             .any(|r| r.meta.tags.iter().any(|t| tags.contains(&t.as_str())))
     };
-    let heads = ktesio_model::heads(records);
-    let by_id: BTreeMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
     let mut froms: Vec<&'static str> = Vec::new();
     if has(&["speckit", "constitution"]) {
         froms.push("speckit");
@@ -8321,53 +8403,23 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
         }
     }
     let mut out: BTreeMap<String, ktesio_model::SourceDrift> = BTreeMap::new();
-    let mut done = None;
     for from in froms {
         let mut c = Ctx::new(&repo.root).knowing(records);
         match from {
             "speckit" => speckit(&mut c),
             _ => bmad(&mut c),
         };
-        let mut seen = std::collections::BTreeSet::new();
         let mut items = std::mem::take(&mut c.out);
-        // The record that stands for each place, as `import` reads it.
-        let (by_loc, forks) = places(&live, &items);
-        items.retain(|i| seen.insert(i.source.clone()));
-        // A ledger entry keyed the old way is read against its old record.
-        let find = |it: &Item| {
-            by_loc
-                .get(loc(&it.source))
-                .or_else(|| by_loc.get(it.legacy.as_str()))
-                .copied()
-        };
-        for it in &mut items {
-            if let Some(r) = find(it) {
-                // Other records at its place: `import` rewrites it to
-                // supersede them.
-                it.retires = forked(&forks, loc(&r.meta.source), r, it.kind);
-                if same_source(&r.meta.source, &it.source) && it.retires.is_empty() {
-                    it.state = "same";
-                    it.id = r.meta.id.clone();
-                } else {
-                    it.state = "changed";
-                    it.old = r.meta.id.clone();
-                }
-            }
-        }
-        // Only the hash differs, or a state set by hand that `import`
-        // keeps: `import` leaves the record as it is.
-        keep_by_hand(&mut items, &by_id, &gone);
-        keep_same(&mut items, &by_loc, &heads);
+        let found = compare(&repo.root, records, &mut items);
         for it in items.iter().filter(|i| i.state == "changed") {
-            let Some(r) = find(it) else {
+            // Rewritten at its own place, or the one an older import keyed
+            // it by; a moved or revived document has its record elsewhere.
+            let l = [loc(&it.source), it.legacy.as_str()]
+                .into_iter()
+                .find(|l| found.by_loc.get(l).is_some_and(|r| r.meta.id == it.old));
+            let Some(l) = l else {
                 continue;
             };
-            let l = loc(&r.meta.source);
-            if it.retires.is_empty()
-                && closed_already(it, r, &mut done, &repo.root, records).is_some()
-            {
-                continue;
-            }
             let path = l.split('@').next().unwrap_or(l).to_string();
             let d = out
                 .entry(path.clone())
@@ -8376,8 +8428,8 @@ pub fn drift(repo: &Repo, records: &[Record]) -> Vec<ktesio_model::SourceDrift> 
                     ids: Vec::new(),
                     from: Vec::new(),
                 });
-            if !d.ids.contains(&r.meta.id) {
-                d.ids.push(r.meta.id.clone());
+            if !d.ids.contains(&it.old) {
+                d.ids.push(it.old.clone());
             }
             if !d.from.contains(&from) {
                 d.from.push(from);
@@ -8470,6 +8522,44 @@ mod tests {
             b.contains("ac7: seven\nac2: first\nac1: one\nac5: five\nac3: five again\nac4: last\n"),
             "{b}"
         );
+    }
+
+    /// int-15zrzw#ac7: an epic whose section digest an older ktb joined in
+    /// the stories' order, not sorted, stays `same`.
+    #[test]
+    fn an_epic_digest_in_story_order_stays_same() {
+        let digest = |source: &str| section_digest(source).1.unwrap().to_string();
+        let mut unsorted = 0;
+        for order in [["1.1: Join", "1.2: Leave"], ["1.2: Leave", "1.1: Join"]] {
+            let root = tmp("digest-order");
+            let _rm = Rm(root.clone());
+            std::fs::create_dir_all(root.join(".ktesio")).unwrap();
+            let mut epics = String::from("# Shed\n\n## Epic 1: Members\n\nPeople join.\n");
+            for s in order {
+                epics.push_str(&format!("\n### Story {s}\n\n- as {s} says\n"));
+                let file = format!("{}.md", s.replace(['.', ' '], "-").replace(':', ""));
+                write(
+                    &root,
+                    &format!("_bmad-output/implementation-artifacts/{file}"),
+                    &format!("# Story {s}\n\n## Acceptance Criteria\n\n- it works\n"),
+                );
+            }
+            write(&root, "_bmad-output/planning-artifacts/epics.md", &epics);
+            let repo = Repo::new(root.clone());
+            let out = import(&repo, "bmad", false, false, &[], &[]).unwrap();
+            let of = |t: &str| out.items.iter().find(|i| i.title == t).unwrap();
+            let joined = order.map(|s| digest(&of(s).source)).join(" ");
+            let old = format!("{:08x}", xxh3_64(joined.as_bytes()) as u32);
+            let epic = of("1: Members");
+            let new = digest(&epic.source);
+            unsorted += usize::from(old != new);
+            let p = root.join(format!(".ktesio/intents/{}.md", epic.id));
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, text.replace(&new, &old)).unwrap();
+            let again = import(&repo, "bmad", true, false, &[], &[]).unwrap();
+            assert!(again.items.iter().all(|i| i.state == "same"), "{order:?}");
+        }
+        assert_eq!(unsorted, 1);
     }
 
     /// int-0sv1ab#ac2: checks that do not fit one record become part

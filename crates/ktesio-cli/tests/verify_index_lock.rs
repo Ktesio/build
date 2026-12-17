@@ -3,6 +3,9 @@
 //! with nothing of the attempt staged. A commit that fails unstages only
 //! what the attempt staged.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -103,7 +106,6 @@ impl Repo {
     /// the log's path.
     #[cfg(unix)]
     fn shim(&self, cases: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let real = Command::new("sh")
             .args(["-c", "command -v git"])
             .output()
@@ -112,25 +114,21 @@ impl Repo {
         let log = self.dir.join("git.log");
         let shim = self.dir.join("bin/git");
         std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
-        std::fs::write(
+        exe::write_exe(
             &shim,
             format!(
                 "#!/bin/sh\nREAL='{real}'\necho \"$*\" >> '{}'\ncase \" $* \" in\n{cases}\nesac\nexec \"$REAL\" \"$@\"\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         log
     }
     /// A pre-commit hook that refuses every commit.
     #[cfg(unix)]
     fn refuse_commits(&self) {
-        use std::os::unix::fs::PermissionsExt;
         let hook = self.root().join(".git/hooks/pre-commit");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(&hook, "#!/bin/sh\nexit 1\n");
     }
 }
 

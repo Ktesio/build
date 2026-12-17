@@ -3,8 +3,11 @@
 //! stand in for other ktb versions on PATH.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -77,12 +80,10 @@ impl Repo {
     fn script(&self, name: &str, sh: &str) -> PathBuf {
         let p = self.dir.join(name);
         let log = self.dir.join("asked");
-        std::fs::write(
+        exe::write_exe(
             &p,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n{sh}\n", log.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         p
     }
     /// Point PATH's `ktb` at `to`, as a package manager does on an update.
@@ -318,7 +319,7 @@ fn a_replaced_server_binary_is_noted() {
     let r = Repo::new("own");
     std::fs::remove_file(r.on_path()).unwrap();
     let exe = r.dir.join("ktb-own");
-    std::fs::copy(env!("CARGO_BIN_EXE_ktb"), &exe).unwrap();
+    exe::copy_exe(env!("CARGO_BIN_EXE_ktb"), &exe);
     let mut m = Mcp::start(&r, &exe);
     m.call("status", "{}").plain("status");
     let new = r.script("new", "echo 'ktb 99.0.0'");
@@ -436,7 +437,7 @@ fn a_shim_is_asked_when_the_repo_names_a_newer_ktb() {
     let r = Repo::new("shim");
     let installs = r.folder("mise/installs/ktb/ours");
     let own = installs.join("ktb");
-    std::fs::copy(env!("CARGO_BIN_EXE_ktb"), &own).unwrap();
+    exe::copy_exe(env!("CARGO_BIN_EXE_ktb"), &own);
     r.folder("mise/shims");
     r.folder("tools");
     let pin = r.dir.join("pin");

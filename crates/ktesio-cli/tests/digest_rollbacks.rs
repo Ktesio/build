@@ -2,6 +2,9 @@
 //! of history, not one `git log` per assumption.
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -67,17 +70,14 @@ impl Repo {
         .unwrap();
         let log = self.dir.join("git.log");
         let git = self.dir.join("shim/git");
-        std::fs::write(
+        exe::write_exe(
             &git,
             format!(
                 "#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
                 log.display(),
                 real.trim()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         log
     }
     fn digest(&self) -> Value {

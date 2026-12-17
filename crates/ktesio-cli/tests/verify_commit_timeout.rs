@@ -4,8 +4,10 @@
 
 #![cfg(unix)]
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -130,15 +132,13 @@ impl Repo {
         let hook = self.root().join(".git/hooks").join(name);
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         let pid = self.root().join(format!(".git/{name}.pid"));
-        std::fs::write(
+        exe::write_exe(
             &hook,
             format!(
                 "#!/bin/sh\necho $$ > '{}'\n{pre}\nexec sleep 600\n",
                 pid.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         pid
     }
     /// Plan `tasks` (JSON) and return the slice and task ids.

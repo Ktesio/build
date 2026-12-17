@@ -8,7 +8,9 @@
 
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -356,7 +358,7 @@ impl Repo {
             .find(|p| p.is_file())
             .expect("git on PATH");
         let shim = self.dir.join("shim/git");
-        std::fs::write(
+        exe::write_exe(
             &shim,
             format!(
                 r#"#!/bin/sh
@@ -399,14 +401,11 @@ exec '{}' "$@"
 "#,
                 real.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         // A file monitor that hangs in a child of its own.
         let hook = self.dir.join("shim/hook");
         let text = "#!/bin/sh\nsleep 300 &\necho \"$$\n$!\" >>\"$(dirname \"$0\")/git.pids\"\nwait\necho late\n";
-        std::fs::write(&hook, text).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe::write_exe(&hook, text);
     }
 
     /// [`Repo::hung`] once what was killed had 10 s to be reaped: until

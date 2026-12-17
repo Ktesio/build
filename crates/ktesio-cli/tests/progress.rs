@@ -1,5 +1,8 @@
 //! `status` next and left: what's left and what's next, from committed data.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -340,12 +343,7 @@ fn status_spawns_at_most_two_git() {
         log.display(),
         real.trim()
     );
-    std::fs::write(shim.join("git"), script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    exe::write_exe(shim.join("git"), script);
     let path = format!("{}:{}", shim.display(), r.path);
     r.git(&["branch", "-M", "main"]);
     for (branch, most) in [("main", 2), ("feat", 3)] {

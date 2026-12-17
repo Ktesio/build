@@ -1,4 +1,5 @@
-"""The fixed record set that cold-start.py and bench-pack.py time ktb on.
+"""The generated record set that cold-start.py, bench-pack.py and bench-scale.py
+time ktb on.
 
 The records are generated, not copied from this repo: a fixed count and fixed
 text keep the figures comparable across changes, while this repo's own records
@@ -31,8 +32,8 @@ def put(root, kind, id_, title, front, body):
                 f'created = "2026-12-01"\n{front}+++\n\n{body}\n')
 
 
-def write_records(root):
-    """RECORDS records in this repo's mix, plus the 40 small `src/m<i>.rs`
+def write_records(root, n=RECORDS):
+    """`n` records in this repo's mix, plus the 40 small `src/m<i>.rs`
     files their paths name: 40% intents with three acceptance checks, 54%
     decisions that implement one (every tenth restates the one before), 4%
     assumptions and 2% lessons, each about a kilobyte. Returns a decision id."""
@@ -40,8 +41,8 @@ def write_records(root):
     for i in range(40):
         with open(os.path.join(root, "src", f"m{i}.rs"), "w", encoding="utf-8") as f:
             f.write(f"pub fn f{i}() -> u32 {{ {i} }}\n")
-    n_int, n_asm, n_les = RECORDS * 40 // 100, RECORDS * 4 // 100, RECORDS * 2 // 100
-    n_dec = RECORDS - n_int - n_asm - n_les
+    n_int, n_asm, n_les = n * 40 // 100, n * 4 // 100, n * 2 // 100
+    n_dec = n - n_int - n_asm - n_les
     ints = [rid("int", 1000 + i) for i in range(n_int)]
     for i, id_ in enumerate(ints):
         acs = "\n".join(f"- ac{a}: {text(i + a, 30)}." for a in (1, 2, 3))
@@ -57,7 +58,7 @@ def write_records(root):
             f"{text(i, 120)}.\n\nWhy: {text(i + 2, 30)}.\n\nNot chosen: {text(i + 3, 30)}.")
     for i in range(n_asm):
         put(root, "assumptions", rid("asm", 9000 + i), f"Assumption {i}",
-            f'paths = ["src/m{i}.rs"]\nconfidence = 0.8\nleash = 50\n', f"{text(i, 40)}.\n\nAssumed: yes")
+            f'paths = ["src/m{i % 40}.rs"]\nconfidence = 0.8\nleash = 50\n', f"{text(i, 40)}.\n\nAssumed: yes")
     for i in range(n_les):
         put(root, "lessons", rid("les", 9500 + i), f"Lesson {i}: {text(i, 6)}",
             'paths = ["src"]\n', f"{text(i, 60)}.\n\nDo instead: {text(i + 4, 30)}.")

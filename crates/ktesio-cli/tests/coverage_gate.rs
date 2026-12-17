@@ -2,10 +2,8 @@
 
 const CI: &str = include_str!("../../../.github/workflows/ci.yml");
 
-/// int-1kneyg#ac2, int-1kneyg#ac3: CI measures line coverage of the whole
-/// workspace in its own job and fails a pull request under 90%.
-#[test]
-fn ci_fails_under_ninety_percent_line_coverage() {
+/// The lines of ci.yml's coverage job.
+fn coverage_job() -> String {
     let rest = CI
         .split("\n  coverage:\n")
         .nth(1)
@@ -15,7 +13,27 @@ fn ci_fails_under_ninety_percent_line_coverage() {
         .lines()
         .take_while(|l| !(l.starts_with("  ") && !l.starts_with("   ")))
         .collect();
-    let job = job.join("\n");
+    job.join("\n")
+}
+
+/// int-asf52b#ac3: a test that kills a spawned `ktb` can leave a `.profraw`
+/// half written. llvm-profdata names it in a warning and merges the rest; it
+/// still fails when no profile can be read.
+#[test]
+fn one_unreadable_profile_does_not_fail_the_job() {
+    let job = coverage_job();
+    assert!(
+        job.lines()
+            .any(|l| l.trim() == "LLVM_PROFDATA_FLAGS: --failure-mode=all"),
+        "{job}"
+    );
+}
+
+/// int-1kneyg#ac2, int-1kneyg#ac3: CI measures line coverage of the whole
+/// workspace in its own job and fails a pull request under 90%.
+#[test]
+fn ci_fails_under_ninety_percent_line_coverage() {
+    let job = coverage_job();
     let run = job
         .lines()
         .find(|l| l.contains("cargo llvm-cov"))

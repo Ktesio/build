@@ -2,6 +2,10 @@
 //! checkout is refused, so nothing is read from or committed to it; the
 //! ones git sets for a hook of this checkout work.
 
+#[cfg(unix)]
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -228,13 +232,12 @@ fn this_checkouts_own_git_dir_works() {
 #[cfg(unix)]
 #[test]
 fn verify_runs_in_a_hook() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new("hook");
     s.git("mine", &["worktree", "add", "-q", "-b", "wt", "../linked"]);
     s.put("linked", "src/a.txt", "edited\n");
     let hook = s.dir.join("mine/.git/hooks/commit-msg");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    exe::write_exe(
         &hook,
         format!(
             "#!/bin/sh\necho \"GIT_DIR=$GIT_DIR\" > '{0}'\nHOME='{1}' KTESIO_NO_UPDATE_CHECK=1 exec '{2}' verify 'fix a' --json >> '{0}' 2>&1\n",
@@ -242,9 +245,7 @@ fn verify_runs_in_a_hook() {
             s.path("home"),
             env!("CARGO_BIN_EXE_ktb")
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut set = 0;
     for at in ["mine", "linked"] {
         let o = Command::new("git")
@@ -308,11 +309,10 @@ fn a_root_in_a_subfolder_is_told_to_set_the_work_tree() {
 #[cfg(unix)]
 #[test]
 fn a_hooks_index_is_not_another_repos() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new("index");
     let hook = s.dir.join("other/.git/hooks/pre-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    exe::write_exe(
         &hook,
         format!(
             "#!/bin/sh\ncd '{0}' && HOME='{1}' KTESIO_NO_UPDATE_CHECK=1 '{2}' verify 'fix a' --commit --tracked --json > '{3}' 2>&1\nexit 0\n",
@@ -321,9 +321,7 @@ fn a_hooks_index_is_not_another_repos() {
             env!("CARGO_BIN_EXE_ktb"),
             s.path("said")
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let before = s.state(&["mine"]);
     s.git("other", &["commit", "-qam", "by hand"]);
     let said = std::fs::read_to_string(s.dir.join("said")).unwrap();

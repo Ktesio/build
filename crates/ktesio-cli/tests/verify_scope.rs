@@ -1,6 +1,9 @@
 //! What a planned task's commit holds when other tasks or sessions share
 //! the checkout: the task's own files and its slice's records, nothing else.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -315,12 +318,7 @@ fn deletions_go_in_and_a_failed_commit_unstages() {
 
     // A hook that refuses the commit: nothing stays staged.
     let hook = r.root().join(".git/hooks/pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    exe::write_exe(&hook, "#!/bin/sh\nexit 1\n");
     let o = r.run(&["verify", &t[1], "--commit", "--json"], "");
     assert!(!o.status.success());
     assert_eq!(

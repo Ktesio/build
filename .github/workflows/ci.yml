@@ -5,9 +5,11 @@ on:
   pull_request:
 permissions:
   contents: read
+# Every commit on main gets its verdict, which release.yml waits for; a new
+# push to a pull request ends the run before it (dec-9ffe82).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
@@ -30,12 +32,23 @@ jobs:
       # Includes the budget tests: skill and agent files, tool schemas.
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 30 ms), plus recall CPU (measured only)
+      - name: Smoke test, as release.yml runs on each target
+        run: sh scripts/smoke.sh target/release/ktb
+      # Each bench script below appends its figures to this file.
+      - name: Keep the figures
+        run: echo "BENCH_OUT=$RUNNER_TEMP/bench.jsonl" >> "$GITHUB_ENV"
+      - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 30 ms) and binary size (< 28 MB), plus recall CPU (measured only)
         run: python3 scripts/cold-start.py target/release/ktb
       - name: Context pack budget on a 100k-line repo (< 1 s), plus a no-change sync and 8 parallel recalls (measured only)
         run: python3 scripts/bench-pack.py target/release/ktb
-      - name: Retrieval quality on this repo (recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80%)
+      - name: Retrieval quality on the pinned records (recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80%), plus HEAD's records (measured only)
         run: python3 scripts/bench-recall.py target/release/ktb
+      - name: File system calls per record, at their caps
+        run: |
+          command -v strace || { sudo apt-get update -q && sudo apt-get install -yq strace; }
+          python3 scripts/syscalls.py target/release/ktb
+      - name: Growth from 400 to 2,000 records and 500 to 5,000 files (measured only; scale.yml runs larger sizes weekly), and peak memory of a first sync (< 40 MB)
+        run: python3 scripts/bench-scale.py target/release/ktb
       - name: Run loop end to end (stand-in host, zero tokens; plain, retry and escalation paths)
         run: |
           git config --global user.email ci@example.com
@@ -43,10 +56,23 @@ jobs:
           python3 scripts/bench-e2e.py target/release/ktb --host solution
           BENCH_FAIL_FIRST=1 python3 scripts/bench-e2e.py target/release/ktb --host solution
           BENCH_FAIL_TIER=fast python3 scripts/bench-e2e.py target/release/ktb --host solution
+      # The artifact of each green run on main is the history scale.yml reads.
+      - name: Benchmark figures of this run
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        run: python3 scripts/bench-trend.py show "$BENCH_OUT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.BENCH_OUT }}
+        with:
+          name: bench
+          path: ${{ env.BENCH_OUT }}
+          if-no-files-found: ignore
+          overwrite: true # by a re-run
+          retention-days: 90
 
   msrv:
     # The minimum Rust that Cargo.toml declares (rust-version) still builds
-    # every target: `cargo install` users may run it. Keep the two in step.
+    # every target: `cargo install` users may run it.
+    # crates/ktesio-cli/tests/release.rs fails when the two differ.
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -77,15 +103,48 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A test that kills a ktb can leave its .profraw half written. llvm-profdata
+      # names such a file in a warning and merges the rest (dec-ntp1hs); the number
+      # in its name is the pid of the ktb that wrote it.
       - name: Line coverage (>= 90%)
+        env:
+          LLVM_PROFDATA_FLAGS: --failure-mode=all
         run: cargo llvm-cov --locked --workspace --summary-only --fail-under-lines 90
 
+  macos:
+    # The crates that read the work tree and run checks, on a file system
+    # that ignores case, then whole runs of the built ktb. A debug build: the
+    # tests share it. The other crates' tests run on Linux only.
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0 # a smaller cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Records, scans and verify
+        run: cargo test --locked -p ktesio-model -p ktesio-verify
+      - run: cargo build --locked
+      - name: Smoke test, as release.yml runs on each target
+        run: sh scripts/smoke.sh target/debug/ktb
+      - name: Run loop end to end (stand-in host, zero tokens)
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          python3 scripts/bench-e2e.py target/debug/ktb --host solution
+
   windows:
-    # Process-tree kills on Windows (`taskkill /T`), which the Linux jobs
-    # cannot reach. Only the two crates with no C dependencies build here,
-    # and only their windows_ tests run, so the job stays short.
+    # What the Linux jobs cannot reach: process-tree kills (`taskkill /T`),
+    # in the windows_ tests of the two crates with no C dependencies, and the
+    # main commands of a built ktb.exe, so a break shows here and not after
+    # the release is merged.
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0 # a smaller cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,3 +153,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: A timeout or cancel ends the whole process tree
         run: cargo test --locked -p ktesio-model -p ktesio-hosts --lib -- windows_
+      - run: cargo build --locked
+      - name: Smoke test, as release.yml runs on each target
+        shell: pwsh
+        run: ./scripts/smoke.ps1 target/debug/ktb.exe

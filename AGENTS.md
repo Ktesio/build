@@ -18,13 +18,20 @@ When you touch indexing, packs, startup or the run loop, also run the budget che
 
 ```sh
 cargo build --release --locked
-python3 scripts/cold-start.py target/release/ktb      # < 20 ms; status on 400 records < 30 ms CPU (80 on macOS)
+python3 scripts/cold-start.py target/release/ktb      # < 20 ms; status on 400 records < 30 ms CPU (80 on macOS); binary < 28 MB on Linux
 python3 scripts/bench-pack.py target/release/ktb      # < 1 s on 100k lines
-python3 scripts/bench-recall.py target/release/ktb    # recall hit@1 >= 62%, hit@5 >= 84%; pack hit@5 >= 80%
+python3 scripts/bench-scale.py target/release/ktb     # growth from 400 to 2,000 records and 500 to 5,000 files (measured only); first sync < 40 MB on Linux
+python3 scripts/bench-recall.py target/release/ktb    # recall hit@1 >= 62%, hit@5 >= 84%; pack hit@5 >= 80%, on the pinned records
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
 
-When you change embeddings, ranking or the model, compare with `--model <spec>` and update `scripts/bench-recall.json` when a target moves.
+When you change how records, plans or the index are written, and before a release, run the kill test as well (not in CI; about 15 s, up to a minute on a loaded machine):
+
+```sh
+python3 scripts/chaos.py target/release/ktb           # kill -9 during sync, record and plan, 120 times; nothing may break
+```
+
+When you change embeddings, ranking or the model, compare with `--model <spec>` and update `scripts/bench-recall.json` when a target moves. The floors apply to the commit it pins (`corpus`), so a new record cannot fail them; HEAD's figures are only reported.
 
 ## Rules
 

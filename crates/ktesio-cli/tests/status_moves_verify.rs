@@ -3,6 +3,9 @@
 //! `verify --commit` makes the commit that causes the event (the record goes
 //! into that commit), or when a task stops. With no moves, nothing is written.
 
+#[path = "support/exe.rs"]
+mod exe;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -445,19 +448,13 @@ fn a_failed_commit_rolls_the_moves_back() {
     r.put("tests/g.rs", "// int-g00001#ac1\n");
     let hook = r.root().join(".git/hooks/pre-commit");
     let seen = r.dir.join("staged-at-commit.txt");
-    std::fs::write(
+    exe::write_exe(
         &hook,
         format!(
             "#!/bin/sh\ngit diff --cached --name-only > '{}'\nexit 1\n",
             seen.display()
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let tree = || r.git(&["status", "--porcelain", "--untracked-files=all"]);
     let before = tree();
     let staged = r.git(&["diff", "--cached", "--name-only"]);

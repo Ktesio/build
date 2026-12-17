@@ -2,6 +2,9 @@
 //! finished, an API error it reported as a host failure. Own test binary:
 //! it sets process environment.
 
+#[path = "../../ktesio-cli/tests/support/exe.rs"]
+mod exe;
+
 use std::time::Instant;
 
 use ktesio_hosts::{Limits, Runner, exec};
@@ -15,7 +18,6 @@ const API_ERROR: &str = r#"{"type":"result","subtype":"success","is_error":true,
 #[cfg(unix)]
 #[test]
 fn a_finished_run_that_never_exits_is_ended() {
-    use std::os::unix::fs::PermissionsExt;
     let d = std::env::temp_dir().join(format!("kt-linger-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     // Removes the folder when the test ends, also when it fails.
@@ -37,7 +39,7 @@ fn a_finished_run_that_never_exits_is_ended() {
     let fake = d.join("claude");
     // "linger": prints its result, then stays. "hang": prints its result
     // only on SIGTERM, as Claude Code does when it waits on a background shell.
-    std::fs::write(
+    exe::write_exe(
         &fake,
         format!(
             "#!/bin/sh\np=$(cat)\n\
@@ -47,9 +49,7 @@ fn a_finished_run_that_never_exits_is_ended() {
              echo '{{\"type\":\"assistant\",\"message\":{{\"content\":[]}}}}'\n\
              sleep 60 & wait\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     // SAFETY: this test binary has a single test, so no other thread reads
     // the environment while it is changed.
     unsafe {

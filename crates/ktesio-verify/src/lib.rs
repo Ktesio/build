@@ -317,6 +317,10 @@ pub struct Changes {
     pub untracked: Vec<String>,
     /// Paths a merge of any kind left unresolved in the index.
     pub unmerged: Vec<String>,
+    /// Paths whose deletion is staged, the file gone or kept and ignored.
+    pub removed: Vec<String>,
+    /// New paths marked with `git add -N`: tracked, with nothing staged.
+    pub noted: Vec<String>,
     /// Staged paths with no file on disk that git does not call deleted:
     /// outside what a sparse checkout holds.
     pub sparse: Vec<String>,
@@ -343,22 +347,31 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         ..Default::default()
     };
     // `XY path\0`; a rename or copy adds `orig\0` after the new path.
-    let mut it = out.split('\0');
+    let mut it = out.split('\0').peekable();
     while let Some(e) = it.next() {
         let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
             continue;
         };
-        if xy.contains(['R', 'C']) {
-            it.next();
-        }
+        let from = it.next_if(|_| xy.contains(['R', 'C']));
         if path.is_empty() {
             continue;
+        }
+        // A rename no `git add` staged (its new name is only noted, with
+        // `git add -N`): the old name's deletion is a change of its own.
+        if let Some(from) = from.filter(|_| xy.ends_with('R')) {
+            c.files.push(from.to_string());
         }
         if xy == "??" {
             c.untracked.push(path.to_string());
         }
         if matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU") {
             c.unmerged.push(path.to_string());
+        }
+        if xy == "D " {
+            c.removed.push(path.to_string());
+        }
+        if matches!(xy, " A" | " R" | " C") {
+            c.noted.push(path.to_string());
         }
         if matches!(xy, "M " | "A " | "T " | "R " | "C ")
             && std::fs::symlink_metadata(repo.root.join(path)).is_err()
@@ -367,6 +380,7 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         c.files.push(path.to_string());
     }
+    c.removed.retain(|p| !c.untracked.contains(p));
     c.files
         .retain(|p| !p.starts_with(".ktesio/cache/") && !is_junk(p));
     c.files.sort();
@@ -856,10 +870,13 @@ fn unnamed_flag(unnamed: &[String], committed: bool) -> String {
 /// The staged paths split into the task's (`own`, a path under its
 /// `scope`, the `moved` paths, and the old name of a rename it holds) and
 /// the rest, when there is any rest: `None` when everything staged is the
-/// task's, so the commit takes the index as it is.
+/// task's, so the commit takes the index as it is. An error when one of the
+/// task's is `removed` with its file kept in the tree: `git commit --only`
+/// reads the tree, so it would keep that path.
 fn split_staged(
     repo: &Repo,
     own: &[String],
+    removed: &[String],
     scope: &[String],
     moved: &[String],
 ) -> Result<Option<(Vec<String>, Vec<String>)>> {
@@ -897,6 +914,14 @@ fn split_staged(
     } else if mine.is_empty() {
         Err(Error::env(format!(
             "git commit: nothing of the task's is staged, only other changes: {}",
+            theirs.join(", ")
+        )))
+    } else if let Some(p) = mine
+        .iter()
+        .find(|p| removed.contains(p) && std::fs::symlink_metadata(repo.root.join(p)).is_ok())
+    {
+        Err(Error::env(format!(
+            "git commit: {p} is no longer tracked but still in the tree, and git can't commit that apart from what others staged: {}. Verify again once those are committed or unstaged",
             theirs.join(", ")
         )))
     } else {
@@ -1933,49 +1958,62 @@ fn read_failure(ran: &mut [Ran], text: &str) {
     }
 }
 
-/// Stage the task's change: everything but tool droppings and `stray`.
-/// For a planned task, only its own paths instead ([`Staging::Only`]).
-/// `wrote` turns true once a git call of it has written the index: a git
-/// that fails writes nothing, so a first call failing leaves nothing to
-/// restore. A `sparse` path is staged as it should be: an older git would
-/// take `git rm --cached` of it for its deletion.
+/// Stage the task's change: every tracked change but tool droppings and
+/// what it leaves out, and its new files, or for a planned task only its
+/// own paths ([`Staging`]). A file the checks made is in neither.
+/// `wrote` turns true once a git call of it may have written the index: a
+/// `git add` that refuses one path has staged the others. One that only
+/// waited for another git's lock has written nothing. A `sparse` path is
+/// staged as it should be: an older git would take `git rm --cached` of it
+/// for its deletion.
 fn stage(repo: &Repo, how: &Staging, sparse: &[String], wrote: &mut bool) -> Result<()> {
-    let stray = match how {
-        Staging::Except(s) => s,
-        Staging::Only(own) => {
+    let spec =
+        |ps: &[&String]| -> String { ps.iter().map(|p| format!(":(literal){p}\0")).collect() };
+    let calls: [(&[&str], String); 2] = match how {
+        Staging::Except { new, .. } => {
+            // The checks may have removed one (a lock file), and git refuses
+            // a path that matches nothing. `add -u` took one staged since.
+            // A folder in its place holds files they made; a name with a
+            // slash is a repo inside this one.
+            let there = |p: &&String| {
+                std::fs::symlink_metadata(repo.root.join(p))
+                    .is_ok_and(|m| !m.is_dir() || p.ends_with('/'))
+            };
+            let new: Vec<&String> = new.iter().filter(there).collect();
+            [
+                (&["add", "-u"], staged_spec(how, &[])),
+                (&["add", "-A"], spec(&new)),
+            ]
+        }
+        Staging::Only { own, removed } => {
             // A path gone from the tree is a deletion: `git add` refuses one
-            // already staged, `git rm --cached` takes both.
+            // already staged, `git rm --cached` takes both. One whose
+            // deletion is staged needs neither, and an ignored file may
+            // still be there.
             let (here, gone): (Vec<&String>, Vec<&String>) = own
                 .iter()
-                .filter(|p| !sparse.contains(p))
+                .filter(|p| !removed.contains(p) && !sparse.contains(p))
                 .partition(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok());
-            let spec = |ps: Vec<&String>| -> String {
-                ps.iter().map(|p| format!(":(literal){p}\0")).collect()
-            };
-            if !here.is_empty() {
-                git_paths(repo, &["add", "-A"], &spec(here))?;
-                *wrote = true;
-            }
-            if !gone.is_empty() {
-                git_paths(
-                    repo,
-                    &["rm", "-q", "--cached", "--ignore-unmatch"],
-                    &spec(gone),
-                )?;
-                *wrote = true;
-            }
-            return Ok(());
+            [
+                (&["add", "-A"], spec(&here)),
+                (&["rm", "-q", "--cached", "--ignore-unmatch"], spec(&gone)),
+            ]
         }
     };
-    if stray.is_empty() {
-        let mut add: Vec<&str> = vec!["add", "-A", "--", "."];
-        add.extend(JUNK);
-        git_checked(repo, &add, "", LOCK_WAIT)?;
-    } else {
-        // One exclude per stray file, on stdin: no argument-length limit.
-        git_paths(repo, &["add", "-A"], &staged_spec(how, &[]))?;
+    for (args, spec) in calls.iter().filter(|(_, s)| !s.is_empty()) {
+        let ran = git_paths(repo, args, spec);
+        // `git add -u` fails on an index that holds nothing here, as before
+        // the first commit: there is no tracked change to stage then. Asked
+        // only once it failed, and not by its words, which git translates.
+        if ran.is_err()
+            && args.contains(&"-u")
+            && git(&repo.root, &["ls-files", "-z", "--", "."]).is_ok_and(|o| o.is_empty())
+        {
+            continue;
+        }
+        *wrote |= !matches!(&ran, Err(e) if e.msg().contains(HELD));
+        ran?;
     }
-    *wrote = true;
     Ok(())
 }
 
@@ -1984,18 +2022,18 @@ fn stage(repo: &Repo, how: &Staging, sparse: &[String], wrote: &mut bool) -> Res
 fn staged_spec(how: &Staging, moved: &[String]) -> String {
     let mut spec = String::new();
     match how {
-        Staging::Only(own) => {
+        Staging::Only { own, .. } => {
             for p in own {
                 spec.push_str(&format!(":(literal){p}\0"));
             }
         }
-        Staging::Except(stray) => {
+        Staging::Except { left, .. } => {
             spec.push_str(".\0");
             for j in JUNK {
                 spec.push_str(j);
                 spec.push('\0');
             }
-            for p in stray {
+            for p in left {
                 spec.push_str(&format!(":(exclude,literal){p}\0"));
             }
         }
@@ -2008,10 +2046,18 @@ fn staged_spec(how: &Staging, moved: &[String]) -> String {
 
 /// What a commit takes: every change but some paths, or only some.
 enum Staging {
-    Except(Vec<String>),
+    Except {
+        left: Vec<String>,
+        /// The untracked files among the changes it takes.
+        new: Vec<String>,
+    },
     /// A planned task's own paths: a file another session writes while the
     /// checks run is not among them.
-    Only(Vec<String>),
+    Only {
+        own: Vec<String>,
+        /// Those whose deletion was staged when verify started.
+        removed: Vec<String>,
+    },
 }
 
 /// Run git with NUL-separated pathspecs on stdin: no argument-length limit.
@@ -2160,7 +2206,9 @@ fn git_waiting_for(
     }
 }
 
-/// Run git in the repo with `input` on stdin and its output piped back.
+/// Run git in the repo with `input` on stdin and its output piped back. A
+/// git that fails before it has read `input` closes the pipe: its own exit
+/// and words are the answer then, not the broken pipe.
 fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::process::Output> {
     std::process::Command::new("git")
         .arg("-C")
@@ -2172,11 +2220,13 @@ fn piped(repo: &Repo, args: &[&str], input: &str) -> std::io::Result<std::proces
         .spawn()
         .and_then(|mut ch| {
             use std::io::Write;
-            ch.stdin
-                .take()
-                .expect("piped")
-                .write_all(input.as_bytes())?;
-            ch.wait_with_output()
+            let sent = ch.stdin.take().expect("piped").write_all(input.as_bytes());
+            let out = ch.wait_with_output()?;
+            // Success without all of `input` is no success.
+            if out.status.success() {
+                sent?;
+            }
+            Ok(out)
         })
 }
 
@@ -2206,7 +2256,8 @@ fn lock_named(err: &str) -> Option<&str> {
 /// dropped. After a lock that outlasted its wait the restore tries once:
 /// a sibling's commit may land meanwhile, and resetting the index to the
 /// old tree then would stage its reversal.
-fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error {
+/// A tree holds no `git add -N` mark, so those in `noted` are made again.
+fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, noted: &[String], e: Error) -> Error {
     let Some(tree) = tree else { return e };
     let wait = if e.msg().contains(HELD) {
         std::time::Duration::ZERO
@@ -2220,8 +2271,17 @@ fn restore_index(repo: &Repo, tree: Option<&str>, spec: &str, e: Error) -> Error
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
     ];
-    match git_checked(repo, &args, spec, wait) {
-        Ok(_) => e,
+    let mut done = git_checked(repo, &args, spec, wait).map(drop);
+    let noted: String = noted
+        .iter()
+        .filter(|p| std::fs::symlink_metadata(repo.root.join(p)).is_ok())
+        .map(|p| format!(":(literal){p}\0"))
+        .collect();
+    if done.is_ok() && !noted.is_empty() {
+        done = git_paths(repo, &["add", "-N"], &noted);
+    }
+    match done {
+        Ok(()) => e,
         Err(r) => Error::env(format!("{e}; the index was not restored: {r}")),
     }
 }
@@ -2389,6 +2449,8 @@ pub fn verify(
         files: all,
         untracked,
         unmerged,
+        removed,
+        noted,
         sparse,
         git: in_git,
     } = changes(repo)?;
@@ -2524,11 +2586,25 @@ pub fn verify(
         .filter(|f| !out.left_out.contains(f))
         .cloned()
         .collect();
+    let noted: Vec<String> = noted
+        .into_iter()
+        .filter(|p| files.binary_search(p).is_ok())
+        .collect();
     // The untracked files from before the slice, flagged on their own.
     let before = stray;
     let stray = match scoped {
-        Some(_) => Staging::Only(files.clone()),
-        None => Staging::Except(out.left_out.clone()),
+        Some(_) => Staging::Only {
+            own: files.clone(),
+            removed,
+        },
+        None => Staging::Except {
+            left: out.left_out.clone(),
+            new: untracked
+                .iter()
+                .filter(|p| files.binary_search(p).is_ok())
+                .cloned()
+                .collect(),
+        },
     };
     // Records alone (a decision, a lesson, a settled assumption) change no
     // code: nothing of the repo's needs to run before they are committed.
@@ -3159,7 +3235,7 @@ pub fn verify(
             let mut wrote = false;
             if let Err(e) = stage(repo, &stray, &sparse, &mut wrote) {
                 return Err(if wrote {
-                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), e)
+                    restore_index(repo, index.as_deref(), &staged_spec(&stray, &[]), &noted, e)
                 } else {
                     e
                 });
@@ -3185,8 +3261,10 @@ pub fn verify(
                 )
                 .inspect(|moved| staged_moves.clone_from(moved))
                 .and_then(|moved| match &stray {
-                    Staging::Only(own) => split_staged(repo, own, &t.files, &moved),
-                    Staging::Except(_) => Ok(None),
+                    Staging::Only { own, removed } => {
+                        split_staged(repo, own, removed, &t.files, &moved)
+                    }
+                    Staging::Except { .. } => Ok(None),
                 })
                 // With others' changes staged, the message goes in a
                 // file and the task's paths on stdin: `git commit
@@ -3206,7 +3284,7 @@ pub fn verify(
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
                     let spec = staged_spec(&stray, &staged_moves);
-                    return Err(restore_index(repo, index.as_deref(), &spec, e));
+                    return Err(restore_index(repo, index.as_deref(), &spec, &noted, e));
                 }
             };
             let (only, msg_file) = match only {
@@ -3275,7 +3353,7 @@ pub fn verify(
                         let _ = std::fs::remove_file(repo.root.join(&m.path));
                     }
                     let spec = staged_spec(&stray, &staged_moves);
-                    return Err(restore_index(repo, index.as_deref(), &spec, e));
+                    return Err(restore_index(repo, index.as_deref(), &spec, &noted, e));
                 }
             }
             // Only now: the commit is what they were due for.
@@ -3584,6 +3662,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// int-7j94kj#ac1: a git that fails before it read its stdin is reported
+    /// with its own words. The input is more than a pipe holds, so the write
+    /// always meets the closed end.
+    #[test]
+    fn a_git_that_fails_early_says_why() {
+        let repo = Repo::new(std::env::temp_dir());
+        let out = piped(&repo, &["--no-such-option"], &"x\n".repeat(1 << 20)).unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("no-such-option"),
+            "{err}"
+        );
     }
 
     /// int-7j94kj#ac5: one `git status` names what `git diff HEAD` and

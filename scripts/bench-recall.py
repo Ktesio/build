@@ -1,44 +1,36 @@
 #!/usr/bin/env python3
 """Retrieval quality: how often `ktb recall` and `ktb pack` put the right answer near the top.
 
-scripts/bench-recall.json holds "recall" entries [question, [accepted record ids]] and
-"pack" entries [task, expected file]. Every target is checked first; a missing record
-or file means the set is stale. A committed clone of the repo (HEAD; uncommitted changes
-are not measured, and the script warns about them) is indexed once and each query runs
-against it. Prints count, hit@1/3/5, MRR and median ms per call for each
-set, then the misses with their top 3 results.
+scripts/bench-recall.json holds "recall" entries [question, [accepted record ids]],
+"pack" entries [task, expected file], "corpus", the commit they are gated on, and "measured",
+the hits on that commit with the repo's own model and with none. Two
+clones are indexed and every query runs against both:
+- the corpus: this repo at the pinned commit, with HEAD's ktesio.toml. The floors apply
+  here, so only ktb itself can move them, never a new record (dec-6stnxt). A checkout
+  without the commit fetches it from origin, depth 1.
+- live: this repo at HEAD (uncommitted changes are not measured, and the script warns
+  about them). Its figures come with the headroom over each floor, and a warning at one
+  question or less; they never fail.
+Prints hits, hit@1/3/5, MRR and median ms per call for each set, then the misses with
+their top 3 results.
 
 Usage: bench-recall.py path/to/ktb [--model SPEC]
-  --model SPEC  set model = "SPEC" under [index] in the clone's ktesio.toml ("off" disables
+  --model SPEC  set model = "SPEC" under [index] in the clones' ktesio.toml ("off" disables
                 embeddings). Reports only: the floors apply to the repo's own model.
-Exit: 0 ok, 1 stale targets, a floor missed, or embeddings off without --model.
+  BENCH_RECALL_FLOOR  one figure for every floor, with --model too, for tests.
+Exit: 0 ok, 1 a corpus without its targets, a floor missed on it, or embeddings off
+without --model.
 """
-import argparse, glob, json, os, shutil, statistics, subprocess, sys, tempfile, time
+import argparse, glob, json, math, os, shutil, statistics, subprocess, sys, tempfile, time
 
-# Floors for the repo's own model, as {k: min hit@k}. Measured 2026-11-28:
-# potion-base-8M recall hit@1 79% hit@5 95%, pack hit@5 86%; no model 62%, 81%, 77%.
-# Measured 2026-11-29 with 21 more pull requests' records (about 45) in the tree:
-# recall hit@1 66% hit@5 91%, pack hit@5 86%; no model 55%, 76%, 70%.
-# Each floor sits above the no-model result, so broken embeddings fail. The
-# questions are about this repo's own records, so every new record competes
-# with the one a question expects: re-measure both ways before moving a floor.
-# Models compared 2026-11-30 on 205 records (recall hit@1 / hit@5, MRR; pack hit@5):
-# potion-base-8M 64% / 91%, 0.752; 89%. potion-base-32M 66% / 84%, 0.732; 91%.
-# potion-retrieval-32M 60% / 83%, 0.693; 84%. potion-base-4M 60% / 90%, 0.716; 86%.
-# No model 48% / 71%. The 8M default stays: the others trade hit@5 for hit@1 or lose both.
-# Measured 2026-12-02, after record search weighed titles over bodies (dec-knhkz7):
-# recall hit@1 69% hit@5 95%, pack hit@5 89%; no model 59%, 76%, 73% (62%, 91%, 89% and
-# 50%, 71%, 73% before). With ten open pull requests' records merged: 67%, 91%, 89%; no
-# model 57%, 76%, 70% (52%, 90% and 50%, 66% before).
-# Measured 2026-12-08 with the OpenCode host's 15 records: recall hit@1 62% hit@5 88%
-# (51 of 58), pack hit@5 86%; no model 53%, 71%, 70%. The recall hit@5 floor moves to 86%
-# (dec-08m392: one question moved one place; ranking retunes did not win it back).
-# Measured 2026-12-10, after the vector query took a question's content words only
-# (dec-haw8kc): recall hit@1 67% hit@3 81% hit@5 86% (MRR 0.746), pack hit@5 86%; no model
-# 52%, 71%, 68% (62%, 74%, 86% and MRR 0.712 before). The same with two open fix PRs merged.
-# Measured 2026-12-11 with the course-correction goal's records (#285): recall hit@1 66%
-# hit@3 81% hit@5 84% (49 of 58), pack hit@5 86%; no model 53%, 69%, 68%. The recall hit@5
-# floor moves to 84% (dec-q290fg): one question at rank 5 moved to rank 9.
+from bench_lines import bench
+
+# Floors for the repo's own model on the pinned corpus, as {k: min hit@k}. Each sits above
+# the no-model result, so broken embeddings fail. "measured" in bench-recall.json holds the
+# hits both ways ("on" the repo's own model, "off" none), the same on Linux and macOS.
+# Room above a floor comes from better ranking (int-mga244), not from a lower floor or a
+# kinder pin. Re-measure both ways when the pin moves. Earlier figures, on the records of
+# their day: docs/content/docs/search.md.
 FLOORS = {"recall": {1: 0.62, 5: 0.84}, "pack": {5: 0.80}}
 
 def set_model(path, spec):
@@ -59,6 +51,29 @@ def set_model(path, spec):
         out += ["", "[index]", f'model = "{spec}"']
     open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
 
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+
+def clone_corpus(repo, commit, dest):
+    """The pinned commit alone, checked out at dest. Fetched from this repo when it has the
+    commit, else from its origin: never into this repo, where depth 1 would cut history."""
+    source = repo
+    if git(repo, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
+        source = git(repo, "remote", "get-url", "origin").stdout.strip()
+        if not source:
+            sys.exit(f"the pinned commit {commit} is not in this clone, and it has no origin to fetch it from")
+    for args in (["init", "-q", dest], ["-C", dest, "fetch", "-q", "--depth=1", source, commit],
+                 ["-C", dest, "checkout", "-q", "FETCH_HEAD"]):
+        res = subprocess.run(["git", *args], capture_output=True, text=True)
+        if res.returncode != 0:
+            sys.exit(f"cannot get the pinned commit {commit} from {source}:\n{res.stderr}")
+
+def missing(clone, data):
+    """The records and files the question set names that this clone lacks."""
+    out = {r for _, ids in data["recall"] for r in ids
+           if not glob.glob(os.path.join(clone, ".ktesio", "*", f"{r}.md"))}
+    return out | {p for _, p in data["pack"] if not os.path.exists(os.path.join(clone, p))}
+
 def call(args, cwd):
     t = time.perf_counter()
     res = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
@@ -67,18 +82,84 @@ def call(args, cwd):
         sys.exit(f"command failed: {' '.join(args)}\n{res.stderr}")
     return json.loads(res.stdout), ms
 
-def report(name, ranks, ms, misses, floors):
-    n = len(ranks)
-    hit = lambda k: sum(1 for r in ranks if r and r <= k) / n
-    mrr = sum(1 / r for r in ranks if r) / n
-    print(f"{name}: n={n} hit@1 {hit(1):.0%} hit@3 {hit(3):.0%} hit@5 {hit(5):.0%} "
-          f"MRR {mrr:.3f} median {statistics.median(ms):.0f} ms/call")
-    for query, expected, top in misses:
-        print(f"  miss {query!r}: expected {expected}, top 3 {top}")
-    low = [f"hit@{k} {hit(k):.0%} < {f:.0%}" for k, f in (floors or {}).items() if hit(k) < f]
-    for x in low:
-        print(f"  FLOOR {name} {x}")
-    return not low
+def measure(ktb, clone, data):
+    """{"recall": [(question, expected, rank or None, top 3, ms)], "pack": the same}."""
+    recall, pack = [], []
+    for q, ids in data["recall"]:
+        out, ms = call([ktb, "recall", "--text", q, "--limit", "10", "--json"], clone)
+        got = [r["id"] for r in out["records"]]
+        recall.append((q, ids, next((i + 1 for i, g in enumerate(got) if g in ids), None), got[:3], ms))
+    for q, path in data["pack"]:
+        out, ms = call([ktb, "pack", q, "--json"], clone)
+        files = out["files"]
+        pack.append((q, path, files.index(path) + 1 if path in files else None, files[:3], ms))
+    return {"recall": recall, "pack": pack}
+
+def hits(rows, k):
+    return sum(1 for r in rows if r[2] and r[2] <= k)
+
+def summary(name, rows):
+    n = len(rows)
+    at = " ".join(f"hit@{k} {hits(rows, k)}/{n} {hits(rows, k) / n:.0%}" for k in (1, 3, 5))
+    mrr = sum(1 / r[2] for r in rows if r[2]) / n
+    print(f"{name}: {at} MRR {mrr:.3f} median {statistics.median(r[4] for r in rows):.0f} ms/call")
+    for k in (1, 5):
+        bench(f"{name} hit@{k} of {n}", hits(rows, k), "hits")
+
+def gate(name, rows, floors):
+    """The corpus figures, then what missed; False under a floor."""
+    summary(name, rows)
+    for q, expected, rank, top, _ in rows:
+        if rank is None or rank > 5:
+            print(f"  miss {q!r}: expected {expected}, top 3 {top}")
+    if name == "recall":
+        # Hits below the top: what took first place shows which record to tighten.
+        for q, _, rank, top, _ in rows:
+            if rank and 1 < rank <= 5:
+                print(f"  near {q!r}: rank {rank}, first {top[0]}")
+    n, ok = len(rows), True
+    for k, f in floors.items():
+        if hits(rows, k) / n < f:
+            print(f"  FLOOR {name} hit@{k} {hits(rows, k)}/{n} {hits(rows, k) / n:.0%} < {f:.0%}")
+            ok = False
+    return ok
+
+def side(room):
+    return f"{abs(room)} {'under' if room < 0 else 'above'}"
+
+def margin(name, rows, floors, measured, mode):
+    """The room over each floor on the corpus, next to the recorded hits with no model, and
+    each figure that is not the recorded one of this mode ("on", "off" or another model)."""
+    n, off = len(rows), measured.get("off", {}).get(name, {})
+    for k, f in floors.items():
+        need = math.ceil(f * n - 1e-9)
+        room = hits(rows, k) - need
+        none = f"; with no model {off[str(k)]}/{n}, {side(off[str(k)] - need)}" if str(k) in off else ""
+        print(f"  margin {name} hit@{k}: {abs(room)} question{'' if abs(room) == 1 else 's'} "
+              f"{'under' if room < 0 else 'above'} its {f:.0%} floor{none}")
+    for k, was in measured.get(mode, {}).get(name, {}).items():
+        if hits(rows, int(k)) != was:
+            print(f"  {name} hit@{k} is {hits(rows, int(k))}/{n}, recorded {was} on {measured['date']}: "
+                  'update "measured" in scripts/bench-recall.json')
+
+def live(name, rows, pinned, floors):
+    """HEAD's figures, the answers newer records pushed out, and the headroom."""
+    summary(f"live {name}", rows)
+    top5 = {r[0] for r in pinned if r[2] and r[2] <= 5}
+    for q, expected, rank, top, _ in rows:
+        if q in top5 and (rank is None or rank > 5):
+            print(f"  pushed out {q!r}: expected {expected}, top 3 {top}")
+    n = len(rows)
+    for k, f in floors.items():
+        room = hits(rows, k) - math.ceil(f * n - 1e-9)
+        what = f"live {name} hit@{k} {hits(rows, k)}/{n} is {abs(room)} question{'' if abs(room) == 1 else 's'} " \
+               f"{'under' if room < 0 else 'above'} its {f:.0%} floor"
+        if room > 1:
+            print(f"  {what}")
+            continue
+        what += " (reported only)"
+        # On GitHub a workflow command, so a green run still shows it.
+        print(f"::warning title=Recall on live records::{what}" if os.environ.get("GITHUB_ACTIONS") else f"warning: {what}")
 
 def main():
     ap = argparse.ArgumentParser()
@@ -89,50 +170,51 @@ def main():
     repo = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"],
                           check=True, capture_output=True, text=True).stdout.strip()
     data = json.load(open(os.path.join(repo, "scripts", "bench-recall.json"), encoding="utf-8"))
-    if subprocess.run(["git", "-C", repo, "status", "--porcelain"], capture_output=True, text=True).stdout.strip():
-        print("warning: uncommitted changes are not measured (the benchmark runs on a clone of HEAD)")
+    forced = os.environ.get("BENCH_RECALL_FLOOR")
+    floors = FLOORS if not a.model else {"recall": {}, "pack": {}}
+    if forced:
+        floors = {name: {k: float(forced) for k in f} for name, f in FLOORS.items()}
+    if git(repo, "status", "--porcelain").stdout.strip():
+        print("warning: uncommitted changes are not measured (the live figures are HEAD's)")
     tmp = tempfile.mkdtemp(prefix="ktesio-recall-")
     try:
-        clone = os.path.join(tmp, "repo")
-        subprocess.run(["git", "clone", "--local", "-q", repo, clone], check=True)
-        stale = [f"record {r}" for _, ids in data["recall"] for r in ids
-                 if not glob.glob(os.path.join(clone, ".ktesio", "*", f"{r}.md"))]
-        stale += [f"file {p}" for _, p in data["pack"] if not os.path.exists(os.path.join(clone, p))]
-        if stale:
-            print("stale targets (not in HEAD), update scripts/bench-recall.json:", *stale, sep="\n  ")
+        corpus, head = os.path.join(tmp, "corpus"), os.path.join(tmp, "repo")
+        subprocess.run(["git", "clone", "--local", "-q", repo, head], check=True)
+        clone_corpus(repo, data["corpus"], corpus)
+        lost = missing(corpus, data)
+        if lost:
+            print(f"not in the corpus at {data['corpus']}, so the gate cannot measure them; pin a commit on main "
+                  "that has them (scripts/bench-recall.json):", *sorted(lost), sep="\n  ")
             return 1
-        if a.model:
-            set_model(os.path.join(clone, "ktesio.toml"), a.model)
-        sync, _ = call([ktb, "sync", "--json"], clone)
-        print(f"embeddings: {sync.get('embeddings')}")
-        off = str(sync.get("embeddings") or "off").lower().startswith("off")
-        if off and not a.model:
-            print("embeddings are off; pass --model off to run without them")
-            return 1
-        floors = FLOORS if not a.model else {}
-        rranks, rms, rmiss, pranks, pms, pmiss, rnear = [], [], [], [], [], [], []
-        for q, ids in data["recall"]:
-            out, ms = call([ktb, "recall", "--text", q, "--limit", "10", "--json"], clone)
-            got = [r["id"] for r in out["records"]]
-            rank = next((i + 1 for i, g in enumerate(got) if g in ids), None)
-            rranks.append(rank); rms.append(ms)
-            if rank is None or rank > 5:
-                rmiss.append((q, ids, got[:3]))
-            elif rank > 1:
-                rnear.append((q, rank, got[0]))
-        for q, path in data["pack"]:
-            out, ms = call([ktb, "pack", q, "--json"], clone)
-            files = out["files"]
-            rank = files.index(path) + 1 if path in files else None
-            pranks.append(rank); pms.append(ms)
-            if rank is None or rank > 5:
-                pmiss.append((q, path, files[:3]))
-        ok = report("recall", rranks, rms, rmiss, floors.get("recall"))
-        # Hits below the top: what took first place shows which record to tighten.
-        for q, rank, top in rnear:
-            print(f"  near {q!r}: rank {rank}, first {top}")
-        ok = report("pack", pranks, pms, pmiss, floors.get("pack")) and ok
-        if a.model:
+        config = os.path.join(head, "ktesio.toml")
+        if os.path.exists(config):
+            shutil.copy(config, os.path.join(corpus, "ktesio.toml"))
+        for clone in (corpus, head):
+            if a.model:
+                set_model(os.path.join(clone, "ktesio.toml"), a.model)
+            sync, _ = call([ktb, "sync", "--json"], clone)
+            if clone == corpus:
+                print(f"embeddings: {sync.get('embeddings')}")
+                if str(sync.get("embeddings") or "off").lower().startswith("off") and not a.model:
+                    print("embeddings are off; pass --model off to run without them")
+                    return 1
+        print(f"records of {data['corpus'][:8]} (pinned, the floors apply):")
+        got = measure(ktb, corpus, data)
+        ok = True
+        for name in ("recall", "pack"):
+            ok = gate(name, got[name], floors[name]) and ok
+            margin(name, got[name], floors[name], data.get("measured", {}), a.model or "on")
+        print("records of HEAD (reported only):")
+        # A record or file HEAD no longer has is a question to update, not a miss.
+        gone = missing(head, data)
+        for x in sorted(gone):
+            print(f"warning: {x} is not in HEAD, so its questions are left out below; update scripts/bench-recall.json")
+        now = measure(ktb, head, {"recall": [r for r in data["recall"] if not gone.issuperset(r[1])],
+                                  "pack": [p for p in data["pack"] if p[1] not in gone]})
+        for name in ("recall", "pack"):
+            if now[name]:
+                live(name, now[name], got[name], floors[name])
+        if a.model and not forced:
             print(f"floors skipped (--model {a.model})")
         return 0 if ok else 1
     finally:

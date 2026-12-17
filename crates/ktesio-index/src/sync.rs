@@ -464,6 +464,29 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// What the syncs on this thread did, for the tests that hold the counts.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Ops {
+    /// Files whose module edges were computed.
+    edge_files: usize,
+    /// Rows SQLite stepped through to drop the vectors nothing points at:
+    /// the vectors, and the rows that may point at one.
+    swept: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPS: std::cell::Cell<Ops> = const { std::cell::Cell::new(Ops { edge_files: 0, swept: 0 }) };
+}
+
+#[cfg(test)]
+fn count(f: impl FnOnce(&mut Ops)) {
+    let mut o = OPS.get();
+    f(&mut o);
+    OPS.set(o);
+}
+
 /// One sync; `None` when the index stopped being this build's schema
 /// before the write lock was taken.
 fn sync_once(
@@ -768,6 +791,8 @@ fn sync_once(
             })?
             .collect::<std::result::Result<_, _>>()?
         };
+        #[cfg(test)]
+        count(|o| o.edge_files += files.len());
         let edges: Vec<(i64, i64, i64)> = files
             .par_iter()
             .flat_map_iter(|(f, toks)| {
@@ -1190,11 +1215,16 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
             .execute(params![id, hh])?;
     }
     // Drop vectors nothing points at any more.
-    conn.execute(
+    let mut sweep = conn.prepare(
         "DELETE FROM emb WHERE h NOT IN (SELECT eh FROM syms WHERE eh IS NOT NULL
            UNION SELECT eh FROM files WHERE eh IS NOT NULL UNION SELECT eh FROM recs WHERE eh IS NOT NULL)",
-        [],
     )?;
+    sweep.execute([])?;
+    #[cfg(test)]
+    count(|o| {
+        use ktesio_store::rusqlite::StatementStatus::FullscanStep;
+        o.swept += sweep.get_status(FullscanStep) as usize;
+    });
     Ok(n)
 }
 
@@ -1436,6 +1466,45 @@ mod tests {
         });
         fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
         fs::write(dir.join("config.json"), r#"{"normalize": true}"#).unwrap();
+    }
+
+    /// What a sync does after one edit to one of `files` files, one exported
+    /// symbol each, with a vector per symbol, module and record.
+    fn one_edit_ops(files: usize) -> Ops {
+        let t = Tmp::new(&format!("ops-{files}"));
+        let m = t.0.join(".models/a");
+        tiny_model(&m, 8);
+        fs::write(
+            t.0.join("ktesio.toml"),
+            format!("[index]\nmodel = {:?}\n", m.display().to_string()),
+        )
+        .unwrap();
+        let src = |i: usize| format!("//! Module {i}.\n\npub fn parse_{i}() {{}}\n");
+        for i in 0..files {
+            fs::write(t.0.join(format!("src/f{i}.rs")), src(i)).unwrap();
+        }
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut s = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(n(&s, "SELECT count(*) FROM emb"), 2 * files as i64);
+        fs::write(t.0.join("src/f0.rs"), format!("{}// edit\n", src(0))).unwrap();
+        OPS.set(Ops::default());
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!((out.files, out.embedded), (1, 0));
+        OPS.get()
+    }
+
+    /// int-asf52b#ac7: what a sync does beyond the one file that changed, at
+    /// two repo sizes. A count over its cap is a regression; one under it
+    /// lowers the cap here, in the change that made the sync do less.
+    #[test]
+    fn one_edit_counts() {
+        let cap = |edge_files, swept| Ops { edge_files, swept };
+        assert_eq!(
+            [one_edit_ops(10), one_edit_ops(40)],
+            [cap(10, 37), cap(40, 157)],
+            "lower a cap that is too high; raise none without a measured reason"
+        );
     }
 
     /// int-gr9eha#ac8: init has nothing to fetch for a local model folder

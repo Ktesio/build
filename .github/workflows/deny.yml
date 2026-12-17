@@ -1,0 +1,30 @@
+name: deny
+# Fails on a crate in Cargo.lock with a RustSec advisory, a yanked version, a
+# source other than crates.io or a licence deny.toml does not allow. It runs on
+# every pull request, with no `paths`, and daily: an advisory or a yank lands
+# without a change here. A required check: a new advisory blocks merging
+# until main takes the fixed version or ignores it with a reason (dec-cr807j).
+on:
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deny-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  deny:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.1
+      - name: Advisories, yanked crates, sources and licences
+        run: cargo deny --locked check advisories sources licenses

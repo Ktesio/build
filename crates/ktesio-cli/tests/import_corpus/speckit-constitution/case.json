@@ -1,0 +1,58 @@
+{
+  "about": "A SpecKit constitution: one decision a principle, known by its heading.",
+  "from": "speckit",
+  "items": 3,
+  "none": {"status": "a principle has no state"},
+  "edits": [
+    {
+      "edit": "inserted",
+      "file": ".specify/memory/constitution.md",
+      "swap": [["### III.", "### IV. Ask Once\n\nA form MUST ask a thing once.\nRationale: nobody likes to repeat.\n\n### III."]],
+      "expect": ["new Principle: IV. Ask Once"]
+    },
+    {
+      "edit": "reworded",
+      "file": ".specify/memory/constitution.md",
+      "swap": [["words a member knows", "words every member knows"]],
+      "expect": ["changed Principle: I. Plain Words"]
+    },
+    {
+      "edit": "moved",
+      "file": ".specify/memory/constitution.md",
+      "above": ["### III.", "END", "### I. "],
+      "expect": []
+    },
+    {
+      "edit": "renamed",
+      "file": ".specify/memory/constitution.md",
+      "swap": [["### I. Plain Words", "### I. Simple Words"]],
+      "expect": ["new Principle: I. Simple Words", "stale Principle: I. Plain Words"]
+    },
+    {
+      "edit": "split",
+      "file": ".specify/memory/constitution.md",
+      "swap": [["Rationale: a small change is easy to take back.", "It names one reason.\n\n### IIb. One Reason\n\nA change MUST have one reason.\nRationale: two reasons are two changes."]],
+      "expect": ["changed Principle: II. Small Steps", "new Principle: IIb. One Reason"]
+    },
+    {
+      "edit": "reused",
+      "file": ".specify/memory/constitution.md",
+      "swap": [["### II. Small Steps\n\nEvery change MUST land on its own.\nRationale: a small change is easy to take back.", "### II. Open Books\n\nThe shed's accounts MUST be open.\nRationale: members pay for it."]],
+      "expect": ["new Principle: II. Open Books", "stale Principle: II. Small Steps"]
+    },
+    {
+      "edit": "removed",
+      "file": ".specify/memory/constitution.md",
+      "swap": [["### II. Small Steps\n\nEvery change MUST land on its own.\nRationale: a small change is easy to take back.\n\n", ""]],
+      "expect": ["stale Principle: II. Small Steps"]
+    },
+    {
+      "edit": "settled",
+      "why": "a principle a decision settled, then reworded",
+      "file": ".specify/memory/constitution.md",
+      "by_hand": ["Principle: II. Small Steps"],
+      "swap": [["MUST land on its own", "MUST land alone"]],
+      "expect": []
+    }
+  ]
+}

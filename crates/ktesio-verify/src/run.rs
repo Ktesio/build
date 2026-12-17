@@ -926,10 +926,14 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         assert!(run_cmd(&d, own_group, &v).unwrap().0.ok);
         v.detach = false;
         assert!(!run_cmd(&d, own_group, &v).unwrap().0.ok);
-        // A child left running with the pipe open doesn't hold verify up.
+        // int-asf52b#ac15: a child left running with the pipe open doesn't
+        // hold verify up. 15 s is ample for a loaded runner, and a verify
+        // that waited for the child would take 30.
         let t0 = Instant::now();
-        let (r, out) = run_cmd(&d, "echo up; sleep 5 & exit 0", &secs(30)).unwrap();
-        assert!(r.ok && out.contains("up") && t0.elapsed() < Duration::from_secs(3));
+        let (r, out) = run_cmd(&d, "echo up; sleep 30 & exit 0", &secs(60)).unwrap();
+        let took = t0.elapsed();
+        assert!(r.ok && out.contains("up"), "{out}");
+        assert!(took < Duration::from_secs(15), "took {took:?}");
         // Not detached, a timeout still returns, with what was printed.
         v.timeout_s = 1;
         let (r, out) = run_cmd(&d, "echo started; sleep 5 & wait", &v).unwrap();

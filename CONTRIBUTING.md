@@ -30,15 +30,18 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-CI also builds a release binary and holds it to the budgets: cold start under 20 ms and `status` on 400 records under 30 ms CPU (80 ms on macOS; the same script prints, with no limit, the CPU time of `recall <id>` on those records), a context pack on a 100k-line repo under 1 s (that script also prints, with no limit yet, a sync with nothing to do and 8 `recall --text` calls at once), retrieval quality on this repo's own questions, and the end-to-end fixtures with a stand-in host. To run them locally:
+CI also builds a release binary and holds it to the budgets: cold start under 20 ms and `status` on 400 records under 30 ms CPU (80 ms on macOS; the same script prints, with no limit, the CPU time of `recall <id>` on those records), a binary under 28 MB on Linux, a context pack on a 100k-line repo under 1 s (that script also prints, with no limit yet, a sync with nothing to do and 8 `recall --text` calls at once), peak memory of a first sync of 5,000 files under 40 MB on Linux (the same script prints, with no limit yet, how CPU and memory grow with the number of records and files), retrieval quality on this repo's own questions and the records of one pinned commit (it also prints, with no limit, the figures on your branch's records), and the end-to-end fixtures with a stand-in host. To run them locally:
 
 ```sh
 cargo build --release --locked
 python3 scripts/cold-start.py target/release/ktb
 python3 scripts/bench-pack.py target/release/ktb
+python3 scripts/bench-scale.py target/release/ktb
 python3 scripts/bench-recall.py target/release/ktb
 python3 scripts/bench-e2e.py target/release/ktb --host solution
 ```
+
+If you change how records, plans or the index are written, also run `python3 scripts/chaos.py target/release/ktb`, which kills `ktb` 120 times while it writes and checks that nothing broke. CI does not run it. It takes about 15 seconds.
 
 A separate CI job holds line coverage of the workspace at 90% or more. [Development](docs/content/docs/development.md) says how to measure it locally.
 
