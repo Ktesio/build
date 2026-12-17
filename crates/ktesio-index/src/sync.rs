@@ -563,14 +563,21 @@ fn sync_once(
                     info: None,
                 }));
             }
-            let src = String::from_utf8_lossy(&bytes);
-            let info = if extract::is_generated(&src) {
+            let info = if extract::is_binary(&bytes) {
                 Some(FileInfo {
-                    lang: "generated",
+                    lang: "binary",
                     ..Default::default()
                 })
             } else {
-                extract::extract(p, &src)
+                let src = String::from_utf8_lossy(&bytes);
+                if extract::is_generated(&src) {
+                    Some(FileInfo {
+                        lang: "generated",
+                        ..Default::default()
+                    })
+                } else {
+                    extract::extract(p, &src)
+                }
             };
             Some(Ok(Parsed {
                 path: p.clone(),
@@ -1879,5 +1886,53 @@ mod tests {
         );
         let long = "x".repeat(700);
         assert_eq!(rec_text("T", &long).len(), "T T ".len() + 600);
+    }
+
+    /// int-gc2p19#ac1: a binary file with a code extension (random bytes
+    /// containing NUL in the first 8 KiB) is indexed as `lang = "binary"` with
+    /// zero symbols while valid sibling files still parse normally.
+    #[test]
+    fn sync_classifies_binary_file_as_binary_with_zero_symbols() {
+        let t = Tmp::new("binary");
+        let mut blob = vec![0xFFu8, 0xFE, 0x00, 0x80];
+        let mut x: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..32_768 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            blob.push(x as u8);
+        }
+        fs::write(t.0.join("src/x.ts"), &blob).unwrap();
+        fs::write(
+            t.0.join("src/good.ts"),
+            "export function realFn(): number { return 1; }\n",
+        )
+        .unwrap();
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut s = Store::open(&t.0).unwrap();
+        let out = sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(out.files, 2);
+        let lang: String = s
+            .conn
+            .query_row("SELECT lang FROM files WHERE path='src/x.ts'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(lang, "binary");
+        assert_eq!(
+            n(
+                &s,
+                "SELECT count(*) FROM syms s JOIN files f ON f.id=s.file WHERE f.path='src/x.ts'"
+            ),
+            0
+        );
+        assert_eq!(
+            n(
+                &s,
+                "SELECT count(*) FROM syms s JOIN files f ON f.id=s.file \
+                 WHERE f.path='src/good.ts' AND s.name='realFn'"
+            ),
+            1
+        );
     }
 }

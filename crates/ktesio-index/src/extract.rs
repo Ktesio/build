@@ -4,14 +4,29 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
-use tree_sitter::{Node, Parser, QueryCursor, StreamingIterator};
+use tree_sitter::{Node, ParseOptions, ParseState, Parser, QueryCursor, StreamingIterator};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::lang::Lang;
 
 const SIG_MAX: usize = 160;
 const DOC_MAX: usize = 160;
+/// First 8 KiB are sniffed for a NUL byte to detect binary files.
+pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+/// Deterministic tree-sitter work budget, counted from progress callbacks
+/// (100 parser operations per callback; error-recovery callbacks that advance
+/// fewer than 64 bytes count 10x). Large valid files (up to 1 MiB) stay well
+/// below this; pathological inputs cancel identically on every run.
+const PARSE_WORK_BUDGET: u64 = 25_000;
+const STALL_BYTES: usize = 64;
+const ERROR_STALL_WEIGHT: u64 = 10;
+
+/// True when the first 8 KiB contain a NUL byte (`0x00`).
+pub fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sym {
@@ -84,16 +99,34 @@ pub fn is_generated(src: &str) -> bool {
 
 /// Extract a file. `None` when the language is unsupported.
 pub fn extract(path: &str, src: &str) -> Option<FileInfo> {
+    extract_bounded(path, src, PARSE_WORK_BUDGET).map(|(info, _, _)| info)
+}
+
+fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64, bool)> {
+    if is_binary(src.as_bytes()) {
+        return Some((
+            FileInfo {
+                lang: "binary",
+                ..Default::default()
+            },
+            0,
+            false,
+        ));
+    }
     let lines = src.lines().count() as u32;
     let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     if matches!(ext, "css" | "scss" | "less") {
-        return Some(FileInfo {
-            lang: "css",
-            lines,
-            doc: String::new(),
-            syms: css_tokens(src),
-            tokens: tokens(src),
-        });
+        return Some((
+            FileInfo {
+                lang: "css",
+                lines,
+                doc: String::new(),
+                syms: css_tokens(src),
+                tokens: tokens(src),
+            },
+            0,
+            false,
+        ));
     }
     let lang = Lang::for_path(path)?;
     let component = matches!(ext, "vue" | "svelte");
@@ -104,16 +137,62 @@ pub fn extract(path: &str, src: &str) -> Option<FileInfo> {
     } else {
         src
     };
-    let mut info = PARSERS.with(|p| {
+    let mut work: u64 = 0;
+    let mut last_off: usize = 0;
+    let parsed = PARSERS.with(|p| {
         let mut p = p.borrow_mut();
         let parser = p.entry(lang).or_insert_with(|| {
             let mut ps = Parser::new();
             ps.set_language(&lang.language()).expect("grammar version");
             ps
         });
-        let tree = parser.parse(code, None)?;
-        Some(walk(lang, code, tree.root_node()))
-    })?;
+        let mut cb = |state: &ParseState| {
+            let off = state.current_byte_offset();
+            let step = if state.has_error() && off.saturating_sub(last_off) < STALL_BYTES {
+                ERROR_STALL_WEIGHT
+            } else {
+                1
+            };
+            last_off = off;
+            work = work.saturating_add(step);
+            if work >= budget {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let bytes = code.as_bytes();
+        let len = bytes.len();
+        let opts = ParseOptions::new().progress_callback(&mut cb);
+        match parser.parse_with_options(
+            &mut |i, _| if i < len { &bytes[i..] } else { &[] },
+            None,
+            Some(opts),
+        ) {
+            Some(tree) => Some(walk(lang, code, tree.root_node())),
+            None => {
+                parser.reset();
+                None
+            }
+        }
+    });
+    let Some(mut info) = parsed else {
+        return Some((
+            FileInfo {
+                lang: if ext == "vue" {
+                    "vue"
+                } else if ext == "svelte" {
+                    "svelte"
+                } else {
+                    lang.name()
+                },
+                lines,
+                ..Default::default()
+            },
+            work,
+            true,
+        ));
+    };
     info.lines = lines;
     info.tokens = tokens(src);
     if component {
@@ -137,7 +216,7 @@ pub fn extract(path: &str, src: &str) -> Option<FileInfo> {
         );
         info.lang = if ext == "vue" { "vue" } else { "svelte" };
     }
-    Some(info)
+    Some((info, work, false))
 }
 
 /// The `<script>` block of a Vue or Svelte file, other lines blanked so line
@@ -796,5 +875,91 @@ export type Id = string;
             ["--color-primary", "$gap"]
         );
         assert!(extract("x.unknown", "").is_none());
+    }
+
+    /// int-gc2p19#ac1: a NUL byte in the first 8 KiB classifies the file as
+    /// `binary` with zero symbols, even with a code extension.
+    #[test]
+    fn binary_file_is_classified_without_parsing() {
+        let with_nul = "export function shouldNotParse() {}\0\x01\x02";
+        let info = extract("src/x.ts", with_nul).unwrap();
+        assert_eq!(info.lang, "binary");
+        assert!(info.syms.is_empty());
+        assert!(info.tokens.is_empty());
+
+        let mut at_boundary = vec![b'a'; BINARY_SNIFF_BYTES];
+        at_boundary[BINARY_SNIFF_BYTES - 1] = 0;
+        assert!(is_binary(&at_boundary));
+        assert_eq!(
+            extract("src/y.rs", std::str::from_utf8(&at_boundary).unwrap())
+                .unwrap()
+                .lang,
+            "binary"
+        );
+
+        let mut past_boundary = vec![b' '; BINARY_SNIFF_BYTES + 1];
+        past_boundary[BINARY_SNIFF_BYTES] = 0;
+        assert!(!is_binary(&past_boundary));
+    }
+
+    /// int-gc2p19#ac1: pathological input cancels deterministically via the
+    /// progress callback without poisoning the thread-local parser, while a
+    /// large valid source file finishes within the budget.
+    #[test]
+    fn pathological_input_cancels_deterministically() {
+        // Deterministic printable-ASCII garbage with heavy delimiter nesting
+        // (no NUL bytes) that triggers massive tree-sitter error recovery.
+        let mut bad = String::with_capacity(200_000);
+        let alphabet = b"(){}[]<>:;,.?!+-*/=&|^~`\"'a0\n ";
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            bad.push(alphabet[(x as usize) % alphabet.len()] as char);
+        }
+        let (a, work_a, cancelled_a) =
+            extract_bounded("src/bad.ts", &bad, PARSE_WORK_BUDGET).unwrap();
+        let (b, work_b, cancelled_b) =
+            extract_bounded("src/bad.ts", &bad, PARSE_WORK_BUDGET).unwrap();
+        assert!(
+            cancelled_a && cancelled_b,
+            "expected deterministic cancel (got work={work_a}, cancelled={cancelled_a})"
+        );
+        assert_eq!(work_a, work_b);
+        assert!(work_a >= PARSE_WORK_BUDGET);
+        assert_eq!(a.lang, "typescript");
+        assert!(a.syms.is_empty(), "expected cancelled parse with 0 syms");
+        assert_eq!(a.syms, b.syms);
+        assert_eq!(a.tokens, b.tokens);
+        // The thread-local parser was reset and still parses valid code identically.
+        let good = extract(
+            "src/ok.ts",
+            "export function afterBad(): number { return 1; }\n",
+        )
+        .unwrap();
+        assert_eq!(names(&good), vec![("afterBad".into(), true)]);
+
+        // A ~250 KiB valid TypeScript file (and one with a typo on line 1)
+        // completes well below the budget.
+        let mut big = String::with_capacity(260_000);
+        for i in 0..4_000 {
+            big.push_str(&format!(
+                "export function fn_{i}(x: number): number {{ return x + {i}; }}\n"
+            ));
+        }
+        let (big_info, big_work, big_cancelled) =
+            extract_bounded("src/big.ts", &big, PARSE_WORK_BUDGET).unwrap();
+        assert!(!big_cancelled, "valid file hit budget at {big_work} work");
+        assert_eq!(big_info.syms.len(), 4_000);
+
+        let typo = format!("export function broken( {{\n{big}");
+        let (typo_info, typo_work, typo_cancelled) =
+            extract_bounded("src/typo.ts", &typo, PARSE_WORK_BUDGET).unwrap();
+        assert!(
+            !typo_cancelled,
+            "valid file with 1 typo hit budget at {typo_work} work"
+        );
+        assert!(typo_info.syms.len() >= 3_999);
     }
 }
