@@ -543,4 +543,28 @@ fn a_newer_slice_for_the_same_intent_drops_the_stopped_note() {
         "old stopped slice returned after closing replacement: {}",
         r.status()
     );
+
+    // Even when `meta.stopped_slice` still points at the older stopped slice
+    // alongside a newer slice for the same intent (without `plan()` clearing
+    // it), `stopped_slice_conn` suppresses it on the WITHOUT ROWID `slices`
+    // table.
+    let intent3 = r.intent("Change b");
+    let old_s = plan_for(&intent3);
+    r.run_until(&old_s, &[], "INT");
+    let _new_s = plan_for(&intent3);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    r.db()
+        .execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES('stopped_slice', ?1)",
+            [format!("{old_s} {now}")],
+        )
+        .unwrap();
+    assert!(
+        r.status().get("stopped").is_none(),
+        "stopped_slice_conn did not suppress superseded slice: {}",
+        r.status()
+    );
 }

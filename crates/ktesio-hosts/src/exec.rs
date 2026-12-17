@@ -1498,7 +1498,7 @@ fn refused_flag(argv: &[String], stdout: &str, stderr: &str) -> Option<String> {
         "unknown option",
         "unexpected argument",
         "unrecognized flag",
-        "unsupported --",
+        "unsupported ",
     ];
     if stdout
         .lines()
@@ -2651,6 +2651,25 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&link).unwrap(), prompt);
         drop(pf);
         assert!(!link.exists());
+    }
+
+    /// int-7kc2k6#ac11: `unsupported --<flag>` matches when `<flag>` was in
+    /// `argv`, and does not match an unrelated flag or bare `--`.
+    #[test]
+    fn refused_flag_matches_unsupported_prefix() {
+        let argv = vec![
+            "claude".to_string(),
+            "--effort".to_string(),
+            "high".to_string(),
+        ];
+        assert_eq!(
+            refused_flag(&argv, "", "error: unsupported --effort\n").as_deref(),
+            Some("error: unsupported --effort")
+        );
+        assert_eq!(
+            refused_flag(&argv, "", "error: unsupported --other\n"),
+            None
+        );
     }
 
     /// How many `ping.exe` run now.

@@ -3,7 +3,7 @@ id = "dec-adwehj"
 kind = "decision"
 title = "Status says when it can't read run state, and reads a read-only cache folder"
 created = "2026-12-16"
-links = ["implements:int-t3qgk5", "depends_on:dec-8d5hnj"]
+links = ["implements:int-t3qgk5", "depends_on:dec-1jaaz6"]
 paths = ["crates/ktesio-store/src/lib.rs", "crates/ktesio-guard/src/lib.rs", "crates/ktesio-model/src/ops.rs"]
 tags = ["storage"]
 +++

@@ -267,9 +267,10 @@ fn a_ktb_that_cannot_run_is_no() {
     exe::write_exe(lost.join("ktb"), "#!/nonexistent/interpreter\n");
     let old_libc = "echo 'GLIBC_2.99 not found' >&2\nexit 1";
     let failing = r.script("failing", old_libc);
+    let failing_stdout = r.script("failing_stdout", "echo 'broken wrapper'\nexit 1");
     // `mise activate` puts this folder on PATH: the binary, not a shim.
     let installed = r.script("mise/installs/github-ktesio-build/0.0.5", old_libc);
-    for dir in [&garbage, &lost, &failing, &installed] {
+    for dir in [&garbage, &lost, &failing, &failing_stdout, &installed] {
         let v = r.doctor(&[dir, &fine]);
         let (state, how, fallback) = on_path(&v);
         let at = dir.join("ktb").display().to_string();

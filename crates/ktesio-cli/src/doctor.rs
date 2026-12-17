@@ -744,7 +744,7 @@ fn path_row(first: &Path, env: &Env) -> Cap {
         }
         let quiet = [("MISE_NOT_FOUND_AUTO_INSTALL", "0")];
         let line = match hosts::ask_version(p, Duration::from_secs(secs), &quiet) {
-            Ok((_, line)) if !line.is_empty() => line,
+            Ok((st, line)) if st.success() && !line.is_empty() => line,
             Ok((st, _)) if !st.success() && !is_shim(p) => {
                 return Err(format!("fails: `ktb --version` ended with {st}"));
             }

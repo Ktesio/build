@@ -382,6 +382,7 @@ mod tests {
 
     /// int-ctxn13#ac1: STOP and CONT reach the session's group and the
     /// listed agent groups, never what `1`, `0`, `-1` or a word would.
+    #[cfg(unix)]
     #[test]
     fn stop_and_continue_skip_what_would_reach_beyond_the_agents() {
         let dir = std::env::temp_dir().join(format!("ktesio-cap-pids-{}", std::process::id()));

@@ -2061,7 +2061,7 @@ fn stopped_slice_conn(
                 "SELECT EXISTS(SELECT 1 FROM slices n
                  JOIN slices o ON o.id=?1
                  WHERE n.intent=?2 AND n.id!=?1
-                   AND (n.at > o.at OR (n.at = o.at AND n.rowid > o.rowid)))",
+                   AND (n.at > o.at OR (n.at = o.at AND n.status != 'stopped')))",
                 params![s.id, s.intent],
                 |r| r.get(0),
             )
