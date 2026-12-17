@@ -357,6 +357,34 @@ fn blob_tokens(b: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+/// Binary search on a sorted little-endian `u32` token blob without allocating.
+fn blob_contains(b: &[u8], needle: u32) -> bool {
+    let mut lo = 0;
+    let mut hi = b.len() / 4;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let off = mid * 4;
+        let v = u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+        match v.cmp(&needle) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return true,
+        }
+    }
+    false
+}
+
+/// Edge-eligible token hash of an exported non-module symbol name.
+fn edge_sym_hash(name: &str) -> Option<u32> {
+    if name.contains("::") || name.contains('.') || name.len() < 3 {
+        return None;
+    }
+    if GENERIC.contains(&name.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    Some(tok_hash(name))
+}
+
 /// Sync the cache before another command reads it. `full` re-parses every
 /// file. A missing model is fetched with the short limits
 /// ([`Fetch::Quick`]): `ktb sync` itself passes [`Fetch::Full`] to
@@ -462,6 +490,23 @@ pub fn sync_with(
 thread_local! {
     static BEFORE_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Above this file count, sync switches module edges to incremental updates
+/// and amortizes orphan vector GC (dec-zrky64 / dec-0ncvrj superseded).
+const LARGE_REPO_FILES: usize = 50_000;
+
+#[cfg(test)]
+thread_local! {
+    static LARGE_REPO_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn large_repo_threshold() -> usize {
+    #[cfg(test)]
+    if let Some(n) = LARGE_REPO_OVERRIDE.get() {
+        return n;
+    }
+    LARGE_REPO_FILES
 }
 
 /// What the syncs on this thread did, for the tests that hold the counts.
@@ -701,12 +746,25 @@ fn sync_once(
         return Ok(None);
     }
     let gen_locked = meta(&tx, "gen")?.unwrap_or_default();
+    let threshold = large_repo_threshold();
+    let track_exports = !full
+        && !known.is_empty()
+        && known.len() + changed.len() >= threshold
+        && (changed.len() + removed.len()) * 4 <= known.len().max(1);
+    let mut removed_ids: HashSet<i64> = HashSet::new();
+    let mut changed_ids: HashSet<i64> = HashSet::new();
+    let mut old_exports: HashMap<i64, HashSet<u32>> = HashMap::new();
+    let mut new_exports: HashMap<i64, HashSet<u32>> = HashMap::new();
+    let mut deleted_rows: usize = 0;
     {
         // mtime-only changes.
         let mut touch = tx.prepare_cached("UPDATE files SET mtime=?2, size=?3 WHERE path=?1")?;
         for p in parsed.iter().filter(|p| p.info.is_none()) {
             touch.execute(params![p.path, p.mtime, p.size])?;
         }
+        let mut sel_exp = tx.prepare_cached(
+            "SELECT DISTINCT name FROM syms WHERE file=?1 AND exported=1 AND kind != 'module'",
+        )?;
         let mut del_fts = tx.prepare_cached(
             "DELETE FROM sym_fts WHERE rowid IN (SELECT id FROM syms WHERE file=?1)",
         )?;
@@ -718,8 +776,20 @@ fn sync_once(
         for p in &removed {
             let id: Option<i64> = del_file.query_row([p], |r| r.get(0)).optional()?;
             if let Some(id) = id {
+                if track_exports {
+                    let mut set = HashSet::new();
+                    let rows = sel_exp.query_map([id], |r| r.get::<_, String>(0))?;
+                    for name in rows {
+                        if let Some(h) = edge_sym_hash(&name?) {
+                            set.insert(h);
+                        }
+                    }
+                    old_exports.insert(id, set);
+                    removed_ids.insert(id);
+                }
                 del_fts.execute([id])?;
-                del_syms.execute([id])?;
+                let ds = del_syms.execute([id])?;
+                deleted_rows += ds + 1;
             }
         }
         let mut up_file = tx.prepare_cached(
@@ -737,6 +807,7 @@ fn sync_once(
         let mut ins_fts = tx.prepare_cached("INSERT INTO sym_fts(rowid, words) VALUES(?1, ?2)")?;
         for p in &changed {
             let info = p.info.as_ref().expect("changed");
+            let existed = known.contains_key(&p.path);
             let fid: i64 = up_file.query_row(
                 params![
                     p.path,
@@ -750,9 +821,27 @@ fn sync_once(
                 ],
                 |r| r.get(0),
             )?;
+            if track_exports {
+                let mut old_set = HashSet::new();
+                let rows = sel_exp.query_map([fid], |r| r.get::<_, String>(0))?;
+                for name in rows {
+                    if let Some(h) = edge_sym_hash(&name?) {
+                        old_set.insert(h);
+                    }
+                }
+                old_exports.insert(fid, old_set);
+                changed_ids.insert(fid);
+            }
             del_fts.execute([fid])?;
-            del_syms.execute([fid])?;
+            let ds = del_syms.execute([fid])?;
+            deleted_rows += ds + usize::from(existed);
+            let mut new_set = HashSet::new();
             for s in &info.syms {
+                if track_exports && s.exported && s.kind != "module" {
+                    if let Some(h) = edge_sym_hash(&s.name) {
+                        new_set.insert(h);
+                    }
+                }
                 let sid: i64 = ins_sym.query_row(
                     params![fid, s.name, s.kind, s.sig, s.line, s.exported, s.doc],
                     |r| r.get(0),
@@ -764,61 +853,24 @@ fn sync_once(
                 );
                 ins_fts.execute(params![sid, words])?;
             }
+            if track_exports {
+                new_exports.insert(fid, new_set);
+            }
         }
     }
 
-    // 3. Module edges, recomputed when any file changed.
+    let total_files: usize =
+        tx.query_row("SELECT count(*) FROM files", [], |r| r.get::<_, i64>(0))? as usize;
+
+    // 3. Module edges: full pass by default; incremental from 50,000 files up.
     if !changed_paths.is_empty() {
-        tx.execute("DELETE FROM edges", [])?;
-        let mut defs: HashMap<u32, Vec<i64>> = HashMap::new();
-        {
-            let mut st = tx.prepare(
-                "SELECT DISTINCT file, name FROM syms WHERE exported=1 AND kind != 'module'",
-            )?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows {
-                let (f, name) = row?;
-                if name.contains("::") || name.contains('.') || name.len() < 3 {
-                    continue;
-                }
-                if GENERIC.contains(&name.to_ascii_lowercase().as_str()) {
-                    continue;
-                }
-                let v = defs.entry(tok_hash(&name)).or_default();
-                if !v.contains(&f) {
-                    v.push(f);
-                }
-            }
-        }
-        defs.retain(|_, v| v.len() <= AMBIGUOUS);
-        let files: Vec<(i64, Vec<u32>)> = {
-            let mut st = tx.prepare("SELECT id, tokens FROM files")?;
-            st.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, blob_tokens(&r.get::<_, Vec<u8>>(1)?)))
-            })?
-            .collect::<std::result::Result<_, _>>()?
-        };
-        #[cfg(test)]
-        count(|o| o.edge_files += files.len());
-        let edges: Vec<(i64, i64, i64)> = files
-            .par_iter()
-            .flat_map_iter(|(f, toks)| {
-                let mut w: HashMap<i64, i64> = HashMap::new();
-                for t in toks {
-                    if let Some(gs) = defs.get(t) {
-                        for g in gs {
-                            if g != f {
-                                *w.entry(*g).or_default() += 1;
-                            }
-                        }
-                    }
-                }
-                w.into_iter().map(move |(g, n)| (*f, g, n))
-            })
-            .collect();
-        let mut ins = tx.prepare_cached("INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3)")?;
-        for (a, b, w) in edges {
-            ins.execute(params![a, b, w])?;
+        let use_incremental = track_exports
+            && total_files >= threshold
+            && (changed_ids.len() + removed_ids.len()) * 4 <= total_files;
+        if use_incremental {
+            update_edges_incremental(&tx, &removed_ids, &changed_ids, &old_exports, &new_exports)?;
+        } else {
+            rebuild_edges_full(&tx)?;
         }
     }
 
@@ -847,6 +899,7 @@ fn sync_once(
                 }
                 del.execute([rid])?;
                 del_fts.execute([rid])?;
+                deleted_rows += 1;
             }
             let rid: i64 = ins.query_row(
                 params![
@@ -862,6 +915,7 @@ fn sync_once(
             if !seen.contains(id.as_str()) {
                 del.execute([rid])?;
                 del_fts.execute([rid])?;
+                deleted_rows += 1;
                 out.records += 1;
             }
         }
@@ -902,7 +956,12 @@ fn sync_once(
     let mut reset = false;
     out.embeddings = match model {
         Err(e) => format!("off ({e})"),
-        Ok(None) => format!("on ({})", cfg.index.model),
+        Ok(None) => {
+            if deleted_rows > 0 || full {
+                gc_emb(&tx, deleted_rows, total_files, full)?;
+            }
+            format!("on ({})", cfg.index.model)
+        }
         Ok(Some(m)) => {
             let same_id = meta(&tx, "embed_model")?.as_deref() == Some(m.id.as_str());
             let same_file = meta(&tx, "embed_file")?.as_deref() == Some(m.file.as_str());
@@ -923,7 +982,11 @@ fn sync_once(
                 }
                 set_meta(&tx, "embed_model", &m.id)?;
             }
-            out.embedded = embed_pending(&tx, m)?;
+            let (embedded, had_todo) = embed_pending(&tx, m)?;
+            out.embedded = embedded;
+            if had_todo || deleted_rows > 0 || full || clear {
+                gc_emb(&tx, deleted_rows, total_files, full || clear)?;
+            }
             if !same_file {
                 set_meta(&tx, "embed_file", &m.file)?;
             }
@@ -1135,9 +1198,253 @@ fn rec_text(title: &str, body: &str) -> String {
     format!("{title} {title} {cut}")
 }
 
-/// Compute vectors for rows whose text hash has none yet. Returns how many
-/// new vectors were computed.
-fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result<usize> {
+/// Load all exported non-module symbol definitions, before the `AMBIGUOUS` cut.
+fn load_raw_defs(conn: &ktesio_store::rusqlite::Connection) -> Result<HashMap<u32, Vec<i64>>> {
+    let mut defs: HashMap<u32, Vec<i64>> = HashMap::new();
+    let mut st =
+        conn.prepare("SELECT DISTINCT file, name FROM syms WHERE exported=1 AND kind != 'module'")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (f, name) = row?;
+        let Some(h) = edge_sym_hash(&name) else {
+            continue;
+        };
+        let v = defs.entry(h).or_default();
+        if !v.contains(&f) {
+            v.push(f);
+        }
+    }
+    Ok(defs)
+}
+
+/// Full module-edge pass (default below 50,000 files and on `--full`).
+fn rebuild_edges_full(tx: &ktesio_store::rusqlite::Connection) -> Result<()> {
+    tx.execute("DELETE FROM edges", [])?;
+    let mut defs = load_raw_defs(tx)?;
+    defs.retain(|_, v| v.len() <= AMBIGUOUS);
+    let files: Vec<(i64, Vec<u32>)> = {
+        let mut st = tx.prepare("SELECT id, tokens FROM files")?;
+        st.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, blob_tokens(&r.get::<_, Vec<u8>>(1)?)))
+        })?
+        .collect::<std::result::Result<_, _>>()?
+    };
+    #[cfg(test)]
+    count(|o| o.edge_files += files.len());
+    let edges: Vec<(i64, i64, i64)> = files
+        .par_iter()
+        .flat_map_iter(|(f, toks)| {
+            let mut w: HashMap<i64, i64> = HashMap::new();
+            for t in toks {
+                if let Some(gs) = defs.get(t) {
+                    for g in gs {
+                        if g != f {
+                            *w.entry(*g).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            w.into_iter().map(move |(g, n)| (*f, g, n))
+        })
+        .collect();
+    let mut ins = tx.prepare_cached("INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3)")?;
+    for (a, b, w) in edges {
+        ins.execute(params![a, b, w])?;
+    }
+    Ok(())
+}
+
+/// Incremental module-edge update (from 50,000 files up): removes edges
+/// touching deleted files, recomputes outgoing edges of changed files, and
+/// applies exact weight deltas to untouched files only for exported hashes
+/// whose active definer set (post-`AMBIGUOUS`) changed.
+fn update_edges_incremental(
+    tx: &ktesio_store::rusqlite::Connection,
+    removed_ids: &HashSet<i64>,
+    changed_ids: &HashSet<i64>,
+    old_exports: &HashMap<i64, HashSet<u32>>,
+    new_exports: &HashMap<i64, HashSet<u32>>,
+) -> Result<()> {
+    // 1. Drop all edges touching deleted files.
+    if !removed_ids.is_empty() {
+        let mut del_both = tx.prepare_cached("DELETE FROM edges WHERE src=?1 OR dst=?1")?;
+        for &fid in removed_ids {
+            del_both.execute([fid])?;
+        }
+    }
+
+    // Build current definitions (before AMBIGUOUS cut so we can reconstruct
+    // pre-edit active sets for dirty hashes).
+    let raw_defs = load_raw_defs(tx)?;
+    let mut defs: HashMap<u32, Vec<i64>> = HashMap::with_capacity(raw_defs.len());
+    for (&h, v) in &raw_defs {
+        if v.len() <= AMBIGUOUS {
+            defs.insert(h, v.clone());
+        }
+    }
+
+    // 2. Recompute outgoing edges for changed files.
+    if !changed_ids.is_empty() {
+        let mut del_src = tx.prepare_cached("DELETE FROM edges WHERE src=?1")?;
+        let mut sel_tok = tx.prepare_cached("SELECT tokens FROM files WHERE id=?1")?;
+        let mut ins = tx.prepare_cached("INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3)")?;
+        for &fid in changed_ids {
+            del_src.execute([fid])?;
+            let blob: Vec<u8> = sel_tok.query_row([fid], |r| r.get(0))?;
+            let toks = blob_tokens(&blob);
+            let mut w: HashMap<i64, i64> = HashMap::new();
+            for t in &toks {
+                if let Some(gs) = defs.get(t) {
+                    for &g in gs {
+                        if g != fid {
+                            *w.entry(g).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            for (g, n) in w {
+                ins.execute(params![fid, g, n])?;
+            }
+        }
+        #[cfg(test)]
+        count(|o| o.edge_files += changed_ids.len());
+    }
+
+    // 3. Determine exported hashes whose definer set changed.
+    let mut dirty_hashes: HashSet<u32> = HashSet::new();
+    for &fid in removed_ids {
+        if let Some(old) = old_exports.get(&fid) {
+            dirty_hashes.extend(old.iter().copied());
+        }
+    }
+    for &fid in changed_ids {
+        let old = old_exports.get(&fid);
+        let new = new_exports.get(&fid);
+        if let Some(o) = old {
+            for &h in o {
+                if !new.is_some_and(|n| n.contains(&h)) {
+                    dirty_hashes.insert(h);
+                }
+            }
+        }
+        if let Some(n) = new {
+            for &h in n {
+                if !old.is_some_and(|o| o.contains(&h)) {
+                    dirty_hashes.insert(h);
+                }
+            }
+        }
+    }
+    if dirty_hashes.is_empty() {
+        return Ok(());
+    }
+
+    // For each dirty hash, compute exact (removed_dsts, added_dsts) taking
+    // AMBIGUOUS crossings in both directions into account.
+    // (hash, removed_dsts, added_dsts)
+    let mut deltas: Vec<(u32, Vec<i64>, Vec<i64>)> = Vec::new();
+    for h in dirty_hashes {
+        let mut old_set: HashSet<i64> = raw_defs
+            .get(&h)
+            .map(|v| v.iter().copied().collect())
+            .unwrap_or_default();
+        for (&fid, new) in new_exports {
+            if new.contains(&h) {
+                old_set.remove(&fid);
+            }
+        }
+        for (&fid, old) in old_exports {
+            if old.contains(&h) {
+                old_set.insert(fid);
+            }
+        }
+        let old_active: HashSet<i64> = if old_set.len() <= AMBIGUOUS {
+            old_set
+        } else {
+            HashSet::new()
+        };
+        let new_active: HashSet<i64> = defs
+            .get(&h)
+            .map(|v| v.iter().copied().collect())
+            .unwrap_or_default();
+        if old_active == new_active {
+            continue;
+        }
+        let rem: Vec<i64> = old_active
+            .difference(&new_active)
+            .copied()
+            .filter(|id| !removed_ids.contains(id))
+            .collect();
+        let add: Vec<i64> = new_active.difference(&old_active).copied().collect();
+        if !rem.is_empty() || !add.is_empty() {
+            deltas.push((h, rem, add));
+        }
+    }
+    if deltas.is_empty() {
+        return Ok(());
+    }
+
+    // Apply deltas only to untouched files that mention at least one delta hash.
+    let mut updates: Vec<(i64, Vec<(i64, i64)>)> = Vec::new();
+    {
+        let mut st = tx.prepare("SELECT id, tokens FROM files")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let src: i64 = r.get(0)?;
+            if changed_ids.contains(&src) {
+                continue;
+            }
+            let blob = r.get_ref(1)?.as_blob().unwrap_or(&[]);
+            let mut dw: HashMap<i64, i64> = HashMap::new();
+            for (h, rem, add) in &deltas {
+                if blob_contains(blob, *h) {
+                    for &dst in rem {
+                        if dst != src {
+                            *dw.entry(dst).or_default() -= 1;
+                        }
+                    }
+                    for &dst in add {
+                        if dst != src {
+                            *dw.entry(dst).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            dw.retain(|_, v| *v != 0);
+            if !dw.is_empty() {
+                updates.push((src, dw.into_iter().collect()));
+            }
+        }
+    }
+    #[cfg(test)]
+    count(|o| o.edge_files += updates.len());
+    let mut sel_w = tx.prepare_cached("SELECT w FROM edges WHERE src=?1 AND dst=?2")?;
+    let mut del_e = tx.prepare_cached("DELETE FROM edges WHERE src=?1 AND dst=?2")?;
+    let mut up_e = tx.prepare_cached(
+        "INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3) \
+         ON CONFLICT(src, dst) DO UPDATE SET w=excluded.w",
+    )?;
+    for (src, changes) in updates {
+        for (dst, delta) in changes {
+            let cur: i64 = sel_w
+                .query_row(params![src, dst], |r| r.get(0))
+                .optional()?
+                .unwrap_or(0);
+            let nw = cur + delta;
+            if nw <= 0 {
+                del_e.execute(params![src, dst])?;
+            } else {
+                up_e.execute(params![src, dst, nw])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compute vectors for rows whose text hash has none yet. Returns `(new_vectors,
+/// had_todo)`. Uses per-item PK lookups in `emb` when `todo` is under 5% of
+/// `emb` instead of loading every hash.
+fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result<(usize, bool)> {
     let salt = xxh3_64(m.id.as_bytes());
     let h = |t: &str| (xxh3_64(t.as_bytes()) ^ salt) as i64;
     // (table, rowid, text)
@@ -1197,19 +1504,37 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
         }
     }
     if todo.is_empty() {
-        return Ok(0);
+        return Ok((0, false));
     }
-    let have: HashSet<i64> = {
+    let hashes: Vec<i64> = todo.iter().map(|(_, _, t)| h(t)).collect();
+    let emb_count: usize =
+        conn.query_row("SELECT count(*) FROM emb", [], |r| r.get::<_, i64>(0))? as usize;
+    let have: HashSet<i64> = if emb_count == 0 {
+        HashSet::new()
+    } else if todo.len() * 20 < emb_count {
+        let mut exists = conn.prepare_cached("SELECT 1 FROM emb WHERE h=?1")?;
+        let mut set = HashSet::with_capacity(hashes.len());
+        for &hh in &hashes {
+            if !set.contains(&hh) && exists.exists([hh])? {
+                set.insert(hh);
+            }
+        }
+        set
+    } else {
         let mut st = conn.prepare("SELECT h FROM emb")?;
         st.query_map([], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?
     };
-    let hashes: Vec<i64> = todo.iter().map(|(_, _, t)| h(t)).collect();
-    let fresh: Vec<(i64, Vec<u8>)> = todo
+    let mut seen_missing: HashSet<i64> = HashSet::new();
+    let to_embed: Vec<(i64, &str)> = todo
+        .iter()
+        .zip(hashes.iter())
+        .filter(|(_, hh)| !have.contains(hh) && seen_missing.insert(**hh))
+        .map(|((_, _, t), hh)| (*hh, t.as_str()))
+        .collect();
+    let fresh: Vec<(i64, Vec<u8>)> = to_embed
         .par_iter()
-        .zip(hashes.par_iter())
-        .filter(|(_, hh)| !have.contains(hh))
-        .filter_map(|((_, _, t), hh)| m.embed(t).map(|v| (*hh, Vector::quantize(&v))))
+        .filter_map(|(hh, t)| m.embed(t).map(|v| (*hh, Vector::quantize(&v))))
         .collect();
     let mut ins = conn.prepare_cached("INSERT OR IGNORE INTO emb(h, v) VALUES(?1, ?2)")?;
     let mut n = 0;
@@ -1221,7 +1546,33 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
         conn.prepare_cached(&format!("UPDATE {table} SET eh=?2 WHERE {key}=?1"))?
             .execute(params![id, hh])?;
     }
-    // Drop vectors nothing points at any more.
+    Ok((n, true))
+}
+
+/// Drop vectors nothing points at any more. Runs every sync below 50,000 files;
+/// from 50,000 files up, amortizes until deleted/replaced row churn reaches
+/// 10% of `emb`, or on `--full` / model change.
+fn gc_emb(
+    conn: &ktesio_store::rusqlite::Connection,
+    deleted_rows: usize,
+    total_files: usize,
+    force: bool,
+) -> Result<()> {
+    let threshold = large_repo_threshold();
+    if !force && total_files >= threshold {
+        let prev: usize = meta(conn, "emb_churn")?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let churn = prev.saturating_add(deleted_rows);
+        let emb_count: usize =
+            conn.query_row("SELECT count(*) FROM emb", [], |r| r.get::<_, i64>(0))? as usize;
+        if emb_count == 0 || churn * 10 < emb_count {
+            if churn != prev {
+                set_meta(conn, "emb_churn", &churn.to_string())?;
+            }
+            return Ok(());
+        }
+    }
     let mut sweep = conn.prepare(
         "DELETE FROM emb WHERE h NOT IN (SELECT eh FROM syms WHERE eh IS NOT NULL
            UNION SELECT eh FROM files WHERE eh IS NOT NULL UNION SELECT eh FROM recs WHERE eh IS NOT NULL)",
@@ -1232,7 +1583,10 @@ fn embed_pending(conn: &ktesio_store::rusqlite::Connection, m: &Model) -> Result
         use ktesio_store::rusqlite::StatementStatus::FullscanStep;
         o.swept += sweep.get_status(FullscanStep) as usize;
     });
-    Ok(n)
+    if meta(conn, "emb_churn")?.is_some() {
+        conn.execute("DELETE FROM meta WHERE k='emb_churn'", [])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1477,8 +1831,8 @@ mod tests {
 
     /// What a sync does after one edit to one of `files` files, one exported
     /// symbol each, with a vector per symbol, module and record.
-    fn one_edit_ops(files: usize) -> Ops {
-        let t = Tmp::new(&format!("ops-{files}"));
+    fn one_edit_ops(tag: &str, files: usize) -> Ops {
+        let t = Tmp::new(&format!("{tag}-{files}"));
         let m = t.0.join(".models/a");
         tiny_model(&m, 8);
         fs::write(
@@ -1508,7 +1862,7 @@ mod tests {
     fn one_edit_counts() {
         let cap = |edge_files, swept| Ops { edge_files, swept };
         assert_eq!(
-            [one_edit_ops(10), one_edit_ops(40)],
+            [one_edit_ops("ops", 10), one_edit_ops("ops", 40)],
             [cap(10, 37), cap(40, 157)],
             "lower a cap that is too high; raise none without a measured reason"
         );
@@ -2073,5 +2427,314 @@ mod tests {
         sync(&Repo::new(&wt), &wt_cfg, &mut ws, true).unwrap();
         let full_rows = dump(&ws);
         assert_eq!(seeded_rows, full_rows);
+    }
+
+    struct ThresholdGuard(Option<usize>);
+    impl ThresholdGuard {
+        fn set(n: usize) -> Self {
+            let prev = LARGE_REPO_OVERRIDE.get();
+            LARGE_REPO_OVERRIDE.set(Some(n));
+            ThresholdGuard(prev)
+        }
+    }
+    impl Drop for ThresholdGuard {
+        fn drop(&mut self) {
+            LARGE_REPO_OVERRIDE.set(self.0);
+        }
+    }
+
+    /// int-gc2p19#ac3, int-gc2p19#ac4: above the large-repo threshold, a
+    /// one-file edit recomputes edges for only that file and sweeps 0 emb rows.
+    #[test]
+    fn one_edit_counts_above_threshold() {
+        let _g = ThresholdGuard::set(5);
+        let cap = |edge_files, swept| Ops { edge_files, swept };
+        assert_eq!(
+            [one_edit_ops("ops-hi", 15), one_edit_ops("ops-hi", 40)],
+            [cap(1, 0), cap(1, 0)],
+            "above threshold, a one-file edit should update 1 edge file and sweep 0 emb rows"
+        );
+    }
+
+    /// int-gc2p19#ac3: randomized edits, additions, deletions, renames and
+    /// AMBIGUOUS (8 <-> 9) crossings on the incremental edge path produce
+    /// edges identical to `sync --full` at every step.
+    #[test]
+    fn incremental_edges_match_full_sync_under_random_mutations() {
+        let _g = ThresholdGuard::set(5);
+        let t = Tmp::new("inc-edges-prop");
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut s = Store::open(&t.0).unwrap();
+
+        let dump_edges = |conn: &ktesio_store::rusqlite::Connection| -> Vec<(String, String, i64)> {
+            conn.prepare(
+                "SELECT a.path, b.path, e.w FROM edges e \
+                 JOIN files a ON a.id=e.src JOIN files b ON b.id=e.dst \
+                 ORDER BY a.path, b.path",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap()
+        };
+
+        // Start with 16 files; first 7 export `shared_ambig` (just under AMBIGUOUS=8).
+        let mut active: Vec<usize> = (0..16).collect();
+        let mut has_ambig: HashSet<usize> = (0..7).collect();
+        let mut extras: HashMap<usize, &'static str> = HashMap::new();
+        let mut next_id = 16usize;
+        let write_file =
+            |idx: usize, ambig: bool, extra_sym: Option<&str>, body_refs: &[String]| {
+                let mut src = format!("pub fn uniq_{idx}() {{}}\n");
+                if ambig {
+                    src.push_str("pub fn shared_ambig() {}\n");
+                }
+                if let Some(ex) = extra_sym {
+                    src.push_str(&format!("pub fn {ex}() {{}}\n"));
+                }
+                src.push_str("fn caller() {\n");
+                for r in body_refs {
+                    src.push_str(&format!("    {r}();\n"));
+                }
+                src.push_str("}\n");
+                fs::write(t.0.join(format!("src/f{idx}.rs")), src).unwrap();
+            };
+        for &i in &active {
+            let refs = vec![
+                format!("uniq_{}", (i + 1) % 16),
+                "shared_ambig".into(),
+                "extra_alpha".into(),
+            ];
+            write_file(i, has_ambig.contains(&i), None, &refs);
+        }
+        sync(&repo, &cfg, &mut s, false).unwrap();
+
+        // Deterministic PRNG over 30 mutation rounds exercising:
+        // - body-only edits (exported names unchanged)
+        // - AMBIGUOUS boundary crossings (7 -> 8 -> 9 -> 10 -> 8 -> 7)
+        // - adding/removing extra exported names
+        // - adding and deleting files
+        let mut rng: u64 = 0x517c_c1b7_2722_0a95;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        for step in 0..30 {
+            let op = step % 5;
+            match op {
+                0 => {
+                    // Body-only edit on 1 file: exports unchanged -> edge_files must be 1.
+                    let idx = active[(next_u64() as usize) % active.len()];
+                    let target = active[(next_u64() as usize) % active.len()];
+                    let refs = vec![
+                        format!("uniq_{target}"),
+                        "shared_ambig".into(),
+                        format!("extra_{}", step % 3),
+                    ];
+                    write_file(
+                        idx,
+                        has_ambig.contains(&idx),
+                        extras.get(&idx).copied(),
+                        &refs,
+                    );
+                    OPS.set(Ops::default());
+                    sync(&repo, &cfg, &mut s, false).unwrap();
+                    assert_eq!(
+                        OPS.get().edge_files,
+                        1,
+                        "step {step}: body-only edit should recompute only 1 file"
+                    );
+                }
+                1 => {
+                    // Push shared_ambig across AMBIGUOUS=8 upward (or toggle).
+                    for _ in 0..2 {
+                        let idx = active[(next_u64() as usize) % active.len()];
+                        if has_ambig.len() <= 9 {
+                            has_ambig.insert(idx);
+                        } else {
+                            has_ambig.remove(&idx);
+                        }
+                        extras.insert(idx, "extra_alpha");
+                        let refs = vec![format!("uniq_{}", active[0]), "shared_ambig".into()];
+                        write_file(idx, has_ambig.contains(&idx), Some("extra_alpha"), &refs);
+                    }
+                    sync(&repo, &cfg, &mut s, false).unwrap();
+                }
+                2 => {
+                    // Pull shared_ambig back below AMBIGUOUS=8.
+                    if let Some(&idx) = has_ambig.iter().next() {
+                        has_ambig.remove(&idx);
+                        extras.remove(&idx);
+                        let refs = vec!["shared_ambig".into(), "extra_alpha".into()];
+                        write_file(idx, false, None, &refs);
+                    }
+                    sync(&repo, &cfg, &mut s, false).unwrap();
+                }
+                3 => {
+                    // Add a new file referencing existing symbols and exporting shared_ambig.
+                    let idx = next_id;
+                    next_id += 1;
+                    active.push(idx);
+                    if step % 2 == 0 {
+                        has_ambig.insert(idx);
+                    }
+                    extras.insert(idx, "extra_beta");
+                    let r1 = active[(next_u64() as usize) % active.len()];
+                    let refs = vec![
+                        format!("uniq_{r1}"),
+                        "shared_ambig".into(),
+                        "extra_alpha".into(),
+                    ];
+                    write_file(idx, has_ambig.contains(&idx), Some("extra_beta"), &refs);
+                    sync(&repo, &cfg, &mut s, false).unwrap();
+                }
+                _ => {
+                    // Delete a file (keeping at least 10 files so we stay above threshold).
+                    if active.len() > 10 {
+                        let pos = (next_u64() as usize) % active.len();
+                        let idx = active.remove(pos);
+                        has_ambig.remove(&idx);
+                        extras.remove(&idx);
+                        fs::remove_file(t.0.join(format!("src/f{idx}.rs"))).unwrap();
+                        sync(&repo, &cfg, &mut s, false).unwrap();
+                    }
+                }
+            }
+
+            // Compare incremental edges against a full rebuild on a fresh in-memory
+            // check: run full rebuild in a separate temp store on the same repo!
+            let inc_edges = dump_edges(&s.conn);
+            let mut oracle = Store::memory().unwrap();
+            sync(&repo, &cfg, &mut oracle, true).unwrap();
+            let full_edges = dump_edges(&oracle.conn);
+            assert_eq!(
+                inc_edges, full_edges,
+                "step {step} (op {op}): incremental edges diverged from full sync"
+            );
+        }
+    }
+
+    /// int-gc2p19#ac4: above the large-repo threshold, vector GC sweeps 0 rows
+    /// on a one-file edit, keeps shared vectors alive across sweeps, collects
+    /// orphans once churn reaches 10% of `emb`, and always sweeps on `--full`.
+    #[test]
+    fn amortized_emb_gc_above_threshold_keeps_shared_and_collects_orphans() {
+        let _g = ThresholdGuard::set(5);
+        let t = Tmp::new("amortized-gc");
+        let m = t.0.join(".models/a");
+        tiny_model(&m, 8);
+        fs::write(
+            t.0.join("ktesio.toml"),
+            format!("[index]\nmodel = {:?}\n", m.display().to_string()),
+        )
+        .unwrap();
+        // Two files in different folders with the same stem and exported symbol
+        // so their symbol text (and vector hash) is identical.
+        fs::create_dir_all(t.0.join("src/a")).unwrap();
+        fs::create_dir_all(t.0.join("src/b")).unwrap();
+        let shared_src = "//! Shared.\npub fn parse_config_shared() {}\n";
+        fs::write(t.0.join("src/a/shared.rs"), shared_src).unwrap();
+        fs::write(t.0.join("src/b/shared.rs"), shared_src).unwrap();
+        for i in 0..14 {
+            fs::write(
+                t.0.join(format!("src/f{i}.rs")),
+                format!("//! File {i}.\npub fn parse_item_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut s = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut s, false).unwrap();
+
+        let shared_eh: i64 = s
+            .conn
+            .query_row(
+                "SELECT eh FROM syms WHERE name='parse_config_shared' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let shared_refs: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM syms WHERE eh=?1", [shared_eh], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(shared_refs, 2, "both files must share the same vector");
+
+        let orphan_eh: i64 = s
+            .conn
+            .query_row("SELECT eh FROM syms WHERE name='parse_item_0'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+
+        // 1. One-file edit changes symbol name -> creates orphan, sweeps 0 rows.
+        fs::write(
+            t.0.join("src/f0.rs"),
+            "//! File 0.\npub fn parse_money_pay_0() {}\n",
+        )
+        .unwrap();
+        OPS.set(Ops::default());
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(OPS.get().swept, 0, "1-file edit above threshold sweeps 0");
+        assert_eq!(
+            n(&s, &format!("SELECT count(*) FROM emb WHERE h={orphan_eh}")),
+            1,
+            "orphan remains until amortized sweep triggers"
+        );
+
+        // 2. Delete src/a/shared.rs and edit enough files to cross 10% churn.
+        fs::remove_file(t.0.join("src/a/shared.rs")).unwrap();
+        for i in 1..4 {
+            fs::write(
+                t.0.join(format!("src/f{i}.rs")),
+                format!("//! File {i} v2.\npub fn parse_money_pay_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        OPS.set(Ops::default());
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert!(OPS.get().swept > 0, "threshold sweep must trigger");
+        assert_eq!(
+            n(&s, &format!("SELECT count(*) FROM emb WHERE h={shared_eh}")),
+            1,
+            "shared vector still referenced by src/b/shared.rs must survive"
+        );
+        assert_eq!(
+            n(&s, &format!("SELECT count(*) FROM emb WHERE h={orphan_eh}")),
+            0,
+            "orphan vector must be collected once threshold sweep runs"
+        );
+
+        // 3. One more orphan, then `--full` forces immediate collection.
+        let orphan2_eh: i64 = s
+            .conn
+            .query_row("SELECT eh FROM syms WHERE name='parse_item_5'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        fs::write(
+            t.0.join("src/f5.rs"),
+            "//! File 5 v2.\npub fn parse_money_pay_5() {}\n",
+        )
+        .unwrap();
+        OPS.set(Ops::default());
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(OPS.get().swept, 0);
+        OPS.set(Ops::default());
+        sync(&repo, &cfg, &mut s, true).unwrap();
+        assert!(OPS.get().swept > 0, "--full must force sweep");
+        assert_eq!(
+            n(
+                &s,
+                &format!("SELECT count(*) FROM emb WHERE h={orphan2_eh}")
+            ),
+            0
+        );
     }
 }
