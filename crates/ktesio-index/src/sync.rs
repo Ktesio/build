@@ -403,6 +403,28 @@ pub fn sync(repo: &Repo, cfg: &Config, store: &mut Store, full: bool) -> Result<
     sync_with(repo, cfg, store, full, &mut Models::default(), Fetch::Quick)
 }
 
+/// [`sync`], trusting `.git/index` stats for tracked files not in `dirty`
+/// (from a fresh `git status --porcelain -z --untracked-files=all` just run
+/// by `check`, `digest`, or `verify`) so unchanged files skip a redundant
+/// `lstat` pass. Falls back to full `lstat` outside Unix/git, on racy or
+/// special entries, and whenever `(size, mtime)` differs.
+pub fn sync_with_dirty(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    dirty: &HashSet<String>,
+) -> Result<SyncOut> {
+    sync_impl(
+        repo,
+        cfg,
+        store,
+        false,
+        &mut Models::default(),
+        Fetch::Quick,
+        Some(dirty),
+    )
+}
+
 /// `ktb sync` and the MCP tool: the status moves of commits ktb didn't make
 /// first, so the index sees the records they write, then [`sync_with`] with
 /// the model's full fetch. The reply says what either could not do; when the
@@ -455,6 +477,18 @@ pub fn sync_with(
     models: &mut Models,
     fetch: Fetch,
 ) -> Result<SyncOut> {
+    sync_impl(repo, cfg, store, full, models, fetch, None)
+}
+
+fn sync_impl(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    full: bool,
+    models: &mut Models,
+    fetch: Fetch,
+    dirty: Option<&HashSet<String>>,
+) -> Result<SyncOut> {
     // An inherited `GIT_DIR` would fill this index from another checkout.
     ktesio_model::own_checkout(&repo.root).map_err(|e| ktesio_store::Error(e.to_string()))?;
     if full && ktesio_store::refuse_newer(&store.conn).is_err() {
@@ -468,7 +502,7 @@ pub fn sync_with(
     for _ in 0..3 {
         store.rebuild_stale(full)?;
         ktesio_store::refuse_newer(&store.conn)?;
-        match sync_once(repo, cfg, store, full, models, fetch) {
+        match sync_once(repo, cfg, store, full, models, fetch, dirty) {
             Ok(Some(out)) => return Ok(out),
             Ok(None) => {}
             // Rebuilt by the other version during a read before the
@@ -523,6 +557,8 @@ struct Ops {
 #[cfg(test)]
 thread_local! {
     static OPS: std::cell::Cell<Ops> = const { std::cell::Cell::new(Ops { edge_files: 0, swept: 0 }) };
+    /// Files `lstat`-ed (`repo_file`) by the most recent `sync_once` on this thread.
+    static STATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -541,6 +577,7 @@ fn sync_once(
     full: bool,
     models: &mut Models,
     fetch: Fetch,
+    dirty: Option<&HashSet<String>>,
 ) -> Result<Option<SyncOut>> {
     let t0 = Instant::now();
     // Before any stat: a file racy as of its stat is racy as of this too.
@@ -566,11 +603,40 @@ fn sync_once(
             .collect::<std::result::Result<_, _>>()?
     };
 
+    // When the caller just ran `git status`, read `.git/index` once (zero
+    // lstat) so tracked files git already proved clean skip a duplicate stat.
+    let idx_stats = if !full && dirty.is_some() {
+        ktesio_model::clean_index_stats(root)
+    } else {
+        None
+    };
+
+    #[cfg(test)]
+    let stated_count = std::sync::atomic::AtomicUsize::new(0);
+
     // 2. Stat, then hash, then parse only what changed (in parallel). A
     // link out of the repo, or to what is no regular file, is refused.
     let seen: Vec<std::result::Result<Parsed, &str>> = paths
         .par_iter()
         .filter_map(|p| {
+            if !full {
+                if let (Some(dirty), Some(idx_stats)) = (dirty, idx_stats.as_ref()) {
+                    if !dirty.contains(p.as_str()) {
+                        if let (Some(prev), Some(&(isize, imt))) = (known.get(p), idx_stats.get(p))
+                        {
+                            if prev.1 != SMUDGED
+                                && prev.0 == isize
+                                && prev.1 == imt
+                                && !racy(imt, start)
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(test)]
+            stated_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let meta = match ktesio_model::repo_file(root, &root.join(p)) {
                 Ok(m) => m,
                 // A link that leaves the repo, or no longer resolves.
@@ -633,6 +699,8 @@ fn sync_once(
             }))
         })
         .collect();
+    #[cfg(test)]
+    STATED.set(stated_count.load(std::sync::atomic::Ordering::Relaxed));
     let mut on_disk: HashSet<&str> = paths.iter().map(String::as_str).collect();
     let mut parsed: Vec<Parsed> = Vec::with_capacity(seen.len());
     for s in seen {
@@ -2736,5 +2804,116 @@ mod tests {
             ),
             0
         );
+    }
+
+    /// int-gc2p19#ac6: `sync_with_dirty` skips `lstat` on clean tracked files
+    /// already verified by `git status`, while still catching edits, deletions,
+    /// untracked files, racy mtimes, and working outside git.
+    #[test]
+    fn sync_with_dirty_skips_lstat_on_clean_files_and_catches_all_changes() {
+        let t = Tmp::new("dirty-lstat");
+        for i in 0..20 {
+            fs::write(
+                t.0.join(format!("src/f{i}.rs")),
+                format!("pub fn item_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        git_in(&t.0, &["init", "-q"]);
+        git_in(&t.0, &["config", "user.email", "t@example.com"]);
+        git_in(&t.0, &["config", "user.name", "T"]);
+        git_in(&t.0, &["add", "src", "ktesio.toml"]);
+        git_in(&t.0, &["commit", "-qm", "start"]);
+        // Refresh git index stat cache cleanly past its mtime.
+        let old = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for i in 0..20 {
+            let f = t.0.join(format!("src/f{i}.rs"));
+            fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        git_in(&t.0, &["status", "--porcelain"]);
+
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut s = Store::open(&t.0).unwrap();
+        sync(&repo, &cfg, &mut s, false).unwrap();
+
+        // Plain sync stats every tracked file (20).
+        sync(&repo, &cfg, &mut s, false).unwrap();
+        assert_eq!(STATED.get(), 20, "plain sync stats all 20 files");
+
+        // sync_with_dirty on a clean tree skips lstat on all 20 clean files on Unix.
+        let empty = HashSet::new();
+        sync_with_dirty(&repo, &cfg, &mut s, &empty).unwrap();
+        #[cfg(unix)]
+        assert_eq!(STATED.get(), 0, "clean sync_with_dirty should stat 0 files");
+
+        // 1. Edit 1 file: only that 1 file is stat'd and parsed.
+        fs::write(t.0.join("src/f0.rs"), "pub fn item_0_edited() {}\n").unwrap();
+        let dirty_edit: HashSet<String> = ["src/f0.rs".to_string()].into_iter().collect();
+        let out = sync_with_dirty(&repo, &cfg, &mut s, &dirty_edit).unwrap();
+        assert_eq!(out.files, 1);
+        #[cfg(unix)]
+        assert_eq!(STATED.get(), 1);
+        assert_eq!(
+            n(&s, "SELECT count(*) FROM syms WHERE name='item_0_edited'"),
+            1
+        );
+
+        // 2. Delete 1 file (`git rm`): caught and removed from `files`.
+        git_in(&t.0, &["rm", "-q", "src/f1.rs"]);
+        let dirty_del: HashSet<String> = ["src/f0.rs".to_string(), "src/f1.rs".to_string()]
+            .into_iter()
+            .collect();
+        let out = sync_with_dirty(&repo, &cfg, &mut s, &dirty_del).unwrap();
+        assert_eq!(out.removed, 1);
+        assert_eq!(
+            n(&s, "SELECT count(*) FROM files WHERE path='src/f1.rs'"),
+            0
+        );
+
+        // 3. Untracked file: caught when listed in dirty.
+        fs::write(t.0.join("src/untracked.rs"), "pub fn brand_new() {}\n").unwrap();
+        let dirty_new: HashSet<String> = [
+            "src/f0.rs".to_string(),
+            "src/f1.rs".to_string(),
+            "src/untracked.rs".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let out = sync_with_dirty(&repo, &cfg, &mut s, &dirty_new).unwrap();
+        assert_eq!(out.files, 1);
+        assert_eq!(n(&s, "SELECT count(*) FROM syms WHERE name='brand_new'"), 1);
+
+        // 4. A smudged (racy) mtime is still stat'd even if not in dirty.
+        s.conn
+            .execute(
+                "UPDATE files SET mtime=?1 WHERE path='src/f2.rs'",
+                [SMUDGED],
+            )
+            .unwrap();
+        sync_with_dirty(&repo, &cfg, &mut s, &dirty_new).unwrap();
+        let restored: i64 = s
+            .conn
+            .query_row("SELECT mtime FROM files WHERE path='src/f2.rs'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_ne!(
+            restored, SMUDGED,
+            "smudged file must be re-checked even when not in dirty"
+        );
+
+        // 5. Outside git, sync_with_dirty falls back to normal lstat seamlessly.
+        let nogit = Tmp::new("dirty-nogit");
+        fs::write(nogit.0.join("src/a.rs"), "pub fn solo() {}\n").unwrap();
+        let (nr, nc) = (Repo::new(&nogit.0), Config::load(&nogit.0).unwrap());
+        let mut ns = Store::open(&nogit.0).unwrap();
+        let out = sync_with_dirty(&nr, &nc, &mut ns, &empty).unwrap();
+        assert_eq!(out.files, 1);
+        assert_eq!(STATED.get(), 1);
     }
 }

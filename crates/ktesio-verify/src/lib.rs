@@ -324,6 +324,10 @@ pub struct Changes {
     /// Staged paths with no file on disk that git does not call deleted:
     /// outside what a sparse checkout holds.
     pub sparse: Vec<String>,
+    /// All unfiltered paths reported by `git status` (including rename origins),
+    /// so `sync_with_dirty` stats every modified, staged, deleted, renamed or
+    /// untracked path while skipping clean tracked entries.
+    pub dirty: std::collections::HashSet<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -358,9 +362,13 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         // A rename no `git add` staged (its new name is only noted, with
         // `git add -N`): the old name's deletion is a change of its own.
-        if let Some(from) = from.filter(|_| xy.ends_with('R')) {
-            c.files.push(from.to_string());
+        if let Some(from) = from {
+            c.dirty.insert(from.to_string());
+            if xy.ends_with('R') {
+                c.files.push(from.to_string());
+            }
         }
+        c.dirty.insert(path.to_string());
         if xy == "??" {
             c.untracked.push(path.to_string());
         }
@@ -2452,6 +2460,7 @@ pub fn verify(
         removed,
         noted,
         sparse,
+        dirty,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -3463,7 +3472,11 @@ pub fn verify(
                 ));
             }
             if !out.sha.is_empty() {
-                let synced = ktesio_index::sync(repo, cfg, store, false);
+                let synced = if in_git {
+                    ktesio_index::sync_with_dirty(repo, cfg, store, &dirty)
+                } else {
+                    ktesio_index::sync(repo, cfg, store, false)
+                };
                 after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
             }
         } else if out.next != "stop" {
@@ -3560,7 +3573,11 @@ pub fn verify(
     let stored = stored.map(|row| out.outcome = row);
     after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
-        let synced = ktesio_index::sync(repo, cfg, store, false);
+        let synced = if in_git {
+            ktesio_index::sync_with_dirty(repo, cfg, store, &dirty)
+        } else {
+            ktesio_index::sync(repo, cfg, store, false)
+        };
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;

@@ -63,6 +63,7 @@ pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, parse, render,
     set_status, valid_id, validate, write_atomic,
 };
+pub use scan::clean_index_stats;
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
     closed_mark, date, est_tokens, framework_block, given_up, new_id, path_matches, printable,

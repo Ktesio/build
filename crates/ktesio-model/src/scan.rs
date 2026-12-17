@@ -234,6 +234,42 @@ fn mtime(_: &std::fs::Metadata) -> (i64, i64) {
     (0, 0)
 }
 
+/// `(size, mtime_ns)` of every regular, non-special, non-racy entry in
+/// `.git/index`, read in one file read without spawning git or calling `lstat`
+/// on working-tree files. `None` outside Unix, outside git, when `GIT_*`
+/// overrides are set, or for index formats the native reader skips (SHA-256,
+/// sparse, split). Callers may trust these only for paths a fresh `git status`
+/// did not report as dirty, untracked, deleted, renamed or typechanged.
+pub fn clean_index_stats(root: &Path) -> Option<HashMap<String, (i64, i64)>> {
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
+    }
+    #[cfg(unix)]
+    {
+        let idx = index(root)?;
+        let mut out = HashMap::with_capacity(idx.entries.len());
+        for e in idx.entries {
+            if e.special || e.mode & 0o170000 != 0o100000 {
+                continue;
+            }
+            let racy = if e.stat[3] == 0 {
+                e.stat[2] as i64 >= idx.at.0
+            } else {
+                (e.stat[2] as i64, e.stat[3] as i64) >= idx.at
+            };
+            if racy {
+                continue;
+            }
+            let mt = (e.stat[2] as i64) * 1_000_000_000 + (e.stat[3] as i64);
+            let sz = e.stat[5] as i64;
+            out.insert(e.path, (sz, mt));
+        }
+        Some(out)
+    }
+}
+
 /// Without Unix stat fields nothing counts as clean: every file is grepped.
 #[cfg(not(unix))]
 fn clean(_: &Path, _: &Entry, _: (i64, i64)) -> bool {
