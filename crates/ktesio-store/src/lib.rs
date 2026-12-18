@@ -491,7 +491,16 @@ fn seed_from_sibling(root: &Path, dir: &Path, path: &Path) {
                 continue;
             }
             let tmp = dir.join(format!("scan.seed-{}.tmp", std::process::id()));
-            if std::fs::copy(&scan_src, &tmp).is_ok() && std::fs::rename(&tmp, &scan_dst).is_ok() {
+            let Ok(mut src) = std::fs::File::open(&scan_src) else {
+                continue;
+            };
+            let Ok(mut dst) = std::fs::File::create_new(&tmp) else {
+                // A collision belongs to someone else. Leave it untouched.
+                break;
+            };
+            let copied = std::io::copy(&mut src, &mut dst);
+            drop(dst);
+            if copied.is_ok() && std::fs::rename(&tmp, &scan_dst).is_ok() {
                 break;
             }
             let _ = std::fs::remove_file(&tmp);
@@ -544,6 +553,9 @@ fn seed_db_from(sib_db: &Path, dir: &Path, path: &Path) -> Result<()> {
         let mut dst = Connection::open(&tmp)?;
         harden(&dst)?;
         let tx = dst.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Equal size and mtime across worktrees can hide different bytes.
+        // SMUDGED forces a local hash check while retaining reusable symbols.
+        tx.execute("UPDATE files SET mtime = -1", [])?;
         for t in SEED_CLEAR_TABLES {
             let exists: bool = tx
                 .query_row(
@@ -1030,6 +1042,13 @@ mod tests {
                 )
                 .unwrap();
             s.conn
+                .execute(
+                    "INSERT INTO syms(file, name, kind, sig, line, exported, doc) \
+                     SELECT id, 'foo', 'fn', 'fn foo()', 1, 0, '' FROM files",
+                    [],
+                )
+                .unwrap();
+            s.conn
                 .execute("INSERT INTO emb(h, v) VALUES(7, X'01020304')", [])
                 .unwrap();
             s.conn
@@ -1072,7 +1091,22 @@ mod tests {
             &main,
             &["worktree", "add", "-q", "-b", "wt1", wt1.to_str().unwrap()],
         );
+        std::fs::write(main.join(".ktesio/cache/scan"), b"scan data").unwrap();
+        let cache = wt1.join(".ktesio/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let tmp = cache.join(format!("scan.seed-{}.tmp", std::process::id()));
+        let sentinel = base.join("sentinel");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sentinel, &tmp).unwrap();
+        #[cfg(not(unix))]
+        std::fs::hard_link(&sentinel, &tmp).unwrap();
         let ws1 = Store::open(&wt1).unwrap();
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"untouched");
+        assert!(tmp.exists());
+        #[cfg(unix)]
+        assert!(is_link(&tmp));
+        assert!(!cache.join("scan").exists());
         assert!(vetted(&wt1.join(".ktesio/cache"), &ws1.path));
         let count = |s: &Store, t: &str| -> i64 {
             s.conn
@@ -1080,6 +1114,15 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(count(&ws1, "files"), 1);
+        let seeded: (i64, i64, String) = ws1
+            .conn
+            .query_row(
+                "SELECT mtime, hash, name FROM files JOIN syms ON syms.file = files.id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(seeded, (-1, 42, "foo".to_owned()));
         assert_eq!(count(&ws1, "emb"), 1);
         for t in SEED_CLEAR_TABLES {
             assert_eq!(count(&ws1, t), 0, "table {t} should be cleared");
@@ -1091,6 +1134,12 @@ mod tests {
             assert_eq!(ws1.meta(k).unwrap(), None, "meta {k} should be cleared");
         }
         drop(ws1);
+
+        // A fresh destination without a collision gets the scan bytes.
+        let fresh = base.join("fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        seed_from_sibling(&wt1, &fresh, &fresh.join(DB_FILE));
+        assert_eq!(std::fs::read(fresh.join("scan")).unwrap(), b"scan data");
 
         // 2. Unvetted sibling is skipped (remove vetting from main and wt1).
         std::fs::remove_file(main.join(".ktesio/cache").join(VETTED)).unwrap();
