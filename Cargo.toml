@@ -32,7 +32,7 @@ ktesio-verify = { path = "crates/ktesio-verify", version = "0.0.35" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "display", "preserve_order"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 memmap2 = "0.9"
 rayon = "1.12"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
