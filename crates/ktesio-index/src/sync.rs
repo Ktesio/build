@@ -2944,7 +2944,7 @@ mod tests {
 
         // Start with 16 files; first 7 export `shared_ambig` (just under AMBIGUOUS=8).
         let mut active: Vec<usize> = (0..16).collect();
-        let mut has_ambig: HashSet<usize> = (0..7).collect();
+        let mut has_ambig: std::collections::BTreeSet<usize> = (0..7).collect();
         let mut extras: HashMap<usize, &'static str> = HashMap::new();
         let mut next_id = 16usize;
         let write_file =
@@ -2997,6 +2997,7 @@ mod tests {
                         format!("uniq_{target}"),
                         "shared_ambig".into(),
                         format!("extra_{}", step % 3),
+                        format!("body_step_{step}"),
                     ];
                     write_file(
                         idx,
