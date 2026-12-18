@@ -30,13 +30,29 @@ fn job(yml: &str, name: &str) -> String {
 fn ci_tests_records_and_verify_on_macos() {
     let macos = job(&read(".github/workflows/ci.yml"), "macos");
     for want in [
-        "runs-on: macos-",
+        "runs-on: blacksmith-6vcpu-macos-26\n",
+        "run: arch -x86_64 /usr/bin/true",
         "timeout-minutes: ",
         "Swatinem/rust-cache@",
         "cargo test --locked -p ktesio-model -p ktesio-verify",
         "python3 scripts/bench-e2e.py target/debug/ktb --host solution",
     ] {
         assert!(macos.contains(want), "the macos job lacks {want:?}");
+    }
+}
+
+/// int-raa0jf#ac1: Blacksmith runs the installer and builds both Darwin targets.
+#[test]
+fn installer_and_darwin_builds_use_blacksmith() {
+    let sh = job(&read(".github/workflows/install.yml"), "sh");
+    let build = job(&read(".github/workflows/release.yml"), "build");
+    for matrix in [&sh, &build] {
+        assert!(matrix.contains("runs-on: ${{ matrix.os }}"));
+    }
+    assert!(sh.contains("os: [ubuntu-26.04, blacksmith-6vcpu-macos-26]"));
+    for arch in ["aarch64", "x86_64"] {
+        let leg = format!("{{ target: {arch}-apple-darwin, os: blacksmith-6vcpu-macos-26 }}");
+        assert!(build.contains(&leg), "missing {leg}");
     }
 }
 
@@ -100,11 +116,12 @@ fn a_release_is_installed_through_every_channel() {
     assert!(job(&yml, "which").contains("workflow_run.conclusion == 'success'"));
     let unix = job(&yml, "unix");
     for leg in [
+        "runs-on: ${{ matrix.os }}",
         "{ channel: binary, os: ubuntu-22.04 }",
         "{ channel: binary, os: ubuntu-22.04-arm }",
-        "{ channel: binary, os: macos-26 }",
+        "{ channel: binary, os: blacksmith-6vcpu-macos-26 }",
         "{ channel: binary, os: macos-26-intel }",
-        "{ channel: brew, os: macos-26 }",
+        "{ channel: brew, os: blacksmith-6vcpu-macos-26 }",
         "{ channel: cargo, os: ubuntu-26.04 }",
         "{ channel: mise, os: ubuntu-26.04 }",
         "run: sh scripts/check-release.sh \"$CHANNEL\" \"$VERSION\" \"$PREVIOUS\"",
