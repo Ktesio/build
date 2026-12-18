@@ -103,6 +103,13 @@ pub fn extract(path: &str, src: &str) -> Option<FileInfo> {
 }
 
 fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64, bool)> {
+    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let css = matches!(ext, "css" | "scss" | "less");
+    let lang = if css {
+        None
+    } else {
+        Some(Lang::for_path(path)?)
+    };
     if is_binary(src.as_bytes()) {
         return Some((
             FileInfo {
@@ -114,8 +121,7 @@ fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64,
         ));
     }
     let lines = src.lines().count() as u32;
-    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    if matches!(ext, "css" | "scss" | "less") {
+    if css {
         return Some((
             FileInfo {
                 lang: "css",
@@ -128,7 +134,7 @@ fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64,
             false,
         ));
     }
-    let lang = Lang::for_path(path)?;
+    let lang = lang.expect("non-css language checked");
     let component = matches!(ext, "vue" | "svelte");
     let script;
     let code = if component {
@@ -146,13 +152,16 @@ fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64,
             ps.set_language(&lang.language()).expect("grammar version");
             ps
         });
+        let bytes = code.as_bytes();
+        let len = bytes.len();
         let mut cb = |state: &ParseState| {
             let off = state.current_byte_offset();
-            let step = if state.has_error() && off.saturating_sub(last_off) < STALL_BYTES {
-                ERROR_STALL_WEIGHT
-            } else {
-                1
-            };
+            let step =
+                if state.has_error() && off < len && off.saturating_sub(last_off) < STALL_BYTES {
+                    ERROR_STALL_WEIGHT
+                } else {
+                    1
+                };
             last_off = off;
             work = work.saturating_add(step);
             if work >= budget {
@@ -161,8 +170,6 @@ fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64,
                 ControlFlow::Continue(())
             }
         };
-        let bytes = code.as_bytes();
-        let len = bytes.len();
         let opts = ParseOptions::new().progress_callback(&mut cb);
         match parser.parse_with_options(
             &mut |i, _| if i < len { &bytes[i..] } else { &[] },
@@ -900,6 +907,9 @@ export type Id = string;
         let mut past_boundary = vec![b' '; BINARY_SNIFF_BYTES + 1];
         past_boundary[BINARY_SNIFF_BYTES] = 0;
         assert!(!is_binary(&past_boundary));
+
+        // Unsupported extensions still return None even when bytes contain NUL.
+        assert!(extract("foo.unknown", "\0").is_none());
     }
 
     /// int-gc2p19#ac1: pathological input cancels deterministically via the
@@ -909,10 +919,10 @@ export type Id = string;
     fn pathological_input_cancels_deterministically() {
         // Deterministic printable-ASCII garbage with heavy delimiter nesting
         // (no NUL bytes) that triggers massive tree-sitter error recovery.
-        let mut bad = String::with_capacity(200_000);
+        let mut bad = String::with_capacity(1_000_000);
         let alphabet = b"(){}[]<>:;,.?!+-*/=&|^~`\"'a0\n ";
         let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-        for _ in 0..200_000 {
+        for _ in 0..1_000_000 {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
@@ -940,26 +950,49 @@ export type Id = string;
         .unwrap();
         assert_eq!(names(&good), vec![("afterBad".into(), true)]);
 
-        // A ~250 KiB valid TypeScript file (and one with a typo on line 1)
-        // completes well below the budget.
-        let mut big = String::with_capacity(260_000);
-        for i in 0..4_000 {
-            big.push_str(&format!(
-                "export function fn_{i}(x: number): number {{ return x + {i}; }}\n"
+        // A ~1 MiB valid dense Rust file completes well below the budget.
+        let mut dense_rs = String::with_capacity(1_050_000);
+        let mut i = 0usize;
+        while dense_rs.len() < 1_000_000 {
+            dense_rs.push_str(&format!(
+                "pub fn dense_{i}(a: u64, b: u64) -> u64 {{ (a.wrapping_add(b)) ^ {i} }}\n"
             ));
+            i += 1;
         }
-        let (big_info, big_work, big_cancelled) =
-            extract_bounded("src/big.ts", &big, PARSE_WORK_BUDGET).unwrap();
-        assert!(!big_cancelled, "valid file hit budget at {big_work} work");
-        assert_eq!(big_info.syms.len(), 4_000);
+        let (rs_info, rs_work, rs_cancelled) =
+            extract_bounded("src/dense.rs", &dense_rs, PARSE_WORK_BUDGET).unwrap();
+        assert!(
+            !rs_cancelled,
+            "~1 MiB dense Rust file hit budget at {rs_work} work"
+        );
+        assert_eq!(rs_info.syms.len(), i);
 
-        let typo = format!("export function broken( {{\n{big}");
+        // A ~1 MiB valid dense TypeScript file (and one with a typo on line 1,
+        // exercising EOF tree balancing without a 10x stall penalty) completes
+        // well below the budget.
+        let mut dense_ts = String::with_capacity(1_050_000);
+        let mut j = 0usize;
+        while dense_ts.len() < 1_000_000 {
+            dense_ts.push_str(&format!(
+                "export function dense_{j}(a: number, b: number): number {{ return (a + b) ^ {j}; }}\n"
+            ));
+            j += 1;
+        }
+        let (ts_info, ts_work, ts_cancelled) =
+            extract_bounded("src/dense.ts", &dense_ts, PARSE_WORK_BUDGET).unwrap();
+        assert!(
+            !ts_cancelled,
+            "~1 MiB dense TS file hit budget at {ts_work} work"
+        );
+        assert_eq!(ts_info.syms.len(), j);
+
+        let typo = format!("export function broken( {{\n{dense_ts}");
         let (typo_info, typo_work, typo_cancelled) =
             extract_bounded("src/typo.ts", &typo, PARSE_WORK_BUDGET).unwrap();
         assert!(
             !typo_cancelled,
-            "valid file with 1 typo hit budget at {typo_work} work"
+            "~1 MiB valid file with 1 typo hit budget at {typo_work} work"
         );
-        assert!(typo_info.syms.len() >= 3_999);
+        assert!(typo_info.syms.len() >= j - 1);
     }
 }

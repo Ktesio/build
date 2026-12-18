@@ -833,9 +833,9 @@ pub fn repo_file(
         target_arch = "riscv64"
     )
 ))]
-const NONBLOCK_NOCTTY: i32 = 0o4000 | 0o400;
+pub(crate) const NONBLOCK_NOCTTY: i32 = 0o4000 | 0o400;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-const NONBLOCK_NOCTTY: i32 = 0x0004 | 0x20000;
+pub(crate) const NONBLOCK_NOCTTY: i32 = 0x0004 | 0x20000;
 #[cfg(all(
     unix,
     not(any(target_os = "macos", target_os = "ios")),
@@ -850,7 +850,7 @@ const NONBLOCK_NOCTTY: i32 = 0x0004 | 0x20000;
         )
     ))
 ))]
-const NONBLOCK_NOCTTY: i32 = 0;
+pub(crate) const NONBLOCK_NOCTTY: i32 = 0;
 
 /// The bytes of a [`repo_file`], at most `max` of them: a longer file is
 /// an `InvalidInput` error, read no further than one byte past `max`.

@@ -491,12 +491,10 @@ fn seed_from_sibling(root: &Path, dir: &Path, path: &Path) {
                 continue;
             }
             let tmp = dir.join(format!("scan.seed-{}.tmp", std::process::id()));
-            if std::fs::copy(&scan_src, &tmp).is_ok() {
-                if std::fs::rename(&tmp, &scan_dst).is_ok() {
-                    break;
-                }
-                let _ = std::fs::remove_file(&tmp);
+            if std::fs::copy(&scan_src, &tmp).is_ok() && std::fs::rename(&tmp, &scan_dst).is_ok() {
+                break;
             }
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }

@@ -67,8 +67,13 @@ pub fn sibling_worktrees(root: &Path) -> Vec<PathBuf> {
                 continue;
             };
             let dot = real(&wt_gitdir).join(back.trim());
+            if dot.file_name().and_then(|s| s.to_str()) != Some(".git") {
+                continue;
+            }
             if let Some(wt_root) = dot.parent() {
-                if wt_root.join(".git").is_file() {
+                if wt_root.join(".git").is_file()
+                    && git_dir(wt_root).is_some_and(|d| real(&d) == real(&wt_gitdir))
+                {
                     push(wt_root.to_path_buf());
                 }
             }

@@ -193,7 +193,7 @@ impl TopK {
 
     /// Push `ids` (in ascending id order) sharing score `s`.
     fn push(&mut self, s: f32, ids: &[i64]) {
-        if self.k == 0 {
+        if self.k == 0 || !s.is_finite() || s <= 0.25 {
             return;
         }
         for &id in ids {
@@ -245,21 +245,47 @@ fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize, band: f32) -> Result<Ve
         }
     }
     let mut top = TopK::new(k, band);
-    let mut st = store
+    let emb_count: usize = store
         .conn
-        .prepare_cached("SELECT h, v FROM emb")
-        .map_err(st_err)?;
-    let mut rows = st.query([]).map_err(st_err)?;
-    while let Some(r) = rows.next().map_err(st_err)? {
-        let h: i64 = r.get(0).map_err(st_err)?;
-        let Some(ids) = wanted.get(&h) else {
-            continue;
-        };
-        let v = r.get_ref(1).map_err(st_err)?.as_blob().unwrap_or(&[]);
-        let s = Vector::dot(q, v);
-        #[cfg(test)]
-        SCORED.set(SCORED.get() + 1);
-        top.push(s, ids);
+        .query_row("SELECT count(*) FROM emb", [], |r| r.get::<_, i64>(0))
+        .map_err(st_err)? as usize;
+    if wanted.len().saturating_mul(8) < emb_count {
+        let mut hashes: Vec<i64> = wanted.keys().copied().collect();
+        hashes.sort_unstable();
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT v FROM emb WHERE h = ?1")
+            .map_err(st_err)?;
+        for h in hashes {
+            let Some(ids) = wanted.get(&h) else {
+                continue;
+            };
+            let mut rows = st.query([h]).map_err(st_err)?;
+            if let Some(r) = rows.next().map_err(st_err)? {
+                let v = r.get_ref(0).map_err(st_err)?.as_blob().unwrap_or(&[]);
+                let s = Vector::dot(q, v);
+                #[cfg(test)]
+                SCORED.set(SCORED.get() + 1);
+                top.push(s, ids);
+            }
+        }
+    } else {
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT h, v FROM emb")
+            .map_err(st_err)?;
+        let mut rows = st.query([]).map_err(st_err)?;
+        while let Some(r) = rows.next().map_err(st_err)? {
+            let h: i64 = r.get(0).map_err(st_err)?;
+            let Some(ids) = wanted.get(&h) else {
+                continue;
+            };
+            let v = r.get_ref(1).map_err(st_err)?.as_blob().unwrap_or(&[]);
+            let s = Vector::dot(q, v);
+            #[cfg(test)]
+            SCORED.set(SCORED.get() + 1);
+            top.push(s, ids);
+        }
     }
     Ok(top.finish())
 }
@@ -1486,6 +1512,71 @@ mod tests {
             SCORED.get(),
             2,
             "syms and files sharing h_a and h_b must be scored only once per unique hash"
+        );
+
+        // When `emb` is much larger than `wanted` (wanted.len() * 8 < emb_count),
+        // `vsearch` uses sorted PK lookups and returns the exact same ranking.
+        for extra in 1_000_i64..1_040 {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO emb(h, v) VALUES(?1, ?2)",
+                    params![extra, v_mid],
+                )
+                .unwrap();
+        }
+        SCORED.set(0);
+        let pk_top6 = vsearch(
+            &store,
+            "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
+            &q,
+            6,
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(pk_top6, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(SCORED.get(), 3);
+    }
+
+    #[test]
+    fn vsearch_ignores_nan_and_inf_corrupt_blobs() {
+        let store = Store::memory().unwrap();
+        let q = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let v_good = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let mut v_nan = Vec::with_capacity(8);
+        v_nan.extend_from_slice(&f32::NAN.to_le_bytes());
+        v_nan.extend_from_slice(&[127, 0, 0, 0]);
+        let mut v_inf = Vec::with_capacity(8);
+        v_inf.extend_from_slice(&f32::INFINITY.to_le_bytes());
+        v_inf.extend_from_slice(&[127, 0, 0, 0]);
+
+        for (h, v) in [(1_i64, v_nan), (2, v_inf), (3, v_good)] {
+            store
+                .conn
+                .execute("INSERT INTO emb(h, v) VALUES(?1, ?2)", params![h, v])
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recs(rid, id, kind, title, body, paths, tags, links, active, hash, eh) \
+                     VALUES(?1, ?2, 'decision', 't', 'b', '[]', '[]', '[]', 1, ?1, ?1)",
+                    params![h, format!("dec-{h:06}")],
+                )
+                .unwrap();
+        }
+
+        let hits = vsearch(
+            &store,
+            "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
+            &q,
+            5,
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(
+            hits,
+            vec![3],
+            "corrupt NaN/+Inf blobs must not poison TopK::best[0]"
         );
     }
 }

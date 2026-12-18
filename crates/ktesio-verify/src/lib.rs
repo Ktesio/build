@@ -2460,7 +2460,7 @@ pub fn verify(
         removed,
         noted,
         sparse,
-        dirty,
+        dirty: _,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
@@ -3472,11 +3472,7 @@ pub fn verify(
                 ));
             }
             if !out.sha.is_empty() {
-                let synced = if in_git {
-                    ktesio_index::sync_with_dirty(repo, cfg, store, &dirty)
-                } else {
-                    ktesio_index::sync(repo, cfg, store, false)
-                };
+                let synced = ktesio_index::sync(repo, cfg, store, false);
                 after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
             }
         } else if out.next != "stop" {
@@ -3573,11 +3569,7 @@ pub fn verify(
     let stored = stored.map(|row| out.outcome = row);
     after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
-        let synced = if in_git {
-            ktesio_index::sync_with_dirty(repo, cfg, store, &dirty)
-        } else {
-            ktesio_index::sync(repo, cfg, store, false)
-        };
+        let synced = ktesio_index::sync(repo, cfg, store, false);
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
     out.ms = t0.elapsed().as_millis() as u64;
