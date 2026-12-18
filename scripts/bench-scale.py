@@ -30,9 +30,11 @@ from bench_records import text, write_records
 
 TIERS = {"pr": ([400, 2000], [500, 5000]), "full": ([400, 2000, 10_000], [1000, 10_000, 50_000])}
 # {ratio name: limit}, a name being what a `ratio` line prints before its colon.
-# Empty: measured only. The change that makes a command stop growing with the
-# repo adds its ratio here, from the figures CI prints (dec-tbrb4j).
-LIMITS = {}
+# Linux CI measured 0.15x and 0.13x with the model off (dec-tbrb4j, dec-xsqfbk).
+LIMITS = {
+    "sync (new worktree) / sync (first), 5000 files": 0.5,
+    "sync (new worktree) / sync (first), 50000 files": 0.5,
+} if sys.platform == "linux" else {}
 # {"command, size axis": MB}, for the platform CI measures (dec-5zr3bq). 1.25
 # times the 31.6 MB CI's runner prints. Linux containers on a Mac read 44 to 48 MB.
 PEAK_LIMITS_MB = {"sync (first), 5000 files": 40} if sys.platform == "linux" else {}
