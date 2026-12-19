@@ -571,14 +571,36 @@ fn try_refresh(
         ));
     }
     let stamp = root.join(ktesio_hosts::STAMP_FILE);
-    let aside = stamp.with_extension("old");
-    fs::rename(&stamp, &aside).map_err(|e| format!("{}: {e}", stamp.display()))?;
-    let out = run_init(root, exe, r, dry);
-    let _ = if out.is_ok() {
-        fs::remove_file(&aside)
-    } else {
-        fs::rename(&aside, &stamp)
+    // Only use a directory we made. A previous backup may still be needed.
+    let dir = format!(".ktesio/.ktb-stamp-{}", std::process::id());
+    let backup = format!("{dir}/installed");
+    let aside = root.join(&backup);
+    fs::create_dir(root.join(&dir)).map_err(|e| format!("cannot create {dir}: {e}"))?;
+    let out = match fs::rename(&stamp, &aside) {
+        Err(e) => Err(format!(
+            "cannot set aside {}: {e}",
+            ktesio_hosts::STAMP_FILE
+        )),
+        Ok(()) => match run_init(root, exe, r, dry) {
+            Ok(()) => {
+                fs::remove_file(&aside).map_err(|e| format!("cannot remove {backup}: {e}"))?;
+                Ok(())
+            }
+            Err(init) => {
+                fs::rename(&aside, &stamp).map_err(|e| {
+                    format!("cannot restore from {backup}: {e}. {}", one_line(&init))
+                })?;
+                Err(init)
+            }
+        },
     };
+    if let Err(e) = fs::remove_dir(root.join(&dir)) {
+        let cleanup = format!("cannot remove {dir}: {e}");
+        return Err(match out {
+            Ok(()) => cleanup,
+            Err(err) => format!("{cleanup}. {}", one_line(&err)),
+        });
+    }
     out
 }
 
@@ -734,14 +756,17 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
     };
     let mut repo = Repo::discover(cwd).ok().map(|r| {
         let root = r.root;
+        let link = ktesio_model::link_out(&root, ktesio_hosts::STAMP_FILE);
         RepoOut {
-            stale: ktesio_hosts::stamp_due(&root),
+            stale: link.is_none() && ktesio_hosts::stamp_due(&root),
             root: root.display().to_string(),
             changed: 0,
             files: Vec::new(),
             skipped: 0,
             next: String::new(),
-            error: String::new(),
+            error: link
+                .map(|l| format!("{l} is a link that leads out of the repo or to nothing"))
+                .unwrap_or_default(),
         }
     });
     // Without `--init` the repo step is always `init --dry-run`.
@@ -844,7 +869,7 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
         Method::Binary => replace(&exe, &out.latest)?,
     }
     out.updated = true;
-    if let Some(r) = repo.as_mut() {
+    if let Some(r) = repo.as_mut().filter(|r| r.error.is_empty()) {
         // The new binary answers: its packaged files are the ones to match.
         let new = Some(installed_exe(&exe, m)).filter(|p| p.is_file());
         let new = new.as_deref().unwrap_or(&exe);

@@ -703,6 +703,19 @@ mod unix {
         let stamp = || std::fs::read_to_string(repo.join(STAMP)).unwrap();
         let before = stamp();
         assert!(before.starts_with(VERSION), "{before}");
+        let sentinel = repo.join(".ktesio/installed.old");
+        std::fs::write(&sentinel, "keep me").unwrap();
+        let entries = || {
+            std::fs::read_dir(repo.join(".ktesio"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let original = entries();
+        let check_cleanup = || {
+            assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "keep me");
+            assert_eq!(entries(), original);
+        };
         // As the real `init` does with files from a newer ktb.
         let refuses = format!(
             "if [ -f {STAMP} ]; then echo 'run `ktb update` first, or delete {STAMP}' >&2; exit 3; fi\n"
@@ -727,14 +740,52 @@ mod unix {
         let r = update("echo no >&2; exit 3", &["update", "--init", "--json"]);
         assert_eq!(r["error"], "no", "{r}");
         assert_eq!(stamp(), before);
+        check_cleanup();
 
         let r = update(&works, &["update", "--init", "--json"]);
         assert!(r.get("error").is_none(), "{r}");
         assert_eq!(r["changed"], 1, "{r}");
         assert_eq!(stamp(), "0.0.2 00000000\n");
-        let left = std::fs::read_dir(repo.join(".ktesio")).unwrap();
-        let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
-        assert!(!left.iter().any(|n| n == "installed.old"), "{left:?}");
+        check_cleanup();
+
+        // A directory in the stamp's place blocks recovery. Keep the original
+        // where the error says it is.
+        std::fs::write(repo.join(STAMP), &before).unwrap();
+        let r = update(
+            &format!("mkdir {STAMP}; exit 3"),
+            &["update", "--init", "--json"],
+        );
+        let left = entries();
+        let dir = left.difference(&original).next().unwrap();
+        let backup = Path::new(".ktesio").join(dir).join("installed");
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains(backup.to_str().unwrap()),
+            "{r}"
+        );
+        assert_eq!(std::fs::read_to_string(repo.join(backup)).unwrap(), before);
+    }
+
+    /// int-6215cs#ac9: a withdrawn stamp outside the repo stays untouched.
+    #[test]
+    fn a_withdrawn_stamp_linked_outside_the_repo_is_refused() {
+        let s = Sandbox::new("withdrawn-link");
+        let repo = s.repo(&ktb());
+        s.index(&[VERSION, "99.0.0 yanked"]);
+        let outside = s.0.join("outside");
+        std::fs::rename(repo.join(".ktesio"), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join(".ktesio")).unwrap();
+        let text = "99.0.0 00000000\n";
+        std::fs::write(outside.join("installed"), text).unwrap();
+        let v = s.json_in(&repo, &ktb(), &["update", "--init", "--json"]);
+        let error = v["repo"]["error"].as_str().unwrap();
+        assert!(error.contains(".ktesio is a link"), "{v}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("installed")).unwrap(),
+            text
+        );
     }
 
     /// int-6215cs#ac9: once back on the older version, `ktb update` still
