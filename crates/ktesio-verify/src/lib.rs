@@ -1952,6 +1952,15 @@ fn with_message(message: &str, generated: String) -> String {
 /// `why` for the task's own check.
 const TASK_CHECK: &str = "the task's check";
 
+/// Cached passes count too. Ignore literal shell placeholders without
+/// trying to judge what an arbitrary script tests.
+fn passed_check(r: &Ran) -> bool {
+    r.ok && r.cmd.lines().any(|line| {
+        let line = line.trim();
+        !line.starts_with('#') && !matches!(line, "" | ":" | "true" | "exit 0")
+    })
+}
+
 /// Commands by name for a flag: the first few, a long one cut, and how many
 /// more there are. The flag is in every reply while they stay out.
 fn briefly(cmds: &[&str]) -> String {
@@ -3120,6 +3129,16 @@ pub fn verify(
     if out.review.lenses.contains(&"copy") {
         out.flags
             .push("user-facing files changed: confirm the copy matches the intent".into());
+    }
+
+    // A failed warning is allowed alongside a pass, but cannot prove the
+    // task on its own. Keep any blocking failure and its retry policy.
+    if check_only && failure.is_empty() && !out.ran.iter().any(passed_check) {
+        failure = "The check task changed nothing and no applicable check passed.".into();
+        hopeless = Some(format!(
+            "use `ktb plan` with `amend: true` on slice {} to give {} a check, or set `[verify] commands` in ktesio.toml",
+            t.slice, t.id
+        ));
     }
 
     // A planned task that changed nothing did not do its work. Records are
