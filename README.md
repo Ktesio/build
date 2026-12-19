@@ -46,7 +46,9 @@ curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
 irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 ```
 
-The script upgrades a `ktb` you already have the way it was installed. Otherwise it uses Homebrew if you have `brew`, else the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo. Where no binary fits, it builds from crates.io with cargo. [Getting started](https://build.ktesio.dev/docs/getting-started/#install) has the options.
+If `ktb` on your PATH is a shim or a mise pin, the scripts stop before downloading anything. Update it with your version manager. For mise, change the pin in `mise.toml` and run `mise install`.
+
+Otherwise the script reuses the existing install method. For a fresh install it tries Homebrew if you have `brew`, then the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo. Where no binary fits, it builds from crates.io with cargo. [Getting started](https://build.ktesio.dev/docs/getting-started/#install) has the options.
 
 Or tell your coding agent:
 

@@ -2,8 +2,9 @@
 #
 #   irm https://build.ktesio.dev/install.ps1 | iex
 #
-# Installs the prebuilt x86_64 binary from GitHub Releases, checked against the
-# release's SHA256SUMS, to %LOCALAPPDATA%\Programs\ktb and adds that folder to
+# Leaves shims and mise pins to their version manager. Installs the prebuilt
+# x86_64 binary from GitHub Releases, checked against the release's SHA256SUMS,
+# to %LOCALAPPDATA%\Programs\ktb and adds that folder to
 # your user PATH. Arm64 Windows runs it under emulation. When no release can be
 # downloaded, it falls back to `cargo install ktesio-build`.
 #
@@ -19,6 +20,57 @@
   $target = 'x86_64-pc-windows-msvc'
 
   function Say($m) { [Console]::Error.WriteLine("ktb: $m") }
+
+  function Check-Path($file) {
+    if ($file -match "($miseRoot)\\(installs|shims)\\") {
+      throw "$file is managed by mise. Set the version in mise.toml and run mise install."
+    }
+    if ($file -match '\\shims\\[^\\]+$') {
+      throw "$file is a shim. Update ktb with your version manager."
+    }
+  }
+
+  # Walk from the root so a junction into shims is checked before following
+  # ktb.exe out of it. Restart at each link, including links in its target.
+  function Resolve-InstallPath($file, [switch]$CheckBinary) {
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($file)
+    for ($hop = 0; $hop -le 32; $hop++) {
+      if ($CheckBinary) { Check-Path $full }
+      $parent = [IO.Path]::GetPathRoot($full)
+      $linked = $false
+      foreach ($part in $full.Substring($parent.Length).Split('\')) {
+        $path = [IO.Path]::Combine($parent, $part)
+        try { $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] {
+          # A fresh install can have a missing directory or executable.
+          return $full
+        }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+          $links = @($item.Target)
+          if ($item.LinkType -notin 'Junction', 'SymbolicLink' -or $links.Count -ne 1 -or -not $links[0]) {
+            throw "Cannot resolve link at $path. Nothing installed."
+          }
+          $targetPath = [IO.Path]::Combine($parent, $links[0])
+          $full = [IO.Path]::GetFullPath($targetPath + $full.Substring($path.Length))
+          $linked = $true
+          break
+        }
+        $parent = $path
+      }
+      if (-not $linked) { return $full }
+    }
+    throw "Too many links resolving $file. Nothing installed."
+  }
+
+  $miseRoot = '\\mise'
+  if ($env:MISE_DATA_DIR) {
+    $data = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:MISE_DATA_DIR)
+    $realData = Resolve-InstallPath $data
+    $miseRoot += '|^' + [regex]::Escape($data.TrimEnd('\')) + '|^' + [regex]::Escape($realData.TrimEnd('\'))
+  }
+  function Check-Binary($file) {
+    $null = Resolve-InstallPath $file -CheckBinary
+  }
 
   function Install-Cargo($v) {
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
@@ -48,6 +100,7 @@
   if ($v -and -not $v.StartsWith('v')) { $v = "v$v" }
   # A ktb that cargo installed is updated with cargo, so you don't get a second copy.
   $have = Get-Command ktb -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($have) { Check-Binary $have.Source }
   $cargoBin = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }) 'bin'
   if (-not $method -and $have -and $have.Source.StartsWith($cargoBin, [StringComparison]::OrdinalIgnoreCase)) {
     Say "found $($have.Source), installed with cargo: updating it the same way"
@@ -60,6 +113,9 @@
     Install-Cargo $v; return
   }
 
+  $dir = if ($env:KTB_INSTALL_DIR) { $env:KTB_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\ktb' }
+  $exe = Join-Path $dir 'ktb.exe'
+  Check-Binary $exe
   if (-not $v) { $v = Get-Latest }
   if (-not $v) {
     if ($method) { throw "no release to download from github.com/$repo yet" }
@@ -93,13 +149,27 @@
     if ($got -ne $want) { throw "checksum mismatch for $name.zip (expected $want, got $got). Nothing installed." }
     Expand-Archive -Path $zip -DestinationPath $tmp
 
-    $dir = if ($env:KTB_INSTALL_DIR) { $env:KTB_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\ktb' }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $exe = Join-Path $dir 'ktb.exe'
-    # A running exe can't be overwritten on Windows, but it can be renamed.
-    if (Test-Path $exe) { Move-Item -Force $exe "$exe.old" }
-    Copy-Item (Join-Path $tmp "$name\ktb.exe") $exe
-    Remove-Item -Force "$exe.old" -ErrorAction SilentlyContinue
+    # Stage beside the target so even a cross-volume copy finishes before
+    # renaming a running exe. Restore it if the final rename fails.
+    $stage = "$exe.$([Guid]::NewGuid())"
+    $backup = "$stage.old"
+    try {
+      Copy-Item (Join-Path $tmp "$name\ktb.exe") $stage
+      $replace = Test-Path -LiteralPath $exe
+      if ($replace) { Move-Item -LiteralPath $exe -Destination $backup }
+      try { Move-Item -LiteralPath $stage -Destination $exe }
+      catch {
+        if ($replace) {
+          try { Move-Item -LiteralPath $backup -Destination $exe }
+          catch { throw "Could not restore $exe. The original is at $backup. $_" }
+        }
+        throw
+      }
+      if ($replace) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+    } finally {
+      Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+    }
     Say "installed $(& $exe --version) at $exe"
 
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
