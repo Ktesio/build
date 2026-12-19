@@ -624,7 +624,7 @@ fn packed(
     t0: Instant,
 ) -> Result<PackOut> {
     let budget = budget(cfg, args.tier.as_deref())?;
-    let task = planned(repo, store, args.task.trim())?;
+    let task = planned(repo, store, args.task.trim(), &said)?;
     let generation = store.generation()?;
     let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);
     if let Some(hit) = store.cached_pack(key)? {
@@ -665,10 +665,27 @@ fn pack_key(
     ) as i64
 }
 
+/// The intent a task pack or headless prompt can cite. A status move keeps
+/// the checks, but a rewrite can change the meaning of the same check id.
+pub fn task_intent(repo: &Repo, task: &Task) -> Result<String> {
+    let (records, _) = repo.load(&Kind::ALL)?;
+    if let Some(live) = ktesio_model::stranded(&records, &task.intent) {
+        return Err(Error::usage(format!(
+            "task {} is stranded. Slice {} was planned for {}, rewritten as {live}. Close it with `ktb plan --close {}` and plan {live}",
+            task.id, task.slice, task.intent, task.slice
+        )));
+    }
+    Ok(ktesio_model::status_head(&records, &task.intent).to_owned())
+}
+
 /// The planned task `text` names (`tsk-` and six characters, as verify
-/// reads it), with its slice's intent followed to the live record when the
-/// intent was restated since the plan. Not a task id: None.
-fn planned(repo: &Repo, store: &Store, text: &str) -> Result<Option<Task>> {
+/// reads it), following only status moves. Not a task id: None.
+fn planned(
+    repo: &Repo,
+    store: &Store,
+    text: &str,
+    said: &ktesio_index::Said,
+) -> Result<Option<Task>> {
     if !(text.len() == 10 && text.starts_with("tsk-")) {
         return Ok(None);
     }
@@ -685,10 +702,12 @@ fn planned(repo: &Repo, store: &Store, text: &str) -> Result<Option<Task>> {
             })
             .ok();
         if live == Some(false) {
-            let (records, _) = repo.load(&Kind::ALL)?;
-            if let Some(head) = ktesio_model::heads(&records).get(&t.intent) {
-                t.intent = head.clone();
-            }
+            t.intent = task_intent(repo, &t)?;
+        } else if said.stale.is_some() || said.warning.is_some() {
+            // A skipped sync can leave the old intent active and its pack
+            // cached. Check for a rewrite, but keep the indexed checks if
+            // a status move hasn't reached the index yet.
+            task_intent(repo, &t)?;
         }
     }
     Ok(Some(t))

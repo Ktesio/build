@@ -205,16 +205,17 @@ fn prompt(repo: &Repo, t: &ktesio_guard::Task, pack: &str, failure: &str) -> Res
     if !t.check.is_empty() {
         p.push_str(&format!("Done when this passes: `{}`\n", t.check));
     }
-    if !t.intent.is_empty() && !t.acs.is_empty() {
-        // The id a status move gave the intent, as verify will ask for (#265).
-        let (intents, _) = repo.load(&[ktesio_model::Kind::Intent])?;
-        let intent = ktesio_model::status_head(&intents, &t.intent);
+    if !t.intent.is_empty() {
+        // The runner packs free text, so check the task here even without citations.
+        let intent = ktesio_context::task_intent(repo, t)?;
         let ids: Vec<String> = t
             .acs
             .iter()
             .map(|a| format!("{intent}#{}", ktesio_model::ac_bare(a)))
             .collect();
-        p.push_str(&format!("Cover these acceptance checks with tests that cite each id in a test name or comment: {}\n", ids.join(", ")));
+        if !ids.is_empty() {
+            p.push_str(&format!("Cover these acceptance checks with tests that cite each id in a test name or comment: {}\n", ids.join(", ")));
+        }
     }
     for a in &t.asms {
         if let Some(r) = repo.get(a)? {
