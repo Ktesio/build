@@ -138,7 +138,7 @@ Markers and skipped tests count in code only: docs folders, Markdown and text fi
 | Assumptions | each open assumption, with its confidence, how much of its leash is used and how many commits are built on it. The most used come first, 10 at most |
 | Drift | what `ktb check` finds in its default scope. See [Check for drift](#check-for-drift) |
 | Open questions | the `question` records waiting for a person, 5 at most |
-| To learn from | failed attempts: tasks that needed a retry, an escalation or a stop, grouped by kind, tier and what failed. The `ktb-learn` skill turns them into lessons or controls |
+| To learn from | failed attempts: tasks that needed a retry, an escalation or a stop, grouped by kind, tier and what failed. If a Node summary precedes a failing suite, digest skips zero failures and prefers the later assertion. The `ktb-learn` skill turns them into lessons or controls |
 | Cost | tokens per tier, with the planning and rolled-back shares. See [What digest reports](@/docs/budgets.md#what-digest-reports) |
 | Suggested actions | what to do next, 5 at most |
 
