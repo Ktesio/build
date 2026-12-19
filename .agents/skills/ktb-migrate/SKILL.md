@@ -1,20 +1,29 @@
 ---
 name: ktb-migrate
-description: "Move a repo that uses BMAD or SpecKit over to Ktesio Build records, keeping every spec, story, PRD, architecture note and clarification. Use when the user wants to switch frameworks or import existing specs."
+description: "Switch from BMAD or SpecKit to Ktesio Build or import existing specs, stories, PRDs, architecture notes and clarifications as records."
 ---
 
 # ktb-migrate
 
-Import is Rust only, no model calls. It never deletes documents.
+Rust imports without model calls or deleting documents. Preview even after an earlier migration. Newer ktb may read more.
 
-Migrated on an older ktb? Dry-run first after updating: a newer import reads more. An epics.md story already kept as a hand-written intent (its title opens `N.M:` or `KEY-N.M:` and shares a word with the story's, or its `ref` names the story) is listed in `matched` and stays as it is; its epic depends on it. So is a PRD part whose `FR-n` opens the title of a hand-written intent with a `ref` to the PRD. So is a deferred-work entry already an intent whose `ref` or body names the ledger and the entry's bold lead. Copies an earlier import made: retire them with one `history` decision that supersedes each (`ktb record decision --tag history`, one `--supersedes ID` per copy); the next import moves the epics onto the hand-written intents. `--only PATH` (repeatable) imports some documents.
+1. Run `ktb import --dry-run --json`. For `behind`, ask the user to pull from upstream first. For `newer`, the repo used a newer ktb. Ask them to update first (`ktb update` or the mise pin). In either case use `--force` only with user approval. If exit 2 names both frameworks, ask which is live and pass `--from bmad` or `--from speckit`. Repeat `--only PATH` to select documents.
+   Summarise `counts` and `by_type` in one line. Flag odd `folders`, `tracker` keys without files or vice versa, `skipped`, `stale`, `kept` and `unpinned` (commit first or use `--source-ref`).
+2. Show `statuses.unmatched` (words outside configured `[[status]]`, no status tag) and `statuses.adopted` (first BMAD import without `[[status]]` writes these to ktesio.toml, `needs_ktb` means older ktb refuses the repo). Define `[[status]]` first for custom statuses or aliases instead of adoption. `--no-statuses` keeps the built-in four.
+3. Run `ktb import --json`. Each record keeps a `source` link. Reruns skip unchanged sources and supersede changes.
+   - Specs, PRDs, epics and stories become intents with every `acN:` (source numbers kept) and a `status-*` tag. Long sets of checks split into `part` intents the parent depends on. One `history` decision supersedes dropped documents.
+   - Deferred entries become `deferred` intents, done if closed (`RESOLVED` or a `resolved: <what> <date>` line).
+   - Architecture, ADRs, plans, research, constitution, change proposals, course corrections, `_bmad/custom` overrides and answered clarifications become decisions. Open clarifications become questions and API contracts become contracts.
+4. Run `ktb check --json`. Send `dropped` findings (source rejected or superseded without replacement) to ktb-check.
+5. Check the two key intents with `ktb recall <id> --full`. Ask before superseding `stale` records. If checks went missing, supersede the intent with all checks written out.
+6. Optional cleanup removes only scaffolding and the framework's AGENTS.md or CLAUDE.md block (`rules_block`), never specs, docs or `kept` folders. Run `ktb import --cleanup --dry-run --json`. Show `references` to removed paths in tracked files (scripts, CI) and fix or drop those uses first. Only with user approval run `ktb import --cleanup --json`.
+7. If `ktb doctor --json` still reports `rules conflict` (no cleanup or missing end marker), Ktesio Build defers to the named file's framework block. Ask before removing the framework block. Only with consent, delete it from start to end marker and run `ktb init`. If the end is unclear, stop and ask.
 
-1. Preview: `ktb import --dry-run --json`. If it has `behind`, the checkout is older than its upstream: ask the person to pull first; pass `--force` to later imports only on their yes. If it has `newer`, this ktb is older than the one that set the repo up: ask the person to update ktb (`ktb update`, or the mise pin) first, same `--force` rule. If it exits 2 naming both BMAD and SpecKit, ask the person which one is live then pass `--from bmad` or `--from speckit`. Summarise `counts` and `by_type` in one line. Name what needs the person: odd `folders`, `tracker` keys without a file or files without a key, `skipped`, `stale`, `kept`, `unpinned` (commit first, or pass `--source-ref`).
-2. Statuses: in a repo with `[[status]]`, `statuses.unmatched` lists source words no status names (those records get no status tag). On a first BMAD import with no `[[status]]`, `statuses.adopted` lists the statuses it will write to ktesio.toml (`needs_ktb`: older ktb then refuses the repo); show both to the person. To use other statuses or aliases, write the `[[status]]` table first (the import then adopts nothing and matches against yours); `--no-statuses` keeps the built-in four.
-3. Run: `ktb import --json`. Specs, PRDs, epics and stories become intents with every `acN:` check (source numbers kept) and a `status-*` tag; a document with more checks than one record holds becomes `part` intents its intent depends on; a dropped document arrives superseded by one `history` decision; deferred-work entries become intents tagged `deferred`, done when marked closed (`RESOLVED`, or a `resolved: <what> <date>` line); architecture, ADRs, plans, research, the constitution, change proposals, course corrections and `_bmad/custom` overrides become decisions; answered clarifications become decisions and open ones questions; API contracts become contracts. Each keeps a `source` link: a rerun skips what is there and supersedes what changed.
-4. Check: `ktb check --json`. `dropped` findings (source marks a record rejected or superseded, nothing replaced) go to ktb-check.
-5. Spot-check the two most important intents with `ktb recall <id> --full`. If an intent lost its checks, supersede it with them written out. Ask before superseding `stale` records.
-6. Cleanup is optional. It removes only scaffolding and the framework's own block in AGENTS.md or CLAUDE.md (`rules_block`), never specs, docs or `kept` folders. First `ktb import --cleanup --dry-run --json`: show the person `references` (tracked files such as scripts and CI that mention a path it removes) and fix or drop those uses. With their yes, `ktb import --cleanup --json`.
-7. Rules: if `ktb doctor --json` still shows `rules conflict` (no cleanup, or no end marker), the file it names holds the BMAD or SpecKit block and the Ktesio Build block defers to it. With the person's yes, delete that block from its start marker to its end marker, then run `ktb init`.
+`matched` keeps hand-written intents for:
+- epics.md stories named by `ref` or sharing a title word with an intent whose title starts with `N.M:` or `KEY-N.M:`. The epic depends on them.
+- PRD parts with `FR-n` opening the intent title and `ref` naming the PRD.
+- Deferred entries whose ledger and bold lead appear in `ref` or body.
 
-Reply in at most 6 lines: counts by kind, questions, check result, next step `/ktb-build <intent id>`.
+Retire prior imported copies with one `ktb record decision --tag history`, one `--supersedes ID` per copy. The next import redirects epics to hand-written intents.
+
+Reply in 6 lines max with counts by kind, questions, check result and next step `/ktb-build <intent id>`.

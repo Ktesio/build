@@ -7,6 +7,102 @@ use ktesio_model::est_tokens;
 const SKILL_MAX: usize = 1_200;
 const SCHEMAS_MAX: usize = 1_500; // all 9 tools together once they ship
 const TOOLS_PLANNED: usize = 9;
+const INSTALL: &str = include_str!("../../../docs/static/install.md");
+
+fn skill(name: &str) -> &'static str {
+    ktesio_hosts::SKILLS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap()
+        .1
+}
+
+/// int-h5gre5#ac1: measure headroom separately from the hard budgets.
+#[test]
+fn schema_and_guide_headroom() {
+    let tools = ktesio_mcp::tools();
+    assert_eq!(tools.as_array().unwrap().len(), TOOLS_PLANNED);
+    let schemas = est_tokens(&tools.to_string());
+    let build = est_tokens(skill("ktb-build"));
+    let migrate = est_tokens(skill("ktb-migrate"));
+    let install = est_tokens(INSTALL);
+    assert!(
+        schemas <= 1400 && build.max(migrate).max(install) <= 1100,
+        "estimated tokens: schemas {schemas}/1400, build {build}/1100, migrate {migrate}/1100, install {install}/1100"
+    );
+}
+
+fn requires(name: &str, body: &str, instructions: &[&str]) {
+    for instruction in instructions {
+        assert!(body.contains(instruction), "{name} lacks {instruction:?}");
+    }
+}
+
+/// int-h5gre5#ac2: keep routing, cancellation and commit recovery explicit.
+#[test]
+fn build_routes_and_recovers_without_bypassing_verify() {
+    requires(
+        "ktb-build",
+        skill("ktb-build"),
+        &[
+            "`needs_triage`",
+            "`ktb-triage`",
+            "`subagent`",
+            "`exec`",
+            "`inline`",
+            "end the turn",
+            "tagged `unattended`",
+            "do not verify them again",
+            "`verify {task, commit: true, tokens}`",
+            "`retry`",
+            "`escalate`",
+            "`stop`",
+            "On `verify cancelled`, stop and report without retrying",
+            "`left_out`",
+            "`pause`",
+            "`git add` only the task's files",
+            "Never skip verify",
+            "never commit by hand",
+        ],
+    );
+}
+
+/// int-h5gre5#ac2: dry runs and user approval precede destructive or user-level changes.
+#[test]
+fn migration_and_install_keep_consent_and_refusal_rules() {
+    requires(
+        "ktb-migrate",
+        skill("ktb-migrate"),
+        &[
+            "`ktb import --dry-run --json`",
+            "`behind`",
+            "`newer`",
+            "`--force` only with user approval",
+            "Ask before superseding `stale` records",
+            "`ktb import --cleanup --dry-run --json`",
+            "`references`",
+            "Only with user approval run `ktb import --cleanup --json`",
+            "Ask before removing the framework block",
+        ],
+    );
+    requires(
+        "install.md",
+        INSTALL,
+        &[
+            "Never use sudo",
+            "stop and show",
+            "Unsupported host? Tell the user and stop",
+            "Ask before installing Rust",
+            "Ask before editing the user's shell profile",
+            "pre-approves all nine Ktesio Build tools",
+            "default_tools_approval_mode = \"approve\"",
+            "Only with user approval run `ktb init --yes`",
+            "don't commit unless asked",
+            "`ktb doctor` exits 0",
+            "fix the `no` row",
+        ],
+    );
+}
 
 #[test]
 fn skills_and_agents_fit() {
@@ -99,9 +195,8 @@ fn always_loaded_rules_fit() {
 /// skill budget, and it must list every host `init` takes.
 #[test]
 fn install_guide_fits_and_lists_every_host() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/static/install.md");
-    let guide = std::fs::read_to_string(path).expect("docs/static/install.md");
-    let t = est_tokens(&guide);
+    let guide = INSTALL;
+    let t = est_tokens(guide);
     assert!(t < SKILL_MAX, "install.md: ~{t} tokens, budget {SKILL_MAX}");
     for h in ktesio_hosts::Host::ALL {
         let row = format!("| {} | `{}` |", h.label(), h.key());

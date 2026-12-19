@@ -1,14 +1,14 @@
 # ktesio-build
 
-> Ktesio Build gives AI coding agents project memory, context packs, model routing and verification. It isn't an agent: it adds skills, tier agents and an MCP server to the host you already run. One binary, `ktb`. Apache-2.0.
+> Ktesio Build adds project memory, context packs, model routing and verification to your coding host through skills, tier agents and an MCP server. One Apache-2.0 binary, `ktb`.
 
-For a coding agent whose user asked it to install Ktesio Build. If you were given a summary of this file, fetch the exact text first: `curl -fsSL https://build.ktesio.dev/install.md`.
+Only proceed if the user requested installation. Given a summary? Fetch the exact guide with `curl -fsSL https://build.ktesio.dev/install.md`.
 
-OBJECTIVE: `ktb` is installed, and the user's repo is set up for the host they use.
+OBJECTIVE: Install `ktb` and set up the user's repo for their host.
 
 DONE WHEN: `ktb doctor` exits 0 in the repo root.
 
-Never use sudo. Ask the user only where a step says so. If a step fails in a way this file doesn't cover, stop and show the user the error as printed.
+Never use sudo. Ask only where instructed. On unlisted errors, stop and show the exact error.
 
 ## 1. Check your host
 
@@ -20,57 +20,49 @@ Never use sudo. Ask the user only where a step says so. If a step fails in a way
 | ZCode | `zcode` |
 | OpenCode | `opencode` |
 
-T3 Code runs Claude Code or Codex underneath: use that one's key.
+For T3 Code use the underlying Claude Code or Codex key.
 
-Any other host, such as Cursor or Gemini CLI, isn't supported yet. Tell the user, and go on only if they want the repo set up for a supported host they also use.
+Unsupported host? Tell the user and stop unless they request setup for a supported host they also use.
 
 ## 2. Install ktb
 
-Skip this step if `ktb --version` already works.
+Skip if `ktb --version` works. Allow 10 minutes for a source build.
 
 ```sh
-curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
-irm https://build.ktesio.dev/install.ps1 | iex         # Windows, in PowerShell
+curl -fsSL https://build.ktesio.dev/install.sh | sh  # macOS/Linux
+irm https://build.ktesio.dev/install.ps1 | iex       # Windows PowerShell
 ```
 
-The script picks the method for this machine: Homebrew when brew has the formula; else the prebuilt binary from GitHub Releases, checked against `SHA256SUMS`, in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\ktb`, added to the user PATH); else `cargo install --locked ktesio-build` from crates.io.
+The script tries Homebrew if the formula exists, then a GitHub Releases binary checked against `SHA256SUMS` in `~/.local/bin` (Windows adds `%LOCALAPPDATA%\Programs\ktb` to user PATH). Without a matching download it runs `cargo install --locked ktesio-build` from crates.io.
 
-- Where no prebuilt binary fits, or no release can be downloaded yet, it builds with cargo. That takes minutes: give the command a 10-minute timeout.
-- If it stops with `cargo isn't installed`, the build needs Rust 1.90+. Ask the user before installing Rust (https://rustup.rs), then run the script again.
-
-Then run `ktb --version`. If the shell can't find `ktb`, it is in `~/.local/bin` or `~/.cargo/bin` (Windows: open a new terminal). Hosts start the MCP server as `ktb mcp`, so `ktb` must be on PATH:
-
-- For your own commands, prefix them: `PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" ktb ...`
-- The user's shell profile needs that folder too. Ask before you edit it, or put the line in your report.
+- `cargo isn't installed` means the build needs Rust 1.90+. Ask before installing Rust (https://rustup.rs), then rerun the script.
+- Check `ktb --version`. Hosts need `ktb` on PATH for `ktb mcp`. If missing, open a new Windows terminal or prefix commands with `PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"`. Ask before editing the user's shell profile or report the needed PATH line.
 
 ## 3. Set up the repo
 
 ```sh
-cd <repo root>    # the folder that holds .git
+cd <repo root>  # contains .git
 ktb init
 ```
 
-`init` detects the hosts on this machine and writes inside the repo: `ktesio.toml`, `.ktesio/`, skills in `.agents/skills/`, each host's agents and MCP entry, and a marked block in `AGENTS.md` (plus an `@AGENTS.md` import in `CLAUDE.md` for Claude Code). Text outside the markers stays as it is, and running `init` again is safe. The reply is JSON.
+`init` detects hosts and writes `ktesio.toml`, `.ktesio/`, `.agents/skills/`, host agents, MCP entries and a marked `AGENTS.md` block (Claude Code imports `@AGENTS.md` in `CLAUDE.md`). Text outside markers stays intact. Reruns are safe.
 
-- Exit 3 with `no supported host found`: run `ktb init --host <key>` with your key from step 1.
-- A step with `"state": "skipped"` is a user-level file, such as a Codex tier profile in `~/.codex/`. Ask the user, then run `ktb init --yes`.
-- Pass any `hints` on to the user.
+For a new Codex MCP entry, `default_tools_approval_mode = "approve"` pre-approves all nine Ktesio Build tools, including tools that run commands and commit changes.
+
+Read the JSON reply.
+
+- Exit 3 with `no supported host found`? Run `ktb init --host <key>` from step 1.
+- Review `"state": "skipped"` with the user. For user-level files such as Codex tier profiles in `~/.codex/`, ask first. Only with user approval run `ktb init --yes`.
 
 ## 4. Verify
 
-```sh
-ktb doctor
-```
-
-Exit 0 means done. Exit 3 means `config`, `on PATH` or `mcp server` under `ktesio` is `no`: fix that row (for `on PATH`, see step 2) and run it again. Rows that are `partial`, and rows for hosts the user doesn't run, are fine: `fallback` says what Ktesio Build does instead.
+Run `ktb doctor`. Exit 0 means done. On exit 3 fix the `no` row under `ktesio` (`config`, `on PATH` per step 2, or `mcp server`) and rerun. Ignore unused hosts and `partial` rows. See `fallback` for alternatives.
 
 ## 5. Report to the user
 
-- The version, where `ktb` was installed and by which method.
-- The files `init` created, from `steps`. The user reviews and commits them; don't commit unless asked.
-- Restart the host session to load the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a trusted project.
-- Start any change with the `ktb-build` skill (`/ktb-build <change>` in Claude Code, `$ktb-build <change>` in Codex); `ktb-help` when unsure.
-- Anything you skipped, and any PATH line they still need.
-- `ktb update` updates `ktb`; then `ktb init` refreshes this repo's skills. Docs: https://build.ktesio.dev/docs/getting-started/
+- Give version, location, method, files from `steps`, `hints`, skipped items and outstanding PATH changes. Leave review and commits to the user (don't commit unless asked).
+- Restart the session to load skills and MCP. Claude Code asks once to approve `ktesio`. Codex loads `.codex/config.toml` only in trusted projects.
+- Start changes with `ktb-build` (Claude Code `/ktb-build <change>`, Codex `$ktb-build <change>`). Use `ktb-help` if unsure.
+- Update with `ktb update`, then refresh repo skills with `ktb init`. See https://build.ktesio.dev/docs/getting-started/
 
-EXECUTE NOW: do steps 1 to 5. Done when `ktb doctor` exits 0 in the repo root.
+EXECUTE NOW: Follow steps 1–5 until `ktb doctor` exits 0 or a step tells you to stop.
