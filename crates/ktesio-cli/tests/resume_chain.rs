@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 struct Chain {
     dir: PathBuf,
     slice: String,
-    ids: [String; 3],
+    ids: Vec<String>,
 }
 
 impl Drop for Chain {
@@ -22,7 +22,7 @@ impl Drop for Chain {
 }
 
 impl Chain {
-    fn stopped(name: &str, whole_slice: bool) -> Self {
+    fn planned(name: &str, with_d: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("ktb-chain-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let mut r = Self {
@@ -37,7 +37,6 @@ impl Chain {
         r.git(&["config", "user.name", "Test"]);
         r.git(&["config", "user.email", "test@example.com"]);
         r.git(&["config", "commit.gpgSign", "false"]);
-        r.ktb(&["init", "--host", "claude"], "", 0);
         fs::write(
             r.dir.join("repo/ktesio.toml"),
             r#"
@@ -48,6 +47,7 @@ cmd = "sh host.sh"
 "#,
         )
         .unwrap();
+        r.ktb(&["init", "--host", "claude"], "", 0);
         fs::write(
             r.dir.join("repo/host.sh"),
             r#"
@@ -61,14 +61,29 @@ echo "ktesio-usage: 100 0.01"
         fs::write(r.dir.join("repo/other.txt"), "original").unwrap();
         r.git(&["add", "-A"]);
         r.git(&["commit", "-qm", "start"]);
-        let plan = json!({"tasks": [
-            {"goal":"Add A", "files":["f0"], "check":"test -f ../ready"},
-            {"goal":"Add B", "files":["f1"], "check":"test -f f0", "depends":[0]},
-            {"goal":"Add C", "files":["f2"], "check":"test -f f1", "depends":[1]}
-        ]});
+        let mut tasks = vec![
+            json!({"goal":"Add A", "files":["f0"], "check":"test -f ../ready"}),
+            json!({"goal":"Add B", "files":["f1"], "check":"test -f f0", "depends":[0]}),
+            json!({"goal":"Add C", "files":["f2"], "check":"test -f f1", "depends":[1]}),
+        ];
+        if with_d {
+            tasks
+                .push(json!({"goal":"Add D", "files":["f3"], "check":"test -f f2", "depends":[2]}));
+        }
+        let plan = json!({"tasks": tasks});
         let p = r.ktb(&["plan"], &plan.to_string(), 0);
         r.slice = p["slice"].as_str().unwrap().into();
-        r.ids = std::array::from_fn(|i| p["tasks"][i]["id"].as_str().unwrap().into());
+        r.ids = p["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().into())
+            .collect();
+        r
+    }
+
+    fn stopped(name: &str, whole_slice: bool) -> Self {
+        let r = Self::planned(name, false);
         let target = if whole_slice { &r.slice } else { &r.ids[0] };
         let v = r.ktb(&["run", target], "", 1);
         assert_eq!(v["tasks"][0]["status"], "stopped", "{v}");
@@ -224,4 +239,30 @@ fn targeting_a_dependent_cannot_bypass_the_stopped_prerequisite() {
         assert_statuses(&v, &["skipped"]);
         assert_eq!(r.calls(), "");
     }
+}
+
+/// int-a77wpn#ac2
+#[test]
+fn skipping_a_stopped_task_preserves_its_own_block_after_an_upstream_retry() {
+    let r = Chain::planned("independent-stops", true);
+    let [a, _, c, d] = r.ids.as_slice() else {
+        panic!("expected four tasks")
+    };
+    // C fails its check before A has run. A then stops independently.
+    for id in [c, a] {
+        assert_statuses(&r.ktb(&["run", id], "", 1), &["stopped"]);
+    }
+    let calls = r.calls();
+    assert_statuses(&r.ktb(&["run", c], "", 1), &["skipped"]);
+    let status: String = r
+        .db()
+        .query_row("SELECT status FROM tasks WHERE id=?1", [c], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "stopped");
+    fs::write(r.dir.join("ready"), "").unwrap();
+    assert_statuses(&r.ktb(&["run", a], "", 0), &["done"]);
+    assert_statuses(&r.ktb(&["run", d], "", 1), &["skipped"]);
+    assert_eq!(r.calls(), format!("{calls}0\n"));
 }

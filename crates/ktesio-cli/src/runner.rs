@@ -369,11 +369,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         }
         if skip {
             tr.status = "skipped".into();
+            // A task's own stop still blocks its dependents after the upstream retry.
             if !a.dry_run {
                 store
                     .conn
                     .execute(
-                        "UPDATE tasks SET status='skipped' WHERE id=?1",
+                        "UPDATE tasks SET status='skipped' WHERE id=?1 AND status!='stopped'",
                         params![row.id],
                     )
                     .map_err(|e| Error::env(e.to_string()))?;
