@@ -43,17 +43,37 @@ def audit(git):
     for name in ("getting-started", "how-it-works"):
         contains(page(name), "(@/docs/planning.md#change-direction-mid-build)")
 
-    # Partial only. Planning carries the close refusals missing from Budgets.
-    agents = page("agents")
-    for heading in ("Plan output", "Verify output"):
-        contains(section(agents, heading), "`moved`", "`slice_intent`")
-    contains(planning, "coverage threshold", "slice is stranded",
-             "A re-plan that names another intent is refused", "already reverted")
-    contains(page("status"), "`left.slice`", "`planned`, `stopped`")
+    # int-p8efsw#ac3 — check each claim on the page that owns it.
+    def current(name):
+        return (ROOT / DOCS / f"{name}.md").read_text()
+
+    for read in (page, current):
+        agents = read("agents")
+        for heading in ("Plan output", "Verify output"):
+            contains(section(agents, heading), "`moved`", "`slice_intent`")
+        plan = read("planning")
+        contains(section(plan, "Checks are vetted, not run"), "coverage threshold")
+        contains(section(plan, "Re-planning"), "slice is stranded",
+                 "A re-plan that names another intent is refused")
+        contains(section(plan, "Close a slice"), "already reverted", "A refused revert")
+        contains(section(read("status"), "What status --left lists"),
+                 "`left.slice`", "`planned`, `stopped`")
+        contains(section(read("verification"), "Reject and revert"),
+                 "reverts every commit", "uncommitted changes to tracked files",
+                 "revert, cherry-pick, merge or rebase", "Commit or stash",
+                 "ignored local file", "`git revert` command to run by hand")
+
     contains(page("budgets"), "`wasted_share`", "ktb plan --close SLICE --revert SHA")
-    contains(section(page("verification"), "Reject and revert"),
-             "reverts every commit", "revert, cherry-pick, merge or rebase")
-    print("OPEN #292: Budgets omits close refusal rules")
+    print(f"Historical #292 ({FIX}): OPEN — Budgets omitted close refusal rules")
+    contains(section(current("budgets"), "What digest reports"),
+             "`wasted_share`", "`ktb plan --close SLICE --revert SHA`",
+             "`ktb reject ASM --revert`", "only the named commits", "every commit",
+             "already reverted", "does not close the slice", "preserve the records", "no revert commit",
+             "Neither command reverts merge commits", "ignored files", "uncommitted changes to tracked files",
+             "revert, cherry-pick, merge or rebase", "Commit or stash",
+             "(@/docs/planning.md#back-out-what-a-slice-committed)",
+             "(@/docs/verification.md#reject-and-revert)")
+    print("Current docs: PASS — reply fields, warnings and rollback refusals")
 
     # int-p8efsw#ac4
     search = page("search")
@@ -96,8 +116,7 @@ def audit(git):
     # int-66hah2#ac4 — #295 described both groups but omitted two field labels.
     for name in ("records", "cli", "agents"):
         contains(page(name, "d2e73709"), "`built_on`", "cite", "paths")
-        current = (ROOT / DOCS / f"{name}.md").read_text()
-        paragraph = next(p for p in current.split("\n\n") if "`built_on`" in p)
+        paragraph = next(p for p in current(name).split("\n\n") if "`built_on`" in p)
         contains(paragraph, "`commits` lists commits that touch the decision's paths and cite it",
                  "`path_only` counts commits that touch those paths without citing it")
 

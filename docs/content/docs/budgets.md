@@ -57,7 +57,7 @@ Ktesio Build's own prompt cost has ceilings too, checked in CI by `crates/ktesio
 | --- | --- |
 | `cost` | one row per tier: `tier`, `tasks`, `first_try` and `tokens`. `tasks` counts verified attempts on that tier, and `first_try` the ones that passed first time |
 | `planning_share` | planning tokens over all tokens. Planning tokens are what the host passed to `plan` as `tokens` |
-| `wasted_share` | tokens spent on work that was later rolled back, over all tokens. Work is rolled back when you reject the assumption it was built on, or when you revert its commits with `ktb plan --close SLICE --revert SHA` |
+| `wasted_share` | tokens spent on reverted slice commits or work built on rejected assumptions, over all tokens |
 | `estimated` | true when any count is an estimate. The table in `text` then has an `Estimated` column |
 | `estimated_tasks`, `estimated_tokens` | on each tier's row: how many of its attempts, and how many of its tokens, are estimates |
 
@@ -77,6 +77,15 @@ Estimated: the tier's default figure, for tasks with no count reported.
 `all` means every attempt on that tier is an estimate. When no count is an estimate, the column and the line under the table are left out.
 
 The rest of the digest is in [Status, digest and settling](@/docs/status.md#digest).
+
+### What counts as rolled back
+
+- [Close a slice](@/docs/planning.md#back-out-what-a-slice-committed) with `ktb plan --close SLICE --revert SHA` to undo only the named commits. Repeat `--revert` for each one. The command refuses an unknown slice, unknown or ambiguous SHAs, commits outside the slice and commits already reverted. A refusal does not close the slice. Closing alone undoes nothing.
+- [Reject an assumption](@/docs/verification.md#reject-and-revert) with `ktb reject ASM --revert` to undo every commit tagged with that assumption. Without `--revert`, the code stays but the tokens still count as wasted.
+
+Both commands preserve the records in `.ktesio/` and group the changes they undo into one commit. If no commits cite the assumption, `reject` still writes a decision but makes no revert commit.
+
+Both refuse to revert commits if you have uncommitted changes to tracked files or a revert, cherry-pick, merge or rebase in progress. Commit or stash changes and finish or abort the operation first. Neither command reverts merge commits or overwrites ignored files. If a conflict leaves a rejection decision on disk, follow the error's `git revert` command. Run the repo's checks after reverting.
 
 ## Spend caps
 
