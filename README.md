@@ -150,6 +150,8 @@ A tool that sits in every session has to be cheap to keep there. CI fails a chan
 | Each skill or agent file | under 1,200 tokens | |
 | Line coverage of the workspace | at least 90% | 96% |
 
+`ktb pack` counts the complete Markdown, including headings, against the [tier budget](https://build.ktesio.dev/docs/context/#tier-budgets). If even the task summary and applicable controls cannot fit, it reports the minimum budget you need.
+
 The 400-record `status` figures are CPU time: hosted CI runners print 5 to 12 ms, and the median of 13 runs on 13 December 2026, a release build on an Apple silicon Mac under load, was 28 ms. The same work costs three to five times the CPU on macOS, so the limit there is 80 ms. CI also prints, with no limit, the CPU time of `ktb recall <id>` on the same records (15 ms on macOS).
 
 It also prints, with no limit yet, the CPU time of a `ktb sync` with nothing to do in the 100k-line repo with the same 400 records (17 ms, median of 9 runs), and how long eight `ktb recall --text` calls started at once take until the last answers (69 ms, against 35 ms for one call alone in the same run), the median of three runs of `BENCH_PACK_RUNS=9 scripts/bench-pack.py` on 13 December 2026 on the same Mac.

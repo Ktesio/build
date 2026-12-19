@@ -73,7 +73,7 @@ A pack has up to eight sections, in this order:
 | Neighbouring modules | the modules that use those files and the modules they use, up to 10 |
 | Search hits | other files that search found for the task, up to 8, with only the symbols that matched |
 
-The first three sections are the same for every task in the repo. They come first so the host's prompt cache can reuse that prefix.
+Repo-wide records come first so the host's prompt cache can reuse that prefix. A record's full text appears only once. If you pass a control or lesson as the task, its text goes under Task. A repo decision can have both a one-line summary in the prefix and full details under Task or Related records.
 
 The files in scope are, in order: the ones you pass, the `paths` of the record you pass (for a task id, the task's `files`, or its intent's `paths` when it has none), files the task text names, and files that define a symbol the task text names. When none of those gives a file, the top four search hits are the scope. A pack takes at most 24 files in scope, and lists at most 40 symbols for one file before it only names the rest.
 
@@ -89,9 +89,15 @@ A pack is cut to the token budget of the task's tier:
 | balanced | 12,000 tokens | `[budgets] balanced` |
 | deep | 30,000 tokens | `[budgets] deep` |
 
-The cut works section by section. Each one has a priority: the task, controls and lessons first, then the records you named, the code in scope and the records tied to it, then repo decisions, neighbours and search hits. In that order, a section goes in whole when it fits. When it doesn't, its short form goes in: one line for a record, the first signatures for a file. Neighbours and search hits get their whole form only while the pack is under half its budget.
+The estimate counts the UTF-8 bytes of the complete Markdown, including headings and line breaks. Divide by 3.5 and round up once. The same limit applies to cached packs.
 
-Token counts are estimates: bytes divided by 3.5. [Budgets and cost](@/docs/budgets.md#token-budgets) covers the other token budgets.
+`pack` reserves room for the header, a one-line task summary if you gave a task, and the id and title of each repo-wide control and each control covering a file in scope. For example, if a planned task names `src/new.rs` or you pass `--file src/new.rs`, controls for `src/*.rs` and `src/new.rs` apply even before you create the file.
+
+If these items cannot fit, the CLI exits 2 and reports the minimum token budget. Choose a larger tier or raise its limit in `[budgets]` in `ktesio.toml`.
+
+The task gets first choice of the remaining space, followed by controls and lessons, named records, code in scope and records tied to it, repo decisions, neighbours and search hits. Each item goes in whole when it fits. Otherwise `pack` tries a shorter form, such as the first signatures for a file. Neighbours and search hits get their whole form only while the pack is under half its budget.
+
+[Budgets and cost](@/docs/budgets.md#token-budgets) covers the other token budgets.
 
 ### Build a pack
 
