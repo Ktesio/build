@@ -192,6 +192,8 @@ The script runs the real `ktb recall` and `ktb pack` on two clones of this repo 
 - **The pinned corpus** uses the commit named by `corpus` in `bench-recall.json` with HEAD's `ktesio.toml`. Only these scores have to meet the floors (`dec-6stnxt`). A clone that lacks the commit, like CI's, fetches it from `origin` with depth 1. The script fails if a question has no active accepted record or a task's file is absent from the index. A superseded record still exists on disk but cannot answer a text search. When a decision is replaced, add the new id to its questions and keep the old one. Either can count in the clone where it is active.
 - **HEAD** reports hits out of questions, answers pushed out of the top five, the room over each floor and a warning at one question or less. If a target is unavailable here, the script reports `dataset drift` with the question and reason. It omits that question from the live figures only.
 
+When you search with free text and the task names no indexed file or symbol, the pack keeps the two strongest code matches first. Up to three more files can come from exact paths that appear in at least two of the eight closest records. Repeated paths in one record count once. Broad globs do not vote. Planned tasks, named records and explicit file scopes keep their existing order.
+
 The script checks the model reported by `ktb sync` in both clones before scoring. It expects HEAD's `[index] model` or the default if unset. Use `--model org/name` to compare another model or `--model off` to measure without embeddings. Both options skip the floors. A different model or a failed load in either clone still fails the run (`dec-2f1xpz`).
 
 CI checks the pinned corpus against the thresholds in `FLOORS` for the repo’s own model (`dec-6stnxt`).
@@ -203,12 +205,12 @@ CI checks the pinned corpus against the thresholds in `FLOORS` for the repo’s 
 
 Each floor is above the no-model result, so broken embeddings fail CI.
 
-Measured 2026-12-16 on the pinned corpus, commit `37a6724c`:
+Measured 2026-12-19 on the pinned corpus, commit `37a6724c`:
 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
 | --- | --- | --- | --- |
-| potion-base-8M | 62% (36 of 58) | 84% (49 of 58) | 84% (37 of 44) |
-| no model | 53% (31 of 58) | 71% (41 of 58) | 73% (32 of 44) |
+| potion-base-8M | 62% (36 of 58) | 84% (49 of 58) | 89% (39 of 44) |
+| no model | 53% (31 of 58) | 71% (41 of 58) | 77% (34 of 44) |
 
 Linux and macOS give the same hits. The script prints the room over each floor, and names a figure that no longer matches the one recorded under `measured` in `bench-recall.json`: update it there, here and in `docs/data/facts.toml`.
 

@@ -8,7 +8,7 @@
 # Money is kept as text (`shown`, and the step costs): Tera prints 4.00 as 4. `cost` is the
 # same figure as a number, for the bars and the sort.
 [measured]
-note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 16 December 2026 by scripts/bench-recall.py on the records of the commit it pins. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. The binary size: the x86_64 Linux build of CI on 13 December 2026. The peak memory, worktree sync ratios and CPU times for 2,000 and 10,000 records come from scripts/bench-scale.py with the model off on Linux (ubuntu-26.04) on 18 December 2026 at d53d5b57 (PR #362). CI measured 2,000 records and 5,000 files, and scale run 50197574782 measured 10,000 records and 50,000 files. Coverage: the CI job."
+note = "Cold start and pack: one run each on 29 November 2026, the v0.0.6 release build, on an Apple silicon Mac. Recall: measured 19 December 2026 by scripts/bench-recall.py on the records of the commit it pins. The 400-record CPU times: the median of 13 runs of scripts/cold-start.py on 13 December 2026, a release build on an Apple silicon Mac under load; hosted CI runners (ubuntu-26.04, 40 green runs on 13 December 2026) print 5 to 12 ms for status. The sync with nothing to do and the 8 parallel recalls: the median of three runs of scripts/bench-pack.py with BENCH_PACK_RUNS=9 on 13 December 2026, a release build on the same Mac. The binary size: the x86_64 Linux build of CI on 13 December 2026. The peak memory, worktree sync ratios and CPU times for 2,000 and 10,000 records come from scripts/bench-scale.py with the model off on Linux (ubuntu-26.04) on 18 December 2026 at d53d5b57 (PR #362). CI measured 2,000 records and 5,000 files, and scale run 50197574782 measured 10,000 records and 50,000 files. Coverage: the CI job."
 
 [bench]
 date = "2026-11-27"
@@ -138,10 +138,10 @@ limit = "at least 62% and 84%"
 held = "scripts/bench-recall.py"
 measured = "62% and 84%"
 [[ceilings]]
-what = "Finding the file a task needs among the first five of its context pack, at the same commit (37 of 44 tasks)"
+what = "Finding the file a task needs among the first five of its context pack, at the same commit (39 of 44 tasks)"
 limit = "at least 80%"
 held = "scripts/bench-recall.py"
-measured = "84%"
+measured = "89%"
 [[ceilings]]
 what = "Line coverage of the workspace"
 limit = "at least 90%"
@@ -171,10 +171,10 @@ held = "scripts/bench-pack.py"
 measured = "69 ms and 35 ms"
 
 [[measured_only]]
-what = "Those three recall and pack figures with no embedding model (31 of 58, 41 of 58, 32 of 44): under every floor, so broken embeddings fail"
+what = "Those three recall and pack figures with no embedding model (31 of 58, 41 of 58, 34 of 44): under every floor, so broken embeddings fail"
 limit = "none"
 held = "scripts/bench-recall.py"
-measured = "53%, 71%, 73%"
+measured = "53%, 71%, 77%"
 [[measured_only]]
 what = "CPU time of <code>ktb status</code> on 2,000 and 10,000 records, on Linux"
 held = "scripts/bench-scale.py"
