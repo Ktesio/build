@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Check the December audit offline in a checkout with full Git history."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = "docs/content/docs"
+FIX = "d225308d"
+
+
+def contains(source, *terms):
+    for term in terms:
+        if term not in source:
+            raise AssertionError(f"missing evidence: {term}")
+
+
+def section(page, heading):
+    return page.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def audit(git):
+    def page(name, rev=FIX):
+        return git("show", f"{rev}:{DOCS}/{name}.md")
+
+    # int-p8efsw#ac1
+    files = git("ls-tree", "-r", "--name-only", FIX, "--", "README.md",
+                "docs/content", "docs/data", "docs/templates")
+    for path in files.splitlines():
+        if "eight skills" in git("show", f"{FIX}:{path}").lower():
+            raise AssertionError(path)
+    skills = tomllib.loads(git("show", f"{FIX}:docs/data/facts.toml"))["surface"]["skills"]
+    if len(set(skills)) != 9 or "ktb-pivot" not in skills:
+        raise AssertionError(skills)
+
+    # int-p8efsw#ac2
+    planning = page("planning")
+    contains(section(planning, "Change direction mid-build"), "`ktb-pivot`")
+    for name in ("getting-started", "how-it-works"):
+        contains(page(name), "(@/docs/planning.md#change-direction-mid-build)")
+
+    # Partial only. Planning carries the close refusals missing from Budgets.
+    agents = page("agents")
+    for heading in ("Plan output", "Verify output"):
+        contains(section(agents, heading), "`moved`", "`slice_intent`")
+    contains(planning, "coverage threshold", "slice is stranded",
+             "A re-plan that names another intent is refused", "already reverted")
+    contains(page("status"), "`left.slice`", "`planned`, `stopped`")
+    contains(page("budgets"), "`wasted_share`", "ktb plan --close SLICE --revert SHA")
+    contains(section(page("verification"), "Reject and revert"),
+             "reverts every commit", "revert, cherry-pick, merge or rebase")
+    print("OPEN #292: Budgets omits close refusal rules")
+
+    # int-p8efsw#ac4
+    search = page("search")
+    bench = git("show", f"{FIX}:scripts/bench-recall.py")
+    for source in (search, bench):
+        contains(source, "2026-12-08", "OpenCode", "51 of 58", "dec-08m392",
+                 "2026-12-11", "49 of 58", "dec-q290fg")
+    contains(search, "88% to 86%", "fifth place to sixth", "86% to 84%", "fifth place to ninth")
+    contains(bench, "floor moves to 86%", "floor moves to 84%", "rank 5 moved to rank 9")
+
+    # int-07akh7#ac4 — post-review release medians, user + system CPU.
+    cpu = " ".join(git("show", "-s", "--format=%B", "fa2b3304").split())
+    contains(cpu, "Medians of user+sys CPU", "CPU after the review, release builds",
+             "15 interleaved runs, medians", "`recall --text` 75.8 → 59.0 ms",
+             "`check` 153.8 → 150.0 ms", "`digest` 204.7 → 174.9 ms")
+
+    # int-mga244#ac2 — default-model rows, before corpus pinning.
+    rev = "0cd51527"
+    contains(git("show", f"{rev}:scripts/bench-recall.py"), '"recall": {1: 0.62, 5: 0.86}')
+    contains(git("show", "-s", "--format=%B", rev),
+             "| main (v0.0.29) | 62% | 74% | 86% | 0.712 | 86% |",
+             "| this PR | 67% | 81% | 86% | 0.746 | 86% |")
+    contains(git("show", f"{rev}:.ktesio/decisions/dec-haw8kc.md"),
+             "Hit@1 gains three questions", "Pack hit@5 stays 86%", "50 of 58")
+    pin = json.loads(git("show", "ee6e4422:scripts/bench-recall.json"))["corpus"]
+    contains(pin, "37a6724c")
+
+    # int-66hah2#ac4 — #295 described both groups but omitted two field labels.
+    for name in ("records", "cli", "agents"):
+        contains(page(name, "d2e73709"), "`built_on`", "cite", "paths")
+        current = (ROOT / DOCS / f"{name}.md").read_text()
+        paragraph = next(p for p in current.split("\n\n") if "`built_on`" in p)
+        contains(paragraph, "`commits` lists commits that touch the decision's paths and cite it",
+                 "`path_only` counts commits that touch those paths without citing it")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as home:
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "commit.gpgSign=false", *args], cwd=ROOT, text=True,
+                env=dict(HOME=home, PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1",
+                         GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH="1"),
+            )
+
+        audit(git)
+    print("Historical evidence checked")
