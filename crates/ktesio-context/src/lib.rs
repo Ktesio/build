@@ -694,7 +694,7 @@ fn pack_key(
 ) -> i64 {
     xxh3_64(
         format!(
-            "pack-v3\0{version}\0{generation}\0{}\0{budget}\0{}",
+            "pack-v4\0{version}\0{generation}\0{}\0{budget}\0{}",
             serde_json::to_string(args).unwrap_or_default(),
             serde_json::to_string(task).unwrap_or_default()
         )
@@ -781,6 +781,43 @@ fn task_text(t: &Task, intent: Option<&Rec>) -> String {
         }
     }
     s
+}
+
+// An exact path in several relevant records can supply a related module
+// whose symbols use different words. One vote per record. Break ties by
+// record rank, then by path order within that record.
+fn supported_files<'a>(
+    records: impl Iterator<Item = &'a Rec>,
+    files: &[(i64, String)],
+) -> Vec<i64> {
+    let mut votes = HashMap::new();
+    let mut order = 0;
+    for (rank, r) in records.enumerate() {
+        for p in &r.paths {
+            let path = p.trim_start_matches("./");
+            if path.contains('*') {
+                continue;
+            }
+            let (n, _, last) = votes.entry(path).or_insert((0usize, order, None));
+            if *last != Some(rank) {
+                *n += 1;
+                *last = Some(rank);
+            }
+            order += 1;
+        }
+    }
+    if !votes.values().any(|(n, _, _)| *n >= 2) {
+        return Vec::new();
+    }
+    let mut ranked: Vec<_> = files
+        .iter()
+        .filter_map(|(id, p)| {
+            let &(n, first, _) = votes.get(p.as_str())?;
+            (n >= 2).then_some((std::cmp::Reverse(n), first, *id))
+        })
+        .collect();
+    ranked.sort_unstable();
+    ranked.into_iter().take(3).map(|(_, _, id)| id).collect()
 }
 
 fn build(
@@ -928,10 +965,31 @@ fn build(
             hit_files.push(*f);
         }
     }
-    let primary: Vec<i64> = if seed.is_empty() {
-        hit_files.iter().take(4).copied().collect()
+    let record_hits = if text.is_empty() {
+        Vec::new()
     } else {
+        search_records(store, model, &text, 8)?
+    };
+    let primary: Vec<i64> = if !seed.is_empty() {
         seed.clone()
+    } else if file_pats.is_empty() && planned.is_none() && task_rec.is_none() && ids.is_empty() {
+        let related = supported_files(
+            record_hits.iter().filter_map(|id| by_rid.get(id).copied()),
+            &all_files,
+        );
+        let limit = if related.is_empty() { 4 } else { 5 };
+        let mut files = Vec::new();
+        for &id in hit_files.iter().take(2).chain(&related).chain(&hit_files) {
+            if !files.contains(&id) {
+                files.push(id);
+                if files.len() == limit {
+                    break;
+                }
+            }
+        }
+        files
+    } else {
+        hit_files.iter().take(4).copied().collect()
     };
 
     // --- Graph walk over module edges: who uses the seeds, what they use.
@@ -991,10 +1049,22 @@ fn build(
                 .map(|(_, p)| p.clone())
         })
         .collect();
+    // A promoted file must not hide a control covering an earlier code hit.
+    let original_scope: Vec<_> = if seed.is_empty() {
+        hit_files
+            .iter()
+            .take(4)
+            .filter(|f| !primary.contains(f))
+            .filter_map(|f| all_files.iter().find(|(id, _)| id == f).map(|(_, p)| p))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let is_task = |r: &Rec| task_rec.as_ref().is_some_and(|t| t.id == r.id);
     let covers_scope = |r: &Rec| {
         r.paths.iter().any(|pat| {
             seed_paths.iter().any(|p| path_matches(pat, p))
+                || (r.kind == "control" && original_scope.iter().any(|p| path_matches(pat, p)))
                 // A task or --file can name a file before it has an index row.
                 // Match concrete paths directly. Globs still expand via seeds.
                 || (r.kind == "control" && file_pats.iter().any(|p| {
@@ -1007,17 +1077,12 @@ fn build(
             pick(&r.id, 20, &mut picked);
         }
     }
-    if !text.is_empty() {
-        for (i, rid) in search_records(store, model, &text, 8)?
-            .into_iter()
-            .enumerate()
-        {
-            if let Some(r) = by_rid.get(&rid) {
-                if is_task(r) {
-                    continue;
-                }
-                pick(&r.id, 40 + i as u32, &mut picked);
+    for (i, rid) in record_hits.iter().enumerate() {
+        if let Some(r) = by_rid.get(rid) {
+            if is_task(r) {
+                continue;
             }
+            pick(&r.id, 40 + i as u32, &mut picked);
         }
     }
 
