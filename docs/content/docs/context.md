@@ -113,6 +113,10 @@ ktb pack --id dec-azbncm --file crates/ktesio-mcp/src/lib.rs               # one
 | `--id` | a record to include. Repeat |
 | `--tier` | `fast`, `balanced` (the default) or `deep` |
 
+If you rewrite an intent after planning, `ktb pack <task-id>` and MCP `pack` refuse the old task even if its pack is cached. A check can keep its number and mean the opposite, or disappear altogether. `ktb run` stops before starting the host for that task. The error names both intent ids. Close the old slice with `ktb plan --close <slice>` and plan the new intent.
+
+A status-only move keeps the checks. The pack cites the new intent id. If you amend the task, the next pack uses the amended plan.
+
 On a terminal the last line reports the size, as in this example:
 
 ```text

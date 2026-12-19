@@ -37,6 +37,8 @@ You start a change from your agent with the `ktb-build` skill and say what you w
 3. **Run.** Each task runs on its tier. `ktb verify` runs the task's check and the repo's tests, then makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** You get a digest: the commits made, the assumptions waiting for you and the tokens spent by tier. `ktb accept` turns an assumption into a decision; `ktb reject` lists the commits built on it.
 
+If you rewrite an intent, `ktb pack` and `ktb run` refuse tasks planned for the old requirements. Close the old slice with `ktb plan --close <slice>` and plan the new intent. Changing only the status keeps the plan usable.
+
 [How it works](https://build.ktesio.dev/docs/how-it-works/) covers each step.
 
 ## Install
