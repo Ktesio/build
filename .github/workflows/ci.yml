@@ -43,6 +43,10 @@ jobs:
         run: python3 scripts/bench-pack.py target/release/ktb
       - name: Retrieval quality on the pinned records (recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80%), plus HEAD's records (measured only)
         run: python3 scripts/bench-recall.py target/release/ktb
+      - name: Independent recall and planned task packs by tier, including elapsed time (measured only)
+        run: |
+          python3 scripts/bench-holdout.py target/release/ktb
+          python3 scripts/bench-holdout.py target/release/ktb --model off
       - name: File system calls per record, at their caps
         run: |
           command -v strace || { sudo apt-get update -q && sudo apt-get install -yq strace; }

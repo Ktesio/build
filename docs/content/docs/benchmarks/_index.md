@@ -34,6 +34,19 @@ Caveats:
 - **One sample.** Each row is a single run per fixture, so expect run-to-run variance.
 - **Mixed builds.** A row that re-runs only Ktesio Build compares against the other flows' last run, which may have used an older Ktesio Build build.
 
+## Offline retrieval and task packs
+
+The [frozen holdout](https://github.com/ktesio/build/blob/main/scripts/bench-holdout.json) has 12 recall questions about decisions, contracts, lessons and intents, plus 12 planned tasks in synthetic Rust and Python repositories. Four tasks have a superseded requirement. The script plans against the current intent and checks whether the old text still appears. It runs no agent and never executes the task commands.
+
+```sh
+python3 scripts/bench-holdout.py target/release/ktb
+python3 scripts/bench-holdout.py target/release/ktb --model off
+```
+
+The first command needs the cached default model. Both commands run offline and stop if `ktb sync` reports a different model. CI runs both after the pinned retrieval benchmark and reports elapsed time and scores without changing its floors.
+
+Add `--json` to compare runs by fixture checksum, question and intent ID. Recall ranks cover the first ten results. For fast, balanced and deep packs, compare file rank, estimated tokens and repeated bytes. A missing rank is `null`. Repeated bytes count each copy after the first of a line with whitespace and acceptance labels normalized. Each pack gets separate checks for the decision text, exclusion, command, current acceptance text and symbol signature. A file hit alone earns none of these.
+
 ## Adding a run
 
 ```sh
