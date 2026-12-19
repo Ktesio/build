@@ -1,0 +1,114 @@
+{
+  "model": "minishlab/potion-base-8M",
+  "helpers_per_module": 32,
+  "repos": {
+    "rust": {
+      "recall": [
+        ["Why does an express train sometimes wait behind a local?", "dec-100001", "Platform priority", "An occupied platform keeps its slot until departure, regardless of service class."],
+        ["Which clock is used for the last train after midnight?", "con-100002", "Overnight timetable fields", "The service day starts at 04:00 local time. Earlier departures belong to yesterday."],
+        ["What caused the missing stop announcements on the return trip?", "les-100003", "Reverse journey audio gap", "Reusing outbound station ordinals skipped announcements when inbound stops differed."],
+        ["How should we show a train that skips a station?", "int-100004", "Passenger board changes", "ac1: Mark a cancelled call as passing through and omit its arrival time."],
+        ["Can two lines share a colour on the map?", "dec-100005", "Route palette reuse", "Adjacent routes must have distinct colours. Disjoint lines may reuse a hue."],
+        ["What value means we do not know the arrival delay?", "con-100006", "Prediction wire format", "A null offset means unavailable. Zero indicates an on-time arrival."]
+      ],
+      "tasks": [
+        {
+          "id": "200001", "goal": "Resolve a platform conflict during maintenance", "scope": [],
+          "file": "src/slots.rs", "symbol": "choose_platform", "doc": "Assign a train to a free platform during track works.",
+          "title": "Station works", "decision": "Keep the original booking when two slots tie.",
+          "exclusion": "Do not move freight reservations.", "ac": "A closed platform is never offered.",
+          "old": "A closed platform can serve an express train.", "check": "cargo test closed_slot"
+        },
+        {
+          "id": "200002", "goal": "Handle a missed interchange on the last service", "scope": ["src"],
+          "file": "src/links.rs", "symbol": "connection_window", "doc": "Compute transfer time between connecting services.",
+          "title": "Late connections", "decision": "Use the advertised departure as the cutoff.",
+          "exclusion": "Do not reschedule connecting trains.", "ac": "A missed transfer offers the next morning departure.",
+          "check": "cargo test last_connection"
+        },
+        {
+          "id": "200003", "goal": "Group repeated delay notices by route", "scope": ["src/notices.rs", "src/board.rs"],
+          "file": "src/notices.rs", "symbol": "merge_alerts", "doc": "Combine delay alerts for a single route.",
+          "title": "Passenger alerts", "decision": "Retain the timestamp of the earliest incident.",
+          "exclusion": "Keep cancellation messages separate.", "ac": "Two identical alerts appear once.",
+          "check": "cargo test repeated_notice"
+        },
+        {
+          "id": "200004", "goal": "Update departure ordering for the station display", "scope": [],
+          "file": "src/board.rs", "symbol": "departures", "doc": "Order upcoming departures for the platform board.",
+          "title": "Station display order", "decision": "Break equal times by service number.",
+          "exclusion": "Leave the printed timetable unchanged.", "ac": "The earliest predicted departure appears first.",
+          "old": "The earliest scheduled departure appears first.", "check": "cargo test platform_order"
+        },
+        {
+          "id": "200005", "goal": "Find a detour around a blocked section", "scope": ["src"],
+          "file": "src/routes.rs", "symbol": "alternate_path", "doc": "Find train routes around a track closure.",
+          "title": "Line closures", "decision": "Prefer a direct replacement over a transfer.",
+          "exclusion": "Exclude replacement buses.", "ac": "No proposed route crosses a blocked segment.",
+          "check": "cargo test blocked_segment"
+        },
+        {
+          "id": "200006", "goal": "Align spoken stop names with station codes", "scope": [],
+          "file": "src/audio.rs", "symbol": "spoken_label", "doc": "Select an announcement recording for a station.",
+          "title": "Station recordings", "decision": "Use the operator pronunciation dictionary.",
+          "exclusion": "Do not synthesize missing audio.", "ac": "An unknown code plays the fallback chime.",
+          "check": "cargo test missing_recording"
+        }
+      ]
+    },
+    "python": {
+      "recall": [
+        ["Why did repeating an import double the specimen count?", "les-300001", "Duplicate herbarium entries", "Retrying a batch assigned fresh accession numbers instead of reusing the source key."],
+        ["What should the public map hide for rare plants?", "int-300002", "Protect vulnerable species", "ac1: Round the coordinates of protected specimens to the nearest degree."],
+        ["How do we encode a sample with no collection date?", "con-300003", "Field notebook interchange", "Export an empty date cell for undated specimens. Never invent a year."],
+        ["Why do searches still match the old Latin name?", "dec-300004", "Taxonomy aliases", "Retired scientific names remain searchable synonyms to support historical labels."],
+        ["What broke thumbnails for scans taken in portrait mode?", "les-300005", "Sideways previews", "Resizing before applying camera orientation discarded rotation metadata."],
+        ["Who may correct an identification after publication?", "int-300006", "Review published observations", "ac1: Only the assigned curator may amend a released species determination."]
+      ],
+      "tasks": [
+        {
+          "id": "400001", "goal": "Handle repeat uploads of a field notebook", "scope": ["src"],
+          "file": "src/imports.py", "symbol": "read_batch", "doc": "Import a collection of specimen rows.",
+          "title": "Notebook upload", "decision": "Compare the external identifier before inserting.",
+          "exclusion": "Never overwrite curator annotations.", "ac": "A second upload creates no additional rows.",
+          "check": "python3 -m unittest tests.test_repeat"
+        },
+        {
+          "id": "400002", "goal": "Blur the location of protected specimens", "scope": [],
+          "file": "src/map.py", "symbol": "public_point", "doc": "Render specimen coordinates on the public map.",
+          "title": "Visitor locations", "decision": "Apply the restriction before computing map bounds.",
+          "exclusion": "Keep internal survey data intact.", "ac": "Visitors see a region instead of an exact pin.",
+          "old": "Visitors see the original survey pin.", "check": "python3 -m unittest tests.test_region"
+        },
+        {
+          "id": "400003", "goal": "Export partial collection dates in the catalogue", "scope": ["src/dates.py", "src/imports.py"],
+          "file": "src/dates.py", "symbol": "format_collected", "doc": "Format a collection date for the catalogue.",
+          "title": "Partial dates", "decision": "Use numeric months in exported rows.",
+          "exclusion": "Do not change the stored precision.", "ac": "A missing day yields only year and month.",
+          "check": "python3 -m unittest tests.test_month"
+        },
+        {
+          "id": "400004", "goal": "Link obsolete names to current species", "scope": [],
+          "file": "src/names.py", "symbol": "resolve_synonym", "doc": "Find an accepted taxon from a name alias.",
+          "title": "Species lookup", "decision": "Follow redirects in publication order.",
+          "exclusion": "Exclude unpublished proposals.", "ac": "A cycle returns an ambiguous match.",
+          "check": "python3 -m unittest tests.test_cycle"
+        },
+        {
+          "id": "400005", "goal": "Preserve orientation when generating scan previews", "scope": ["src"],
+          "file": "src/images.py", "symbol": "make_thumbnail", "doc": "Resize scanned labels for a gallery preview.",
+          "title": "Label scans", "decision": "Read camera metadata before resizing.",
+          "exclusion": "Never modify the archive image.", "ac": "A portrait scan stays upright.",
+          "old": "Rotate every scan to landscape.", "check": "python3 -m unittest tests.test_portrait"
+        },
+        {
+          "id": "400006", "goal": "Show past corrections on a released observation", "scope": [],
+          "file": "src/history.py", "symbol": "revision_list", "doc": "List published edits to an identification.",
+          "title": "Correction history", "decision": "Order revisions by approval time.",
+          "exclusion": "Hide private reviewer notes.", "ac": "A correction links to the previous determination.",
+          "check": "python3 -m unittest tests.test_history"
+        }
+      ]
+    }
+  }
+}
