@@ -605,14 +605,19 @@ fn example_block(block: &str) -> bool {
         {
             return true;
         }
-        // A label introducing a credit belongs to the credit block. Keep
-        // the sign-off visible to Git when verify appends its own trailers.
+        // A Tests trailer can precede a sign-off. Keep the two together
+        // without letting a credit turn an example label into evidence.
+        if text.eq_ignore_ascii_case("Tests:")
+            && lines.peek().is_some_and(|next| {
+                next.split_once(':').is_some_and(|(key, value)| {
+                    key.eq_ignore_ascii_case("Signed-off-by") && !value.trim_ascii().is_empty()
+                })
+            })
+        {
+            continue;
+        }
         if line.split_once(':').is_some_and(|(key, value)| {
             value.trim_ascii().is_empty() && !key.contains('-') && has_separator(line)
-        }) && !lines.peek().is_some_and(|next| {
-            next.split_once(':').is_some_and(|(key, value)| {
-                key.to_ascii_lowercase().ends_with("-by") && !value.trim_ascii().is_empty()
-            })
         }) {
             return true;
         }

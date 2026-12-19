@@ -287,10 +287,17 @@ fn signed_prose_is_not_evidence() {
         "Example\n\nThe format looks like this.\nKtesio-Assumption: asm-aaaaaa\n\
          Ktesio-Task: tsk-abc123\n{CLAIM}\nSigned-off-by: T <t@example.com>"
     ));
+    let label = r.0.join("repo/label.md");
+    fs::write(&label, "Keep this signed example too.\n").unwrap();
+    r.git(&["add", "label.md"]);
+    r.commit(&format!(
+        "Sample\n\nExample:\nSigned-off-by: T <t@example.com>\n\
+         Ktesio-Assumption: asm-aaaaaa\nKtesio-Task: tsk-abc123\n{CLAIM}"
+    ));
     let d = r.digest();
     let status = r.json(&["status", "--left", "--json"]);
     let rejected = r.json(&["reject", "asm-aaaaaa", "--note", "No", "--revert", "--json"]);
-    assert!(file.exists(), "{rejected}");
+    assert!(file.exists() && label.exists(), "{rejected}");
     assert_eq!(rejected["commits"], json!([]));
     assert_eq!(d["built"], json!([]));
     assert_eq!(d["waiting"][0]["commits"], 0);
