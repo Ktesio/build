@@ -48,6 +48,10 @@ CI's `windows` job builds `ktesio-model` and `ktesio-hosts`, the crates with no 
 
 The `deny` workflow runs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) on every pull request and once a day. It fails when `Cargo.lock` holds a crate with a RustSec advisory, a yanked version, a source other than crates.io or a licence `deny.toml` does not allow. Run `cargo update -p <crate>` to take the fixed version. For an advisory that does not reach `ktb` and has no fix yet, add its id to `ignore` in `deny.toml` with the reason.
 
+### Review screenshots
+
+Keep new screenshots on the pull request. Commit only the dated links in the [review manifest](https://github.com/Ktesio/build/blob/main/docs/evidence/README.md). It shows a before-and-after pair and explains how to preserve links when images move.
+
 ## Budgets checked in CI
 
 Each limit is a ceiling or a floor, and a breach fails the build. Token counts are estimates: bytes divided by 3.5.
