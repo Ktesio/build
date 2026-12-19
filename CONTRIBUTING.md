@@ -88,6 +88,20 @@ A `Co-Authored-By:` trailer from your tool is accepted too.
 
 Pull requests that look generated and unreviewed, such as bulk changes nobody ran, invented APIs or replies pasted from a chat, are closed without a detailed review. The same goes for issues and security reports that an AI tool produced and the reporter didn't check.
 
+### Squash merges
+
+The default squash uses the pull request description as the commit body. If you have no Ktesio Build task, stop at the checklist. No task ID is required.
+
+If you worked on a task, you can keep its evidence on `main`. This command shows the trailers from commits on your branch.
+
+```sh
+git log --format='%(trailers:only)' origin/main..HEAD
+```
+
+Keep the AI assistance section and checklist. Leave one blank line after the checklist, then paste the relevant `Key: value` lines as a single final paragraph. Use plain text with no bullets, code fences or blank lines between trailers.
+
+Copy `Ktesio-Task:`, `Ktesio-Intent:` and the other trailers exactly as printed, including any `Assisted-by:` or `Co-Authored-By:` lines. Keep `Ktesio-Checks:` only when a docs or chore commit already carries it.
+
 ## Signed commits
 
 `main` accepts only signed commits. Squash merges are signed by GitHub, so your branch can still be merged if its commits aren't signed, but we ask you to sign them anyway. GitHub explains how with [SSH or GPG keys](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits). For SSH:
