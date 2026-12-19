@@ -65,7 +65,7 @@ Prebuilt binaries cover Linux (x86_64, arm64; glibc 2.35+), macOS (arm64, x86_64
 
 Release archives carry build provenance attestations, checked with `gh attestation verify <file> --repo Ktesio/build --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main`. [Verify a download](https://build.ktesio.dev/docs/getting-started/#verify-a-download) covers mise, Homebrew and cargo.
 
-`ktb update` installs a newer version the same way. To hold a repo at one version, [pin it with mise](https://build.ktesio.dev/docs/getting-started/#pinning-a-version-for-a-repo).
+`ktb update` upgrades a release binary, Cargo or Homebrew install. If your version was withdrawn, binary and Cargo installs can also [roll back](https://build.ktesio.dev/docs/getting-started/#updating). To hold a repo at one version, [pin it with mise](https://build.ktesio.dev/docs/getting-started/#pinning-a-version-for-a-repo).
 
 ## Set up a repo
 

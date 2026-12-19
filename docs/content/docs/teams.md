@@ -57,7 +57,7 @@ Run `ktb check` before you merge. It exits 1 on an invalid record file, a link t
 
 ## Why record ids don't collide
 
-A record id is its kind's prefix and six random characters, such as `dec-10ynjm`, and each record is its own file. Two branches that both record decisions add two different files. Git merges them without a conflict, and no counter has to be kept in step.
+A record id is its kind's prefix and six random characters, such as `dec-azbncm`, and each record is its own file. Two branches that both record decisions add two different files. Git merges them without a conflict, and no counter has to be kept in step.
 
 What can still clash is the meaning. If two branches each record a decision with the same `subject`, both files merge cleanly, and `ktb check` then reports a `contradiction` until one supersedes the other or `depends_on` it.
 
