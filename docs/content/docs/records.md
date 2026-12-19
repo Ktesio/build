@@ -152,7 +152,7 @@ Records go out of date as the code moves. `ktb check` compares them with the rep
 | `cut-checks` | warn | an import before 0.0.5 cut a live intent at 20 checks and left a `(N more in <path>)` line | import the document the message names again |
 | `leash` | warn | an assumption has used its leash | accept or reject it |
 | `gone` | warn | an entry in a record's `paths` matches no file. A file whose name differs only in upper and lower case is another file, on macOS and Windows too | supersede the record with the new paths |
-| `stale` | warn | code under a decision, contract, control or assumption changed after the record was written. A record with no `paths` never gets it | read the record and the diff. Still true: leave it. Not true: supersede it |
+| `stale` | warn | code under a decision, contract, control or assumption changed after the record was written. A record with no `paths` never gets it | read the record and the diff. If it still holds, confirm that id. Otherwise supersede it |
 | `ref-changed` | warn | the repo file a record names in `ref`, or its section, changed after the commit that added the record | read the record and the document. Still true: leave it. Not true: supersede it |
 | `stale-citation` | warn | a file outside `.ktesio/` cites a superseded record id; the message names each id, its first line and the live record at the end of its `supersedes` chain | cite the live ids, or list the file in `[check] keep_citations` |
 | `status-undefined` | warn | in a repo with `[[status]]`: live intents carry a `status-<word>` tag that names no status (one finding per word) | map it: `ktb record intent --map-status WORD=NEW`, after a dry run |
@@ -166,7 +166,9 @@ Before reporting a glob as `gone`, `ktb check` looks for a match in the code ind
 
 A link to a superseded record is no finding: readers follow it to the live record at the end of the chain. To have the file name the live id, supersede the linking intent with its body word for word and the new link. Its test citations still count, as they do for a restatement.
 
-A `stale` record that is still true needs no new record. `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml`: each file under the record that changed after it was written, with its git blob id. Commit it with the change. `check` then leaves those files out until one of them changes again. The `check` tool call does not take it; run the command.
+In a terminal, `ktb check` groups `stale` warnings that share the same first changed file in path order. Each id appears in full. `(+2)` after an id means two more files changed under that record. The summary counts each finding. Add `--json` to the same command for the individual messages and confirmation commands.
+
+Review each record separately. If it still holds, `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml` with the git blob id of each file that changed under that record since it was written. Commit it with the change. `check` then leaves those files out for that id until they change again. Run the command to confirm a record. The `check` tool call cannot confirm it.
 
 `gone` and `stale` depend on the scope. By default, `ktb check` looks at records whose `paths` cover files changed since `HEAD`. A record written or changed alongside that code counts as current. With `--all`, it checks every record against the commits made after its `created` date. Questions are left out of both. A record file new since the record (not yet committed, added in the same commit, or in a commit the record's own commit does not reach, such as a later one or one merged from a branch) is not a change to it, so a record whose `paths` cover a records folder is not stale for it, nor does it lose its confirmation; an edit or deletion of a record that was already there counts.
 
