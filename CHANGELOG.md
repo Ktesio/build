@@ -2,6 +2,43 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.37] - 2026-12-19
+
+**Upgrading from 0.0.36** — Update `ktb`. For mise, change the version pin to `0.0.37` and run `mise install`. Run `ktb init` in each repo. Review and commit the refreshed files, including `.ktesio/installed` and any changed `mise.toml`. Restart your agent sessions, then check `ready` for your host in `ktb doctor --json`.
+
+### Verification and agent runs
+
+- An unchanged `check` task needs a successful applicable command or cached pass. If nothing runs or only failed warnings or placeholders remain, amend the task or set `[verify] commands`. (#365)
+- `verify` reruns applicable coverage commands. A timeout or nonzero exit blocks the commit. The final percentage must be finite, between 0% and 100% inclusive, and meet the floor. (#367)
+- `verify` checks citations after controls finish. Like `status`, it excludes `.ktesio/`, `.agents/`, `.claude/` and `.codex/` at the repo root. `verify --commit` pauses if it would leave out the only evidence for a required check. (#378)
+- Citations survive any number of status changes. Rewriting an intent breaks that link, even if a later edit restores the wording. After a rewrite, `pack` refuses old tasks even on a cache hit, and `run` stops before starting the host. Close the old slice and replan. (#391, #366)
+- `ktb run SLICE --dry-run` leaves run state and the working tree unchanged. When a stopped task succeeds on retry, its dependents can run in the same invocation. (#371)
+- If Git cannot confirm a stash or a clean working tree, `ktb run` stops the entire run. Inspect `git status` and `git stash list` before resuming. Confirmed saves include the stash SHA. (#375)
+
+### Installation and hosts
+
+- `ktb init` and `ktb update --init` preserve permissions, timeouts and other settings when repairing existing MCP entries for Codex, Claude Code, Copilot CLI and ZCode. Incompatible transports or malformed launch fields stop `init` before it writes host configuration. The binary may already have updated. (#369)
+- Once you trust a project, a fresh Codex entry automatically approves all Ktesio Build tools, including checks, commits and reverts. The setup guide explains how to restrict them. (#374)
+- Codex tier profiles in `$CODEX_HOME` must match the requested model and reasoning effort. For the default model, omit `model` from the profile. Without a matching profile, `plan` selects inline work and `ktb run` passes the settings directly. (#379)
+- `ktb doctor --json` reports `ready` for each configured or detected host. Its exit code and `ok` still cover global checks. `ktb update` lists skipped setup paths and reasons in `repo.skips`. (#390)
+- The shell and PowerShell installers stop before downloading if the first `ktb` on PATH or the install destination is a shim or mise-managed binary. (#377)
+
+### Context, history and imports
+
+- `pack` counts headings and line breaks, includes each full record once and reserves room for controls covering new files. When the task summary and required controls cannot fit, it reports the minimum token budget. (#381)
+- Shorter MCP tool descriptions and build, migration and install guides leave more room in the agent context budget. Tool names and inputs are unchanged. (#370)
+- `digest`, `status` and `reject --revert` read evidence from the final commit trailer block. Subjects and prose examples no longer count. The PR template and contributor guide explain how to preserve task trailers through a squash merge. (#388, #382)
+- `ktb check` looks for tracked Markdown and assets outside the code index before reporting a missing glob. In a terminal it groups stale warnings by first changed file and keeps every record ID visible. JSON retains individual findings. (#383, #386)
+- `ktb import` matches skipped stories by full source path. `--only` limits both skipped and stale reports to the selected paths in previews and imports. (#384)
+
+### Tests and documentation
+
+- Retrieval benchmarks check the requested model on both trees. Missing targets fail the pinned run. The live report identifies and omits unavailable targets. New offline fixtures check task evidence in Rust and Python repositories and exercise three context conditions on six tasks. Pack defaults and retrieval floors are unchanged. (#376, #380, #387)
+- An offline test uses GitHub CLI without a login to verify the signed v0.0.36 checksum manifest. Binary installation and updates still check checksums alone. (#368)
+- Six verification test targets share an isolated Git fixture. Removed three unused direct dependency declarations from the embedding and storage crates. (#385, #373)
+- New review screenshots stay on the pull request. The repository keeps dated links in the review manifest. (#372)
+- The historical audit checks past requirements against dated release evidence. The docs explain `commits` and `path_only` in `built_on` replies. Budgets now covers rollback costs, when a revert is refused and how to recover. (#389, #392)
+
 ## [0.0.36] - 2026-12-19
 
 **Upgrading from 0.0.35** — Upgrade everyone, including CI, before adding path-scoped `[verify]` commands. Older versions reject the new entries. Run `ktb init` in each repo to refresh skills and agents, then restart MCP sessions.
@@ -642,6 +679,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.37]: https://github.com/Ktesio/build/releases/tag/v0.0.37
 [0.0.36]: https://github.com/Ktesio/build/releases/tag/v0.0.36
 [0.0.35]: https://github.com/Ktesio/build/releases/tag/v0.0.35
 [0.0.34]: https://github.com/Ktesio/build/releases/tag/v0.0.34
