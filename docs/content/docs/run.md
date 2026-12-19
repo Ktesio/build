@@ -35,13 +35,15 @@ One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/c
 | Host | Command |
 | --- | --- |
 | Claude Code | `claude -p --model M --effort E --output-format stream-json` |
-| Codex | `codex exec --json -c model_reasoning_effort=E`, or `codex exec --json --profile ktb-<tier>` when the tier profiles are installed |
+| Codex | `codex exec --json -m M -c model_reasoning_effort=E`, or `codex exec --json --profile ktb-<tier>` when the profile matches |
 | GitHub Copilot CLI | `copilot -p --model M --effort E` |
 | ZCode | `zcode -p --json`. It has no model flag, so it runs its own model |
 | OpenCode | `opencode run --standalone --archived --format json --auto`, with `--model provider/model#effort` when the tier sets a model |
 | anything else | the command in `[run] cmd` |
 
 `M` and `E` are the tier's model and effort from `[tiers.<host>]`. A model of `default` passes no model flag. On OpenCode the effort is the `#effort` suffix of the model.
+
+For Codex, `ktb run` reads `ktb-<tier>.config.toml` in `$CODEX_HOME` (normally `~/.codex`). It uses the profile only if its model and reasoning effort match this repo's tier. For `default`, the profile must omit `model`. Runs leave profiles unchanged.
 
 A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` set. It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`.
 

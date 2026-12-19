@@ -249,7 +249,8 @@ pub struct Limits {
 pub enum Runner {
     Claude,
     Codex {
-        profile: bool,
+        /// Where to look for profiles when the repo configures Codex tiers.
+        home: Option<std::path::PathBuf>,
     },
     Copilot,
     /// The ZCode CLI command: `zcode`, or `node <app>/zcode.cjs`.
@@ -386,7 +387,47 @@ fn bin(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
+fn codex_model(model: &str) -> Option<&str> {
+    (!model.is_empty() && model != "default").then_some(model)
+}
+
 impl Runner {
+    /// Only a repo with Codex tiers can opt into user-level tier profiles.
+    pub fn codex(cfg: &ktesio_model::Config) -> Self {
+        let home = cfg
+            .tiers
+            .get("codex")
+            .and_then(|_| crate::Env::from_process().host_home(crate::Host::Codex));
+        Self::Codex { home }
+    }
+
+    /// A profile can belong to another repo. Check just the two settings
+    /// the task controls, leaving any other manual settings alone.
+    pub fn codex_profile_matches(&self, tier: &str, model: &str, effort: &str) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Profile {
+            model: Option<String>,
+            model_reasoning_effort: String,
+        }
+
+        let Self::Codex { home: Some(home) } = self else {
+            return false;
+        };
+        if !matches!(tier, "fast" | "balanced" | "deep") {
+            return false;
+        }
+        let path = home.join(format!("ktb-{tier}.config.toml"));
+        if !path.is_file() {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        toml::from_str::<Profile>(&text).is_ok_and(|p| {
+            p.model.as_deref() == codex_model(model) && p.model_reasoning_effort == effort
+        })
+    }
+
     /// The argv for one task on this tier.
     pub fn argv(&self, tier_name: &str, t: &Tier) -> Vec<String> {
         let s = |x: &str| x.to_string();
@@ -422,7 +463,7 @@ impl Runner {
                 v.extend(DENY.iter().map(|c| format!("Bash({c}:*)")));
                 v
             }
-            Runner::Codex { profile } => {
+            Runner::Codex { .. } => {
                 let mut v = vec![
                     bin("codex"),
                     s("exec"),
@@ -430,11 +471,11 @@ impl Runner {
                     s("--sandbox"),
                     s("workspace-write"),
                 ];
-                if *profile {
+                if self.codex_profile_matches(tier_name, &t.model, &t.effort) {
                     v.extend([s("--profile"), format!("ktb-{tier_name}")]);
                 } else {
-                    if !t.model.is_empty() && t.model != "default" {
-                        v.extend([s("-m"), t.model.clone()]);
+                    if let Some(model) = codex_model(&t.model) {
+                        v.extend([s("-m"), s(model)]);
                     }
                     if !t.effort.is_empty() {
                         v.extend([s("-c"), format!("model_reasoning_effort={}", t.effort)]);
@@ -1949,7 +1990,7 @@ mod tests {
         assert_eq!((line.input, line.usd), (whole.input, whole.usd));
         assert_eq!((line.input, line.usd), (1200, Some(0.25)));
         assert!(Tally::new(&Runner::Copilot).is_none());
-        assert!(Tally::new(&Runner::Codex { profile: false }).is_none());
+        assert!(Tally::new(&Runner::Codex { home: None }).is_none());
     }
 
     #[test]
@@ -2142,12 +2183,20 @@ mod tests {
             "{a}"
         );
         let t = Tier::new("default", "high");
-        let a = Runner::Codex { profile: false }.argv("deep", &t).join(" ");
+        let a = Runner::Codex { home: None }.argv("deep", &t).join(" ");
         assert_eq!(
             a,
             "codex exec --json --sandbox workspace-write -c model_reasoning_effort=high -"
         );
-        let a = Runner::Codex { profile: true }.argv("deep", &t).join(" ");
+        let home = std::env::temp_dir().join(ktesio_model::new_id("codex-profile"));
+        std::fs::create_dir(&home).unwrap();
+        let _rm = Rm(home.clone());
+        let path = home.join("ktb-deep.config.toml");
+        let codex = Runner::Codex { home: Some(home) };
+        std::fs::write(&path, "model_reasoning_effort = 'high'\nmodel = [").unwrap();
+        assert_eq!(codex.argv("deep", &t).join(" "), a);
+        std::fs::write(&path, "model_reasoning_effort = 'high'").unwrap();
+        let a = codex.argv("deep", &t).join(" ");
         assert_eq!(
             a,
             "codex exec --json --sandbox workspace-write --profile ktb-deep -"
@@ -2621,7 +2670,7 @@ mod tests {
         assert_eq!(api_error(&Runner::Opencode, &recovered), None);
         let route = r#"{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}"#;
         assert_eq!(api_error(&Runner::Opencode, route), None);
-        assert_eq!(api_error(&Runner::Codex { profile: false }, claude), None);
+        assert_eq!(api_error(&Runner::Codex { home: None }, claude), None);
     }
 
     /// int-7kc2k6#ac10: a symlink at `.ktesio/cache/prompt-<pid>.md` is

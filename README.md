@@ -98,7 +98,7 @@ One setup in the repo serves all five hosts. They differ in what they let Ktesio
 | Host | A model per task | Usage it reports |
 | --- | --- | --- |
 | Claude Code | Yes: each tier agent names its model and effort | Tokens and USD, from headless runs |
-| Codex | In headless runs, through tier profiles. A live session keeps one model, so routing is advice there | Tokens |
+| Codex | In headless runs, through a matching tier profile or explicit flags. A live session keeps one model, so routing is advice there | Tokens |
 | GitHub Copilot CLI | In headless runs, per tier. A live session keeps one model, so routing is advice there | Tokens. Copilot bills premium requests, not USD |
 | ZCode | Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model | Tokens, when ZCode reports them |
 | OpenCode | Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task when a tier sets one | Tokens and USD, from headless runs |

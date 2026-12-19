@@ -73,8 +73,10 @@ Each tier maps to a model and an effort in `[tiers.<host>]`. See [Configuration]
 | `run` | When | `with` |
 | --- | --- | --- |
 | `subagent` | the host is Claude Code | the tier agent: `ktb-fast`, `ktb-balanced` or `ktb-deep` |
-| `exec` | the host is Codex and its tier profiles are installed | `codex exec --profile ktb-<tier>`, with the task prompt on stdin |
+| `exec` | the host is Codex and the profile for this tier matches the task's model and effort | `codex exec --profile ktb-<tier>`, with the task prompt on stdin |
 | `inline` | any other case | empty. The session does the task itself, after `pack` with the task id and its tier |
+
+For Codex, `plan` checks the profile in `$CODEX_HOME` (normally `~/.codex`) on each plan and amendment, including any effort set by triage. Without a match, the session runs the task inline. A headless [`ktb run`](@/docs/run.md) can still pass the tier settings directly.
 
 Tasks carry a `group`. In a live session, a host that can dispatch subagents in parallel starts the tasks of one group together. `ktb run` runs them headless, one at a time, in group order. [Parallel groups](@/docs/planning.md#parallel-groups-and-the-walking-skeleton) says how groups are formed.
 
@@ -107,7 +109,7 @@ Every verified attempt is stored as an outcome: task kind, tier, pass, first try
 - **Trying a cheaper tier:** about one task in ten runs one tier lower, to check whether that tier is now enough. It never goes below the floor. `why` prints this as `probing one tier down`.
 - **Floors:** risk tags keep a floor of `balanced`, whatever the history says.
 
-Once a kind has a learned tier, its tasks are no longer sent to triage, and a verdict stored for a task no longer overrides that tier.
+Once a kind has a learned tier, its tasks are no longer sent to triage. Re-planning drops the stored effort override even if the tier stays the same. For example, if triage chose `balanced` with high effort and the learned tier is also `balanced`, `ktb run` uses the effort configured for `balanced`.
 
 Until a kind has outcomes, `why` says so, for example `no feature outcomes recorded yet`. Commits made without `verify` teach the router nothing. Run state belongs to one checkout, so a new worktree or clone starts with no outcomes of its own: share them as in [Teams](#teams).
 
