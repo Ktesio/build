@@ -84,7 +84,7 @@ You then drive Ktesio Build from your agent, through nine skills. In Claude Code
 | `ktb-build` | build any unit of work: plan it into tasks, run each on its tier, verify and commit |
 | `ktb-shape` | turn a new product or big feature into intents with acceptance checks |
 | `ktb-digest` | see what was built, which assumptions to settle, and cost by tier |
-| `ktb-check` | find records that drifted from the code |
+| `ktb-check` | find records that drifted from the code. In a terminal, `ktb check` groups repeated stale warnings by first changed file. Add `--json` for individual findings |
 | `ktb-sync` | refresh the index after edits, a pull or a branch switch |
 | `ktb-migrate` | import an existing BMAD or SpecKit repo |
 | `ktb-learn` | turn repeated procedures into skills |

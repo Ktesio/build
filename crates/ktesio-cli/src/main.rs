@@ -1010,20 +1010,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let (repo, cfg, mut store) = open_to_read(&cwd)?;
             let out =
                 ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
-            emit(json, &out, || {
-                let mut s = warned(&out.warning, &out.stale);
-                for f in &out.findings {
-                    s.push_str(&format!("{:<5} {:<13} {}\n", f.severity, f.kind, f.msg));
-                }
-                s.push_str(&format!(
-                    "{} · {} records · {} finding(s) · {} ms\n",
-                    if out.ok { "ok" } else { "FAILED" },
-                    out.records,
-                    out.findings.len(),
-                    out.ms
-                ));
-                s
-            })?;
+            emit(json, &out, || human_check(&out))?;
             u8::from(!out.ok)
         }
         "digest" | "accept" | "reject" => {
@@ -1467,6 +1454,74 @@ fn warned(warning: &Option<String>, stale: &Option<String>) -> String {
     let line = |k: &str, v: &Option<String>| v.iter().map(|v| format!("{k}: {v}\n")).collect();
     let s: String = line("stale", stale);
     s + &line("warning", warning)
+}
+
+fn human_check(out: &ktesio_verify::CheckOut) -> String {
+    use ktesio_verify::Finding;
+    use std::collections::BTreeMap;
+
+    // Only stale records share the confirm remedy. The first changed path
+    // is sorted by check and already visible in the individual message.
+    fn key(f: &Finding) -> Option<(&'static str, &str)> {
+        match (f.kind, f.files.first()) {
+            ("stale", Some(path)) => Some((f.severity, path)),
+            _ => None,
+        }
+    }
+
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for f in &out.findings {
+        if let Some(k) = key(f) {
+            groups.entry(k).or_default().push(f);
+        }
+    }
+
+    let mut s = warned(&out.warning, &out.stale);
+    let mut grouped = false;
+    for f in &out.findings {
+        if let Some((severity, path)) = key(f) {
+            // Emit the group at its first finding, even across other kinds.
+            let Some(group) = groups.remove(&(severity, path)) else {
+                continue;
+            };
+            if group.len() > 1 {
+                grouped = true;
+                s.push_str(&format!(
+                    "{severity:<5} {:<13} {path} ({} records)",
+                    f.kind,
+                    group.len()
+                ));
+                for (i, record) in group.iter().enumerate() {
+                    if i > 0 && i % 5 == 0 {
+                        s.push_str("\n                  ");
+                    }
+                    s.push_str("  ");
+                    s.push_str(&record.id);
+                    if record.files.len() > 1 {
+                        s.push_str(&format!(" (+{})", record.files.len() - 1));
+                    }
+                }
+                s.push('\n');
+                continue;
+            }
+        }
+        s.push_str(&format!("{:<5} {:<13} {}\n", f.severity, f.kind, f.msg));
+    }
+    if grouped {
+        let scope = if out.scope == "all" { " --all" } else { "" };
+        s.push_str(&format!(
+            "Grouped by first changed file (+N more files per id). Run `ktb check{scope} --json` for details.\n\
+             Review each record and its changes. If it still holds, run `ktb check --confirm ID`.\n"
+        ));
+    }
+    s.push_str(&format!(
+        "{} · {} records · {} finding(s) · {} ms\n",
+        if out.ok { "ok" } else { "FAILED" },
+        out.records,
+        out.findings.len(),
+        out.ms
+    ));
+    s
 }
 
 fn human_recall(r: &model::RecallOut) -> String {
