@@ -41,7 +41,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}'
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", &self.0)
             .env("CODEX_THREAD_ID", "test")
-            .env("CODEX_HOME", self.0.join("profiles"))
             .env("PATH", format!("{}/bin:/usr/bin:/bin", self.0.display()))
             .env("KTESIO_NO_UPDATE_CHECK", "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -50,8 +49,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}'
     }
 
     fn ktb(&self, repo: &str, args: &[&str], input: &str) -> Value {
+        self.ktb_with_home(repo, args, input, self.0.join("profiles"))
+    }
+
+    fn ktb_with_home(&self, repo: &str, args: &[&str], input: &str, home: PathBuf) -> Value {
         let mut child = self
             .command(repo, env!("CARGO_BIN_EXE_ktb"))
+            .env("CODEX_HOME", home)
             .args(args)
             .arg("--json")
             .stdin(Stdio::piped())
@@ -165,6 +169,75 @@ impl Drop for Home {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// int-4kh72e#ac1, int-4kh72e#ac2: Codex starts at the repo root even when ktb doesn't.
+#[test]
+fn relative_codex_home_follows_the_invocation_directory() {
+    let h = Home::new();
+    let root = h.0.join("repo");
+    for dir in [".ktesio", "profiles", "sub/profiles"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    fs::write(root.join(".gitignore"), ".ktesio/cache/\nsessions/\n").unwrap();
+    fs::write(
+        root.join("ktesio.toml"),
+        r#"[index]
+model = "off"
+[tiers.codex]
+fast = { model = "default", effort = "low" }
+balanced = { model = "default", effort = "medium" }
+deep = { model = "default", effort = "high" }
+"#,
+    )
+    .unwrap();
+    for (dir, effort) in [("profiles", "high"), ("sub/profiles", "medium")] {
+        fs::write(
+            root.join(dir).join("ktb-balanced.config.toml"),
+            format!("model_reasoning_effort = '{effort}'\n"),
+        )
+        .unwrap();
+    }
+    h.init("repo");
+    exe::write_exe(
+        h.0.join("bin/codex"),
+        r#"#!/bin/sh
+set -e
+cat >/dev/null
+echo "codex $*" > "$HOME/calls"
+echo "$CODEX_HOME" > "$HOME/home"
+cat "$CODEX_HOME/ktb-balanced.config.toml" > balanced.txt
+mkdir -p "$CODEX_HOME/sessions"
+echo '{"type":"turn_context","payload":{"model":"from-rollout"}}' > "$CODEX_HOME/sessions/rollout-th1.jsonl"
+echo '{"type":"thread.started","thread_id":"th1"}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}'
+"#,
+    );
+    let ktb =
+        |args: &[&str], input: &str| h.ktb_with_home("repo/sub", args, input, "profiles".into());
+    let input = json!({
+        "tasks": [{"goal": "Write the file", "files": ["balanced.txt"], "check": "test -f balanced.txt"}],
+        "triage": [{"task": 0, "tier": "balanced"}]
+    });
+    ktb(&["plan"], &input.to_string());
+    let dry = ktb(&["run", "--dry-run", "--host", "codex"], "");
+    let expected = "codex exec --json --sandbox workspace-write --profile ktb-balanced -";
+    assert_eq!(dry["tasks"][0]["attempts"][0]["failure"], expected);
+    assert!(!h.0.join("calls").exists());
+    let run = ktb(&["run", "--host", "codex"], "");
+    assert_eq!(
+        fs::read_to_string(h.0.join("calls")).unwrap().trim(),
+        expected
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("balanced.txt")).unwrap(),
+        "model_reasoning_effort = 'medium'\n"
+    );
+    assert_eq!(
+        PathBuf::from(fs::read_to_string(h.0.join("home")).unwrap().trim()),
+        root.join("sub/profiles").canonicalize().unwrap()
+    );
+    assert_eq!(run["tasks"][0]["attempts"][0]["model"], "from-rollout");
 }
 
 /// int-4kh72e#ac1: fallback defaults alone don't opt a repo into a profile.

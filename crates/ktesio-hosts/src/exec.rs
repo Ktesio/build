@@ -401,6 +401,34 @@ impl Runner {
         Self::Codex { home }
     }
 
+    /// Codex starts in the repo root. Resolve its home in ktb's working
+    /// directory first, with the last child override taking precedence.
+    fn launch_argv(
+        &self,
+        tier_name: &str,
+        tier: &Tier,
+        env: &[(&str, String)],
+    ) -> Result<(Vec<String>, Option<std::path::PathBuf>)> {
+        let Self::Codex { home } = self else {
+            return Ok((self.argv(tier_name, tier), None));
+        };
+        let path = env
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == "CODEX_HOME")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("CODEX_HOME"));
+        let Some(path) = path.filter(|p| !p.is_empty()) else {
+            return Ok((self.argv(tier_name, tier), None));
+        };
+        let path = std::path::absolute(path)?;
+        // A home alone doesn't enable profiles in a repo without Codex tiers.
+        let runner = Self::Codex {
+            home: home.as_ref().map(|_| path.clone()),
+        };
+        Ok((runner.argv(tier_name, tier), Some(path)))
+    }
+
     /// A profile can belong to another repo. Check just the two settings
     /// the task controls, leaving any other manual settings alone.
     pub fn codex_profile_matches(&self, tier: &str, model: &str, effort: &str) -> bool {
@@ -1112,7 +1140,7 @@ pub fn exec_watched(
 ) -> Result<ExecOut> {
     let timeout_s = lim.timeout_s;
     let t0 = Instant::now();
-    let mut argv = runner.argv(tier_name, tier);
+    let (mut argv, codex_home) = runner.launch_argv(tier_name, tier, env)?;
     let (on_stdin, _prompt_file) = place_prompt(runner, &mut argv, root, prompt)?;
     let usage_file = argv.iter().any(|a| a == USAGE_ARG).then(|| {
         std::env::temp_dir().join(format!(
@@ -1137,6 +1165,9 @@ pub fn exec_watched(
     }
     for (k, v) in env {
         c.env(k, v);
+    }
+    if let Some(home) = &codex_home {
+        c.env("CODEX_HOME", home);
     }
     #[cfg(unix)]
     {
@@ -1454,12 +1485,7 @@ pub fn exec_watched(
         let _ = std::fs::remove_file(f);
     }
     if matches!(runner, Runner::Codex { .. }) {
-        let home = env
-            .iter()
-            .find(|(k, _)| *k == "CODEX_HOME")
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(_, v)| std::path::PathBuf::from(v))
-            .or_else(|| crate::Env::from_process().host_home(crate::Host::Codex));
+        let home = codex_home.or_else(|| crate::Env::from_process().host_home(crate::Host::Codex));
         if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
             if usage.total() == 0 {
                 usage = Usage {
@@ -2170,6 +2196,38 @@ mod tests {
         assert_eq!(reply, "Ok");
         assert_eq!((u.input, u.cache_read, u.output), (1014, 14000, 3));
         assert_eq!(u.usd, None);
+    }
+
+    /// int-4kh72e#ac1, int-4kh72e#ac2: the child's home wins, even without tiers.
+    #[test]
+    fn codex_child_home_controls_profile_lookup() {
+        let tier = Tier::new("default", "medium");
+        let home = std::env::temp_dir().join(ktesio_model::new_id("codex-child"));
+        let _rm = Rm(home.clone());
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(
+            home.join("ktb-balanced.config.toml"),
+            "model_reasoning_effort = 'medium'",
+        )
+        .unwrap();
+        let runner = Runner::Codex {
+            home: Some(home.join("other")),
+        };
+        let env = [("CODEX_HOME", home.display().to_string())];
+        let (args, dir) = runner.launch_argv("balanced", &tier, &env).unwrap();
+        assert_eq!(dir.as_ref(), Some(&home));
+        assert!(args.contains(&"--profile".to_string()));
+        let bare = Runner::Codex { home: None };
+        let (args, dir) = bare.launch_argv("balanced", &tier, &env).unwrap();
+        assert_eq!(dir, Some(home));
+        assert_eq!(args, bare.argv("balanced", &tier));
+
+        let env = [("CODEX_HOME", "profiles".into())];
+        let (_, dir) = bare.launch_argv("balanced", &tier, &env).unwrap();
+        assert_eq!(
+            dir.unwrap(),
+            std::env::current_dir().unwrap().join("profiles")
+        );
     }
 
     #[test]

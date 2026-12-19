@@ -45,6 +45,8 @@ One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/c
 
 For Codex, `ktb run` reads `ktb-<tier>.config.toml` in `$CODEX_HOME` (normally `~/.codex`). It uses the profile only if its model and reasoning effort match this repo's tier. For `default`, the profile must omit `model`. Runs leave profiles unchanged.
 
+A relative `CODEX_HOME` resolves from the directory where you invoke `ktb`. If you run `CODEX_HOME=profiles ktb run --host codex` from `repo/sub`, Codex uses `repo/sub/profiles` for profiles and session logs even though it starts in `repo`.
+
 A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` set. It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`.
 
 Claude Code and Codex get the prompt on stdin, Copilot, ZCode and OpenCode as an argument. A prompt over 96 KiB (16 KiB on Windows) is too long for that on some systems, so Copilot and OpenCode then get it on stdin too, and ZCode is told to read it from `.ktesio/cache/prompt-<pid>.md`, which is removed when the call ends.
