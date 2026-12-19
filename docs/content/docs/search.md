@@ -250,6 +250,20 @@ The recall hit@5 floor moved again on 2026-12-11, from 86% to 84% (`dec-q290fg`)
 | this repo | 66% | 84% (49 of 58) | 86% |
 | no model, this repo | 53% | 69% | 68% |
 
+## Replay changes on their parent commits
+
+Run this from a full checkout with a cached model and two built binaries.
+
+```sh
+python3 scripts/bench-replay.py /path/to/baseline /path/to/candidate > replay.json
+```
+
+The script takes the frozen PR titles in `scripts/bench-replay.json` and runs each query on the commit before the change. It gives each binary a fresh checkout. Only the scorer sees the changed paths. Missing local history stops the run. Use `--model off` to compare without embeddings.
+
+Compare `history.files.any5` with `history.files.all5`. The first counts queries that return at least one changed implementation file in the first five results. The second requires every changed implementation file. Changed paths are a proxy for relevance. The JSON includes paired gains, losses and individual ranks, plus record results on the pin, the frozen release and the independent holdout. The pinned CI floors still apply.
+
+## Model comparison
+
 To evaluate a new model:
 
 1. Run `python3 scripts/bench-recall.py target/release/ktb --model org/name`.
