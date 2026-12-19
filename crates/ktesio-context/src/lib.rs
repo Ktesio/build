@@ -545,8 +545,44 @@ struct Section {
     prio: u32,
     full: String,
     short: String,
+    /// Reserve this form before spending any bytes on optional details.
+    minimum: Option<String>,
     id: Option<String>,
     file: Option<String>,
+}
+
+impl Section {
+    fn task(full: String, short: String, id: Option<String>) -> Self {
+        // Adding an ellipsis can make a short first line longer than the original.
+        let minimum = if full.len() < short.len() {
+            &full
+        } else {
+            &short
+        };
+        Self {
+            order: (10, 0),
+            prio: 0,
+            minimum: Some(minimum.clone()),
+            full,
+            short,
+            id,
+            file: None,
+        }
+    }
+
+    fn heading(&self) -> &'static str {
+        match self.order.0 {
+            0 => "\n## Controls\n",
+            1 => "\n## Lessons\n",
+            2 => "\n## Repo decisions\n",
+            10 => "\n## Task\n",
+            11 => "\n## Related records\n",
+            20 => "\n## Code in scope\n",
+            21 => "\n## Neighbouring modules\n",
+            22 => "\n## Search hits\n",
+            _ => unreachable!(),
+        }
+    }
 }
 
 fn first_line(s: &str, max: usize) -> String {
@@ -647,7 +683,8 @@ fn packed(
 /// What a cached pack is kept under. A task's plan lives in run state,
 /// which no sync sees change, so the task itself is part of it: an amended
 /// task gets a new pack. So is the version: another `ktb` may rank or
-/// render the same pack otherwise.
+/// render the same pack otherwise. The format prefix also retires packs
+/// cached by builds of this version with older budget or scope rules.
 fn pack_key(
     version: &str,
     generation: u64,
@@ -657,7 +694,7 @@ fn pack_key(
 ) -> i64 {
     xxh3_64(
         format!(
-            "{version}\0{generation}\0{}\0{budget}\0{}",
+            "pack-v3\0{version}\0{generation}\0{}\0{budget}\0{}",
             serde_json::to_string(args).unwrap_or_default(),
             serde_json::to_string(task).unwrap_or_default()
         )
@@ -935,15 +972,19 @@ fn build(
                 .map(|(_, p)| p.clone())
         })
         .collect();
+    let is_task = |r: &Rec| task_rec.as_ref().is_some_and(|t| t.id == r.id);
+    let covers_scope = |r: &Rec| {
+        r.paths.iter().any(|pat| {
+            seed_paths.iter().any(|p| path_matches(pat, p))
+                // A task or --file can name a file before it has an index row.
+                // Match concrete paths directly. Globs still expand via seeds.
+                || (r.kind == "control" && file_pats.iter().any(|p| {
+                    !p.contains('*') && path_matches(pat, p.trim_start_matches("./"))
+                }))
+        })
+    };
     for (_, r) in &recs {
-        if task_rec.as_ref().is_some_and(|t| t.id == r.id) {
-            continue;
-        }
-        if !r.paths.is_empty()
-            && r.paths
-                .iter()
-                .any(|pat| seed_paths.iter().any(|p| path_matches(pat, p)))
-        {
+        if !is_task(r) && covers_scope(r) {
             pick(&r.id, 20, &mut picked);
         }
     }
@@ -953,7 +994,7 @@ fn build(
             .enumerate()
         {
             if let Some(r) = by_rid.get(&rid) {
-                if task_rec.as_ref().is_some_and(|t| t.id == r.id) {
+                if is_task(r) {
                     continue;
                 }
                 pick(&r.id, 40 + i as u32, &mut picked);
@@ -963,12 +1004,13 @@ fn build(
 
     // --- Sections.
     let mut secs: Vec<Section> = Vec::new();
+    let control_line = |r: &Rec| format!("- {} {}\n", r.id, r.title);
     // Stable prefix: repo-wide rules (controls, lessons, decisions with no paths).
     for (_, r) in &recs {
         let global = r.paths.is_empty();
         let (rank, prio) = match r.kind.as_str() {
-            "control" if global => (0u8, 1u32),
-            "lesson" if global => (1, 5),
+            "control" if global && !is_task(r) => (0u8, 1u32),
+            "lesson" if global && !is_task(r) => (1, 5),
             "decision" if global => (2, 50),
             _ => continue,
         };
@@ -985,49 +1027,39 @@ fn build(
             prio,
             full,
             short,
+            minimum: (r.kind == "control").then(|| control_line(r)),
             id: Some(r.id.clone()),
             file: None,
         });
     }
     // Task.
     if let Some(t) = planned {
-        secs.push(Section {
-            order: (10, 0),
-            prio: 0,
-            full: task_text(t, by_id.get(t.intent.as_str()).copied()),
-            short: format!("- {} {}\n", t.id, first_line(&t.goal, 300)),
-            id: None,
-            file: None,
-        });
+        secs.push(Section::task(
+            task_text(t, by_id.get(t.intent.as_str()).copied()),
+            format!("- {} {}\n", t.id, first_line(&t.goal, 300)),
+            None,
+        ));
     } else if let Some(t) = &task_rec {
-        secs.push(Section {
-            order: (10, 0),
-            prio: 0,
-            full: rec_full(t),
-            short: rec_short(t),
-            id: Some(t.id.clone()),
-            file: None,
-        });
+        secs.push(Section::task(rec_full(t), rec_short(t), Some(t.id.clone())));
     } else if !text.is_empty() {
-        let t = format!("{}\n", text.trim());
-        secs.push(Section {
-            order: (10, 0),
-            prio: 0,
-            short: format!("{}\n", first_line(&t, 300)),
-            full: t,
-            id: None,
-            file: None,
-        });
+        secs.push(Section::task(
+            format!("{}\n", text.trim()),
+            format!("{}\n", first_line(&text, 300)),
+            None,
+        ));
     }
     for (i, (id, prio)) in picked.iter().enumerate() {
         let r = by_id[id.as_str()];
-        // Repo-wide decisions already have a line in the prefix; picking them
-        // adds the full body in the task part.
+        // Only a global decision pairs a prefix summary with a full body.
+        if is_task(r) || (r.paths.is_empty() && matches!(r.kind.as_str(), "control" | "lesson")) {
+            continue;
+        }
         secs.push(Section {
             order: (11, i as u32),
             prio: *prio,
             full: rec_full(r),
             short: rec_short(r),
+            minimum: (r.kind == "control" && covers_scope(r)).then(|| control_line(r)),
             id: Some(r.id.clone()),
             file: None,
         });
@@ -1160,6 +1192,7 @@ fn build(
             secs.push(Section {
                 order: (20, order),
                 prio: 15 + i as u32,
+                minimum: None,
                 full,
                 short,
                 id: None,
@@ -1180,6 +1213,7 @@ fn build(
             secs.push(Section {
                 order: (21, order),
                 prio: 60 + i as u32,
+                minimum: None,
                 full,
                 short,
                 id: None,
@@ -1200,6 +1234,7 @@ fn build(
             secs.push(Section {
                 order: (22, order),
                 prio: 70 + i as u32,
+                minimum: None,
                 full,
                 short,
                 id: None,
@@ -1209,52 +1244,70 @@ fn build(
         }
     }
 
-    // --- Budget: keep by priority, full form when it fits, else short.
+    render(&secs, budget, t0)
+}
+
+fn render(secs: &[Section], budget: usize, t0: Instant) -> Result<PackOut> {
+    // Match est_tokens on the complete Markdown. Rounding each part separately
+    // can reject an exact fit. Each heading includes both of its newlines.
     let header = "# Ktesio Build context pack\n";
-    let mut used = est_tokens(header) + 16;
-    let mut idx: Vec<usize> = (0..secs.len()).collect();
-    idx.sort_by_key(|&i| (secs[i].prio, secs[i].order));
-    let mut chosen: Vec<(usize, bool)> = Vec::new(); // (index, full?)
-    for i in idx {
-        let s = &secs[i];
-        let tf = est_tokens(&s.full);
-        let ts = est_tokens(&s.short);
-        // Smallest sufficient: neighbours and search hits get their full
-        // form only while the pack is under half its budget.
-        let soft = s.prio >= 60 && used > budget / 2;
-        if !soft && used + tf <= budget {
-            used += tf;
-            chosen.push((i, true));
-        } else if used + ts <= budget {
-            used += ts;
-            chosen.push((i, false));
+    let tokens = |bytes: usize| (bytes * 2).div_ceil(7);
+    let mut used = header.len();
+    let mut headings = [false; 23]; // indexed by output rank
+    for s in secs {
+        if let Some(min) = &s.minimum {
+            let present = &mut headings[s.order.0 as usize];
+            if !*present {
+                used += s.heading().len();
+                *present = true;
+            }
+            used += min.len();
         }
     }
-    chosen.sort_by_key(|(i, _)| secs[*i].order);
-    let mut out = String::from(header);
+    if tokens(used) > budget {
+        return Err(Error::usage(format!(
+            "pack budget of {budget} tokens is too small. The header, task and applicable controls \
+             need at least {} tokens. Increase the tier budget in [budgets] in ktesio.toml",
+            tokens(used)
+        )));
+    }
+
+    // Upgrade reserved items and add optional ones in the same priority order.
+    let mut priority: Vec<_> = secs.iter().collect();
+    priority.sort_by_key(|s| (s.prio, s.order));
+    let mut chosen = Vec::new();
+    for s in priority {
+        let present = &mut headings[s.order.0 as usize];
+        let heading = if *present { 0 } else { s.heading().len() };
+        let base = used + heading - s.minimum.as_ref().map_or(0, String::len);
+        // Neighbours and search hits get full detail only in the first half.
+        let soft = s.prio >= 60 && tokens(used) > budget / 2;
+        let body = if !soft && tokens(base + s.full.len()) <= budget {
+            &s.full
+        } else if tokens(base + s.short.len()) <= budget {
+            &s.short
+        } else if let Some(min) = &s.minimum {
+            min
+        } else {
+            continue;
+        };
+        *present = true;
+        used = base + body.len();
+        chosen.push((s, body));
+    }
+    chosen.sort_by_key(|(s, _)| s.order);
+    let mut out = String::with_capacity(used);
+    out.push_str(header);
     let mut last_rank = u8::MAX;
     let mut out_ids = Vec::new();
     let mut out_files = Vec::new();
-    for (i, full) in &chosen {
-        let s = &secs[*i];
+    for (s, body) in chosen {
         let rank = s.order.0;
         if rank != last_rank {
-            let title = match rank {
-                0 => "## Controls",
-                1 => "## Lessons",
-                2 => "## Repo decisions",
-                10 => "## Task",
-                11 => "## Related records",
-                20 => "## Code in scope",
-                21 => "## Neighbouring modules",
-                _ => "## Search hits",
-            };
-            out.push('\n');
-            out.push_str(title);
-            out.push('\n');
+            out.push_str(s.heading());
             last_rank = rank;
         }
-        out.push_str(if *full { &s.full } else { &s.short });
+        out.push_str(body);
         if let Some(id) = &s.id {
             if !out_ids.contains(id) {
                 out_ids.push(id.clone());
@@ -1264,7 +1317,9 @@ fn build(
             out_files.push(f.clone());
         }
     }
+    debug_assert_eq!(used, out.len());
     let tokens = est_tokens(&out);
+    debug_assert!(tokens <= budget);
     Ok(PackOut {
         pack: out,
         ids: out_ids,
