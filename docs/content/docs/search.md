@@ -179,6 +179,8 @@ Both models cost the same: 256 dimensions and a vocabulary of about 30k, with sy
 
 ## The retrieval benchmark
 
+Use Python 3.11 or later for the standard library TOML reader.
+
 ```sh
 python3 scripts/bench-recall.py target/release/ktb [--model SPEC]
 ```
@@ -187,8 +189,10 @@ python3 scripts/bench-recall.py target/release/ktb [--model SPEC]
 
 The script runs the real `ktb recall` and `ktb pack` on two clones of this repo and reports hit@1, hit@3, hit@5, MRR and median ms for each:
 
-- **The pinned corpus**, the commit named by `corpus` in `bench-recall.json`, with HEAD's `ktesio.toml`. The floors below apply here, so only a change to ktb can move them, not a new record (`dec-6stnxt`). A clone that lacks the commit, like CI's, fetches it from `origin` with depth 1. The script fails when the corpus lacks every record a question accepts, or the file a task expects. When a decision is replaced, add the new id to its questions and keep the old one.
-- **HEAD**, reported only: each figure as hits out of questions, the questions newer records pushed out of the top five, the room over each floor, and a warning at one question or less.
+- **The pinned corpus** uses the commit named by `corpus` in `bench-recall.json` with HEAD's `ktesio.toml`. Only these scores have to meet the floors (`dec-6stnxt`). A clone that lacks the commit, like CI's, fetches it from `origin` with depth 1. The script fails if a question has no active accepted record or a task's file is absent from the index. A superseded record still exists on disk but cannot answer a text search. When a decision is replaced, add the new id to its questions and keep the old one. Either can count in the clone where it is active.
+- **HEAD** reports hits out of questions, answers pushed out of the top five, the room over each floor and a warning at one question or less. If a target is unavailable here, the script reports `dataset drift` with the question and reason. It omits that question from the live figures only.
+
+The script checks the model reported by `ktb sync` in both clones before scoring. It expects HEAD's `[index] model` or the default if unset. Use `--model org/name` to compare another model or `--model off` to measure without embeddings. Both options skip the floors. A different model or a failed load in either clone still fails the run (`dec-2f1xpz`).
 
 CI checks the pinned corpus against the thresholds in `FLOORS` for the repo’s own model (`dec-6stnxt`).
 
@@ -245,8 +249,6 @@ The recall hit@5 floor moved again on 2026-12-11, from 86% to 84% (`dec-q290fg`)
 | --- | --- | --- | --- |
 | this repo | 66% | 84% (49 of 58) | 86% |
 | no model, this repo | 53% | 69% | 68% |
-
-`--model` compares another model, or `off`, and only reports.
 
 To evaluate a new model:
 

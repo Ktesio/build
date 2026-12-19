@@ -4,24 +4,27 @@
 scripts/bench-recall.json holds "recall" entries [question, [accepted record ids]],
 "pack" entries [task, expected file], "corpus", the commit they are gated on, and "measured",
 the hits on that commit with the repo's own model and with none. Two
-clones are indexed and every query runs against both:
+clones are indexed and each query needs a reachable answer:
 - the corpus: this repo at the pinned commit, with HEAD's ktesio.toml. The floors apply
   here, so only ktb itself can move them, never a new record (dec-6stnxt). A checkout
   without the commit fetches it from origin, depth 1.
 - live: this repo at HEAD (uncommitted changes are not measured, and the script warns
   about them). Its figures come with the headroom over each floor, and a warning at one
-  question or less; they never fail.
+  question or less. Questions without a target here are reported as dataset drift and
+  left out of the live figures.
 Prints hits, hit@1/3/5, MRR and median ms per call for each set, then the misses with
 their top 3 results.
 
 Usage: bench-recall.py path/to/ktb [--model SPEC]
   --model SPEC  set model = "SPEC" under [index] in the clones' ktesio.toml ("off" disables
-                embeddings). Reports only: the floors apply to the repo's own model.
+                embeddings). Skips floors but still checks targets and model status.
   BENCH_RECALL_FLOOR  one figure for every floor, with --model too, for tests.
-Exit: 0 ok, 1 a corpus without its targets, a floor missed on it, or embeddings off
-without --model.
+Exit: 0 ok, 1 a corpus without its targets, a floor missed on it, or a sync that did
+not use the requested model in either clone.
 """
-import argparse, glob, json, math, os, shutil, statistics, subprocess, sys, tempfile, time
+import argparse, json, math, os, shutil, sqlite3, statistics, subprocess, sys, tempfile, time, tomllib
+from contextlib import closing
+from pathlib import Path
 
 from bench_lines import bench
 
@@ -32,6 +35,16 @@ from bench_lines import bench
 # kinder pin. Re-measure both ways when the pin moves. Earlier figures, on the records of
 # their day: docs/content/docs/search.md.
 FLOORS = {"recall": {1: 0.62, 5: 0.84}, "pack": {5: 0.80}}
+
+def expected_embeddings(config, model):
+    if model == "off":
+        return "off (off in ktesio.toml)"
+    if not model:
+        settings = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+        model = settings.get("index", {}).get("model", "minishlab/potion-base-8M")
+        if model.strip() in ("", "off"):
+            sys.exit("HEAD disables embeddings in ktesio.toml. Pass --model off to run without them.")
+    return f"on ({model})"
 
 def set_model(path, spec):
     lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
@@ -68,13 +81,31 @@ def clone_corpus(repo, commit, dest):
         if res.returncode != 0:
             sys.exit(f"cannot get the pinned commit {commit} from {source}:\n{res.stderr}")
 
-def missing(clone, data):
-    """The records and files that leave a question of the set with no answer in this clone. A
-    record question takes any of its ids: a later one that restates the first is not in the
-    pinned corpus yet."""
-    has = lambda r: glob.glob(os.path.join(clone, ".ktesio", "*", f"{r}.md"))
-    out = {r for _, ids in data["recall"] if not any(map(has, ids)) for r in ids}
-    return out | {p for _, p in data["pack"] if not os.path.exists(os.path.join(clone, p))}
+def targets(clone, data):
+    """Use the same active flags as recall. A successor only counts if the question accepts it."""
+    index = Path(clone, ".ktesio/cache/index.db")
+    try:
+        with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
+            records = dict(db.execute("SELECT id, active FROM recs"))
+            files = {path for path, in db.execute("SELECT path FROM files")}
+    except sqlite3.Error as e:
+        sys.exit(f"cannot check retrieval targets in {index}: {e}")
+
+    ready, lost = {"recall": [], "pack": []}, []
+    for q, ids in data["recall"]:
+        active = [r for r in ids if records.get(r)]
+        if active:
+            ready["recall"].append((q, active))
+        else:
+            reasons = [f"{r} (superseded)" if r in records else f"{r} (missing)" for r in ids]
+            lost.append(f"recall {q!r}: {', '.join(reasons) or 'no accepted ids'}")
+    for q, path in data["pack"]:
+        if path in files:
+            ready["pack"].append((q, path))
+        else:
+            reason = "not indexed" if Path(clone, path).is_file() else "missing"
+            lost.append(f"pack {q!r}: {path} ({reason})")
+    return ready, lost
 
 def call(args, cwd):
     t = time.perf_counter()
@@ -183,36 +214,40 @@ def main():
         corpus, head = os.path.join(tmp, "corpus"), os.path.join(tmp, "repo")
         subprocess.run(["git", "clone", "--local", "-q", repo, head], check=True)
         clone_corpus(repo, data["corpus"], corpus)
-        lost = missing(corpus, data)
-        if lost:
-            print(f"not in the corpus at {data['corpus']}, so the gate cannot measure them; pin a commit on main "
-                  "that has them (scripts/bench-recall.json):", *sorted(lost), sep="\n  ")
-            return 1
-        config = os.path.join(head, "ktesio.toml")
-        if os.path.exists(config):
-            shutil.copy(config, os.path.join(corpus, "ktesio.toml"))
-        for clone in (corpus, head):
+        config = Path(head, "ktesio.toml")
+        pinned_config = Path(corpus, "ktesio.toml")
+        if config.exists():
+            shutil.copy(config, pinned_config)
+        else:
+            pinned_config.unlink(missing_ok=True)
+        expected = expected_embeddings(config, a.model)
+        for tree, clone in (("pinned", corpus), ("HEAD", head)):
             if a.model:
                 set_model(os.path.join(clone, "ktesio.toml"), a.model)
             sync, _ = call([ktb, "sync", "--json"], clone)
-            if clone == corpus:
-                print(f"embeddings: {sync.get('embeddings')}")
-                if str(sync.get("embeddings") or "off").lower().startswith("off") and not a.model:
-                    print("embeddings are off; pass --model off to run without them")
-                    return 1
-        print(f"records of {data['corpus'][:8]} (pinned, the floors apply):")
-        got = measure(ktb, corpus, data)
+            actual = sync.get("embeddings", "missing embeddings status")
+            if actual != expected:
+                print(f"{tree} model mismatch: expected {expected}, got {actual}")
+                if not a.model:
+                    print("pass --model off to run without embeddings")
+                return 1
+            print(f"{tree} embeddings: {actual}")
+        pinned, lost = targets(corpus, data)
+        if lost:
+            print(f"dataset error: no active answer (not in the corpus at {data['corpus']} or superseded)",
+                  *lost, sep="\n  ")
+            return 1
+        print(f"records of {data['corpus'][:8]} (pinned):")
+        got = measure(ktb, corpus, pinned)
         ok = True
         for name in ("recall", "pack"):
             ok = gate(name, got[name], floors[name]) and ok
             margin(name, got[name], floors[name], data.get("measured", {}), a.model or "on")
         print("records of HEAD (reported only):")
-        # A record or file HEAD no longer has is a question to update, not a miss.
-        gone = missing(head, data)
-        for x in sorted(gone):
-            print(f"warning: {x} is not in HEAD, so its questions are left out below; update scripts/bench-recall.json")
-        now = measure(ktb, head, {"recall": [r for r in data["recall"] if not gone.issuperset(r[1])],
-                                  "pack": [p for p in data["pack"] if p[1] not in gone]})
+        current, gone = targets(head, data)
+        for reason in gone:
+            print(f"warning: dataset drift on HEAD, omitted {reason}. Update scripts/bench-recall.json")
+        now = measure(ktb, head, current)
         for name in ("recall", "pack"):
             if now[name]:
                 live(name, now[name], got[name], floors[name])
