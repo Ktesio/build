@@ -4,9 +4,9 @@
 //! chose through the host's CLI, then `verify`. A failure retries once at
 //! the same tier with the failure in the prompt, then escalates one tier,
 //! then stops that branch only; its dependents are skipped and its work is
-//! stashed, so other branches keep going. A host failure (an outage or a
-//! quota, not the model) stops the whole run with no outcome recorded and
-//! the slice still open.
+//! stashed. Other branches continue only after a confirmed save or a
+//! clean tree. A host failure (an outage or a quota, not the model)
+//! stops the whole run with no outcome recorded and the slice still open.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -44,7 +44,7 @@ pub struct TaskRun {
     /// unavailable (the host failed: the task keeps its state, records no
     /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
     /// stays in the tree and the run stops), removed (a re-plan dropped it
-    /// mid-run; a running attempt's work is stashed and the run goes on),
+    /// mid-run; any work must be stashed before the run goes on),
     /// or planned (dry run).
     pub status: String,
     pub attempts: Vec<Attempt>,
@@ -74,8 +74,8 @@ pub struct RunOut {
     /// Why the run stopped early, other than a signal: `host unavailable:
     /// <error>`, `host refused: <why>` (its CLI does not know a flag ktb
     /// passes), `verify failed: <error>`, `no agent was started: <git's
-    /// error>`, the goal run it belongs to that ended, or the git operation
-    /// nobody finished, which keeps every task from its commit.
+    /// error>`, an unconfirmed stash, the end of its goal run, or a git
+    /// operation nobody finished, which keeps every task from its commit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stopped: String,
     pub ms: u64,
@@ -613,15 +613,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     // A check ended by the signal: no outcome was recorded.
                     Err(_) if signal::caught().is_some() => None,
                     // A re-plan removed the task while its attempt ran:
-                    // nothing to verify it against. Its work is stashed, as
-                    // a stopped task's is, so the next task's verify
-                    // neither holds on it nor commits it; the run goes on.
+                    // nothing to verify it against.
                     Err(_) if ktesio_guard::task(store, &t.id)?.is_none() => {
                         tr.status = "removed".into();
-                        if let Some(sha) = stash_work(&repo.root, &format!("ktb: removed {}", t.id))
-                        {
-                            tr.stash = sha;
-                        }
                         tr.attempts.push(Attempt {
                             tier: t.tier.clone(),
                             model,
@@ -724,11 +718,27 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 _ => {
                     tr.status = "stopped".into();
                     blocked.insert(row.idx);
-                    // Keep the stopped branch's work, out of the way of the next task.
-                    if let Some(sha) = stash_work(&repo.root, &format!("ktb: stopped {}", t.id)) {
-                        tr.stash = sha;
-                    }
                     break;
+                }
+            }
+        }
+        // A re-plan can also remove the task between attempts. Only a
+        // task that actually ran can have work for the next one to inherit.
+        if matches!(tr.status.as_str(), "stopped" | "removed") && !tr.attempts.is_empty() {
+            let msg = format!("ktb: {} {}", tr.status, tr.id);
+            match stash_work(&repo.root, &msg) {
+                Ok(None) => {}
+                Ok(Some(sha)) => {
+                    if let Some((run, _)) = &goal {
+                        crate::goal::note_stash(store, run, &format!("{sha} {msg}"))?;
+                    }
+                    tr.stash = sha;
+                }
+                Err(e) => {
+                    out.stopped = e.to_string();
+                    if let Some((run, _)) = &goal {
+                        crate::goal::note_stash_error(store, run, &out.stopped)?;
+                    }
                 }
             }
         }
@@ -831,10 +841,44 @@ pub(crate) fn host_down(runner: &Runner, ex: &ktesio_hosts::ExecOut) -> Option<S
     Some(format!("host unavailable: {why}"))
 }
 
-/// Stash the tree's uncommitted work (`.ktesio` stays) as `msg` and return
-/// the stash commit's sha, or None when nothing was stashed. The sha keeps
-/// naming this stash after later stashes shift `stash@{0}`.
-pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
+const STASH_FAILED: &str = "could not confirm stash";
+
+/// Only a clean tree returns None. A failed push can already have made a
+/// stash, and a failed lookup tells us nothing about the remaining edits.
+pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Result<Option<String>> {
+    save_work(root, msg).map_err(|e| Error::env(format!(
+        "{STASH_FAILED} for `{msg}`: {e}. Check `git status` and `git stash list`, then secure the edits before running again."
+    )))
+}
+
+fn save_work(root: &std::path::Path, msg: &str) -> Result<Option<String>> {
+    // Match push -u's paths. Don't infer a clean tree from Git's translated output.
+    let clean = || {
+        git(
+            root,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--",
+                ".",
+                ":(exclude).ktesio",
+            ],
+        )
+        .map(|s| s.is_empty())
+    };
+    if clean()? {
+        return Ok(None);
+    }
+    let full_sha = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let old = ktesio_model::git_find(root, &["rev-parse", "-q", "--verify", "refs/stash"])?;
+    let old = old.as_deref().map(str::trim);
+    if old.is_some_and(|s| !full_sha(s)) {
+        return Err(Error::env(
+            "git rev-parse did not identify the previous stash",
+        ));
+    }
     let push = git_write(
         root,
         &[
@@ -847,16 +891,27 @@ pub(crate) fn stash_work(root: &std::path::Path, msg: &str) -> Option<String> {
             ".",
             ":(exclude).ktesio",
         ],
-    )
-    .ok()?;
-    // "No local changes to save" makes no stash, so an older one with the
-    // same message must not be taken for it.
+    )?;
     if !push.contains(msg) {
-        return None;
+        return Err(Error::env("git stash push did not report this save"));
     }
-    let top = git(root, &["stash", "list", "-1", "--format=%H %s"]).ok()?;
-    let (sha, subject) = top.trim().split_once(' ')?;
-    subject.ends_with(msg).then(|| sha.to_string())
+    let top = git(root, &["stash", "list", "-1", "--format=%H %s"])?;
+    let (sha, subject) = top.trim().split_once(' ').unwrap_or_default();
+    if !full_sha(sha)
+        || old == Some(sha)
+        || subject.contains('\n')
+        || !subject.ends_with(&format!(": {msg}"))
+    {
+        return Err(Error::env(
+            "git stash list did not identify a new matching stash",
+        ));
+    }
+    if !clean()? {
+        return Err(Error::env(
+            "git status still reports changes after git stash push",
+        ));
+    }
+    Ok(Some(sha.to_string()))
 }
 
 /// Why a task is `removed`: a re-plan dropped it while the run went on.
@@ -932,6 +987,9 @@ pub fn human(o: &RunOut) -> String {
         } else if t.status == "removed" {
             s.push_str(&format!("    {REMOVED}\n"));
         }
+        if !t.stash.is_empty() {
+            s.push_str(&format!("    restore with `git stash apply {}`\n", t.stash));
+        }
     }
     let usd = if o.usd_partial && o.usd == 0.0 {
         "cost not reported".to_string()
@@ -949,7 +1007,9 @@ pub fn human(o: &RunOut) -> String {
         s.push_str("run stopped: verify failed\n");
     } else if o.stopped.starts_with(NO_ANSWER) {
         s.push_str("run stopped: git gave no answer in this checkout\n");
-    } else if !o.stopped.is_empty() && o.tasks.iter().any(|t| t.status == "interrupted") {
+    } else if o.stopped.starts_with(STASH_FAILED)
+        || (!o.stopped.is_empty() && o.tasks.iter().any(|t| t.status == "interrupted"))
+    {
         s.push_str(&format!("run stopped: {}\n", o.stopped));
     } else if !o.stopped.is_empty() {
         s.push_str(
