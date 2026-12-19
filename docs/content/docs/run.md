@@ -24,7 +24,13 @@ ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
 
 The prompt tells the session that only the task's `files` are committed, and to `git add` any other file it needs. What verify left out is in the task's `left_out`. See [What a commit holds](@/docs/verification.md#what-a-commit-holds).
 
-Tasks that are already done are passed over, so running the same command again resumes the slice. `--dry-run` runs nothing: it lists each task with its tier, model, effort and the command that would start it. `--host H` picks the host, in place of `[run] host` or the host in use. With no `--host`, no `[run] host` and no host session, the run uses the first host, alphabetically, among the hosts under `[tiers]` in `ktesio.toml` that can run headless, else the first of them. A repo with opencode and zcode tiers therefore runs on opencode; set `[run] host` to choose another.
+`ktb run SLICE --dry-run` shows the tier, model, effort and command for each planned task. It starts no agents and records no attempts, outcomes or spend. Repeated previews leave tasks, the slice, Git HEAD and your working tree unchanged.
+
+Suppose B depends on A and C depends on B. After A stops, the preview shows A as `planned` and B and C as `skipped`. Asking for B or C by id while A is stopped also skips it.
+
+`ktb run SLICE` resumes the slice, passing over completed tasks. If A succeeds on retry, the same run starts B, then C once B succeeds. If A stops again or pauses, B and C stay blocked.
+
+`--host H` picks the host, in place of `[run] host` or the host in use. With no `--host`, no `[run] host` and no host session, the run uses the first host, alphabetically, among the hosts under `[tiers]` in `ktesio.toml` that can run headless, else the first of them. A repo with opencode and zcode tiers therefore runs on opencode. Set `[run] host` to choose another.
 
 Parallel groups don't apply here. A headless run starts one task at a time. Groups run together only when a host dispatches subagents in a live session.
 
