@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, git_history};
+use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, Trackers, git_history};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -208,13 +208,6 @@ fn parse_since(s: &str) -> Result<i64> {
     Ok((era * 146_097 + doe - 719_468) * 86_400)
 }
 
-fn trailer<'a>(body: &'a str, key: &str) -> Vec<&'a str> {
-    body.lines()
-        .filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':')))
-        .map(str::trim)
-        .collect()
-}
-
 /// git's `--since` for unix seconds, or `None` for all history. A bare
 /// `@N` is read as a timestamp only when N has more than eight digits, so
 /// the zone goes with it: `@N +0000` is git's raw date format at any length.
@@ -222,51 +215,53 @@ fn since_arg(since: i64) -> Option<String> {
     (since > 0).then(|| format!("--since=@{since} +0000"))
 }
 
-/// Commits since `since` that carry Ktesio Build trailers.
-fn built(repo: &Repo, since: i64) -> Result<Vec<Built>> {
-    let mut args = vec!["log".to_string(), "--no-show-signature".to_string()];
-    args.extend(since_arg(since));
-    args.extend([
-        "-F".into(),
-        "--grep=Ktesio-Task:".into(),
-        "--format=%h%x1f%s%x1f%b%x1e".into(),
-    ]);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+/// Read NUL-separated sha, subject and full message fields. The grep in
+/// each history walk only selects candidates, never evidence.
+fn parse_log<'a>(log: &'a str, trackers: &'a Trackers) -> impl Iterator<Item = Built> + 'a {
+    let mut fields = log.split_terminator('\0');
+    std::iter::from_fn(move || {
+        // Skip any signature output before the sha on older git versions.
+        let sha = fields.next()?.trim().lines().last().unwrap_or("").trim();
+        let subject = fields.next()?;
+        let msg = fields.next()?;
+        let mut row = Built {
+            sha: sha.to_string(),
+            subject: subject.to_string(),
+            ..Default::default()
+        };
+        for (key, value) in trackers.build_trailers(msg) {
+            match key {
+                "Ktesio-Task" if row.task.is_empty() => row.task = value.to_string(),
+                "Ktesio-Assumption" => row.assumptions.push(value.to_string()),
+                _ => {}
+            }
+        }
+        Some(row)
+    })
+    .filter(|row| !row.sha.is_empty())
+}
+
+/// Commits since `since` that carry a valid task trailer.
+fn built(repo: &Repo, trackers: &Trackers, since: i64) -> Result<Vec<Built>> {
+    let since = since_arg(since);
+    let mut args = vec![
+        "log",
+        "--no-show-signature",
+        "-F",
+        "--grep=Ktesio-Task:",
+        "-z",
+        "--format=%h%x00%s%x00%B",
+    ];
+    args.extend(since.as_deref());
     let log = git_history(&repo.root, &args)?;
-    let commits = log
-        .split('\x1e')
-        .filter_map(|c| {
-            let mut it = c.splitn(3, '\x1f');
-            let sha = record_sha(it.next()?);
-            let subject = it.next()?.to_string();
-            let body = it.next().unwrap_or("");
-            (!sha.is_empty()).then(|| Built {
-                sha,
-                subject,
-                task: trailer(body, "Ktesio-Task")
-                    .first()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
-                assumptions: trailer(body, "Ktesio-Assumption")
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            })
-        })
-        .collect();
-    Ok(commits)
+    Ok(parse_log(&log, trackers)
+        .filter(|row| !row.task.is_empty())
+        .collect())
 }
 
-/// The sha that starts a `%H%x1f...%x1e` log record: its last line, so
-/// any lines git prints before it (gpg's, under `log.showSignature` on a
-/// git that ignores `--no-show-signature`) are skipped.
-fn record_sha(field: &str) -> String {
-    field.trim().lines().last().unwrap_or("").trim().to_string()
-}
-
-/// Commits whose message holds `grep`, newest first, with the assumptions
-/// their `Ktesio-Assumption:` trailers name: (sha, subject, assumptions).
-fn assumption_commits(repo: &Repo, grep: &str) -> Result<Vec<(String, String, Vec<String>)>> {
+/// One walk for all open assumptions, or for the one being settled.
+/// A repeated trailer counts once per commit in either case.
+fn assumption_commits(repo: &Repo, trackers: &Trackers, grep: &str) -> Result<Vec<Built>> {
     let grep = format!("--grep={grep}");
     let log = git_history(
         &repo.root,
@@ -275,27 +270,13 @@ fn assumption_commits(repo: &Repo, grep: &str) -> Result<Vec<(String, String, Ve
             "--no-show-signature",
             "-F",
             &grep,
-            "--format=%H%x1f%s%x1f%b%x1e",
+            "-z",
+            "--format=%H%x00%s%x00%B",
         ],
     )?;
-    Ok(parse_assumption_log(&log))
-}
-
-fn parse_assumption_log(log: &str) -> Vec<(String, String, Vec<String>)> {
-    log.split('\x1e')
-        .filter_map(|c| {
-            let mut it = c.splitn(3, '\x1f');
-            let sha = record_sha(it.next()?);
-            let subject = it.next()?.to_string();
-            let mut asms: Vec<String> = trailer(it.next().unwrap_or(""), "Ktesio-Assumption")
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            asms.sort();
-            asms.dedup();
-            (!sha.is_empty()).then_some((sha, subject, asms))
-        })
-        .collect()
+    Ok(parse_log(&log, trackers)
+        .filter(|row| !row.assumptions.is_empty())
+        .collect())
 }
 
 /// Commits built on an assumption, newest first: (sha, subject). A commit
@@ -304,26 +285,29 @@ fn parse_assumption_log(log: &str) -> Vec<(String, String, Vec<String>)> {
 /// every such commit holds, so this keeps the commits `rollback_counts`
 /// counts for `asm`.
 pub fn rollback_list(repo: &Repo, asm: &str) -> Result<Vec<(String, String)>> {
-    Ok(rollback_filter(assumption_commits(repo, asm)?, asm))
+    let cfg = Config::load(&repo.root).unwrap_or_default();
+    Ok(rollback_filter(
+        assumption_commits(repo, &cfg.trackers, asm)?,
+        asm,
+    ))
 }
 
-fn rollback_filter(
-    commits: Vec<(String, String, Vec<String>)>,
-    asm: &str,
-) -> Vec<(String, String)> {
+fn rollback_filter(commits: Vec<Built>, asm: &str) -> Vec<(String, String)> {
     commits
         .into_iter()
-        .filter(|c| c.2.iter().any(|a| a == asm))
-        .map(|(sha, subject, _)| (sha, subject))
+        .filter(|c| c.assumptions.iter().any(|a| a == asm))
+        .map(|c| (c.sha, c.subject))
         .collect()
 }
 
 /// How many commits each assumption has built on it, by the same rule as
 /// `rollback_list`, from one walk of history rather than one per assumption.
-fn rollback_counts(repo: &Repo) -> Result<HashMap<String, usize>> {
+fn rollback_counts(repo: &Repo, trackers: &Trackers) -> Result<HashMap<String, usize>> {
     let mut n = HashMap::new();
-    for (_, _, asms) in assumption_commits(repo, "Ktesio-Assumption:")? {
-        for a in asms {
+    for mut row in assumption_commits(repo, trackers, "Ktesio-Assumption:")? {
+        row.assumptions.sort_unstable();
+        row.assumptions.dedup();
+        for a in row.assumptions {
             *n.entry(a).or_insert(0) += 1;
         }
     }
@@ -341,7 +325,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     };
     let mut out = DigestOut {
         since,
-        built: built(repo, since)?,
+        built: built(repo, &cfg.trackers, since)?,
         ..Default::default()
     };
     let drift = check(
@@ -370,7 +354,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     let counts = if waiting.is_empty() {
         HashMap::new()
     } else {
-        rollback_counts(repo)?
+        rollback_counts(repo, &cfg.trackers)?
     };
     for (id, used, leash) in waiting {
         let r = act.iter().find(|r| r.meta.id == id).expect("active");
@@ -726,9 +710,15 @@ mod tests {
 
     #[test]
     fn trailers() {
-        let b = "x\n\nKtesio-Task: tsk-1\nKtesio-Assumption: asm-a\nKtesio-Assumption: asm-b\n";
-        assert_eq!(trailer(b, "Ktesio-Task"), ["tsk-1"]);
-        assert_eq!(trailer(b, "Ktesio-Assumption"), ["asm-a", "asm-b"]);
+        let msg = "x\n\nKtesio-Task: tsk-111111\nKtesio-Assumption: asm-aaaaaa\nKtesio-Assumption: asm-bbbbbb\n";
+        assert_eq!(
+            Trackers::default().build_trailers(msg),
+            [
+                ("Ktesio-Task", "tsk-111111"),
+                ("Ktesio-Assumption", "asm-aaaaaa"),
+                ("Ktesio-Assumption", "asm-bbbbbb"),
+            ]
+        );
     }
 
     /// gpg lines before a sha (`log.showSignature`) are skipped, and a
@@ -740,16 +730,16 @@ mod tests {
         let b = "b".repeat(40);
         let c = "c".repeat(40);
         let log = format!(
-            "gpg: Signature made Sun Dec 13\ngpg: Good signature\n{a}\x1fone\x1fx\n\nKtesio-Assumption:asm-x\n\x1e\n\
-             {b}\x1ftwo\x1fKtesio-Assumption:  asm-x\nKtesio-Assumption: asm-x\n\x1e\n\
-             {c}\x1fthree\x1fsee asm-x\nKtesio-Assumption: asm-xy\n\x1e\n"
+            "gpg: Signature made Sun Dec 13\ngpg: Good signature\n{a}\0one\0one\n\nKtesio-Assumption:asm-xxxxxx\n\0\
+             {b}\0two\0two\n\nKtesio-Assumption:  asm-xxxxxx\nKtesio-Assumption: asm-xxxxxx\n\0\
+             {c}\0three\0see asm-xxxxxx\n\nKtesio-Assumption: asm-xxxxxy\n\0"
         );
-        let commits = parse_assumption_log(&log);
+        let commits: Vec<_> = parse_log(&log, &Trackers::default()).collect();
         assert_eq!(commits.len(), 3);
-        assert_eq!(commits[0].0, a);
-        assert_eq!(commits[0].2, ["asm-x"]);
-        assert_eq!(commits[1].2, ["asm-x"]);
-        let list = rollback_filter(commits, "asm-x");
+        assert_eq!(commits[0].sha, a);
+        assert_eq!(commits[0].assumptions, ["asm-xxxxxx"]);
+        assert_eq!(commits[1].assumptions, ["asm-xxxxxx", "asm-xxxxxx"]);
+        let list = rollback_filter(commits, "asm-xxxxxx");
         assert_eq!(list, [(a, "one".to_string()), (b, "two".to_string())]);
     }
 }

@@ -385,7 +385,7 @@ fn digest_lists_built_work_questions_and_drift() {
             "-q",
             "--allow-empty",
             "-m",
-            &format!("Work {i}\n\nKtesio-Task: tsk-work{i:02}a\nKtesio-Assumption: asm-none{i:02}"),
+            &format!("Work {i}\n\nKtesio-Task: tsk-wrkr{i:02}\nKtesio-Assumption: asm-test{i:02}"),
         ]);
     }
     r.put(".ktesio/decisions/dec-broken.md", "not a record\n");
@@ -393,8 +393,8 @@ fn digest_lists_built_work_questions_and_drift() {
     let d = r.ok(&["digest", "--since", "946684800", "--peek", "--json"], "");
     let built = d["built"].as_array().unwrap();
     assert_eq!(built.len(), 11, "{d}");
-    assert_eq!(built[0]["task"], "tsk-work10a", "{d}");
-    assert_eq!(built[0]["assumptions"], json!(["asm-none10"]), "{d}");
+    assert_eq!(built[0]["task"], "tsk-wrkr10", "{d}");
+    assert_eq!(built[0]["assumptions"], json!(["asm-test10"]), "{d}");
     assert_eq!(
         d["questions"],
         json!([[q, "Which page size do phones get?"]]),
