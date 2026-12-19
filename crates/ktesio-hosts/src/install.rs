@@ -1926,23 +1926,47 @@ pub fn mcp_json_cmd(root: &Path, rel: &str) -> Result<Option<String>> {
         .map(str::to_string))
 }
 
+/// Launch settings for the project server. Tool approval is a separate choice.
+pub struct CodexMcp {
+    pub cmd: Option<String>,
+    pub enabled: bool,
+    pub args_match: bool,
+}
+
+pub fn codex_mcp_entry(root: &Path) -> Result<CodexMcp> {
+    let text = read_or_empty(&root.join(CODEX_TOML), CODEX_TOML)?;
+    let config = text.parse::<toml::Table>().ok();
+    let server = config
+        .as_ref()
+        .and_then(|t| t.get("mcp_servers"))
+        .and_then(|s| s.get("ktesio"));
+    let field = |key: &str| server.and_then(|s| s.get(key));
+    Ok(CodexMcp {
+        cmd: field("command")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        enabled: field("enabled").is_none_or(|v| v.as_bool() == Some(true)),
+        args_match: field("args")
+            .and_then(|v| v.as_array())
+            .is_some_and(|args| {
+                args.iter()
+                    .map(|v| v.as_str())
+                    .eq(MCP_ARGS.iter().copied().map(Some))
+            }),
+    })
+}
+
 /// The command of the `ktesio` MCP entry in `.codex/config.toml`, if any.
 /// An error when the file exists but cannot be read.
 pub fn codex_mcp_cmd(root: &Path) -> Result<Option<String>> {
-    let rel = ".codex/config.toml";
-    let Ok(t) = read_or_empty(&root.join(rel), rel)?.parse::<toml::Table>() else {
-        return Ok(None);
-    };
-    Ok(t.get("mcp_servers")
-        .and_then(|s| s.get("ktesio"))
-        .and_then(|k| k.get("command"))
-        .and_then(|c| c.as_str())
-        .map(str::to_string))
+    Ok(codex_mcp_entry(root)?.cmd)
 }
 
-/// Whether `.codex/config.toml` has the current ktesio MCP entry.
+/// Whether the project entry is enabled and starts `ktb mcp`.
 pub fn codex_has_mcp(root: &Path) -> bool {
-    matches!(codex_mcp_cmd(root), Ok(Some(c)) if c == MCP_CMD)
+    codex_mcp_entry(root).is_ok_and(|entry| {
+        entry.enabled && entry.cmd.as_deref() == Some(MCP_CMD) && entry.args_match
+    })
 }
 
 #[cfg(test)]

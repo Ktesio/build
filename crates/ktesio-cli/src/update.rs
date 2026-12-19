@@ -451,8 +451,10 @@ pub struct RepoOut {
     /// Those files, as `init` names them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
-    /// User-level files left alone; `ktb init --yes` writes them.
+    /// All skipped steps, including deliberate deletions and manual edits.
     pub skipped: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skips: Vec<Skip>,
     /// The command that writes `files`, when this run left them: `ktb init`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub next: String,
@@ -460,6 +462,12 @@ pub struct RepoOut {
     /// counts.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
+}
+
+#[derive(Serialize)]
+struct Skip {
+    path: String,
+    note: String,
 }
 
 /// The binary an upgrade leaves behind. Brew removes the old
@@ -650,10 +658,14 @@ fn run_init(
                 r.changed += 1;
                 r.files.extend(st["path"].as_str().map(one_line));
             }
-            Some("skipped") => r.skipped += 1,
+            Some("skipped") => r.skips.push(Skip {
+                path: st["path"].as_str().unwrap_or_default().into(),
+                note: st["note"].as_str().unwrap_or_default().into(),
+            }),
             _ => {}
         }
     }
+    r.skipped = r.skips.len();
     Ok(())
 }
 
@@ -763,6 +775,7 @@ pub fn run(dry: bool, init: bool, cwd: &Path) -> Result<UpdateOut> {
             changed: 0,
             files: Vec::new(),
             skipped: 0,
+            skips: Vec::new(),
             next: String::new(),
             error: link
                 .map(|l| format!("{l} is a link that leads out of the repo or to nothing"))
@@ -1121,10 +1134,27 @@ pub fn human(o: &UpdateOut, dry: bool, init: bool) -> String {
         } else {
             s.push_str(&format!("skills and agents in {} are current\n", r.root));
         }
-        if r.skipped > 0 {
+        let mut user = 0;
+        for skip in &r.skips {
+            let path = one_line(&skip.path);
+            // Only init's user-level gate warrants suggesting --yes.
+            // An older init may give no reason at all.
+            if skip.note == "user-level; rerun with --yes" {
+                user += 1;
+                s.push_str(&format!("  skipped {path} (user-level)\n"));
+            } else {
+                let note = one_line(&skip.note);
+                let why = if note.is_empty() {
+                    "check `ktb doctor`"
+                } else {
+                    &note
+                };
+                s.push_str(&format!("  skipped {path}: {why}\n"));
+            }
+        }
+        if user > 0 {
             s.push_str(&format!(
-                "{} user-level file(s) skipped; run `ktb init --yes`\n",
-                r.skipped
+                "{user} user-level file(s) skipped; run `ktb init --yes` only with approval\n"
             ));
         }
     }
@@ -1262,6 +1292,7 @@ mod tests {
                 changed: 2,
                 files: vec!["a/SKILL.md".into(), ".ktesio/installed".into()],
                 skipped: 0,
+                skips: Vec::new(),
                 next: "ktb init".into(),
                 error: String::new(),
             }),
@@ -1326,6 +1357,7 @@ mod tests {
                 changed: 1,
                 files: vec![".ktesio/installed".into()],
                 skipped: 0,
+                skips: Vec::new(),
                 next: "ktb init".into(),
                 error: String::new(),
             }),

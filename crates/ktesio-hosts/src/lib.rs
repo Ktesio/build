@@ -18,11 +18,11 @@ pub use exec::{
     parse_claude, parse_codex, parse_copilot, zcode_cli,
 };
 pub use install::{
-    AGENTS, CODEX_RESTORE, CODEX_TOML, MCP_ARGS, MCP_CMD, OLD_CMD, Op, OpencodeMcp, REFRESH_ENV,
-    REV, RULES, RULES_PENDING, SKILLS, Stale, Step, StepState, apply, auto_hosts, block_current,
-    claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, legacy, mcp_json_cmd, not_added,
-    opencode_mcp_entry, pending, plan, rules_for, stale, stale_note, stamp_after, stamp_due,
-    with_block,
+    AGENTS, CODEX_RESTORE, CODEX_TOML, CodexMcp, MCP_ARGS, MCP_CMD, OLD_CMD, Op, OpencodeMcp,
+    REFRESH_ENV, REV, RULES, RULES_PENDING, SKILLS, Stale, Step, StepState, apply, auto_hosts,
+    block_current, claude_md_ok, codex_deleted, codex_has_mcp, codex_mcp_cmd, codex_mcp_entry,
+    legacy, mcp_json_cmd, not_added, opencode_mcp_entry, pending, plan, rules_for, stale,
+    stale_note, stamp_after, stamp_due, with_block,
 };
 pub use ktesio_model::{STAMP_FILE, stamp_newer};
 
