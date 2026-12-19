@@ -63,6 +63,7 @@ expect() { # expect LABEL FILE PATTERN
   fi
 }
 
+# int-ahe0w9#ac1: fresh installs and reruns still work outside managed paths.
 run "binary install" 0 "$base_path" KTB_VERSION=$v "$sh" "$script" --method binary
 expect "binary is in ~/.local/bin and runs" "$work/out" "installed ktb 9.9.9 at $work/home/.local/bin/ktb"
 expect "PATH hint" "$work/out" "is not on your PATH"
@@ -106,6 +107,64 @@ mkdir -p "$work/opt"
 cp "$work/fake/cargo" "$work/opt/ktb"
 run "existing binary replaced in place" 0 "$work/opt:$base_path" KTB_VERSION=$v "$sh" "$script"
 expect "replaced in place" "$work/out" "at $work/opt/ktb"
+
+# Similar folder names outside the configured data directory are ordinary installs.
+owned="$work/tools-extra/installs/bin"
+mkdir -p "$owned"
+cp "$work/fake/cargo" "$owned/ktb"
+run "standalone outside mise" 0 "$owned:$base_path" MISE_DATA_DIR="$work/tools" KTB_VERSION=$v "$sh" "$script"
+expect "standalone upgraded" "$work/out" "installed ktb 9.9.9 at $owned/ktb"
+
+# int-ahe0w9#ac1: a writable pin or shim is not a standalone binary.
+data="$work/tool data"
+# Log any attempt to look up the latest release, probe brew or download a file.
+cp "$work/fake/cargo" "$work/fake/curl"
+cp "$work/fake/cargo" "$work/fake/wget"
+managed() {
+  bin=$1 hint=$2
+  shift 2
+  mkdir -p "$bin"
+  if [ ! -L "$bin/ktb" ]; then cp "$work/fake/cargo" "$bin/ktb"; fi
+  run "refuse $bin" 1 "$bin:$work/fake:$base_path" MISE_DATA_DIR="$data/" "$sh" "$script" "$@"
+  expect "update hint" "$work/out" "$hint"
+  if [ -s "$work/calls" ] || ! cmp -s "$work/fake/cargo" "$bin/ktb"; then
+    echo "FAIL downloaded, ran a command or replaced $bin/ktb"
+    fails=$((fails + 1))
+  fi
+}
+pin="$work/mise/installs/github-ktesio-build/1.0"
+managed "$pin" "mise install" --version "$v"
+mkdir -p "$work/mise/shims"
+ln -s "$work/fake/cargo" "$work/mise/shims/ktb"
+managed "$work/mise/shims" "mise install"
+managed "$data/installs/cargo-ktesio-build/1.0/bin" "mise install"
+managed "$data/shims" "mise install"
+managed "$work/other/shims" "version manager"
+mkdir -p "$work/links"
+ln -s ../mise/installs/github-ktesio-build/1.0/ktb "$work/links/ktb"
+managed "$work/links" "mise install"
+ln -s "$data" "$work/alias"
+managed "$work/alias/installs/ktb/1.0" "mise install"
+
+# An explicit destination can point into a pin even when ktb isn't on PATH.
+managed_dir() {
+  run "refuse --dir $1" 1 "$work/fake:$base_path" KTB_VERSION=$v "$sh" "$script" --method binary --dir "$1"
+  expect "managed destination hint" "$work/out" "$2"
+  if [ -s "$work/calls" ] || ! cmp -s "$work/fake/cargo" "$1/ktb"; then
+    echo "FAIL downloaded or replaced a managed destination"
+    fails=$((fails + 1))
+  fi
+}
+managed_dir "$pin" "mise install"
+
+# int-ahe0w9#ac1: resolving ktb itself skips the shims directory entirely.
+ln -s "$work/mise/shims" "$work/bin-alias"
+managed "$work/bin-alias" "mise install"
+managed_dir "$work/bin-alias/" "mise install"
+mkdir -p "$work/external/shims"
+ln -s "$work/fake/cargo" "$work/external/shims/ktb"
+managed "$work/external/shims/" "version manager"
+managed_dir "$work/external/shims/" "version manager"
 
 run "unknown option" 1 "$base_path" "$sh" "$script" --nope
 

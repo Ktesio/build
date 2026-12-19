@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://build.ktesio.dev/install.sh | sh
 #
-# It picks the best method for this machine:
+# It leaves shims and mise pins to their version manager. Otherwise it picks:
 #   1. the method that installed the ktb already on your PATH, so a re-run upgrades it;
 #   2. Homebrew, if you have brew and the tap has a ktb formula;
 #   3. the prebuilt binary from GitHub Releases, checked against the release's SHA256SUMS;
@@ -112,12 +112,32 @@ target() {
   esac
 }
 
-# How the ktb on PATH was installed, from its resolved path. `ktb update` uses the same rules,
-# and also leaves a ktb that mise installed to mise.
+# A shim can point outside shims, and an ordinary link can point into a pin.
+# Check both names without running the shim (which can itself install tools).
+check_path() {
+  case $1 in
+    */mise/installs/* | */mise/shims/* | "$2"/installs/* | "$2"/shims/*)
+      die "$1 is managed by mise. Set the version in mise.toml and run mise install."
+      ;;
+    */shims/ktb) die "$1 is a shim. Update ktb with your version manager." ;;
+  esac
+}
+
+check_binary() {
+  check_path "$1" "$mise_data"
+  # Resolve the directory first: an alias can hide shims/ktb, while ktb
+  # itself points out of shims to the version manager.
+  if parent=$(CDPATH='' cd -P "${1%/*}" 2>/dev/null && pwd -P); then
+    check_path "$parent/${1##*/}" "$mise_real"
+  fi
+  resolved=$(readlink -f "$1" 2>/dev/null || readlink "$1" 2>/dev/null || echo "$1")
+  check_path "$resolved" "$mise_real"
+}
+
+# How the ktb on PATH was installed, from its resolved path.
 current() {
   [ -n "$have" ] || return 0
-  r=$(readlink -f "$have" 2>/dev/null || readlink "$have" 2>/dev/null || echo "$have")
-  case "$have $r" in
+  case "$have $resolved" in
     */Cellar/*) echo brew ;;
     "${CARGO_HOME:-$HOME/.cargo}/bin/"*) echo cargo ;;
     *) echo binary ;;
@@ -221,6 +241,10 @@ main() {
   esac
   has curl || has wget || die "needs curl or wget"
   have=$(command -v ktb 2>/dev/null) || have=
+  mise_data=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  mise_data=${mise_data%/}
+  mise_real=$(readlink -f "$mise_data" 2>/dev/null || echo "$mise_data")
+  if [ -n "$have" ]; then check_binary "$have"; fi
 
   t=$(target)
   if [ -z "$method" ]; then
@@ -232,11 +256,12 @@ main() {
     # Replace a standalone binary where it is, when that directory is writable.
     if [ "$method" = binary ] && [ -z "$dir" ] && [ -w "${have%/*}" ]; then dir=${have%/*}; fi
   fi
+  dir=${dir:-$HOME/.local/bin}
+  if [ -z "$method" ] || [ "$method" = binary ]; then check_binary "$dir/ktb"; fi
   if [ -z "$method" ] && [ -z "$version" ] && has brew && exists "$formula"; then method=brew; fi
   if [ -z "$method" ]; then
     if [ -n "$t" ]; then method=binary; else method=cargo; fi
   fi
-  dir=${dir:-$HOME/.local/bin}
 
   case $method in
     brew) install_brew ;;

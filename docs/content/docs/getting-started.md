@@ -15,7 +15,9 @@ curl -fsSL https://build.ktesio.dev/install.sh | sh    # macOS and Linux
 irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 ```
 
-The script picks the method for the machine, in this order:
+Both scripts check the first `ktb` on your PATH and the binary destination. If either is in a `shims` folder or a mise `installs` folder (including under `MISE_DATA_DIR`), the script stops before downloading anything. Update a shim with its version manager. For mise, [change the pin](#pinning-a-version-for-a-repo) in `mise.toml` and run `mise install`.
+
+Otherwise the script picks the method for the machine, in this order:
 
 1. The method that installed the `ktb` already on your PATH, so a rerun upgrades it.
 2. Homebrew, if you have `brew` and the tap has `ktb`.
@@ -31,7 +33,7 @@ To choose yourself, pass an option:
 | `--dir` | `KTB_INSTALL_DIR` | where the binary goes, for the binary method (default `~/.local/bin`) |
 | none | `KTB_DOWNLOAD_URL` | download release archives from a mirror |
 
-Flags go after `sh -s --`, as in `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`. On Windows, set the variables: `install.ps1` takes no flags.
+Flags go after `sh -s --`, as in `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`. On Windows, set the variables: `install.ps1` takes no flags. It copies the new binary beside `ktb.exe` before moving the old one aside. If the final rename fails, it restores the old binary.
 
 ### Let your agent install it
 
