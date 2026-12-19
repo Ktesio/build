@@ -338,6 +338,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         .map(|r| r.idx)
         .collect();
     for row in &all {
+        // Propagate stops even through tasks outside a single-task run.
+        // In A -> B -> C, asking for C alone still sees a stopped A.
+        let skip = row.status != "done" && row.depends.iter().any(|d| blocked.contains(d));
+        if skip {
+            blocked.insert(row.idx);
+        }
         if only.is_some_and(|o| o != row.id) {
             continue;
         }
@@ -361,16 +367,17 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             out.tasks.push(tr);
             continue;
         }
-        if row.depends.iter().any(|d| blocked.contains(d)) {
+        if skip {
             tr.status = "skipped".into();
-            blocked.insert(row.idx);
-            store
-                .conn
-                .execute(
-                    "UPDATE tasks SET status='skipped' WHERE id=?1",
-                    params![row.id],
-                )
-                .map_err(|e| Error::env(e.to_string()))?;
+            if !a.dry_run {
+                store
+                    .conn
+                    .execute(
+                        "UPDATE tasks SET status='skipped' WHERE id=?1",
+                        params![row.id],
+                    )
+                    .map_err(|e| Error::env(e.to_string()))?;
+            }
             out.tasks.push(tr);
             continue;
         }
@@ -702,6 +709,8 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             });
             match v.next.as_str() {
                 "done" => {
+                    // A successful retry releases later groups in this run.
+                    blocked.remove(&row.idx);
                     tr.status = "done".into();
                     tr.sha = v.sha.clone();
                     tr.left_out = v.left_out.clone();
