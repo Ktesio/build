@@ -8,22 +8,21 @@ extra:
 
 Records are the project memory: what to build, what was decided and why, and what was assumed. This page is the reference for their format. Read it when you write or review a record by hand, or when `ktb check` reports one.
 
-Each record is one file under `.ktesio/`: Markdown with TOML front matter. Records are reviewed in PRs like code.
+Each record is one file under `.ktesio/`: Markdown with TOML front matter. Records are reviewed in PRs like code. Here is a shortened example from this repo.
 
 ```text
-.ktesio/decisions/dec-10ynjm.md
+.ktesio/decisions/dec-azbncm.md
 +++
-id = "dec-10ynjm"
+id = "dec-azbncm"
 kind = "decision"
-title = "Hand-rolled synchronous MCP server with one verify worker thread"
-created = "2026-11-26"
-links = ["depends_on:int-4k2m9p"]   # rel: implements | depends_on | touches | verified_by
-supersedes = ["asm-7q1x0d"]         # replaced records; they are never edited
-paths = ["crates/ktesio-mcp/**"]    # code it applies to
-subject = "mcp-server"              # one active decision per subject
+title = "Hand-rolled synchronous MCP server with one worker thread for verify and sync"
+created = "2026-12-16"
+links = ["implements:int-6215cs", "implements:int-r8rhdc"]
+paths = ["crates/ktesio-mcp/src/lib.rs", "crates/ktesio-model/src/signal.rs", "crates/ktesio-verify/src/run.rs"]
+tags = ["mcp", "verify"]
 +++
 
-Body in Markdown.
+The server runs verify and sync on one worker thread so reads can continue.
 ```
 
 ## Kinds
@@ -177,6 +176,6 @@ A `stale` record that is still true needs no new record. `ktb check --confirm <i
 
 ## Generated files
 
-- `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`. Parsed records are cached per kind in `.ktesio/cache/records-<kind>`, checked per entry by file metadata and rebuilt automatically on edits, a `ktb` upgrade or a changed `.ktesio/installed` stamp; deleting them only makes the next read parse from disk.
+- Git ignores `.ktesio/cache/`. Each `records-<kind>` file caches parsed records. Ktesio Build checks each entry against file metadata and refreshes the cache after edits, upgrades or changes to `.ktesio/installed`. Keep the directory. `ktb sync --full` can rebuild the index, but it cannot recover deleted [run state](@/docs/search.md).
 - `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. It is committed. See [Teams](@/docs/routing.md#teams).
 - Every file is written whole, through a temp file and one rename. `ktb` writes none through a link that leads out of the repo: `record`, `share`, `check --confirm` and `import` exit 3 and name the link. `.ktesio` itself, or a folder in it other than `cache/`, may be a link to elsewhere in the repo.

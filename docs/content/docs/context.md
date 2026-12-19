@@ -10,7 +10,7 @@ A context pack is the part of the project one task needs: the records that apply
 
 ## What sync indexes
 
-`ktb sync` (MCP `sync`) keeps a local index in `.ktesio/cache/index.db`. It is a cache: git-ignored, and rebuilt from the repo at any time. It holds:
+`ktb sync` (MCP `sync`) keeps a local index in `.ktesio/cache/index.db`. Git ignores the file. `ktb sync --full` rebuilds the index from the repo. Keep the database, since deleting it also loses [local run state](@/docs/search.md). The index holds:
 
 - every file's symbols, with their signatures and doc lines;
 - the edges between modules: which file uses names from which;
@@ -20,7 +20,7 @@ A context pack is the part of the project one task needs: the records that apply
 
 Symbols come from tree-sitter. Supported languages are Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C# and Kotlin, plus Vue and Svelte script blocks and CSS/SCSS design tokens.
 
-Sync is incremental. An unchanged file costs a `stat`, and text that was embedded once is never embedded again. A file whose modified time is in whole seconds and under 2 s old when synced is hashed again on the next sync, so a same-size edit within that second is not missed. A sync with nothing to do (no file, record or commit changed, the same model file, and every row embedded) takes no write lock, reads no record and loads no model: it compares the record folders' listing and HEAD with what the index last stored. When a record folder or file is a symlink, or a record's modified time is in whole seconds and under 2 s old, it reads and compares the records instead, still without the lock. These files are skipped:
+Sync is incremental. Sync reuses cached vectors for unchanged text. When a command has just run `git status`, it can also reuse Git’s metadata for clean tracked files on Unix. A file whose modified time is in whole seconds and under 2 s old when synced is hashed again on the next sync, so a same-size edit within that second is not missed. A sync with nothing to do (no file, record or commit changed, the same model file, and every row embedded) takes no write lock, reads no record and loads no model: it compares the record folders' listing and HEAD with what the index last stored. When a record folder or file is a symlink, or a record's modified time is in whole seconds and under 2 s old, it reads and compares the records instead, still without the lock. These files are skipped:
 
 - dependency folders, build output and folders whose name starts with a dot, such as `node_modules/`, `vendor/`, `target/` and `dist/`;
 - generated files, such as `*.min.js` and `*.pb.go`;
@@ -101,7 +101,7 @@ Agents call `pack` before they read code. The `ktb-build` skill does it for the 
 ktb pack int-0ke8et                                      # the pack for an intent
 ktb pack tsk-4fq2mx --tier deep                          # the pack for a planned task, at its tier
 ktb pack "add transfer fees" --file src/pay --tier fast  # free text, a folder in scope, the fast budget
-ktb pack --id dec-10ynjm --file src/mcp.rs               # one record and one file
+ktb pack --id dec-azbncm --file crates/ktesio-mcp/src/lib.rs               # one record and one file
 ```
 
 | Argument | What it does |

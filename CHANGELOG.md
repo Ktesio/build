@@ -2,6 +2,29 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.36] - 2026-12-19
+
+**Upgrading from 0.0.35** — Upgrade everyone, including CI, before adding path-scoped `[verify]` commands. Older versions reject the new entries. Run `ktb init` in each repo to refresh skills and agents, then restart MCP sessions.
+
+### Verification and agent runs
+
+- `[verify] commands` accepts entries like `{ run = "npm test", paths = ["web"] }`. Matching uses the whole working tree, including both sides of renames. Plain strings have no path filter. Changes confined to `.ktesio/` still skip repo commands. All commands apply for lockfile changes, root-level files other than docs, changes under `.cargo/` or `.config/`, and empty or uncertain changes. Skipped commands appear in `flags` and never count as passes. (#360)
+- `verify` stops if Git can't read the checkout or points at another worktree. Git reads time out after 45 seconds by default. `verify` blocks commits with unresolved conflicts and pauses before committing during an interrupted rebase, cherry-pick or `git am`. Planned commits leave unrelated files staged during checks and exclude new untracked check output. (#357, #356)
+- After a crash, the next `ktb run` stops leftover agents and checks it can identify by process ID and start time. Edits stay in the tree. SIGHUP leaves the slice open. Goal runs stop on the first host failure, and `status` points to `ktb doctor` when a host rejects a flag. (#360)
+
+### Indexing and compatibility
+
+- CLI calls reuse unchanged parsed records. New worktrees can start from a vetted sibling’s index and recheck it against local files. Run state stays separate. Large syncs process files in batches within one transaction, and a vector search scores each distinct referenced vector once. (#362)
+- MCP read requests can use the previous index while `sync` runs. Requests that need the first index wait for it. When the cache is unwritable, `pack`, `recall --text`, `check` and `digest` flag last-synced results as `stale` or build an in-memory index without run state. Writes still require a writable cache. (#360)
+- If Git refuses to list files, `sync` preserves the index and warns. Writes under `.ktesio` refuse links outside the repo. `init` and `doctor` identify Git rules that hide records. (#357, #360)
+- An MCP server that detects a newer installed binary or index writer refuses writes until restart. A newer repo stamp alone triggers a warning. After a downgrade, use `ktb sync --full` to rebuild an incompatible index while keeping run state. (#357)
+- If the maintainer yanks your version on crates.io, `ktb update` moves binary and Cargo installs to the latest available release, even an older one. When the replacement is older, Homebrew, mise and source installs get manual rollback steps and exit 3. Use `ktb update --init` to replace skills from a withdrawn release. Binary downloads still check `SHA256SUMS`. (#360)
+
+### Releases and dependencies
+
+- Publishing waits for CI to pass on the release commit. Each binary gets a smoke test before upload. Installation and upgrade checks follow publication. Apple Silicon jobs now run on Blacksmith macOS 26, with native Intel install coverage retained. (#356, #363)
+- Updated `tree-sitter` to 0.27.3, `rusqlite` to 0.44.0 and CI's `taiki-e/install-action` to 2.91.1. (#358, #359, #361)
+
 ## [0.0.35] - 2026-12-13
 
 Speed and resilience under real use: Ctrl-C no longer leaves checks or agents running, a host's leftover background process no longer hangs `ktb run`, and verify, sync and run hold up when another git or another ktb is using git's index or the cache. A sync with nothing to do, `status`, `plan` and verify do far less work, the MCP server runs verify on a worker thread that a client can cancel, and on Windows a check or agent that ktb stops is ended with its whole process tree. Building from source now needs Rust 1.90, and after upgrading, restart your hosts so `ktb mcp` runs the same version as the CLI.
@@ -619,6 +642,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.36]: https://github.com/Ktesio/build/releases/tag/v0.0.36
 [0.0.35]: https://github.com/Ktesio/build/releases/tag/v0.0.35
 [0.0.34]: https://github.com/Ktesio/build/releases/tag/v0.0.34
 [0.0.33]: https://github.com/Ktesio/build/releases/tag/v0.0.33

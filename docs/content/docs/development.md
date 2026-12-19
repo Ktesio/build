@@ -40,7 +40,7 @@ cargo test --locked
 
 CI's `msrv` job also runs `cargo check --locked --workspace --all-targets` on the minimum Rust that `rust-version` in `Cargo.toml` declares, 1.90. Raise both together when a change or a dependency needs a newer Rust.
 
-CI's `macos` job runs the tests of `ktesio-model` and `ktesio-verify`, the crates that read the work tree and run checks, and the [end-to-end fixtures](#end-to-end-fixtures) on macOS. The other crates' tests run on Linux only (`dec-nqemtp`).
+CI’s `macos` job runs on Blacksmith macOS 26. It tests `ktesio-model` and `ktesio-verify`, builds the CLI and runs the smoke test and [end-to-end fixtures](#end-to-end-fixtures). Linux runs the full workspace suite.
 
 CI's `windows` job builds `ktesio-model` and `ktesio-hosts`, the crates with no C dependencies, on Windows and runs their `windows_` tests: a timeout, a client gone or `kill_listed` ends a process's whole tree there. Name a new Windows-only test `windows_...` so the job runs it.
 
@@ -66,11 +66,11 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Peak memory of the first sync of 5,000 source files | < 40 MB on Linux | `scripts/bench-scale.py` |
 | CPU time of the first sync in a new worktree at 5,000 and 50,000 source files | < 0.5x the repo's first sync CPU time at each size on Linux | `scripts/bench-scale.py` |
 | Retrieval quality, on the records of one pinned commit | recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
-| Record files one command parses | exactly its cap: every record for status, recall, check, digest and plan; none for pack and a sync with nothing to do | `crates/ktesio-cli/tests/ops_counts.rs` |
+| Record files one command parses | with a warm cache, zero for unchanged records and one for a sync after one record edit | `crates/ktesio-cli/tests/ops_counts.rs` |
 | Work of a sync after one edit, and of a search | exactly its cap: files whose module edges are computed, rows the vector sweep reads, vectors scored | unit tests in `ktesio-index` and `ktesio-context` |
-| File system calls per record | exactly its cap: 1 open, 3 stats and 2 reads for `status` and `recall <id>`, 1 stat for a sync with nothing to do | `scripts/syscalls.py` (Linux) |
+| File system calls per record | with a warm cache, 1 stat, 0 opens and 0 reads for `status`, `recall <id>` and an unchanged sync (±0.1 per record) | `scripts/syscalls.py` (Linux) |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
-| Git processes one command starts | at or under its cap: sync, status, pack and `recall --text` 2, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 14 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
+| Git processes one command starts | exact counts of 2 for sync, status, pack and `recall --text`, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 14 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
 `cold-start.py` also times `ktb status` and `ktb recall <id>` in a git repo with 400 generated records (embeddings off) and prints the median CPU time (user plus system) of each. The `status` figure fails the script at 30 ms CPU or more, or 80 ms on macOS, where the same work costs three to five times the CPU; `COLD_START_CPU_LIMIT_MS` overrides that limit, for tests. The `recall <id>` figure is measured only. `COLD_START_RUNS` sets the runs per command (default 50). Hosted CI runners print about 5 to 12 ms for `status`, and a loaded Apple silicon Mac about 20 to 45 ms.
 
@@ -144,7 +144,7 @@ A release runs when `main` gets a version that has no `v` tag yet. To cut one:
 
 When `v0.2.0` already exists, the run on `main` stops after one short job. A run that fails partway is retried with **Re-run failed jobs**: when its `gate` job stopped because a flake made `ci` red, re-run `ci` first. When `main` needed a fix, a re-run stays on the old commit: merge the fix, then use **Run workflow**. Crates already at the version are skipped. **Run workflow** on `main` releases the version on `main` if it has no tag yet. Pushing a tag by hand (`git tag -s v0.2.0 -m v0.2.0 && git push origin v0.2.0`) also works. The tag must equal the workspace version with a `v` in front, and the workflow checks that before it builds.
 
-The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows on native runners, from a clean tree with no build cache. Each binary passes the smoke script on its own runner (x86_64 macOS through Rosetta) before anything is uploaded. It uploads one archive per target (`ktb`, `LICENSE`, `README.md`) and a `SHA256SUMS` file, attests the build provenance of each ([Verify a download](@/docs/getting-started.md#verify-a-download)), and uses the version's `CHANGELOG.md` section as the release notes (`scripts/release-notes.sh` prints it; the workflow stops before building when it is missing). Then two jobs run:
+The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, and x86_64 Windows from a clean tree without a build cache. Each binary passes the smoke script before upload. Both Mac builds use Blacksmith macOS 26 on Apple Silicon. The Intel binary runs under Rosetta for the smoke test and on an Intel Mac for the installation check after release. The release workflow uploads one archive per target (`ktb`, `LICENSE`, `README.md`) and a `SHA256SUMS` file, attests the build provenance of each ([Verify a download](@/docs/getting-started.md#verify-a-download)), and uses the version's `CHANGELOG.md` section as the release notes (`scripts/release-notes.sh` prints it; the workflow stops before building when it is missing). Then two jobs run:
 
 - **crates** publishes every workspace crate to crates.io in dependency order, with [trusted publishing](https://crates.io/docs/trusted-publishing): the job trades its GitHub OIDC identity for a short-lived token, so no token is stored. Crates already at the version are skipped, so a re-run after a partial publish uploads only the rest. `cargo install ktesio-build` installs `ktb`. Pre-releases publish too; `cargo install` skips them unless asked for the exact version.
 - **homebrew** writes `Formula/ktb.rb` (macOS and Linux, arm64 and x86_64) from the checksums and pushes it to [Ktesio/homebrew-tap](https://github.com/Ktesio/homebrew-tap) with a GitHub App token, so `brew install ktesio/tap/ktb` works. It skips pre-releases, and it skips the push while this repository is private, because brew downloads the archives anonymously.
