@@ -45,3 +45,25 @@ scripts/bench-compare.py target/release/ktb --flows ktesio,plain,speckit,bmad --
 2. `run.json` and the first line of output give the date, the ktb version, the commit (with `-dirty` if the tree had changes) and the Claude Code version.
 3. Add `docs/content/docs/benchmarks/<date>-<version>-<commit>.md`, named after them, with `title`, `description` and `date` front matter like the other run pages. Copy the results table from the end of the output, with the versions of the other flows.
 4. Add a row at the top of the Runs table.
+
+## Compare balanced context packs
+
+Run the [context harness](https://github.com/Ktesio/build/blob/main/scripts/bench-context.py) with two local binaries.
+
+```sh
+python3 scripts/bench-context.py --current /path/to/current/ktb --candidate /path/to/candidate/ktb
+```
+
+The default solution host copies reference edits with embeddings off. All six untouched fixtures must fail their hidden checks. The suite adds a two-step stock report, a partially completed import and a fresh checkout with a recorded decision to the three small fixtures. The import resumes from a work-in-progress commit with no prior chat. The harness tests the edits and retained work, not the runner’s stash recovery.
+
+Each condition starts from the same Git snapshot, including eight older decisions touching the task files. Each gets the same request and editable paths. Only the current and candidate conditions append balanced task packs. The harness builds each pack once per binary and fixture. Three repetitions rotate the condition order. The host can edit files but cannot commit. A pass requires successful host completion, complete accounting, edits to every requested file, preserved work markers, no unrelated edits and passing hidden and project tests. The scorer requires the expected number of hidden tests to finish, without skips.
+
+The [experimental patch](https://github.com/Ktesio/build/blob/main/scripts/bench-context/short-paths.patch) targets `49bf4b7e`. In a disposable checkout of that revision, build and save a release binary, apply the patch with `git apply --unidiff-zero`, then build the second binary. Keep the two binaries separate. The experiment ranks path matches by existing search results and shortens weaker matches. It does not change installed defaults.
+
+### Running the host comparison
+
+Use an isolated macOS account with no private files and a cached `minishlab/potion-base-8M` model. The scorer uses the macOS sandbox to run generated Python with scratch writes and no network. Run the command above with `--host claude --preflight` first. It checks both binaries, the model, mandatory decisions, actual reductions and reference solutions without invoking Claude.
+
+For an authorized paid run replace `--preflight` with `--budget-usd 30 --out /absolute/external/trials.jsonl`. Each trial gets one invocation of Claude Haiku 4.5 at the model default effort, a 180-second timeout and a $0.45 host limit. Only Read, Write, Edit, Glob and Grep are enabled. The harness reserves $2 against overruns because the host can report costs after crossing its per-call limit. Keep the ledger and its per-user lock at `~/.local/state/ktb/context-trials.lock`. Resume with the same command and binaries. Missing billing, an unexpected model or a pending row stops further spending.
+
+The JSONL includes failures. The summary gives medians, minima and maxima. Cost per success divides all reported spend by successes and is null without a success or complete accounting. Estimated prompt tokens use four bytes per token. Billed tokens include cache reads and writes. Retries count reported API retries and interventions count permission denials. Elapsed time combines host time and the measured setup time, excluding scoring. Offline solutions only validate the harness. Compare correctness, safety, cost and interventions before considering a default change.

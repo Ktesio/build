@@ -1,0 +1,7 @@
+{
+  "goal": "Build a stock report in two steps. In inventory.py implement totals(events) summing signed integer deltas by SKU from an iterable of (sku, delta) pairs. In report.py implement shortages(events) using totals, returning sorted (sku, positive deficit) pairs for negative totals only. Support one-shot iterators.",
+  "plan": {"tasks": [
+    {"goal": "Aggregate stock deltas by SKU in totals(events)", "files": ["inventory.py"]},
+    {"goal": "Report sorted shortages using totals(events)", "files": ["report.py"], "depends": [0]}
+  ]}
+}

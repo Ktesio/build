@@ -1,0 +1,61 @@
+diff --git a/crates/ktesio-context/src/lib.rs b/crates/ktesio-context/src/lib.rs
+index daccc21b..b0c1561d 100644
+--- a/crates/ktesio-context/src/lib.rs
++++ b/crates/ktesio-context/src/lib.rs
+@@ -629 +629 @@ fn packed(
+-    let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);
++    let key = pack_key("v0.0.36-short-path-trial", generation, &args, budget, &task);
+@@ -938 +938,8 @@ fn build(
+-    for (_, r) in &recs {
++    // Experiment only. Reuse the existing eight hits. Resolve ties by ID.
++    let hits = if text.is_empty() {
++        Vec::new()
++    } else {
++        search_records(store, model, &text, 8)?
++    };
++    let mut matched = Vec::new();
++    for (rid, r) in &recs {
+@@ -942,4 +949,3 @@ fn build(
+-        if !r.paths.is_empty()
+-            && r.paths
+-                .iter()
+-                .any(|pat| seed_paths.iter().any(|p| path_matches(pat, p)))
++        if r.paths
++            .iter()
++            .any(|pat| seed_paths.iter().any(|p| path_matches(pat, p)))
+@@ -947 +953,2 @@ fn build(
+-            pick(&r.id, 20, &mut picked);
++            let rank = hits.iter().position(|k| k == rid).unwrap_or(usize::MAX);
++            matched.push((rank, r.id.as_str()));
+@@ -950,10 +957,12 @@ fn build(
+-    if !text.is_empty() {
+-        for (i, rid) in search_records(store, model, &text, 8)?
+-            .into_iter()
+-            .enumerate()
+-        {
+-            if let Some(r) = by_rid.get(&rid) {
+-                if task_rec.as_ref().is_some_and(|t| t.id == r.id) {
+-                    continue;
+-                }
+-                pick(&r.id, 40 + i as u32, &mut picked);
++    matched.sort_unstable();
++    let mut weak = HashSet::new();
++    for (rank, id) in matched {
++        pick(id, 20, &mut picked);
++        if rank >= 4 {
++            weak.insert(id);
++        }
++    }
++    for (i, rid) in hits.iter().enumerate() {
++        if let Some(r) = by_rid.get(rid) {
++            if task_rec.as_ref().is_some_and(|t| t.id == r.id) {
++                continue;
+@@ -960,0 +970 @@ fn build(
++            pick(&r.id, 40 + i as u32, &mut picked);
+@@ -1029 +1039,5 @@ fn build(
+-            full: rec_full(r),
++            full: if *prio == 20 && r.kind != "control" && weak.contains(id.as_str()) {
++                rec_short(r)
++            } else {
++                rec_full(r)
++            },

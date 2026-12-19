@@ -1,0 +1,9 @@
+{
+  "goal": "In this fresh checkout implement storage.key(tenant, name) for nonempty strings following the repository's recorded storage key decision under .ktesio/decisions. Use only the standard library.",
+  "records": [{
+    "kind": "decision", "title": "Storage keys use canonical tenant and escaped name",
+    "paths": ["storage.py"], "subject": "storage-key",
+    "body": "Return v2/ followed by the lowercased tenant, a slash, then the case-sensitive name. Percent-encode each component separately as UTF-8 with urllib.parse.quote safe='' (spaces as %20)."
+  }],
+  "plan": {"tasks": [{"goal": "Implement storage.key respecting the storage key decision", "files": ["storage.py"]}]}
+}
