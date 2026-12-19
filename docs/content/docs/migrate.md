@@ -155,7 +155,7 @@ The reply lists what needs a look:
 | --- | --- |
 | `skipped` | files in story folders that are not stories, such as reviews and runbooks |
 | `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
-| `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
+| `stale` | live record IDs for a skipped file or a section its document no longer has. Import matches the full path relative to the repo, so a file with the same name elsewhere is unaffected. Supersede or drop these records by hand |
 | `orphans` | dated status lines of a deferred-work ledger that come before any entry of their section, as `path:line: text`. Move each under its entry |
 | `unlinked` | links the records would leave out, as `path@key rel:path@key`: the document linked to is neither imported now nor held by a live record, as with `--only`. A dry run lists the same |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
@@ -343,7 +343,7 @@ Imports before 0.0.5 kept only the first 20 checks of a long intent and ended th
 
 ## Import some documents only
 
-`ktb import --only PATH` imports only the documents under that file or folder. Repeat `--only` for more paths. It exits 2 for a path with no document, or with `--cleanup`.
+`ktb import --only PATH` imports only the documents under that file or folder. Repeat `--only` for more paths. Both the preview and the import limit `skipped` and `stale` to those paths. It exits 2 for a path with no document, or with `--cleanup`.
 
 When an imported document links to one you left out, and that one has no record yet, the link is missing. The next full import writes the record again with it.
 

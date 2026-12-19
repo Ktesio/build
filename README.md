@@ -91,6 +91,8 @@ You then drive Ktesio Build from your agent, through nine skills. In Claude Code
 | `ktb-pivot` | change direction mid-build: supersede, close or re-plan, revert only what you name |
 | `ktb-help` | ask what to run next |
 
+`ktb import --dry-run --only PATH` previews a migration under one file or folder. It flags stale records by their full repo-relative source path, so files with the same name in other folders stay separate.
+
 ## Hosts
 
 One setup in the repo serves all five hosts. They differ in what they let Ktesio Build do:
