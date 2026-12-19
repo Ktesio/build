@@ -128,6 +128,8 @@ A `check` task that changes nothing needs at least one passing check. It can fin
 
 The MCP tools are `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`.
 
+If Git can't confirm a stash for a stopped task or session, [`ktb run`](https://build.ktesio.dev/docs/run/#when-an-attempt-goes-wrong) stops the whole run. Check `git status` and `git stash list` before you resume. A confirmed save includes the SHA to use with `git stash apply <sha>`.
+
 `ktb help` prints every command, and `ktb <command> --help` prints that command's lines. Output is one short screen on a terminal, and JSON when stdout isn't a terminal or with `--json`. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`), 128 plus the signal when Ctrl-C, SIGTERM or SIGHUP stopped a running check or `ktb run`. [CLI](https://build.ktesio.dev/docs/cli/) lists every flag.
 
 `ktb run SLICE --dry-run` previews a slice without changing its run state or your working tree. Run `ktb run SLICE` to retry a stopped task. If it passes, its dependents can run in the same invocation.

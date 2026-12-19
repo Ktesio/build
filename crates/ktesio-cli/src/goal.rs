@@ -185,6 +185,31 @@ pub fn ended(store: &Store, run: &str) -> Option<String> {
     ))
 }
 
+// A host can ignore its nested run's reply. Pass confirmed saves and
+// failures directly to the goal, scoped to this run across sessions.
+pub(crate) fn note_stash(store: &Store, run: &str, entry: &str) -> Result<()> {
+    store.conn.execute(
+        "INSERT INTO meta(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v || char(10) || v",
+        params![format!("stashes:{run}"), entry],
+    ).map_err(st)?;
+    Ok(())
+}
+
+pub(crate) fn note_stash_error(store: &Store, run: &str, why: &str) -> Result<()> {
+    Ok(store.set_meta(&format!("stash_error:{run}"), why)?)
+}
+
+fn clear_stashes(store: &Store, run: &str) -> Result<()> {
+    store
+        .conn
+        .execute(
+            "DELETE FROM meta WHERE k IN (?1,?2)",
+            params![format!("stashes:{run}"), format!("stash_error:{run}")],
+        )
+        .map_err(st)?;
+    Ok(())
+}
+
 /// The goal run a nested `ktb run` meters against, from [`ENV`]. Fails
 /// closed: a set variable that names no running goal run in this clone, or
 /// one whose `ktb` died, is an error, never an uncapped run.
@@ -192,6 +217,9 @@ pub fn from_env(store: &Store) -> Result<Option<(String, Cap)>> {
     let Some(run) = std::env::var(ENV).ok().filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
+    if let Some(why) = store.meta(&format!("stash_error:{run}"))? {
+        return Err(Error::env(why));
+    }
     let cap = store
         .conn
         .query_row(
@@ -269,6 +297,7 @@ pub fn reconcile(store: &Store) -> Result<()> {
                 .conn
                 .execute("UPDATE spend SET open=0 WHERE run=?1 AND open=1", [&id])
                 .map_err(st)?;
+            clear_stashes(store, &id)?;
         }
         drop(Owned(lock, held));
     }
@@ -476,16 +505,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     );
     let _ = std::fs::remove_file(&pids);
     out.spent = spent(store, &id)?;
-    // Best effort: the stashes are named for the person, not read again.
-    out.stashes = ktesio_model::git(&repo.root, &["stash", "list", "--format=%H %s"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let (at, msg) = l.split_once(' ')?;
-            let i = msg.find("ktb: stopped ")?;
-            Some(format!("{at} {}", &msg[i..]))
-        })
-        .collect();
+    // The repository's stash list can include older runs of this same task.
+    if let Some(saved) = store.meta(&format!("stashes:{id}"))? {
+        out.stashes.extend(saved.lines().map(String::from));
+    }
     let status = match (&res, out.pass) {
         (Err(_), _) => "error",
         (_, true) => "done",
@@ -502,6 +525,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         .map_err(st)?;
     // The row is settled: the lock and its file can go.
     drop(lock);
+    clear_stashes(store, &id)?;
     res?;
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
@@ -667,6 +691,10 @@ fn drive(
             ms: ex.ms,
             reply: ex.reply.clone(),
         });
+        if let Some(why) = store.meta(&format!("stash_error:{id}"))? {
+            out.stopped = why;
+            break;
+        }
         if let Some(sig) = signal::caught() {
             out.stopped = format!(
                 "interrupted by {} while {} ran; its work stays in the tree",
@@ -677,8 +705,16 @@ fn drive(
         }
         let ended = crate::cap::outcome(store, id)?;
         if ended == "killed" || ended == "redo" {
-            let stash = stash_part(&repo.root, &part.id);
+            let msg = format!("ktb: stopped {} at the cap", part.id);
+            let stash = crate::runner::stash_work(&repo.root, &msg);
+            if let Ok(Some(sha)) = &stash {
+                out.stashes.push(format!("{sha} {msg}"));
+            }
             if ended == "redo" {
+                if let Err(e) = stash {
+                    out.stopped = format!("{} was not restarted. {e}", part.id);
+                    break;
+                }
                 // Started over past the cap, without asking again.
                 crate::cap::keep(store, id, &part.id)?;
                 continue;
@@ -706,10 +742,10 @@ fn drive(
                         &base[..base.len().min(12)]
                     )
                 },
-                if stash {
-                    "; its uncommitted work is stashed below"
-                } else {
-                    ""
+                match stash {
+                    Ok(Some(_)) => "; its uncommitted work is stashed below".to_string(),
+                    Ok(None) => String::new(),
+                    Err(e) => format!(". {e}"),
                 }
             );
             break;
@@ -733,11 +769,6 @@ fn drive(
         }
     }
     Ok(())
-}
-
-/// Stash a stopped session's uncommitted work; true when there was some.
-fn stash_part(root: &std::path::Path, part: &str) -> bool {
-    crate::runner::stash_work(root, &format!("ktb: stopped {part} at the cap")).is_some()
 }
 
 /// Unfinished intents under `goal`, in the order a run would build them,

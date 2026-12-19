@@ -69,26 +69,28 @@ The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and 
 | you press Ctrl-C, or `ktb` gets SIGTERM or SIGHUP | the agent's process group gets SIGTERM, then SIGKILL if any of it is still there after 10 s, and nothing new starts. The attempt isn't verified and records no outcome; its work stays in the tree. A check that was running is killed with its group. Spend is settled. Ctrl-C and SIGTERM mark the slice `stopped` (after a re-plan, only if it is still open), and `ktb status` [names it](@/docs/status.md#a-stopped-slice) with the command that goes on with it. SIGHUP, from a closed terminal or a lost connection, leaves the slice open: run `ktb run` again. The reply is printed with `interrupted` naming the signal, and `ktb` exits 128 plus the signal (130 for Ctrl-C) |
 | `ktb` itself is killed (`kill -9`, a crash, a machine out of memory) | the agent, check or commit it had started works on, in its own process group. The next `ktb run` in the checkout, of a slice or a goal, ends it before it starts an agent of its own (SIGTERM, then SIGKILL after 2 s), and says so on stderr; what it changed stays in the tree. A run lists what it starts in `.ktesio/cache/run.pids` as process id and start time, so a process that only got the same id since is never touched. A commit made from a terminal shares `ktb`'s process group and is not listed |
 | the goal run that started this `ktb run` is killed or has ended | nothing more starts, and an attempt that was running is not verified or committed: its task is `interrupted`, its work stays in the tree, `stopped` names the goal run and the slice stays open. A session left behind that calls `ktb run` is refused the same way. The next `ktb run` outside that session ends it |
-| a re-plan changes the slice while the run goes on (`ktb plan` on the same slice, or `--close`) | a dropped task is `removed`: one not yet started never starts, and one that was running isn't verified and records no outcome; its work is stashed as `ktb: removed <task>` and its `stash` is set. The run goes on with the tasks it read at the start; tasks the re-plan added wait for the next run. The run then passes only when the slice still has tasks and every one is done (`ktb run <task>` passes only when its task is done), and it changes the slice status only while the slice is open, so a closed slice stays closed and one with added tasks stays open |
+| a re-plan changes the slice while the run goes on (`ktb plan` on the same slice, or `--close`) | a dropped task is `removed`. One that hasn't started never starts. A running attempt skips verification and records no outcome. After saving any work as `ktb: removed <task>`, the run continues with the tasks it read at the start. Tasks the re-plan added wait for the next run. The run passes only when the slice still has tasks and every one is done (`ktb run <task>` passes only when its task is done). It changes the slice status only while the slice is open, so a closed slice stays closed and one with added tasks stays open |
 | a rebase, cherry-pick, merge or stash pop is unfinished in the checkout, before an agent starts or because one left it | no task can be committed there, so the run ends and no other agent starts. The task is `paused`, `stopped` names the operation and the command to go on with, and the slice stays open: run `ktb run` again once it is finished. One that was there before the agent is nobody's task: finish it with its own `--continue`, or drop it. So is a revert not committed yet, when it changes files the next task does not name |
 | git can't say what is in the checkout before an agent starts (another user's, an inherited `GIT_DIR` of another repo) | the same: the task is `paused`, `stopped` says `no agent was started:` and git's error with its fix, and the slice stays open |
 | the task waits on an assumption whose leash is spent | the task is paused before anything runs |
 | the checks pass, but the commit would leave out changes they ran with or that cite its checks | the task is paused with its work in the tree and the changes named in its `failure`. Stage the task's own or commit by hand, then run again |
 
-A stopped branch keeps its work: `ktb run` stashes it as `ktb: stopped <task>` and skips the tasks that depend on it. Other branches keep going. The task's `stash` is the stash commit's sha, which still names that stash after later stashes move `stash@{0}`; `git stash apply <sha>` restores the work.
+When a task stops, `ktb run` skips its dependents and saves its edits as `ktb: stopped <task>`. Independent tasks can continue once Git confirms the save and the tree is clean. The check includes untracked files and excludes `.ktesio`. A clean tree needs no stash. A confirmed save puts the stash commit's SHA in the task's `stash` field. Use `git stash apply <sha>` to restore it even after later saves move `stash@{0}`.
+
+If Git can't confirm the save or the clean tree, the whole run stops, even if a re-plan removed the task. The reply's `stopped` names the task and explains what failed. The edits may be in the tree, in a stash or in both. Check `git status` and `git stash list`. Inspect any candidate with `git stash show -p -u <sha>` and secure the edits before you resume. An older stash can have the same message.
 
 Each task in the reply has a `status`:
 
 | Status | Meaning |
 | --- | --- |
 | `done` | verified and committed |
-| `stopped` | out of attempts, or a check no attempt can fix. Its work is in `git stash`, at the sha in `stash` |
+| `stopped` | out of attempts, or a check no attempt can fix. `stash` names a confirmed save |
 | `paused` | an assumption must be settled first, a stopped rebase, cherry-pick or the like finished first (that ends the run), or its commit is held over changes it would leave out |
 | `skipped` | a task it depends on stopped or paused |
 | `capped` | a goal run's cap was reached before it started |
 | `interrupted` | Ctrl-C, SIGTERM or SIGHUP stopped it, or the goal run it belongs to ended. Its work is in the tree |
 | `unavailable` | the host failed. The attempt recorded no outcome, the slice stays open and the run stopped |
-| `removed` | a re-plan dropped it while the run went on. A running attempt's work is in `stash`, and the run went on |
+| `removed` | a re-plan dropped it while the run went on. `stash` names a confirmed save |
 | `error` | verify itself failed, for example git or the state store. Its work is in the tree, the run stopped, and `stopped` says `verify failed: <error>` |
 | `planned` | a dry run |
 
@@ -163,6 +165,8 @@ With no answer within `[run] cap_wait_s` (30 minutes by default), the session is
 
 After a `kill`, the reply's `stopped` says how many commits the session made and gives the `git revert` command that undoes them, so you can decide what to keep.
 
+If Git can't confirm the save or the clean tree after `kill` or `redo`, the goal stops. No new session starts and `redo` grants no permission to exceed the cap. Follow the [recovery steps above](#when-an-attempt-goes-wrong) before running again.
+
 Pausing uses `SIGSTOP`, so it needs a Unix system. Elsewhere `pause` kills the session.
 
 ## The reply
@@ -174,7 +178,7 @@ A goal run's reply has:
 | `pass` | true when the goal is done |
 | `stopped` | why it ended early |
 | `steps` | one per session: `intent`, `done`, `tokens`, `usd`, `ms` and `reply` |
-| `stashes` | the work of stopped tasks kept in `git stash`, when there is any, each as `<sha> ktb: stopped ...`. `git stash apply <sha>` restores one |
+| `stashes` | confirmed saves from this run's tasks and sessions, each as `<sha> ktb: stopped ...` or `<sha> ktb: removed ...`. `git stash apply <sha>` restores one |
 | `cap` and `spent` | the cap, and the spend across the goal's counted runs. See [Spend caps](@/docs/budgets.md#spend-caps) |
 | `order` | on a dry run: the unfinished intents in build order |
 
