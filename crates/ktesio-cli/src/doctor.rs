@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
 use ktesio_model::{
-    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, git_find_stdin,
-    in_git, newer, ver,
+    Config, GitError, Kind, Repo, Result, Tiers, VERSION, est_tokens, git, git_find,
+    git_find_stdin, in_git, newer, ver,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ struct HostOut {
     version: Option<String>,
     active: bool,
     tiers: Option<String>,
+    ready: bool,
     caps: Vec<Cap>,
 }
 
@@ -343,31 +344,34 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 "cli",
                 State::Partial,
                 format!("{} gave no version", p.display()),
-                "",
+                format!("check `{} --version`", h.bin()),
             ),
             (None, _) => row(
                 "cli",
                 State::No,
                 format!("`{}` not on PATH", h.bin()),
-                "files are written; install the host to use them",
+                format!("install {} or put `{}` on PATH", h.label(), h.bin()),
             ),
         });
-        if tiers.is_none() {
-            caps.push(row(
-                "installed",
-                State::No,
-                "not in ktesio.toml",
-                format!("run `ktb init --host {}`", h.key()),
-            ));
-        }
         let mut static_caps = hosts::caps(h);
-        check_install(h, &root, &env, &mut static_caps, &mut caps);
+        check_install(h, &root, &env, tiers, &mut static_caps, &mut caps);
+        // Only these two built-in capabilities are checked on disk. A
+        // host's inherent limits (e.g. token estimates) survive any install.
+        let ready = caps
+            .iter()
+            .chain(
+                static_caps
+                    .iter()
+                    .filter(|c| matches!(c.name, "skills" | "mcp client")),
+            )
+            .all(|c| c.state == State::Yes);
         caps.extend(static_caps);
         hout.push(HostOut {
             host: h.key(),
             version,
             active: det.active,
             tiers: tiers.map(crate::tiers_line),
+            ready,
             caps,
         });
     }
@@ -398,7 +402,22 @@ fn major(line: &str) -> Option<u64> {
 
 /// Rows only this machine can answer: are the files in place, and will the
 /// host actually load them.
-fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut Vec<Cap>) {
+fn check_install(
+    h: Host,
+    root: &Path,
+    env: &Env,
+    tiers: Option<&Tiers>,
+    caps: &mut [Cap],
+    extra: &mut Vec<Cap>,
+) {
+    // A plain init refreshes configured hosts only, even with --yes.
+    let add = tiers
+        .is_none()
+        .then(|| format!("run `ktb init --host {}`", h.key()));
+    if let Some(fix) = &add {
+        extra.push(row("installed", State::No, "not in ktesio.toml", fix));
+    }
+    let reinit = add.as_deref().unwrap_or(REINIT);
     let skill_dir = match h {
         Host::Claude => ".claude/skills",
         Host::Codex | Host::Copilot | Host::Zcode | Host::Opencode => ".agents/skills",
@@ -414,7 +433,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             "skills",
             State::No,
             format!("missing in {skill_dir}/: {}", missing.join(", ")),
-            REINIT,
+            reinit,
         );
     }
     match h {
@@ -425,7 +444,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "rules import",
                     State::No,
                     "CLAUDE.md does not import AGENTS.md",
-                    REINIT,
+                    reinit,
                 )),
                 Err(e) => extra.push(row(
                     "rules import",
@@ -434,7 +453,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     UNREADABLE,
                 )),
             }
-            match mcp_entry(hosts::mcp_json_cmd(root, ".mcp.json"), ".mcp.json") {
+            match json_mcp(root, ".mcp.json", reinit) {
                 Ok(()) => set(
                     caps,
                     "mcp client",
@@ -442,10 +461,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     ".mcp.json (Claude Code asks once to approve project servers)".into(),
                     "",
                 ),
-                Err(m) => {
-                    let (why, fix) = m.with(REINIT);
-                    set(caps, "mcp client", State::No, why, fix)
-                }
+                Err((why, fix)) => set(caps, "mcp client", State::No, why, fix),
             }
             let n = AGENTS
                 .iter()
@@ -463,7 +479,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "tier agents",
                     State::Partial,
                     format!("{n} of {} in .claude/agents/", AGENTS.len()),
-                    REINIT,
+                    reinit,
                 )
             });
         }
@@ -473,8 +489,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             } else {
                 (".agents/mcp.json", ".zcode/agents", "md")
             };
-            if let Err(m) = mcp_entry(hosts::mcp_json_cmd(root, mcp), mcp) {
-                let (why, fix) = m.with(REINIT);
+            if let Err((why, fix)) = json_mcp(root, mcp, reinit) {
                 set(caps, "mcp client", State::No, why, fix);
             }
             let n = AGENTS
@@ -488,7 +503,7 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "tier agents",
                     State::Partial,
                     format!("{n} of {} in {dir}/", AGENTS.len()),
-                    REINIT,
+                    reinit,
                 )
             });
         }
@@ -497,10 +512,20 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
             let ent = hosts::opencode_mcp_entry(root);
             let file = ent.rel;
             match mcp_entry(Ok(ent.cmd), file) {
-                Err(m) => {
-                    let (why, fix) = m.with(REINIT);
-                    set(caps, "mcp client", State::No, why, fix)
-                }
+                Err(m) => set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    m.why,
+                    &format!("{reinit} and check its note if it skips the entry"),
+                ),
+                Ok(()) if !ent.current => set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    format!("{file} needs a local server running `ktb mcp`"),
+                    &format!("{reinit} and check its note if it skips the entry"),
+                ),
                 // init keeps the user's other members; name them so an
                 // `environment` or `enabled: false` is not unseen.
                 Ok(()) if !ent.extra.is_empty() => set(
@@ -533,73 +558,215 @@ fn check_install(h: Host, root: &Path, env: &Env, caps: &mut [Cap], extra: &mut 
                     "subagents",
                     State::Partial,
                     format!("{n} of {} tier agents in .opencode/agents/", AGENTS.len()),
-                    REINIT,
+                    reinit,
                 );
                 row(
                     "tier agents",
                     State::Partial,
                     format!("{n} of {} in .opencode/agents/", AGENTS.len()),
-                    REINIT,
+                    reinit,
                 )
             });
         }
         Host::Codex => {
-            let entry = mcp_entry(hosts::codex_mcp_cmd(root), ".codex/config.toml");
-            let trusted = hosts::codex_trusted(root, env);
-            match (entry, trusted) {
-                (Ok(()), true) => set(
-                    caps,
-                    "mcp client",
-                    State::Yes,
-                    ".codex/config.toml, project trusted".into(),
-                    "",
-                ),
-                (Ok(()), false) => set(
-                    caps,
-                    "mcp client",
-                    State::Partial,
-                    "project not trusted, so Codex skips .codex/config.toml".into(),
-                    "trust the project in Codex, or use the CLI twins",
-                ),
-                (Err(m), _) if m.unreadable => {
-                    set(caps, "mcp client", State::No, m.why, UNREADABLE)
-                }
-                (Err(m), _) => match hosts::codex_deleted(root) {
-                    Some(c) => set(
-                        caps,
-                        "mcp client",
-                        State::No,
-                        format!("{} deleted in {c}", hosts::CODEX_TOML),
-                        hosts::CODEX_RESTORE,
-                    ),
-                    None => set(caps, "mcp client", State::No, m.why, CLI_TWINS),
-                },
-            }
-            let home = env.host_home(h);
-            let n = ["fast", "balanced", "deep"]
-                .iter()
-                .filter(|t| {
-                    home.as_ref()
-                        .is_some_and(|d| d.join(format!("ktb-{t}.config.toml")).is_file())
-                })
-                .count();
-            extra.push(if n == 3 {
-                row(
-                    "tier profiles",
-                    State::Yes,
-                    "ktb-fast, ktb-balanced, ktb-deep in Codex home",
-                    "",
-                )
-            } else {
-                row(
-                    "tier profiles",
-                    State::Partial,
-                    format!("{n} of 3 in Codex home"),
-                    "run `ktb init --yes` (user-level)",
-                )
-            });
+            check_codex_mcp(root, env, reinit, caps);
+            extra.push(codex_profiles(env, tiers, reinit));
         }
     }
+}
+
+/// Read the launch settings together. Only stale command and argument values
+/// are repairable by init. It keeps restrictions and refuses remote entries.
+fn json_mcp<'a>(
+    root: &Path,
+    file: &str,
+    reinit: &'a str,
+) -> std::result::Result<(), (String, &'a str)> {
+    let doc: Value = match fs::read_to_string(root.join(file)) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| (format!("{file}: {e}"), BLOCKED))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err((format!("unreadable: {file}: {e}"), UNREADABLE)),
+    };
+    if !doc.is_object() || doc.get("mcpServers").is_some_and(|v| !v.is_object()) {
+        return Err((
+            format!("{file} needs a JSON object with mcpServers"),
+            BLOCKED,
+        ));
+    }
+    let Some(server) = doc.pointer("/mcpServers/ktesio") else {
+        return Err((format!("no ktesio entry in {file}"), reinit));
+    };
+    let Some(fields) = server.as_object() else {
+        return Err((
+            format!("{file}: mcpServers.ktesio is not an object"),
+            BLOCKED,
+        ));
+    };
+    for (key, value) in fields {
+        match (key.as_str(), value.as_bool()) {
+            ("disabled" | "enabled", None) => {
+                return Err((format!("{file}: invalid ktesio {key} flag"), BLOCKED));
+            }
+            ("disabled", Some(true)) | ("enabled", Some(false)) => {
+                return Err((
+                    format!("ktesio disabled in {file} (\"{key}\": {value})"),
+                    CLI_TWINS,
+                ));
+            }
+            // Match the transports accepted by init's check_stdio.
+            ("type" | "transport", _) if matches!(value.as_str(), Some("stdio" | "local")) => {
+                continue;
+            }
+            ("url" | "httpUrl" | "serverUrl" | "type" | "transport", _) => {
+                return Err((
+                    format!("{file} sets an incompatible {key} for ktesio"),
+                    "check the ktesio entry by hand. It needs a local stdio server",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if fields.get("command").is_some_and(|v| !v.is_string())
+        || fields.get("args").is_some_and(|v| {
+            !v.as_array()
+                .is_some_and(|args| args.iter().all(Value::is_string))
+        })
+    {
+        return Err((format!("{file}: invalid ktesio command or args"), BLOCKED));
+    }
+    let cmd = server["command"].as_str().map(str::to_owned);
+    mcp_entry(Ok(cmd), file).map_err(|m| (m.why, reinit))?;
+    if server["args"] != json!(hosts::MCP_ARGS) {
+        return Err((
+            format!(
+                "{file} needs \"args\": {:?} to start `ktb mcp`",
+                hosts::MCP_ARGS
+            ),
+            reinit,
+        ));
+    }
+    Ok(())
+}
+
+fn check_codex_mcp(root: &Path, env: &Env, reinit: &str, caps: &mut [Cap]) {
+    let file = hosts::CODEX_TOML;
+    let cmd = match hosts::codex_mcp_entry(root) {
+        Ok(hosts::CodexMcp {
+            conflict: Some(why),
+            ..
+        }) => {
+            return set(caps, "mcp client", State::No, why, BLOCKED);
+        }
+        Ok(e) if !e.enabled => {
+            return set(
+                caps,
+                "mcp client",
+                State::No,
+                format!("ktesio disabled in {file} (enabled = false or invalid)"),
+                CLI_TWINS,
+            );
+        }
+        Ok(e) if e.cmd.as_deref() == Some(hosts::MCP_CMD) && !e.args_match => {
+            return set(
+                caps,
+                "mcp client",
+                State::No,
+                format!(
+                    "{file} needs args = {:?} to start `ktb mcp`",
+                    hosts::MCP_ARGS
+                ),
+                reinit,
+            );
+        }
+        entry => entry.map(|e| e.cmd),
+    };
+    match mcp_entry(cmd, file) {
+        Ok(()) if hosts::codex_trusted(root, env) => set(
+            caps,
+            "mcp client",
+            State::Yes,
+            format!("{file}, project trusted"),
+            "",
+        ),
+        Ok(()) => set(
+            caps,
+            "mcp client",
+            State::Partial,
+            format!("project not trusted, so Codex skips {file}"),
+            "trust the project in Codex, or use the CLI twins",
+        ),
+        Err(m) if m.unreadable => set(caps, "mcp client", State::No, m.why, UNREADABLE),
+        Err(m) => match hosts::codex_deleted(root) {
+            Some(c) => set(
+                caps,
+                "mcp client",
+                State::No,
+                format!("{file} deleted in {c}"),
+                hosts::CODEX_RESTORE,
+            ),
+            None => set(caps, "mcp client", State::No, m.why, CLI_TWINS),
+        },
+    }
+}
+
+fn codex_profiles(env: &Env, tiers: Option<&Tiers>, reinit: &str) -> Cap {
+    const NAME: &str = "tier profiles";
+    let Some(tiers) = tiers else {
+        return row(
+            NAME,
+            State::Partial,
+            "no Codex tiers in ktesio.toml",
+            reinit,
+        );
+    };
+    const INSTALL: &str = "run `ktb init --yes` (user-level)";
+    let Some(home) = env.host_home(Host::Codex) else {
+        return row(NAME, State::Partial, "0 of 3 in Codex home", INSTALL);
+    };
+    let runner = hosts::Runner::Codex {
+        home: Some(home.clone()),
+    };
+    let mut missing = Vec::new();
+    let mut mismatched = Vec::new();
+    for (name, tier) in [
+        ("fast", &tiers.fast),
+        ("balanced", &tiers.balanced),
+        ("deep", &tiers.deep),
+    ] {
+        if runner.codex_profile_matches(name, &tier.model, &tier.effort) {
+            continue;
+        }
+        let file = format!("ktb-{name}.config.toml");
+        // Only a confirmed absence warrants suggesting installation.
+        if matches!(home.join(&file).try_exists(), Ok(false)) {
+            missing.push(file);
+        } else {
+            mismatched.push(file);
+        }
+    }
+    let count = 3 - missing.len() - mismatched.len();
+    if count == 3 {
+        return row(
+            NAME,
+            State::Yes,
+            "all 3 profiles match this repo's Codex tiers",
+            "",
+        );
+    }
+    let mut how = format!("{count} of 3 profiles match this repo");
+    if !missing.is_empty() {
+        how.push_str(&format!(". Missing {}", missing.join(", ")));
+    }
+    let fix = if mismatched.is_empty() {
+        INSTALL
+    } else {
+        how.push_str(&format!(
+            ". Unreadable or mismatched {}",
+            mismatched.join(", ")
+        ));
+        "check TOML, model and effort against [tiers.codex] in ktesio.toml. `ktb run` uses flags for these tiers"
+    };
+    row(NAME, State::Partial, how, fix)
 }
 
 /// Whether an MCP entry's command (`cmd`, from `file`) is the current one.
@@ -635,15 +802,6 @@ fn mcp_entry(cmd: Result<Option<String>>, file: &str) -> std::result::Result<(),
 struct Miss {
     why: String,
     unreadable: bool,
-}
-
-impl Miss {
-    /// The reason and its fallback: `usual`, unless init would refuse the
-    /// file.
-    fn with(self, usual: &'static str) -> (String, &'static str) {
-        let fix = if self.unreadable { UNREADABLE } else { usual };
-        (self.why, fix)
-    }
 }
 
 /// Other workflow frameworks a session could pick instead of the ktb skills:
@@ -954,6 +1112,11 @@ fn human(o: &Out) -> String {
         let label = Host::parse(h.host).map(|x| x.label()).unwrap_or(h.host);
         let here = if h.active { "  (running here)" } else { "" };
         s.push_str(&format!("\n{label}{here}\n"));
+        s.push_str(if h.ready {
+            "  ready   yes\n"
+        } else {
+            "  ready   no\n"
+        });
         if let Some(t) = &h.tiers {
             s.push_str(&format!("  tiers   {t}\n"));
         }

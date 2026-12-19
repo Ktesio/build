@@ -1287,7 +1287,7 @@ mod unix {
             "{shown}"
         );
         assert!(
-            shown.contains("1 user-level file(s) skipped; run `ktb init --yes`"),
+            shown.contains("skipped c: check `ktb doctor`") && !shown.contains("--yes"),
             "{shown}"
         );
     }

@@ -163,6 +163,12 @@ Restart Codex after editing the file. With the generated command, arguments and 
 
 `ktb doctor` tests Ktesio Build's own parts and each host, and prints one row per check: `yes`, `partial` or `no`, what it found, and after `->` the fallback in effect. It exits 0 unless `config`, `on PATH`, `mcp server`, `git` or `records in git` is `no`, or the index is damaged or made by a newer `ktb`. Then it exits 3.
 
+**Check the host you intend to use.** Exit 0 and the JSON field `ok` cover global checks. In `ktb doctor --json`, find the entry in `hosts` whose `host` matches your key. Its `ready` is true when the host is configured and the local checks pass for the CLI, skills, MCP client, tier agents or profiles and any required rules import. Built-in limits such as partial token usage don't affect readiness. For a failed check, read `how` and `fallback` in `caps`. A missing host has neither configuration nor a detection signal. To add it, use `ktb init --host <key>`.
+
+For Codex, fix conflicting server URLs, transports and malformed launch fields by hand. Refresh can repair stale string arguments. OpenCode needs a local server with the full command `["ktb", "mcp"]`.
+
+When `ktb update` checks or refreshes a repo, `repo.skipped` counts skipped steps. If any were skipped, `repo.skips` lists each `path` and `note` from `init`. Leave a committed deletion in place unless you mean to restore it. Use `ktb init --yes` only to approve user-level changes. An OpenCode entry that needs a manual edit will still need it.
+
 An example, shortened:
 
 ```text
@@ -173,8 +179,9 @@ Ktesio Build 0.0.36  /home/you/your-repo
   yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.36
 
 Codex
+  ready   no
   tiers   fast default/low · balanced default/medium · deep default/high
-  partial tier profiles       0 of 3 in Codex home  -> run `ktb init --yes` (user-level)
+  partial tier profiles       2 of 3 profiles match this repo. Missing ktb-fast.config.toml  -> run `ktb init --yes` (user-level)
   partial mcp client          project not trusted, so Codex skips .codex/config.toml  -> trust the project in Codex, or use the CLI twins
 
 ok
@@ -206,9 +213,9 @@ Rows for each host that is in `ktesio.toml` or detected on the machine:
 | `cli` | the host CLI's version, or that it isn't on PATH |
 | `installed` | shown when the host isn't in `ktesio.toml`, with the `ktb init --host` command to add it |
 | `tier agents` | how many of the five agent files are in place (Claude Code, Copilot CLI, ZCode, OpenCode) |
-| `tier profiles` | how many of the three profiles are in Codex's home folder |
+| `tier profiles` | which Codex profiles are missing or fail to match the repo's model and effort. Other manual settings can stay. `ktb run` passes flags for tiers without a matching profile |
 | `rules import` | shown when `CLAUDE.md` doesn't import `AGENTS.md`, or can't be read |
-| capability rows | the table below, with `skills` and `mcp client` tested on this machine. For Codex, `mcp client` is `partial` until you trust the project |
+| capability rows | the table below, with `skills` and `mcp client` tested on this machine. For Claude Code, Copilot CLI, ZCode and Codex, `mcp client` is `no` if the server is disabled or its command and arguments don't specify `ktb mcp`. The JSON entries in `.mcp.json` and `.agents/mcp.json` must also use local stdio. A valid Codex entry is `partial` until you trust the project |
 
 On OpenCode, `cli` is `partial` below OpenCode 2, with "needs OpenCode 2 or newer". `mcp client` is `no` when the ktesio entry is missing or runs another command, and `partial` when it carries keys beyond `type` and `command`. `subagents` is `partial` while any of the five files in `.opencode/agents/` is missing.
 

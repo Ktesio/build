@@ -113,7 +113,7 @@ One setup in the repo serves all five hosts. They differ in what they let Ktesio
 | ZCode | Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model | Tokens, when ZCode reports them |
 | OpenCode | Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task when a tier sets one | Tokens and USD, from headless runs |
 
-`ktb doctor` prints the same for your repo. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is. [Hosts](https://build.ktesio.dev/docs/hosts/) has the files each host reads and the fallback for each gap.
+`ktb doctor` can exit 0 even when a host needs setup. Check `ready` and the rows for the host you use. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is. [Hosts](https://build.ktesio.dev/docs/hosts/) has the files each host reads and the fallback for each gap.
 
 `ktb check` reports [record paths that no longer match](https://build.ktesio.dev/docs/records/#drift). Globs such as `docs/**/*.md` and `assets/*.png` count tracked files still on disk even when the code index skips them.
 

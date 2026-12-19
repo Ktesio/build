@@ -737,6 +737,8 @@ fn opencode_current(doc: &serde_json::Value) -> bool {
 
 /// The `ktesio` MCP entry of the OpenCode config init uses.
 pub struct OpencodeMcp {
+    /// The local transport and complete command agree with init.
+    pub current: bool,
     /// The file it was read from: `.opencode/opencode.json` or `.jsonc`.
     pub rel: &'static str,
     /// Its `command`, when it has one.
@@ -749,20 +751,19 @@ pub struct OpencodeMcp {
 /// Read the `ktesio` entry of `.opencode/opencode.json(c)` as init picks the file.
 pub fn opencode_mcp_entry(root: &Path) -> OpencodeMcp {
     let rel = opencode_pick(root).rel;
-    let ent = opencode_text(root, rel)
+    let doc = opencode_text(root, rel)
         .ok()
         .flatten()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&jsonc_plain(&t)).ok())
-        .and_then(|v| v.pointer("/mcp/servers/ktesio").cloned());
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&jsonc_plain(&t)).ok());
+    let ent = doc.as_ref().and_then(|v| v.pointer("/mcp/servers/ktesio"));
     OpencodeMcp {
+        current: doc.as_ref().is_some_and(opencode_current),
         rel,
         cmd: ent
-            .as_ref()
             .and_then(|e| e.pointer("/command/0"))
             .and_then(|c| c.as_str())
             .map(String::from),
         extra: ent
-            .as_ref()
             .and_then(|e| e.as_object())
             .map(|o| {
                 o.keys()
@@ -1926,23 +1927,75 @@ pub fn mcp_json_cmd(root: &Path, rel: &str) -> Result<Option<String>> {
         .map(str::to_string))
 }
 
+/// Launch settings for the project server. Tool approval is a separate choice.
+pub struct CodexMcp {
+    /// A conflict init refuses to overwrite. Never include field values.
+    pub conflict: Option<String>,
+    pub cmd: Option<String>,
+    pub enabled: bool,
+    pub args_match: bool,
+}
+
+pub fn codex_mcp_entry(root: &Path) -> Result<CodexMcp> {
+    let text = read_or_empty(&root.join(CODEX_TOML), CODEX_TOML)?;
+    let config = text.parse::<toml::Table>().ok();
+    let server = config
+        .as_ref()
+        .and_then(|t| t.get("mcp_servers"))
+        .and_then(|s| s.get("ktesio"));
+    let field = |key: &str| server.and_then(|s| s.get(key));
+    let conflict = match (config.as_ref(), server) {
+        (None, _) => Some(format!("{CODEX_TOML}: invalid TOML")),
+        (_, Some(v)) if !v.is_table() => Some(format!("{CODEX_TOML}: invalid ktesio entry")),
+        _ if field("command").is_some_and(|v| !v.is_str()) => {
+            Some(format!("{CODEX_TOML}: invalid ktesio command"))
+        }
+        _ if field("args").is_some_and(|v| {
+            !v.as_array()
+                .is_some_and(|a| a.iter().all(|arg| arg.is_str()))
+        }) =>
+        {
+            Some(format!("{CODEX_TOML}: invalid ktesio args"))
+        }
+        _ => server.and_then(|v| v.as_table()).and_then(|table| {
+            check_stdio(
+                CODEX_TOML,
+                table.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+            .err()
+            .map(|e| e.to_string())
+        }),
+    };
+    Ok(CodexMcp {
+        conflict,
+        cmd: field("command")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        enabled: field("enabled").is_none_or(|v| v.as_bool() == Some(true)),
+        args_match: field("args")
+            .and_then(|v| v.as_array())
+            .is_some_and(|args| {
+                args.iter()
+                    .map(|v| v.as_str())
+                    .eq(MCP_ARGS.iter().copied().map(Some))
+            }),
+    })
+}
+
 /// The command of the `ktesio` MCP entry in `.codex/config.toml`, if any.
 /// An error when the file exists but cannot be read.
 pub fn codex_mcp_cmd(root: &Path) -> Result<Option<String>> {
-    let rel = ".codex/config.toml";
-    let Ok(t) = read_or_empty(&root.join(rel), rel)?.parse::<toml::Table>() else {
-        return Ok(None);
-    };
-    Ok(t.get("mcp_servers")
-        .and_then(|s| s.get("ktesio"))
-        .and_then(|k| k.get("command"))
-        .and_then(|c| c.as_str())
-        .map(str::to_string))
+    Ok(codex_mcp_entry(root)?.cmd)
 }
 
-/// Whether `.codex/config.toml` has the current ktesio MCP entry.
+/// Whether the project entry is enabled and starts `ktb mcp`.
 pub fn codex_has_mcp(root: &Path) -> bool {
-    matches!(codex_mcp_cmd(root), Ok(Some(c)) if c == MCP_CMD)
+    codex_mcp_entry(root).is_ok_and(|entry| {
+        entry.conflict.is_none()
+            && entry.enabled
+            && entry.cmd.as_deref() == Some(MCP_CMD)
+            && entry.args_match
+    })
 }
 
 #[cfg(test)]
