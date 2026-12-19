@@ -632,10 +632,7 @@ fn held_back(
         let scan: Vec<&String> = code
             .into_iter()
             .filter(|f| !unscanned(f))
-            .filter(|f| {
-                !ktesio_model::View::CITATION_EXCLUDES
-                    .contains(&f.split('/').next().unwrap_or_default())
-            })
+            .filter(|f| ktesio_model::View::citation_path(f))
             .collect();
         each_added(repo, h.born, &scan, &untracked, |f, text| {
             if needles.iter().any(|n| cites(text, n)) {
@@ -740,6 +737,7 @@ fn citation_lines(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
         text = tail;
         Some((path, line))
     })
+    .filter(|(path, _)| ktesio_model::View::citation_path(path))
 }
 
 /// Outside the proposed commit, rely on unchanged evidence only. A check
@@ -824,6 +822,7 @@ fn each_added(
     }
     let specs: Vec<String> = old.iter().map(|p| format!(":(literal){p}")).collect();
     let mut args = vec![
+        "--no-literal-pathspecs",
         "-c",
         "core.quotePath=false",
         "diff",
@@ -2272,12 +2271,23 @@ fn git_waiting_for(
     wait: std::time::Duration,
     limit: Option<std::time::Duration>,
 ) -> Result<bounded::Ended> {
+    // Staging, restoring the index and commit --only take our own
+    // :(literal) and :(exclude) pathspecs on stdin.
+    let with_magic;
+    let git_args = if args.contains(&"--pathspec-from-file=-")
+        && std::env::var_os("GIT_LITERAL_PATHSPECS").is_some()
+    {
+        with_magic = [&["--no-literal-pathspecs"][..], args].concat();
+        &with_magic[..]
+    } else {
+        args
+    };
     let t0 = Instant::now();
     let mut pause = std::time::Duration::from_millis(20);
     loop {
         let out = match limit {
-            Some(l) => bounded::run(&repo.root, args, input, l),
-            None => piped(repo, args, input).map(bounded::Ended::Done),
+            Some(l) => bounded::run(&repo.root, git_args, input, l),
+            None => piped(repo, git_args, input).map(bounded::Ended::Done),
         }
         .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
         let out = match out {
@@ -3035,57 +3045,6 @@ pub fn verify(
             }
         }
     }
-    let mut omitted_tests = BTreeSet::new();
-    // Acceptance checks must each be referenced by a test, except a docs
-    // or chore task's: its commit claims them (`Ktesio-Checks:`) instead.
-    if failure.is_empty()
-        && cfg.verify.require_ac_tests
-        && !claims_checks(&t)
-        && !t.intent.is_empty()
-        && !t.acs.is_empty()
-    {
-        // A test written before a status move cites the id the intent had.
-        let ids = ktesio_model::status_aliases(&records, &t.intent);
-        let needles: Vec<Vec<String>> = t
-            .acs
-            .iter()
-            .map(|ac| {
-                let bare = ktesio_model::ac_bare(ac);
-                ids.iter().map(|id| format!("{id}#{bare}")).collect()
-            })
-            .collect();
-        // One grep for every check. `-F` also matches `#ac1` inside
-        // `#ac10`, so the lines it prints are read again with `cites`.
-        // `--no-color`: a colour code after the match hides the digit.
-        let mut args = vec!["grep", "-H", "-z", "-I", "-F", "--no-color", "--untracked"];
-        for n in needles.iter().flatten() {
-            args.extend(["-e", n.as_str()]);
-        }
-        let excludes: Vec<_> = ktesio_model::View::CITATION_EXCLUDES
-            .iter()
-            .map(|s| format!(":(exclude){s}"))
-            .collect();
-        args.extend(["--", "."]);
-        args.extend(excludes.iter().map(String::as_str));
-        let lines = if in_git {
-            ktesio_model::git_find(&repo.root, &args)?.unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let omitted = if a.commit && !merging && !check_only {
-            omitted_citations(repo, &lines, &files)?
-        } else {
-            BTreeSet::new()
-        };
-        let (missing, held) = uncited(&lines, &needles, &omitted);
-        omitted_tests = held;
-        if !missing.is_empty() {
-            failure = format!(
-                "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
-                missing.join(", ")
-            );
-        }
-    }
     // Controls in scope. A warn control that fails is reported, and named
     // in the commit's `Ktesio-Warn` trailers: an accepted failure (a test
     // red until a deploy step) is recorded, never passed in silence.
@@ -3159,6 +3118,67 @@ pub fn verify(
                 );
                 break;
             }
+        }
+    }
+    // Controls can rewrite a test. Read citations only after the last command.
+    let mut omitted_tests = BTreeSet::new();
+    // Acceptance checks must each be referenced by a test, except a docs
+    // or chore task's: its commit claims them (`Ktesio-Checks:`) instead.
+    if failure.is_empty()
+        && cfg.verify.require_ac_tests
+        && !claims_checks(&t)
+        && !t.intent.is_empty()
+        && !t.acs.is_empty()
+    {
+        // A test written before a status move cites the id the intent had.
+        let ids = ktesio_model::status_aliases(&records, &t.intent);
+        let needles: Vec<Vec<String>> = t
+            .acs
+            .iter()
+            .map(|ac| {
+                let bare = ktesio_model::ac_bare(ac);
+                ids.iter().map(|id| format!("{id}#{bare}")).collect()
+            })
+            .collect();
+        // One grep for every check. `-F` also matches `#ac1` inside
+        // `#ac10`, so the lines it prints are read again with `cites`.
+        // `--no-color`: a colour code after the match hides the digit.
+        let mut args = vec![
+            "--no-literal-pathspecs",
+            "grep",
+            "-H",
+            "-z",
+            "-I",
+            "-F",
+            "--no-color",
+            "--untracked",
+        ];
+        for n in needles.iter().flatten() {
+            args.extend(["-e", n.as_str()]);
+        }
+        let excludes: Vec<_> = ktesio_model::View::CITATION_EXCLUDES
+            .iter()
+            .map(|s| format!(":(exclude){s}"))
+            .collect();
+        args.extend(["--", "."]);
+        args.extend(excludes.iter().map(String::as_str));
+        let lines = if in_git {
+            ktesio_model::git_find(&repo.root, &args)?.unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let omitted = if a.commit && !merging && !check_only {
+            omitted_citations(repo, &lines, &files)?
+        } else {
+            BTreeSet::new()
+        };
+        let (missing, held) = uncited(&lines, &needles, &omitted);
+        omitted_tests = held;
+        if !missing.is_empty() {
+            failure = format!(
+                "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
+                missing.join(", ")
+            );
         }
     }
     for r in out.ran.iter_mut().filter(|r| r.why.is_empty()) {

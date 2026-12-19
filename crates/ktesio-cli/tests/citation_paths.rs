@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 struct Repo {
     dir: PathBuf,
     intent: String,
+    ktb_env: Vec<(&'static str, &'static str)>,
 }
 
 impl Repo {
@@ -18,6 +19,7 @@ impl Repo {
         let mut r = Self {
             dir,
             intent: String::new(),
+            ktb_env: Vec::new(),
         };
         std::fs::create_dir(r.dir.join("home")).unwrap();
         std::fs::create_dir(r.dir.join("repo")).unwrap();
@@ -72,6 +74,7 @@ impl Repo {
     fn ktb(&self, args: &[&str], input: &str) -> Value {
         let mut child = self
             .command(env!("CARGO_BIN_EXE_ktb"))
+            .envs(self.ktb_env.iter().copied())
             .args(args)
             .arg("--json")
             .stdin(Stdio::piped())
@@ -95,6 +98,17 @@ impl Repo {
         }]});
         let v = self.ktb(&["plan"], &p.to_string());
         v["tasks"][0]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn assert_missing(&self, v: &Value) {
+        assert_eq!(v["pass"], false, "{v}");
+        assert!(
+            v["failure"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("no test referencing them: {}#ac1", self.intent)),
+            "{v}"
+        );
     }
 
     fn assert_done(&self, task: &str) {
@@ -125,16 +139,78 @@ fn managed_citations_do_not_authorize_a_commit() {
         let st = r.ktb(&["status", "--left"], "");
         assert_eq!(st["left"]["intents"][0]["acs"], "0/1", "{root}: {st}");
         let v = r.ktb(&["verify", &task, "--commit"], "");
-        assert_eq!(v["pass"], false, "{root}: {v}");
-        assert!(
-            v["failure"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("no test referencing them: {}#ac1", r.intent)),
-            "{root}: {v}"
-        );
+        r.assert_missing(&v);
         assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
     }
+}
+
+/// int-875yf7#ac2: validate the content a successful control leaves behind.
+#[test]
+fn control_removing_the_only_citation_blocks_commit() {
+    let r = Repo::new("rewrite");
+    let task = r.plan("fix", "rows.rs");
+    r.ktb(
+        &[
+            "record",
+            "control",
+            "--title",
+            "Rewrite rows",
+            "--check",
+            "echo 'fn rows() {}' > rows.rs",
+            "--severity",
+            "error",
+        ],
+        "Regenerate rows.\n",
+    );
+    r.put("rows.rs", &format!("// {}#ac1\nfn rows() {{}}\n", r.intent));
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let v = r.ktb(&["verify", &task, "--commit"], "");
+    assert_eq!(
+        std::fs::read_to_string(r.dir.join("repo/rows.rs")).unwrap(),
+        "fn rows() {}\n"
+    );
+    r.assert_missing(&v);
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+}
+
+/// int-875yf7#ac1: literal pathspecs must not let managed examples prove a task.
+#[test]
+fn literal_pathspecs_ignore_managed_citations() {
+    let mut r = Repo::new("literal-managed");
+    let task = r.plan("fix", "rows.rs");
+    r.put("rows.rs", "fn rows() {}\n");
+    r.put(".agents/example.rs", &format!("// {}#ac1\n", r.intent));
+    r.git(&["add", ".agents/example.rs"]);
+    let head = r.git(&["rev-parse", "HEAD"]);
+    r.ktb_env.push(("GIT_LITERAL_PATHSPECS", "1"));
+    let v = r.ktb(&["verify", &task], "");
+    // An explicit index makes status fall back to a full grep.
+    r.ktb_env.push(("GIT_INDEX_FILE", ".git/index"));
+    let st = r.ktb(&["status", "--left"], "");
+    assert_eq!(st["left"]["intents"][0]["acs"], "0/1", "{st}, verify: {v}");
+    r.assert_missing(&v);
+    r.ktb_env.pop();
+    r.assert_missing(&r.ktb(&["verify", &task, "--commit"], ""));
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+}
+
+/// int-875yf7#ac2: both incremental and full scans must find a real citation.
+#[test]
+fn literal_pathspecs_keep_real_citations() {
+    let mut r = Repo::new("literal-real");
+    let path = "extern/add [rows].sh";
+    let task = r.plan("fix", path);
+    let script = format!("# {}#ac1\ntrue\n", r.intent);
+    r.put(path, &script);
+    r.git(&["add", path]);
+    r.ktb_env.push(("GIT_LITERAL_PATHSPECS", "1"));
+    let st = r.ktb(&["status", "--left"], "");
+    assert_eq!(st["left"]["done"], 1, "{st}");
+    r.assert_done(&task);
+    assert_eq!(r.git(&["show", &format!("HEAD:{path}")]), script);
+    r.ktb_env.push(("GIT_INDEX_FILE", ".git/index"));
+    let st = r.ktb(&["status", "--left"], "");
+    assert_eq!(st["left"]["done"], 1, "{st}");
 }
 
 /// int-875yf7#ac2: no test directory convention, and index skips only affect signals.
