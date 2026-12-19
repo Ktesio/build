@@ -539,6 +539,16 @@ fn lossy(v: Vec<u8>) -> String {
 /// outcome recorded: the running check is killed with its group, and a
 /// later one never starts.
 pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
+    run_output(root, cmd, v, false)
+}
+
+/// A successful coverage command must report a complete final measurement.
+/// The start of a capped log may contain a passing value from an earlier file.
+pub(crate) fn coverage_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
+    run_output(root, cmd, v, true)
+}
+
+fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran, String)> {
     let t0 = Instant::now();
     let cancelled = || {
         // Without its own group only the shell is killed: what it started
@@ -660,7 +670,18 @@ pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
         std::thread::sleep(Duration::from_millis(2));
     }
     let out = buf.lock().expect("reader").take().unwrap_or_default();
-    let mut text = out.text();
+    let mut text = if coverage && out.dropped > 0 && status.as_ref().is_some_and(|s| s.success()) {
+        // The first word in the tail may be part of a larger number.
+        let mut tail = Vec::from(out.tail);
+        let start = tail
+            .iter()
+            .position(u8::is_ascii_whitespace)
+            .unwrap_or(tail.len());
+        tail.drain(..start);
+        lossy(tail)
+    } else {
+        out.text()
+    };
     let ms = t0.elapsed().as_millis() as u64;
     let ok = match status {
         Some(s) => s.success(),
