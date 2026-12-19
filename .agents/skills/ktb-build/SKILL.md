@@ -1,29 +1,30 @@
 ---
 name: ktb-build
-description: "The default for every code change in a Ktesio Build repo: features, fixes, refactors or an intent id. Plans the work into tasks, runs each on the cheapest reliable tier, verifies and commits each task. Use it instead of editing code directly."
+description: "Default for every Ktesio Build code change (feature, fix, refactor or intent id). Use instead of direct edits. Plan, run on the cheapest reliable tier, verify and commit each task."
 ---
 
 # ktb-build
 
-Rust decides tiers, models, asks and groups; you describe the work. Without MCP, every tool below is `ktb <tool> --json` (plan reads JSON on stdin; pass a file so the shell leaves checks as written).
+Rust picks tiers, models, asks and groups. Without MCP use `ktb <tool> --json`. Redirect a JSON file to plan's stdin so the shell leaves checks intact.
 
-1. **Context.** `pack` with the goal (or intent id) and `tier: "balanced"`. Read what it points to, not the whole repo.
-2. **Describe.** Split into small tasks, a walking skeleton first: `{id, goal, files, check, depends, kind, acs}`, e.g. `{"id":"api","goal":"Add an API","files":["src/api.rs"],"check":"cargo test api","depends":["model"]}`. `depends` lists earlier tasks by `id` (a name you pick) or 0-based index. `check` is a command proving the task done; `acs` are the intent's acceptance ids it satisfies (`ac1`); a task with nothing to test (changelog, version bump) gets `kind` `docs` or `chore`, and its commit claims them. A sweep over many files: give `files` the folders and `match` literal text the files to change hold, so only those are sized; comments or docs only is `kind` `docs`. List every choice you would make without asking as a call: `{text, confidence, depends, direction, tags, recommend, options}`; `direction` is true if it changes scope or user-facing behaviour, else false; `depends` lists the tasks that build on it (empty: all, which costs more). Be honest about confidence.
-3. **Plan.** Call `plan` with `{intent, tasks, calls}`.
-   - `card` not empty: ask it with the host's question tool (AskUserQuestion in Claude Code; add "something else" to a one-option question), else show it as given and end the turn. Record each answer as a decision with its call's `subject`, then re-plan, same `slice`.
-     Unattended (print mode, or told nobody will answer): do not stop; take each recommended option, record it as a decision tagged `unattended`; re-plan.
-   - `warn`: `amend` the checks it names before running; fix or delete a `team file` it names.
-   - A task with `needs_triage`: dispatch the `ktb-triage` agent with the task and its `why`; pass its verdicts as `plan` `triage`, same `slice`.
-   - Calls marked `settled` cite a decision: follow it. `assume` calls carry a leash.
-   - To change a task later: `plan` with `{slice, amend: true, tasks: [{id: "tsk-…", check: "…"}]}`. Ids and done tasks stay.
-4. **Run** tasks by `group`, groups in order; tasks in one group may run in parallel. Unattended: `ktb run <slice> --json` does steps 4 and 5 headless; its tasks are verified and committed; do not verify them again. Otherwise, for each task follow `run`:
-   - `subagent`: dispatch the agent named in `with` with the task id, goal and files.
-   - `exec`: run the command in `with`, task prompt on stdin.
-   - `inline`: do it yourself, after `pack` with the task id and its `tier`.
-5. **Verify** each task: `verify {task, commit: true, tokens}` (the host's count; 0 for bookkeeping). Act on `next`:
-   - `done`: next task. `retry`: same tier, give it `failure`. `escalate`: rerun at `tier`. `stop`: stop this branch, report it; others go on.
-   - `left_out`, or `pause` on a held commit: `git add` the task's own, verify again.
-   - `review.when` is `task`: review before moving on: one `ktb-review` agent per lens in `review.lenses`, in parallel, each given the diff and its lens. Fix blockers, verify again; at most 2 rounds.
-6. **Finish.** Review the slice diff likewise with `status` `review.lenses`, else last verify's (Codex: review inline, one lens at a time); commit fixes with `verify` on the slice's last task (not counted as attempts); records with the slice's intent or files go the same way. Run ktb-learn if anything retried or stopped; show `digest` `text` with `peek: true`.
+1. **Context.** `pack` the goal or intent id at `tier: "balanced"`. Read only what it names.
+2. **Describe** small tasks, walking skeleton first. Each has `{id, goal, files, check, depends, kind, acs}`. For example, `{"id":"api","goal":"Add API","files":["src/api.rs"],"check":"cargo test api","depends":["model"]}`. `depends` lists earlier tasks by id or 0-based index. `check` is a command proving completion. `acs` lists intent acceptance ids (`ac1`). For tasks with nothing to test use `kind` `docs` or `chore` so the commit claims them. For sweeps set `files` to folders and `match` to literal text so only matching files count. Use `docs` for comments or docs alone.
+   List every choice you'd make without asking as a call `{text, confidence, depends, direction, tags, recommend, options}`. Give honest confidence. `direction` is true if it changes scope or user-facing behaviour, else false. `depends` lists tasks relying on this call (empty means all, costing more).
+3. **Plan** with `plan {intent, tasks, calls}`.
+   - `card` not empty? Ask with the host's question tool (Claude Code's AskUserQuestion, add "something else" for one option), else show it as given and end the turn. Record each answer as a decision with its call's `subject`. Re-plan the same `slice`.
+   - Unattended (print mode or told nobody will answer), don't wait. Record recommendations as decisions tagged `unattended` with each `subject`. Re-plan the same `slice`.
+   - For `warn`, `amend` named checks before running and fix or delete any named `team file`.
+   - For `needs_triage`, send task and `why` to `ktb-triage`. Return verdicts as `plan` `triage` on that `slice`.
+   - Follow decisions cited by `settled`. Each `assume` has a leash.
+   - Change tasks via `plan {slice, amend: true, tasks: [{id: "tsk-…", check: "…"}]}`. Ids and done tasks stay.
+4. **Run** each `group` in order. Tasks within a group may run in parallel. Unattended, `ktb run <slice> --json` handles steps 4–5. It verifies and commits tasks (do not verify them again). Otherwise follow `run`.
+   - `subagent` sends task id, goal and files to the agent in `with`.
+   - `exec` runs `with`, task prompt on stdin.
+   - `inline` means do it yourself after `pack` with task id and `tier`.
+5. **Verify** each task via `verify {task, commit: true, tokens}` (host count, 0 for bookkeeping). Follow `next`.
+   - `done` advances. `retry` repeats at the same tier with `failure`. `escalate` reruns at `tier`. On `stop`, stop and report this branch, continuing others. On `verify cancelled`, stop and report without retrying.
+   - For `left_out` or a held commit (`pause`), `git add` only the task's files and verify again.
+   - If `review.when` is `task`, review now. For each lens in `review.lenses` send it and the diff to a `ktb-review` agent in parallel. Fix blockers and verify again, at most twice.
+6. **Finish.** Review the slice diff likewise using `status` `review.lenses` or last verify's (Codex inline, one lens at a time). Commit fixes and records naming slice intent or files via last task's `verify` (no attempt charged). Run ktb-learn after retries or stops. Show `digest` `text` with `peek: true`.
 
-Never skip verify; never commit by hand or edit a record (supersede it). To merge, `git merge --no-commit BRANCH` between tasks, resolve conflicts, then `verify {task: "merge", commit: true}`. Reply in at most 8 lines: tasks done, commits, what paused and why.
+Never skip verify, never commit by hand or edit records (supersede). Between tasks merge via `git merge --no-commit BRANCH`, resolve conflicts, then `verify {task: "merge", commit: true}`. Report tasks, commits and why any paused in 8 lines max.
