@@ -5132,7 +5132,10 @@ fn known_folders(root: &Path) -> BmadFolders {
         if !has("bmad") || has("bmad-custom") {
             continue;
         }
-        let file = root.join(loc(&r.meta.source).split('@').next().unwrap_or(""));
+        let Some(path) = relative_source(root, source_path(&r.meta.source)) else {
+            continue;
+        };
+        let file = root.join(path);
         let Some(dir) = file.parent().filter(|d| file.is_file() && *d != root) else {
             continue;
         };
@@ -6521,10 +6524,64 @@ fn pinned(path: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The repo-relative document and section key, without the source hash.
+fn source_parts(source: &str) -> (&str, &str) {
+    let l = loc(source);
+    l.split_once('@').unwrap_or((l, ""))
+}
+
 /// The document a `source` names: its path, without `@key` or `#hash`.
 fn source_path(source: &str) -> &str {
-    let l = loc(source);
-    l.split_once('@').map_or(l, |x| x.0)
+    source_parts(source).0
+}
+
+/// Records can come from another OS. Normalize both separators and reject
+/// roots, drive prefixes and escapes before joining a source to the repo.
+fn relative_source(root: &Path, path: &str) -> Option<PathBuf> {
+    if path.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    let mut depth = 0usize;
+    let mut has_parent = false;
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                depth = depth.checked_sub(1)?;
+                has_parent = true;
+            }
+            _ if matches!(part.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) => {
+                return None;
+            }
+            _ => depth += 1,
+        }
+        rel.push(part);
+    }
+    if !has_parent {
+        return (depth > 0).then_some(rel);
+    }
+
+    // A link's `..` names the parent of its target. Check each step so a
+    // path cannot leave the repo and re-enter it through a later component.
+    let root = root.canonicalize().ok()?;
+    let mut dir = root.clone();
+    for part in rel.parent()?.components() {
+        dir = dir.join(part).canonicalize().ok()?;
+        if !dir.starts_with(&root) || !dir.is_dir() {
+            return None;
+        }
+    }
+    // Only the file itself may be missing for a move. A dangling link
+    // or an unreadable directory is not evidence that the file moved.
+    let file = dir.join(rel.file_name()?);
+    let real = match file.symlink_metadata() {
+        Ok(_) => file.canonicalize().ok()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => file,
+        Err(_) => return None,
+    };
+    let path = real.strip_prefix(root).ok()?;
+    (!path.as_os_str().is_empty()).then(|| path.to_path_buf())
 }
 
 /// `body` with each pointer line that names `path`, the record's own
@@ -7566,39 +7623,40 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
     // folders (a plan's titles name its feature folder). A document whose old
     // record was already superseded stays settled under its new path too: it
     // is not imported again.
-    let split = |l: &str| -> (String, String) {
-        let (path, key) = l.split_once('@').map_or((l, ""), |(p, k)| (p, k));
-        (path.to_string(), key.to_string())
-    };
-    let folder = |p: &str| Path::new(p).parent().map(Path::to_path_buf);
+    let folder = |p: &Path| p.parent().map(Path::to_path_buf);
     let mut folders = std::collections::BTreeSet::new();
     for it in items.iter_mut().filter(|i| i.state == "new") {
-        let (ip, ik) = split(loc(&it.source));
-        let iname = Path::new(&ip).file_name();
-        let canon = std::fs::canonicalize(root.join(&ip)).ok();
+        let (ip, ik) = source_parts(&it.source);
+        let ip = Path::new(ip);
+        let iname = ip.file_name();
+        let canon = std::fs::canonicalize(root.join(ip)).ok();
         // How much of its path an old record shares with this item, when it
         // may be the same document.
         let shared = |r: &Record| -> Option<usize> {
             if r.meta.kind != it.kind {
                 return None;
             }
-            let (rp, rk) = split(loc(&r.meta.source));
-            if rk != ik || Path::new(&rp).file_name() != iname {
+            let (rp, rk) = source_parts(&r.meta.source);
+            if rk != ik {
+                return None;
+            }
+            let rp = relative_source(root, rp)?;
+            if rp.file_name() != iname {
                 return None;
             }
             let old = root.join(&rp);
             if old.exists() && std::fs::canonicalize(&old).ok() != canon {
                 return None;
             }
-            let common = Path::new(&rp)
+            let common = rp
                 .components()
                 .rev()
-                .zip(Path::new(&ip).components().rev())
+                .zip(ip.components().rev())
                 .take_while(|(a, b)| a == b)
                 .count();
             let known = common >= 2
                 || r.meta.title == it.title
-                || folders.contains(&(folder(&rp), folder(&ip)));
+                || folders.contains(&(folder(&rp), folder(ip)));
             known.then_some(common)
         };
         let mut best: Option<(usize, &Record)> = None;
@@ -7631,8 +7689,10 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
         if let (Some((_, r)), false) = (best, tie) {
             // Only a whole-document match (not one shared section heading or
             // clarification) is evidence that the folder itself moved.
-            if ik.is_empty() {
-                folders.insert((folder(&split(loc(&r.meta.source)).0), folder(&ip)));
+            if ik.is_empty()
+                && let Some(rp) = relative_source(root, source_path(&r.meta.source))
+            {
+                folders.insert((folder(&rp), folder(ip)));
             }
             taken.insert(r.meta.id.clone());
             it.state = "changed";
@@ -7936,10 +7996,7 @@ pub fn import_with(
             // As records name it: the real path under the repo.
             let w = c.rel(&repo.root.join(o.trim()));
             let w = w.trim_start_matches("./").trim_end_matches('/').to_string();
-            if !items
-                .iter()
-                .any(|i| under(loc(&i.source).split('@').next().unwrap_or(""), &w))
-            {
+            if !items.iter().any(|i| under(source_path(&i.source), &w)) {
                 return Err(Error::usage(format!(
                     "--only {o}: no {from} document to import there"
                 )));
@@ -7951,6 +8008,7 @@ pub fn import_with(
             wants.iter().any(|w| under(p, w))
         };
         items.retain(|i| keep(loc(&i.source)));
+        c.skipped.retain(|p| keep(p));
         c.matched.retain(|m| keep(&m.story));
         c.orphans
             .retain(|o| keep(o.split_once(':').map_or(o.as_str(), |x| x.0)));
@@ -8209,28 +8267,28 @@ pub fn import_with(
         merged: merged_open(&repo.root, &c.tracker, &c.tracker_file, &statuses),
         conflicts: std::mem::take(&mut c.conflicts),
     });
-    // Records from an earlier import of files now skipped as non-stories.
-    let skipped_names: std::collections::BTreeSet<&std::ffi::OsStr> = c
-        .skipped
-        .iter()
-        .filter_map(|p| Path::new(p).file_name())
-        .collect();
-    // And from sections a file read just now no longer has.
-    let path_of = |l: &str| l.split('@').next().unwrap_or("").to_string();
-    let now_locs: std::collections::BTreeSet<&str> = items.iter().map(|i| loc(&i.source)).collect();
-    let now_paths: std::collections::BTreeSet<String> =
-        now_locs.iter().map(|l| path_of(l)).collect();
+    // Both skipped files and items already name the real path under the repo.
+    let skipped: std::collections::BTreeSet<&str> = c.skipped.iter().map(String::as_str).collect();
+    let now_locs: std::collections::BTreeSet<_> =
+        items.iter().map(|i| source_parts(&i.source)).collect();
+    let now_paths: std::collections::BTreeSet<_> = now_locs.iter().map(|&(path, _)| path).collect();
     let stale: Vec<String> = live
         .iter()
+        .filter(|r| !taken.contains(&r.meta.id))
         .filter(|r| {
-            let l = loc(&r.meta.source);
-            let path = path_of(l);
-            Path::new(&path)
-                .file_name()
-                .is_some_and(|n| skipped_names.contains(n))
-                || (!taken.contains(&r.meta.id)
-                    && !now_locs.contains(l)
-                    && now_paths.contains(&path))
+            let (path, key) = source_parts(&r.meta.source);
+            // An older record may name a link or spell the path differently.
+            let real;
+            let path = if skipped.contains(path) || now_paths.contains(path) {
+                path
+            } else {
+                let Some(rel) = relative_source(&repo.root, path) else {
+                    return false;
+                };
+                real = c.rel(&repo.root.join(rel));
+                &real
+            };
+            skipped.contains(path) || (now_paths.contains(path) && !now_locs.contains(&(path, key)))
         })
         .map(|r| r.meta.id.clone())
         .collect();

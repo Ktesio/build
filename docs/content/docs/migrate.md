@@ -155,7 +155,7 @@ The reply lists what needs a look:
 | --- | --- |
 | `skipped` | files in story folders that are not stories, such as reviews and runbooks |
 | `tracker` | how `sprint-status.yaml` matched the story files: keys without a file, and story files without a key |
-| `stale` | records an earlier import made from a file that is now skipped, or from a section its file no longer has. Supersede or drop them by hand |
+| `stale` | live record IDs for a skipped file or a section its document no longer has. Import matches the full path relative to the repo, so a file with the same name elsewhere is unaffected. Supersede or drop these records by hand |
 | `orphans` | dated status lines of a deferred-work ledger that come before any entry of their section, as `path:line: text`. Move each under its entry |
 | `unlinked` | links the records would leave out, as `path@key rel:path@key`: the document linked to is neither imported now nor held by a live record, as with `--only`. A dry run lists the same |
 | `tracker.merged` | each story the tracker has not marked done that a merge on `HEAD` names since the tracker was first committed, such as a squash merge `… (21-5) (#398)` or a merged branch `…/21-5-…`, and that no later revert took back. It gives the story's status and the commit |
@@ -272,6 +272,7 @@ A record that import would write exactly as the live one reads (kind, title, bod
 - **Pinned to a commit:** a record's `Full text:` or `Source:` line names its document `at <commit>` (12 hex digits) when that commit's file holds the text the import read, so `git show <commit>:./<path>`, run where `ktesio.toml` is, prints it after the document is deleted or its branch is merged. The commit is the first `--source-ref` that holds it, else `HEAD`. Only the lines naming the record's own document are pinned: a `Source:` line in the document's text stays as written. A document no such commit holds (not committed, edited since, or outside git) is named by path alone, and the reply's `unpinned` lists it: commit it, or pass the commit it came from, before the import that writes it. Keep that commit reachable: a squash merge drops a branch's commits. The pin is no part of the hash, so a re-import over records written before rewrites none, and a record keeps its pin, or its plain path, until its document changes.
 
 - **Symlinks:** the path in `source` is the file's real path in the repo. A document read through a symlink (a `_bmad-output` link to `docs/_bmad`, say) is recorded where git holds it, and the reply's `links` names each symlink as `name -> real path`. A link that leads out of the repo has no such path. Its records keep the link's name, and `links` says `(outside the repo)`.
+- **Parent folders:** if an older `source` contains `..`, import follows any symlink before stepping up a folder. It skips that path if a folder is missing or the path leaves the repo. A missing file can still count as a move when its folder resolves inside the repo.
 - **Moved files:** a file that moved, through a renamed output folder or a removed symlink, supersedes its old record too. A match on the file name alone also needs the same title, or another whole document that moved between the same two folders: when a SpecKit feature folder is renumbered, its plan follows its spec. If that old record was already superseded, the document stays settled under its new path and is not imported again.
 - **Records you replaced:** a record that supersedes an imported one keeps its `source`, so the next import reads it as that document's record. See [Superseding](@/docs/records.md#superseding).
 
@@ -343,7 +344,7 @@ Imports before 0.0.5 kept only the first 20 checks of a long intent and ended th
 
 ## Import some documents only
 
-`ktb import --only PATH` imports only the documents under that file or folder. Repeat `--only` for more paths. It exits 2 for a path with no document, or with `--cleanup`.
+`ktb import --only PATH` imports only the documents under that file or folder. Repeat `--only` for more paths. Both the preview and the import limit `skipped` and `stale` to those paths. It exits 2 for a path with no document, or with `--cleanup`.
 
 When an imported document links to one you left out, and that one has no record yet, the link is missing. The next full import writes the record again with it.
 
