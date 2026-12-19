@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::record::{Kind, Record};
 use crate::status::{Status, Statuses};
-use crate::{GitError, git, git_history};
+use crate::{Config, GitError, Trackers, git, git_history};
 
 /// Unfinished intents listed in a `left` reply; `skip` pages to the rest.
 const LEFT_MAX: usize = 20;
@@ -481,6 +481,230 @@ fn is_date(s: &str) -> bool {
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
+/// Whether git reads `line` as a trailer by its separator: a token of
+/// letters, digits and `-`, optional spaces, then `:` (git's
+/// `find_separator`, with the default `trailer.separators`).
+fn has_separator(line: &str) -> bool {
+    let mut spaced = false;
+    for (i, c) in line.bytes().enumerate() {
+        if c == b':' {
+            // A URL (`https://`) is no trailer to git.
+            return i > 0 && !line[i + 1..].starts_with("//");
+        }
+        if !spaced && (c.is_ascii_alphanumeric() || c == b'-') {
+            continue;
+        }
+        if i > 0 && (c == b' ' || c == b'\t') {
+            spaced = true;
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+/// Whether `message` ends in a paragraph git reads as trailers, by git's
+/// own rule (`find_trailer_block_start` in trailer.c): the last paragraph
+/// after the subject's, when every line is a trailer, or when it holds a
+/// line git writes itself (`Signed-off-by: `, `(cherry picked from commit `)
+/// and at least a quarter of its lines are trailers. A line that opens with
+/// a space continues the trailer above it; `#` lines are comments. git's
+/// default settings are assumed (`core.commentChar`, `trailer.*`).
+/// Limit Git's sign-off exception to known footer forms. Otherwise a
+/// signed prose example could even make reject --revert undo this commit.
+fn trailer_block(message: &str, tracker_line: impl Fn(&str) -> bool) -> bool {
+    const GIT_WRITES: [&str; 2] = ["Signed-off-by: ", "(cherry picked from commit "];
+    // git's `isspace`: no form feed or vertical tab.
+    let blank = |l: &str| l.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+    let (mut trailers, mut others, mut held) = (0usize, 0usize, 0usize);
+    let (mut git_line, mut seen) = (false, false);
+    // Reaching the subject without a blank line never counts.
+    for l in message.lines().rev() {
+        if l.starts_with('#') {
+            others += std::mem::take(&mut held);
+        } else if blank(l) {
+            if seen {
+                others += held;
+                return trailers > 0 && (others == 0 || (git_line && trailers * 3 >= others));
+            }
+        } else {
+            seen = true;
+            if GIT_WRITES.iter().any(|p| l.starts_with(p)) {
+                git_line = true;
+                trailers += 1;
+                held = 0;
+            } else if has_separator(l) || tracker_line(l) {
+                trailers += 1;
+                held = 0;
+            } else if l.starts_with([' ', '\t', '\r']) {
+                held += 1;
+            } else if issue_line(l) || l.starts_with("BREAKING CHANGE: ") {
+                others += 1 + std::mem::take(&mut held);
+            } else {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Keep ordinary issue references readable after a config change.
+fn issue_line(line: &str) -> bool {
+    line.strip_prefix("Refs ")
+        .is_some_and(|r| !r.is_empty() && !r.contains(char::is_whitespace))
+        || line.split_once(" #").is_some_and(|(verb, n)| {
+            matches!(verb, "Closes" | "Fixes" | "Resolves")
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// The final paragraph after the subject. A blank line in an unclosed
+/// Markdown fence does not turn its contents into a footer.
+fn footer(message: &str) -> &str {
+    let msg = message.trim_end_matches([' ', '\t', '\r', '\n']);
+    let mut start = 0;
+    let mut offset = 0;
+    let mut fence: Option<&str> = None;
+    let mut subject = false;
+    for line in msg.split_inclusive('\n') {
+        offset += line.len();
+        let text = line.trim_ascii();
+        if text.is_empty() {
+            if subject {
+                start = offset;
+            }
+            continue;
+        }
+        subject = true;
+        if let Some(marker) = text.chars().next().filter(|c| matches!(c, '`' | '~')) {
+            let n = text.len() - text.trim_start_matches(marker).len();
+            match fence {
+                None if n >= 3 => fence = Some(&text[..n]),
+                Some(open) if text.starts_with(open) && n == text.len() => fence = None,
+                _ => {}
+            }
+        }
+    }
+    if start == 0 || fence.is_some() {
+        ""
+    } else {
+        &msg[start..]
+    }
+}
+
+/// A prose label or Markdown example can look like a trailer to Git.
+/// Never join generated evidence to a paragraph the reader would ignore.
+fn example_block(block: &str) -> bool {
+    let mut lines = block.lines().peekable();
+    while let Some(line) = lines.next() {
+        let text = line.trim_ascii();
+        if text.starts_with("```")
+            || text.starts_with("~~~")
+            || (text.starts_with("##") && text.trim_start_matches('#').starts_with([' ', '\t']))
+        {
+            return true;
+        }
+        // A Tests trailer can precede a sign-off. Keep the two together
+        // without letting a credit turn an example label into evidence.
+        if text.eq_ignore_ascii_case("Tests:")
+            && lines.peek().is_some_and(|next| {
+                next.split_once(':').is_some_and(|(key, value)| {
+                    key.eq_ignore_ascii_case("Signed-off-by") && !value.trim_ascii().is_empty()
+                })
+            })
+        {
+            continue;
+        }
+        if line.split_once(':').is_some_and(|(key, value)| {
+            value.trim_ascii().is_empty() && !key.contains('-') && has_separator(line)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+impl Trackers {
+    /// Whether verify can append its trailers to the caller's final paragraph.
+    /// Use Git's rules before adding any configured tracker reference.
+    pub fn ends_in_trailers(message: &str) -> bool {
+        trailer_block(message, |_| false) && !example_block(footer(message))
+    }
+
+    /// Git drops a whole trailer block beside a line like `Refs ABC-12`.
+    /// Read the same block for digest, rollback, and progress (including a
+    /// pending commit), accepting tracker references alongside token headers.
+    pub fn build_trailers<'a>(
+        &self,
+        message: &'a str,
+        intents: &HashMap<&str, &Record>,
+    ) -> Vec<(&'a str, &'a str)> {
+        let block = footer(message);
+        if block.is_empty() || example_block(block) {
+            return Vec::new();
+        }
+        let mut evidence = Vec::new();
+        let mut lines = block.lines().peekable();
+        while let Some(line) = lines.next() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            // A folded credit is fine. A folded value isn't a bare id.
+            if lines.peek().is_some_and(|l| l.starts_with([' ', '\t'])) {
+                continue;
+            }
+            let value = value.trim_matches([' ', '\t']);
+            let valid = match key {
+                "Ktesio-Task" => crate::branch::is_id(value, "tsk-"),
+                "Ktesio-Assumption" => crate::branch::is_id(value, "asm-"),
+                "Ktesio-Intent" => crate::branch::is_id(value, "int-"),
+                "Ktesio-Checks" => true,
+                _ => false,
+            };
+            if valid {
+                evidence.push((key, value));
+            }
+        }
+        if !trailer_block(message, |line| self.tracker_line(line, &evidence, intents)) {
+            return Vec::new();
+        }
+        evidence
+    }
+
+    fn tracker_line(
+        &self,
+        line: &str,
+        evidence: &[(&str, &str)],
+        intents: &HashMap<&str, &Record>,
+    ) -> bool {
+        if issue_line(line) {
+            return true;
+        }
+        if !self.trailers {
+            return false;
+        }
+        let format = if self.trailer.is_empty() {
+            "Refs {ref}"
+        } else {
+            &self.trailer
+        };
+        // A bare placeholder has no distinguishing prefix or suffix. Match
+        // a heading with spaces only for a valid intent trailer in this block.
+        if format == "{ref}" && line.contains(char::is_whitespace) {
+            return evidence.iter().any(|&(key, id)| {
+                key == "Ktesio-Intent" && intents.get(id).is_some_and(|r| r.meta.tracker == line)
+            });
+        }
+        let Some((before, after)) = format.split_once("{ref}") else {
+            return line == format;
+        };
+        line.strip_prefix(before)
+            .and_then(|v| v.strip_suffix(after))
+            .is_some_and(|r| !r.trim().is_empty())
+    }
+}
+
 /// Intent ids carried by `Ktesio-Intent:` trailers since `since` (a
 /// date; empty walks all history), and the checks docs and chore commits
 /// claim in `Ktesio-Checks:`.
@@ -488,6 +712,8 @@ fn built(
     root: &Path,
     since: &str,
     rev: Option<&str>,
+    trackers: &Trackers,
+    intents: &HashMap<&str, &Record>,
 ) -> Result<(HashSet<String>, HashSet<String>), GitError> {
     // A bare date means that day at the current time to git: start at
     // UTC midnight, the day `created` is written in.
@@ -496,7 +722,9 @@ fn built(
     args.extend(rev);
     args.extend([
         "--grep=Ktesio-Intent:",
-        "--format=%(trailers:key=Ktesio-Intent,key=Ktesio-Checks)",
+        "--no-show-signature",
+        "-z",
+        "--format=%B",
     ]);
     if since.len() > "--since=T00:00:00Z".len() {
         args.push(&since);
@@ -504,20 +732,37 @@ fn built(
     // No commit yet is no failure: nothing is built.
     let out = git_history(root, &args)?;
     let (mut ids, mut claimed) = (HashSet::new(), HashSet::new());
-    trailers(&out, &mut ids, &mut claimed);
+    for msg in out.split_terminator('\0') {
+        trailers(trackers, intents, msg, &mut ids, &mut claimed);
+    }
     Ok((ids, claimed))
 }
 
 /// `Ktesio-Intent:` ids and `Ktesio-Checks:` citations in trailer lines.
-fn trailers(text: &str, ids: &mut HashSet<String>, claimed: &mut HashSet<String>) {
-    for l in text.lines() {
-        if let Some(v) = l.strip_prefix("Ktesio-Intent:") {
-            let v = v.trim();
-            if !v.is_empty() {
-                ids.insert(v.to_string());
+fn trailers(
+    trackers: &Trackers,
+    intents: &HashMap<&str, &Record>,
+    msg: &str,
+    ids: &mut HashSet<String>,
+    claimed: &mut HashSet<String>,
+) {
+    for (key, value) in trackers.build_trailers(msg, intents) {
+        match key {
+            "Ktesio-Intent" => {
+                ids.insert(value.to_string());
             }
-        } else if l.starts_with("Ktesio-Checks:") {
-            citations(l, claimed);
+            "Ktesio-Checks" => {
+                for claim in value.split(',').map(str::trim) {
+                    if let Some((id, n)) = claim.split_once("#ac")
+                        && crate::branch::is_id(id, "int-")
+                        && !n.is_empty()
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        claimed.insert(claim.to_string());
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -968,7 +1213,8 @@ fn graph_at<'a>(
         .filter(|r| r.meta.kind == Kind::Intent)
         .collect();
     let next_of = successors(&all_intents);
-    let statuses = Statuses::load(root);
+    let cfg = Config::load(root).unwrap_or_default();
+    let statuses = Statuses::of(&cfg);
     // An intent restated word for word (another status, the same body but
     // for its own status lines) is the same intent under a new id: what
     // cited or built the old id still counts. A rewrite with another body
@@ -1013,7 +1259,7 @@ fn graph_at<'a>(
         View::Work { .. } | View::Staged { .. } => None,
     };
     let (scanned, logged) = std::thread::scope(|s| {
-        let log = (!empty).then(|| s.spawn(|| built(root, since, rev)));
+        let log = (!empty).then(|| s.spawn(|| built(root, since, rev, &cfg.trackers, &by_id)));
         let scanned = match (rev, view) {
             (Some(r), _) => scan_rev(root, r),
             (None, View::Staged { .. }) => scan_staged(root),
@@ -1030,7 +1276,7 @@ fn graph_at<'a>(
     let (mut built, mut claimed) = logged.map_err(|e| git = Some(e)).unwrap_or_default();
     if let View::Work { msg } | View::Staged { msg } = view {
         // The commit about to be made counts as made.
-        trailers(msg, &mut built, &mut claimed);
+        trailers(&cfg.trackers, &by_id, msg, &mut built, &mut claimed);
     }
     cited.extend(claimed);
 

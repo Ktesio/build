@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use ktesio_guard::{Task, tier_up};
-use ktesio_model::{Config, Error, GitFault, Kind, Repo, Result, git, path_matches};
+use ktesio_model::{Config, Error, GitFault, Kind, Repo, Result, Trackers, git, path_matches};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -1845,73 +1845,6 @@ fn trailers(cfg: &Config, t: &Task, intent_ref: &str) -> String {
     m
 }
 
-/// Whether git reads `line` as a trailer by its separator: a token of
-/// letters, digits and `-`, optional spaces, then `:` (git's
-/// `find_separator`, with the default `trailer.separators`).
-fn has_separator(line: &str) -> bool {
-    let mut spaced = false;
-    for (i, c) in line.bytes().enumerate() {
-        if c == b':' {
-            // A URL (`https://`) is no trailer to git.
-            return i > 0 && !line[i + 1..].starts_with("//");
-        }
-        if !spaced && (c.is_ascii_alphanumeric() || c == b'-') {
-            continue;
-        }
-        if i > 0 && (c == b' ' || c == b'\t') {
-            spaced = true;
-            continue;
-        }
-        return false;
-    }
-    false
-}
-
-/// Whether `message` ends in a paragraph git reads as trailers, by git's
-/// own rule (`find_trailer_block_start` in trailer.c): the last paragraph
-/// after the subject's, when every line is a trailer, or when it holds a
-/// line git writes itself (`Signed-off-by: `, `(cherry picked from commit `)
-/// and at least a quarter of its lines are trailers. A line that opens with
-/// a space continues the trailer above it; `#` lines are comments. git's
-/// default settings are assumed (`core.commentChar`, `trailer.*`).
-fn ends_in_trailers(message: &str) -> bool {
-    const GIT_WRITES: [&str; 2] = ["Signed-off-by: ", "(cherry picked from commit "];
-    // git's `isspace`: no form feed or vertical tab.
-    let blank = |l: &str| l.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
-    let lines: Vec<&str> = message.lines().collect();
-    // The subject's paragraph never holds trailers.
-    let Some(title) = lines.iter().position(|l| !l.starts_with('#') && blank(l)) else {
-        return false;
-    };
-    let (mut trailers, mut others, mut held) = (0usize, 0usize, 0usize);
-    let (mut git_line, mut seen) = (false, false);
-    for l in lines[title..].iter().rev() {
-        if l.starts_with('#') {
-            others += std::mem::take(&mut held);
-        } else if blank(l) {
-            if seen {
-                others += held;
-                return trailers > 0 && (others == 0 || (git_line && trailers * 3 >= others));
-            }
-        } else {
-            seen = true;
-            if GIT_WRITES.iter().any(|p| l.starts_with(p)) {
-                git_line = true;
-                trailers += 1;
-                held = 0;
-            } else if has_separator(l) {
-                trailers += 1;
-                held = 0;
-            } else if l.starts_with([' ', '\t', '\r']) {
-                held += 1;
-            } else {
-                others += 1 + std::mem::take(&mut held);
-            }
-        }
-    }
-    false
-}
-
 /// `Ktesio-Review:` naming the lenses this commit's diff raised, so any
 /// checkout of the branch knows its slice's review (`ktb status` `review`).
 /// None outside a slice: no review is planned there and nothing reads it,
@@ -1945,7 +1878,7 @@ fn with_message(message: &str, generated: String) -> String {
         .trim_end()
         .rsplit_once("\n\n")
         .map_or("", |(_, t)| t);
-    let own = ends_in_trailers(message);
+    let own = Trackers::ends_in_trailers(message);
     format!("{message}{}{trailers}\n", if own { "\n" } else { "\n\n" })
 }
 
@@ -4106,7 +4039,7 @@ mod tests {
             ("Fix a\n\nWhy.\n\nCo-Authored-By: C\n <c@x>", true),
             ("Fix a\n\nCloses #1\nSigned-off-by: T <t@x>", true),
             (
-                "Fix a\n\nOne\nTwo\nThree\nFour\nSigned-off-by: T <t@x>",
+                "Fix a\n\nCloses #1\nFixes #2\nResolves #3\nCloses #4\nSigned-off-by: T <t@x>",
                 false,
             ),
             ("Fix a\n\nWhy.\n  \n(cherry picked from commit 0a)", true),
@@ -4122,7 +4055,10 @@ mod tests {
             ("Fix: a", false),
             ("Fix a\n\n: no token", false),
             ("Fix a\n\n folded with nothing above", false),
-            ("Fix a\n\nOne\nTwo\nThree\nSigned-off-by: T <t@x>", true),
+            (
+                "Fix a\n\nCloses #1\nFixes #2\nResolves #3\nSigned-off-by: T <t@x>",
+                true,
+            ),
             ("Fix a\n\nKey: v\n# note\nKey2: v", true),
             ("Fix a\n\nWhy it moved\n# note\nKey: v", false),
             ("Fix a\n\nWhy it moved\n folded\nKey: v", false),
@@ -4138,7 +4074,7 @@ mod tests {
             ),
         ];
         for (m, want) in cases {
-            assert_eq!(ends_in_trailers(m), want, "{m:?}");
+            assert_eq!(Trackers::ends_in_trailers(m), want, "{m:?}");
             // Older git reads a URL as a trailer: compare the rest only.
             if m.contains("://") {
                 continue;
