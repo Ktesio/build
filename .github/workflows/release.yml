@@ -90,10 +90,10 @@ jobs:
           # 6 and 13 Apr 2027); move to 24.04 or a 22.04 sysroot before then.
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-26 }
+          - { target: aarch64-apple-darwin, os: blacksmith-6vcpu-macos-26 }
           # Built on arm; the smoke test runs it through Rosetta, which the
           # runner image has.
-          - { target: x86_64-apple-darwin, os: macos-26 }
+          - { target: x86_64-apple-darwin, os: blacksmith-6vcpu-macos-26 }
           - { target: x86_64-pc-windows-msvc, os: windows-2025 }
     env:
       NAME: ktb-${{ needs.meta.outputs.version }}-${{ matrix.target }}
