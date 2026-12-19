@@ -165,6 +165,8 @@ Restart Codex after editing the file. With the generated command, arguments and 
 
 **Check the host you intend to use.** Exit 0 and the JSON field `ok` cover global checks. In `ktb doctor --json`, find the entry in `hosts` whose `host` matches your key. Its `ready` is true when the host is configured and the local checks pass for the CLI, skills, MCP client, tier agents or profiles and any required rules import. Built-in limits such as partial token usage don't affect readiness. For a failed check, read `how` and `fallback` in `caps`. A missing host has neither configuration nor a detection signal. To add it, use `ktb init --host <key>`.
 
+For Codex, fix conflicting server URLs, transports and malformed launch fields by hand. Refresh can repair stale string arguments. OpenCode needs a local server with the full command `["ktb", "mcp"]`.
+
 When `ktb update` checks or refreshes a repo, `repo.skipped` counts skipped steps. If any were skipped, `repo.skips` lists each `path` and `note` from `init`. Leave a committed deletion in place unless you mean to restore it. Use `ktb init --yes` only to approve user-level changes. An OpenCode entry that needs a manual edit will still need it.
 
 An example, shortened:

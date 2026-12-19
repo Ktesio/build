@@ -466,3 +466,62 @@ fn setup_guide_checks_the_host_in_json_within_budget() {
         assert!(guide.contains(term), "missing {term}");
     }
 }
+
+/// int-tp7b8n#ac1 int-tp7b8n#ac2
+#[test]
+fn trusted_codex_distinguishes_manual_repairs_from_stale_arguments() {
+    let r = Repo::ready_codex("transport");
+    let entry = r.0.join("repo").join(ENTRY);
+    for (fields, reason) in [
+        (
+            "command='ktb'\nargs=['mcp']\nurl='https://invalid.example/private'",
+            "url",
+        ),
+        ("command='ktb'\nargs=['mcp']\ntransport='http'", "transport"),
+        ("command='ktb'\nargs='mcp'", "args"),
+        ("command='ktb'\nargs=['mcp', 1]", "args"),
+        ("command=false\nargs=['mcp']", "command"),
+        ("command='ktb'\nargs=['mcp']\ntype='stdio'", ""),
+        ("command='ktb'\nargs=['mcp']\ntransport='local'", ""),
+    ] {
+        let text = format!("[mcp_servers.ktesio]\n{fields}\n");
+        fs::write(&entry, &text).unwrap();
+        let v = r.json(&["doctor"]);
+        let c = host(&v, "codex");
+        assert_eq!(c["ready"], reason.is_empty(), "{fields}");
+        if !reason.is_empty() {
+            let mcp = cap(c, "mcp client");
+            assert_eq!(mcp["state"], "no");
+            assert!(mcp["how"].as_str().unwrap().contains(reason), "{mcp}");
+            assert!(mcp["fallback"].as_str().unwrap().contains("fix"), "{mcp}");
+            assert!(!mcp.to_string().contains("private"));
+        }
+        assert_eq!(fs::read_to_string(&entry).unwrap(), text);
+    }
+}
+
+/// int-tp7b8n#ac1 int-tp7b8n#ac2
+#[test]
+fn opencode_needs_the_local_mcp_command() {
+    let r = Repo::new("opencode-launch", "opencode");
+    exe::write_exe(r.0.join("bin/opencode"), "#!/bin/sh\necho 2.0.0\n");
+    let file = r.0.join("repo/.opencode/opencode.json");
+    for (kind, args, current) in [
+        ("local", json!(["ktb", "mcp"]), true),
+        ("local", json!(["ktb", "status"]), false),
+        ("remote", json!(["ktb", "mcp"]), false),
+        ("local", json!(["ktb"]), false),
+    ] {
+        let text = json!({"mcp":{"servers":{"ktesio":{"type":kind,"command":args}}}}).to_string();
+        fs::write(&file, &text).unwrap();
+        let v = r.json(&["doctor"]);
+        let h = host(&v, "opencode");
+        let mcp = cap(h, "mcp client");
+        assert_eq!(mcp["state"], if current { "yes" } else { "no" }, "{text}");
+        if !current {
+            assert_eq!(h["ready"], false);
+            assert!(mcp["how"].as_str().unwrap().contains("local"));
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}

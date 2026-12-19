@@ -519,6 +519,13 @@ fn check_install(
                     m.why,
                     &format!("{reinit} and check its note if it skips the entry"),
                 ),
+                Ok(()) if !ent.current => set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    format!("{file} needs a local server running `ktb mcp`"),
+                    &format!("{reinit} and check its note if it skips the entry"),
+                ),
                 // init keeps the user's other members; name them so an
                 // `environment` or `enabled: false` is not unseen.
                 Ok(()) if !ent.extra.is_empty() => set(
@@ -644,6 +651,12 @@ fn json_mcp<'a>(
 fn check_codex_mcp(root: &Path, env: &Env, reinit: &str, caps: &mut [Cap]) {
     let file = hosts::CODEX_TOML;
     let cmd = match hosts::codex_mcp_entry(root) {
+        Ok(hosts::CodexMcp {
+            conflict: Some(why),
+            ..
+        }) => {
+            return set(caps, "mcp client", State::No, why, BLOCKED);
+        }
         Ok(e) if !e.enabled => {
             return set(
                 caps,
