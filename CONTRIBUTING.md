@@ -64,6 +64,10 @@ Don't edit a decision other code relies on. Record a new one with `--supersedes 
 - Update the README and `docs/` when a command, flag, tool reply or file format changes. They are written for developers and for agents, so keep them short and exact.
 - A maintainer reviews every pull request. Once CI is green and the review is done, it is squash-merged and the branch is deleted.
 
+### Review screenshots
+
+Attach screenshots to the pull request and keep them out of Git. Add a dated entry to the [review manifest](docs/evidence/README.md) with links to the review and each image. Open the links as a reader before requesting review.
+
 ## AI assistance
 
 You are welcome to use AI tools to write code, tests and docs. Ktesio Build is built with them. We ask for two things.
