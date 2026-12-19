@@ -75,7 +75,7 @@ ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entr
 ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
-`init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again is safe: it rewrites only files whose content changed. `init` also fetches the embedding model once per machine; if it can't, `ktb sync` does later. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
+`init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again rewrites only files whose content changed. Both `ktb init` and `ktb update --init` keep your MCP permissions when they repair the server command. `init` also fetches the embedding model once per machine; if it can't, `ktb sync` does later. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
 
 You then drive Ktesio Build from your agent, through nine skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 

@@ -387,9 +387,27 @@ fn config_op(root: &Path, hosts: &[Host], env: &Env) -> Result<(Config, Op)> {
     Ok((cfg, op))
 }
 
+/// A remote server named ktesio is not a stale local command. Check before
+/// planning any writes, even when the launch fields already match.
+fn check_stdio<'a>(
+    rel: &str,
+    fields: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> Result<()> {
+    for (key, value) in fields {
+        match key {
+            "url" | "httpUrl" | "serverUrl" => {}
+            "type" | "transport" if !matches!(value, Some("stdio" | "local")) => {}
+            _ => continue,
+        }
+        return Err(Error::env(format!(
+            "{rel}: unexpected {key} for the ktesio stdio server"
+        )));
+    }
+    Ok(())
+}
+
 fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
     let abs = root.join(rel);
-    let want = serde_json::json!({ "command": MCP_CMD, "args": MCP_ARGS });
     let (text, mut doc): (String, serde_json::Value) = match fs::read_to_string(&abs) {
         Ok(t) => {
             let doc = serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?;
@@ -400,7 +418,32 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
         }
         Err(e) => return Err(unreadable(rel, &e)),
     };
-    if doc.pointer("/mcpServers/ktesio") == Some(&want) {
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| Error::env(format!("{rel}: not a JSON object")))?;
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}));
+    let server = servers
+        .as_object_mut()
+        .ok_or_else(|| Error::env(format!("{rel}: mcpServers is not an object")))?
+        .entry("ktesio")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| Error::env(format!("{rel}: mcpServers.ktesio is not an object")))?;
+    check_stdio(rel, server.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+    if server.get("command").is_some_and(|v| !v.is_string())
+        || server.get("args").is_some_and(|v| {
+            !v.as_array()
+                .is_some_and(|a| a.iter().all(|arg| arg.is_string()))
+        })
+    {
+        return Err(Error::env(format!("{rel}: invalid ktesio command or args")));
+    }
+    let args = serde_json::json!(MCP_ARGS);
+    if server.get("command").and_then(|v| v.as_str()) == Some(MCP_CMD)
+        && server.get("args") == Some(&args)
+    {
         return Ok(Op::File {
             rel: rel.into(),
             abs,
@@ -408,16 +451,8 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
             user: false,
         });
     }
-    let obj = doc
-        .as_object_mut()
-        .ok_or_else(|| Error::env(format!("{rel}: not a JSON object")))?;
-    let servers = obj
-        .entry("mcpServers")
-        .or_insert_with(|| serde_json::json!({}));
-    servers
-        .as_object_mut()
-        .ok_or_else(|| Error::env(format!("{rel}: mcpServers is not an object")))?
-        .insert("ktesio".into(), want);
+    server.insert("command".into(), MCP_CMD.into());
+    server.insert("args".into(), args);
     let mut s = serde_json::to_string_pretty(&doc).expect("json");
     s.push('\n');
     Ok(file(root, rel, in_eol(&text, s)))
@@ -1048,6 +1083,61 @@ pub fn codex_deleted(root: &Path) -> Option<String> {
     (deleted && !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_string())
 }
 
+/// Edit values in place so the keys, comments and any per-tool tables stay
+/// with the server. Return false to keep the original bytes on a no-op.
+fn repair_codex_server(server: &mut dyn toml_edit::TableLike) -> Result<bool> {
+    use toml_edit::{Array, Value, value};
+    check_stdio(CODEX_TOML, server.iter().map(|(k, v)| (k, v.as_str())))?;
+    let cmd = server
+        .entry("command")
+        .or_insert_with(|| value(""))
+        .as_value_mut()
+        .filter(|v| v.is_str())
+        .ok_or_else(|| Error::env(format!("{CODEX_TOML}: invalid ktesio command")))?;
+    let mut changed = cmd.as_str() != Some(MCP_CMD);
+    if changed {
+        let decor = cmd.decor().clone();
+        *cmd = Value::from(MCP_CMD);
+        *cmd.decor_mut() = decor;
+    }
+    let args = server
+        .entry("args")
+        .or_insert_with(|| value(Array::new()))
+        .as_array_mut()
+        .filter(|a| a.iter().all(|v| v.is_str()))
+        .ok_or_else(|| Error::env(format!("{CODEX_TOML}: invalid ktesio args")))?;
+    for (i, &arg) in MCP_ARGS.iter().enumerate() {
+        match args.get(i) {
+            None => args.push(arg),
+            Some(v) if v.as_str() == Some(arg) => continue,
+            Some(_) => {
+                args.replace(i, arg);
+            }
+        }
+        changed = true;
+    }
+    if args.len() > MCP_ARGS.len() {
+        // toml_edit attaches a comment after a comma to the next argument.
+        // Move those comments to the end of the array before dropping extras.
+        let mut comments = String::new();
+        for arg in args.iter().skip(MCP_ARGS.len()) {
+            let decor = arg.decor();
+            for raw in [decor.prefix(), decor.suffix()].into_iter().flatten() {
+                if let Some(text) = raw.as_str().filter(|s| s.contains('#')) {
+                    comments.push_str(text);
+                }
+            }
+        }
+        comments.push_str(args.trailing().as_str().unwrap_or_default());
+        args.set_trailing(comments);
+        while args.len() > MCP_ARGS.len() {
+            args.remove(args.len() - 1);
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// `restore`: write the entry even when a commit deleted the file. Without
 /// it, a deleted file stays deleted (a `Keep` that says how to restore it).
 fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
@@ -1070,45 +1160,49 @@ fn codex_toml(root: &Path, restore: bool) -> Result<Op> {
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e| Error::env(format!("{rel}: {e}")))?;
-    let cur = doc.get("mcp_servers").and_then(|s| s.get("ktesio"));
-    let cmd_ok = cur.and_then(|t| t.get("command")).and_then(|v| v.as_str()) == Some(MCP_CMD);
-    let args_ok = cur
-        .and_then(|t| t.get("args"))
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .map(|v| v.as_str())
-                .eq(MCP_ARGS.iter().map(|s| Some(*s)))
-        })
-        .unwrap_or(false);
-    // Codex exec runs with approval policy "never" and then refuses MCP
-    // calls that need approval. Ktesio Build's tools only read records or write
-    // inside .ktesio/, so they are pre-approved.
-    let approve_ok = cur
-        .and_then(|t| t.get("default_tools_approval_mode"))
-        .and_then(|v| v.as_str())
-        == Some("approve");
-    if cmd_ok && args_ok && approve_ok {
-        return Ok(Op::File {
-            rel: rel.into(),
-            abs,
-            content: None,
-            user: false,
-        });
-    }
     let servers = doc.entry("mcp_servers").or_insert_with(|| {
         let mut t = Table::new();
         t.set_implicit(true);
         Item::Table(t)
     });
     let servers = servers
-        .as_table_mut()
+        .as_table_like_mut()
         .ok_or_else(|| Error::env(format!("{rel}: mcp_servers is not a table")))?;
-    let mut t = Table::new();
-    t["command"] = value(MCP_CMD);
-    t["args"] = value(MCP_ARGS.iter().copied().collect::<Array>());
-    t["default_tools_approval_mode"] = value("approve");
-    servers.insert("ktesio", Item::Table(t));
+    if let Some(entry) = servers.get_mut("ktesio") {
+        let server = entry
+            .as_table_like_mut()
+            .ok_or_else(|| Error::env(format!("{rel}: mcp_servers.ktesio is not a table")))?;
+        if !repair_codex_server(server)? {
+            return Ok(Op::File {
+                rel: rel.into(),
+                abs,
+                content: None,
+                user: false,
+            });
+        }
+    } else {
+        // A refresh of a configured host must not turn a missing server
+        // into a new blanket approval. The stamp is shared by all hosts,
+        // so check the tiers from *before* this plan added any new ones.
+        if !restore
+            && abs.is_file()
+            && (root.join(STAMP_FILE).is_file() || std::env::var_os(REFRESH_ENV).is_some())
+            && Config::load(root)?.tiers.contains_key(Host::Codex.key())
+        {
+            return Ok(Op::Keep {
+                rel: rel.into(),
+                note: format!(
+                    "mcp_servers.ktesio absent from existing Codex setup. {CODEX_RESTORE}"
+                ),
+            });
+        }
+        // Only a new entry gets the default. Removing approval is a user choice.
+        let mut t = Table::new();
+        t["command"] = value(MCP_CMD);
+        t["args"] = value(MCP_ARGS.iter().copied().collect::<Array>());
+        t["default_tools_approval_mode"] = value("approve");
+        servers.insert("ktesio", Item::Table(t));
+    }
     // toml_edit writes every line break as LF.
     Ok(file(root, rel, in_eol(&text, doc.to_string())))
 }
