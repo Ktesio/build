@@ -77,6 +77,8 @@ ktb doctor    # what each host can do here, and the fallback when it can't
 
 `init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again is safe: it rewrites only files whose content changed. `init` also fetches the embedding model once per machine; if it can't, `ktb sync` does later. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
 
+**Codex approvals.** In a trusted project, a new `ktesio` MCP entry automatically approves every Ktesio Build tool in both interactive sessions and `codex exec`. Without another prompt, `verify` can run check commands and commit changes, and `digest` can revert commits. To block both tools, add `disabled_tools = ["verify", "digest"]` under `[mcp_servers.ktesio]` in `.codex/config.toml`. [Codex tool approvals](https://build.ktesio.dev/docs/hosts/#codex-tool-approvals) covers the other tools and what a refresh keeps.
+
 You then drive Ktesio Build from your agent, through nine skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
 | Skill | Use it to |

@@ -122,6 +122,29 @@ Up to 0.0.3, skills and agents were named `kb-*`. `init` removes the `kb-*` skil
 
 What stays shows as `skipped` with the reason, and `ktb doctor` lists it as `old names`.
 
+## Codex tool approvals
+
+When `ktb init` adds a new `[mcp_servers.ktesio]` entry to the project's `.codex/config.toml`, it sets `default_tools_approval_mode = "approve"`. Once you trust the project, Codex automatically approves every tool on that server. This lets `codex exec` run calls it would otherwise refuse because it can't ask you. The same setting applies in interactive sessions. It leaves other servers and your global approval policy alone.
+
+Approval covers every operation a tool offers, including writes. Review the project and its check commands before you trust it.
+
+| Tool | What Codex can do without another prompt |
+| --- | --- |
+| `status`, `recall`, `pack`, `check` | Read project state, search records, gather code context and check for drift. Searches can refresh the local index. |
+| `sync` | Update the index and fetch the embedding model when enabled. |
+| `record`, `plan` | Write records, create or change plans and close unfinished work. |
+| `verify` | Run task and repo check commands. With `commit` set to true, it can commit changes after the checks pass. |
+| `digest` | Show a report or settle an assumption. If `reject` names an assumption and `revert` is true, it can revert that assumption's commits. |
+
+To restrict access, choose a [Codex setting](https://developers.openai.com/codex/config-reference/) and add it under `[mcp_servers.ktesio]` in the project file.
+
+- `disabled_tools = ["verify", "digest"]` blocks both tools, including reports through `digest`.
+- `enabled_tools = ["status", "recall"]` exposes only those two tools.
+- `tools.verify.approval_mode = "prompt"` asks before every `verify` call, even without a commit. Headless runs can refuse that call.
+- `enabled = false` disables the server entirely.
+
+Restart Codex after editing the file. With the generated command, arguments and default approval mode in place, `ktb init` and `ktb update --init` keep these restrictions on refresh. They govern MCP calls only. Shell access to the `ktb` CLI is separate.
+
 ## OpenCode
 
 `ktb init --host opencode` writes the MCP entry and tier agents in OpenCode's V2 config format. Everything it writes sits under `.opencode/`, so the repo root gains no file. It needs OpenCode 2 or newer: `ktb doctor` marks the host `partial` below that, with "needs OpenCode 2 or newer".
