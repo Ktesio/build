@@ -16,7 +16,7 @@ impl Repo {
     pub(super) fn init(suite: &str, name: &str, apps_subdir: Option<&str>) -> Self {
         let dir =
             std::env::temp_dir().join(format!("ktesio-{suite}-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
         let apps = match apps_subdir {
             Some(subdir) => dir.join(subdir),
             None => dir.clone(),
