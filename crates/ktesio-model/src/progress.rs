@@ -21,9 +21,6 @@ const LEFT_MAX: usize = 20;
 const TOP: usize = 5;
 const LINE_MAX: usize = 100;
 
-/// Paths that hold Ktesio Build's own records and installed copies.
-const SKIP: &[&str] = &[".ktesio", ".agents", ".claude", ".codex"];
-
 /// One action, the command for it and why.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Next {
@@ -430,14 +427,14 @@ fn location(path: &str, no: &str, text: &str) -> String {
 /// Matches over tracked files (cached per blob, see [`crate::scan`]):
 /// citations, and tree signals when asked. A signal under one of the paths
 /// or globs in `skip` (the repo's `[index] skip` list, not the index's
-/// built-in skips) is matched but not counted; citations count everywhere.
+/// built-in skips) is matched but not counted; citations there still count.
 fn scan(
     root: &Path,
     signals: bool,
     skip: &[String],
 ) -> Result<(HashSet<String>, Vec<Signal>), GitError> {
     // Always every pattern, so one cache serves both.
-    let out = crate::scan::tracked(root, &patterns(), SKIP)?;
+    let out = crate::scan::tracked(root, &patterns(), View::CITATION_EXCLUDES)?;
     let mut cited = HashSet::new();
     let mut sig: BTreeMap<&'static str, Signal> = BTreeMap::new();
     for line in out.lines() {
@@ -792,7 +789,7 @@ fn scan_blobs(
     root: &Path,
     target: crate::scan::Blobs,
 ) -> Result<(HashSet<String>, Vec<Signal>), GitError> {
-    let out = crate::scan::blobs(root, target, &patterns(), SKIP)?;
+    let out = crate::scan::blobs(root, target, &patterns(), View::CITATION_EXCLUDES)?;
     let mut cited = HashSet::new();
     for line in out.lines() {
         // -z: path NUL line-number NUL text.
@@ -814,6 +811,18 @@ pub enum View<'a> {
     Staged { msg: &'a str },
     /// The tree and log of a commit.
     Rev(&'a str),
+}
+
+impl View<'_> {
+    /// Roots excluded from every citation scan, including verify's work tree
+    /// search. The repo's index skips only affect signals.
+    pub const CITATION_EXCLUDES: &'static [&'static str] =
+        &[".ktesio", ".agents", ".claude", ".codex"];
+
+    /// Whether a repo-relative path can supply a citation.
+    pub fn citation_path(path: &str) -> bool {
+        !crate::scan::skipped(Self::CITATION_EXCLUDES, path)
+    }
 }
 
 /// What events read of one intent in one [`View`].
@@ -2160,7 +2169,10 @@ mod tests {
         git_in(&root, &["add", "-A"]);
         // As scans ran before the cache: one grep for `#ac` alone.
         let plain = |target: &str| {
-            let ex: Vec<String> = SKIP.iter().map(|s| format!(":(exclude){s}")).collect();
+            let ex: Vec<String> = View::CITATION_EXCLUDES
+                .iter()
+                .map(|s| format!(":(exclude){s}"))
+                .collect();
             let o = std::process::Command::new("git")
                 .args([
                     "-C",
