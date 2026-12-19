@@ -58,9 +58,21 @@ def audit(git):
     # int-p8efsw#ac4
     search = page("search")
     bench = git("show", f"{FIX}:scripts/bench-recall.py")
+    # Follow the two dated decisions replaced when the benchmark was pinned.
+    def decision(rid):
+        text = git("show", f"ee6e4422:.ktesio/decisions/{rid}.md")
+        return tomllib.loads(text.split("+++", 2)[1])
+
+    [second] = decision("dec-6stnxt")["supersedes"]
+    [first] = decision(second)["supersedes"]
+    for rid, date, floor in [(first, "2026-12-08", "86%"), (second, "2026-12-11", "84%")]:
+        record = decision(rid)
+        if record["created"] != date or record["id"] != rid:
+            raise AssertionError(f"mismatched decision at {date}")
+        contains(record["title"], f"Recall hit@5 floor is {floor}")
     for source in (search, bench):
-        contains(source, "2026-12-08", "OpenCode", "51 of 58", "dec-08m392",
-                 "2026-12-11", "49 of 58", "dec-q290fg")
+        contains(source, "2026-12-08", "OpenCode", "51 of 58", first,
+                 "2026-12-11", "49 of 58", second)
     contains(search, "88% to 86%", "fifth place to sixth", "86% to 84%", "fifth place to ninth")
     contains(bench, "floor moves to 86%", "floor moves to 84%", "rank 5 moved to rank 9")
 
