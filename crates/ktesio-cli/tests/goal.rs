@@ -284,7 +284,9 @@ fn cap_question_kill_stashes_the_session() {
     let child = r
         .cmd(
             &["run", "--intent", &g, "--max-usd", "0.2"],
-            &[("FAKE_CHECK", "false")],
+            // The nested run can return before the session receives the kill.
+            // Keep the fake session alive until then, before it reports usage.
+            &[("FAKE_CHECK", "false"), ("FAKE_HOLD", "30")],
         )
         .spawn()
         .unwrap();

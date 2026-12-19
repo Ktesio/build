@@ -906,6 +906,10 @@ fn save_work(root: &std::path::Path, msg: &str) -> Result<Option<String>> {
             "git stash list did not identify a new matching stash",
         ));
     }
+    // A stale list can match the message from a save below the previous tip.
+    if git(root, &["rev-parse", "--verify", "refs/stash"])?.trim() != sha {
+        return Err(Error::env("git stash list disagrees with refs/stash"));
+    }
     if !clean()? {
         return Err(Error::env(
             "git status still reports changes after git stash push",

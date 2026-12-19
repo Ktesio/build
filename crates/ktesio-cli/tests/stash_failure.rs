@@ -18,7 +18,7 @@ REAL_GIT=/usr/bin/git
 case "$FAULT:$3:$4" in
   push:stash:push) echo "fatal: cannot push stash" >&2; exit 1 ;;
   lookup:stash:list) echo "fatal: cannot read stash" >&2; exit 1 ;;
-  stale:stash:list) cat "$HOME/old"; exit ;;
+  stale:stash:list|buried:stash:list) cat "$HOME/old"; exit ;;
   wrong:stash:list) "$REAL_GIT" "$@" | sed 's/ktb: stopped/ktb: unrelated/'; exit ;;
   malformed:stash:list) "$REAL_GIT" "$@" | sed 's/^[^ ]*/bad/'; exit ;;
   silent:stash:push) exit 0 ;;
@@ -68,6 +68,7 @@ impl Repo {
         exe::write_exe(r.0.join("git"), GIT);
         exe::write_exe(r.0.join("host"), HOST);
         r.git(&["init", "-q"]);
+        r.git(&["config", "commit.gpgSign", "false"]);
         r.git(&["config", "user.email", "t@example.com"]);
         r.git(&["config", "user.name", "T"]);
         std::fs::write(r.root().join("shared"), "base\n").unwrap();
@@ -87,13 +88,20 @@ impl Repo {
         self.0.join("repo")
     }
 
-    fn git(&self, args: &[&str]) -> String {
-        let o = Command::new("git")
-            .args(args)
+    fn isolated(&self, program: &str) -> Command {
+        let mut c = Command::new(program);
+        c.env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .current_dir(self.root())
             .env("HOME", &self.0)
-            .output()
-            .unwrap();
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        c
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let o = self.isolated("/usr/bin/git").args(args).output().unwrap();
         assert!(o.status.success(), "{args:?} {o:?}");
         String::from_utf8(o.stdout).unwrap()
     }
@@ -105,13 +113,9 @@ impl Repo {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let bin = Path::new(env!("CARGO_BIN_EXE_ktb")).parent().unwrap();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"));
+        let mut c = self.isolated(env!("CARGO_BIN_EXE_ktb"));
         c.args(args)
             .arg("--json")
-            .current_dir(self.root())
-            .env_clear()
-            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
-            .env("HOME", &self.0)
             .env(
                 "PATH",
                 format!("{}:{}:/usr/bin:/bin", self.0.display(), bin.display()),
@@ -194,6 +198,12 @@ fn failed_save(fault: &str, remove: bool) {
     let r = Repo::new();
     let (slice, a) = r.plan(remove);
     let old = r.old_stash(&format!("ktb: stopped {a}"));
+    if fault == "buried" {
+        // Keep the stale list output, but make the pre-push tip a different save.
+        std::fs::write(r.root().join("shared"), "unrelated work\n").unwrap();
+        r.git(&["stash", "push", "-m", "unrelated"]);
+        assert_eq!(r.git(&["rev-parse", "stash@{1}"]).trim(), old);
+    }
     let o = r
         .cmd(&["run", &slice])
         .env("FAULT", fault)
@@ -240,6 +250,12 @@ fn push_failure_stops_before_b() {
 #[test]
 fn lookup_failure_stops_before_b() {
     failed_save("lookup", false);
+}
+
+/// int-we32nk#ac1, int-we32nk#ac2: a matching stash below the previous tip is still stale.
+#[test]
+fn older_match_below_unrelated_tip_stops_before_b() {
+    failed_save("buried", false);
 }
 
 /// int-we32nk#ac1: a re-plan drops A while its agent runs and keeps B.
