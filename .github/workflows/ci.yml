@@ -47,7 +47,7 @@ jobs:
         run: |
           command -v strace || { sudo apt-get update -q && sudo apt-get install -yq strace; }
           python3 scripts/syscalls.py target/release/ktb
-      - name: Growth from 400 to 2,000 records and 500 to 5,000 files (measured only; scale.yml runs larger sizes weekly), and peak memory of a first sync (< 40 MB)
+      - name: Growth from 400 to 2,000 records and 500 to 5,000 files, first sync peak (< 40 MB) and new worktree sync CPU (< 0.5x first sync) at 5,000 files
         run: python3 scripts/bench-scale.py target/release/ktb
       - name: Run loop end to end (stand-in host, zero tokens; plain, retry and escalation paths)
         run: |
@@ -99,7 +99,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
           components: llvm-tools-preview
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov@0.9.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -115,11 +115,13 @@ jobs:
     # The crates that read the work tree and run checks, on a file system
     # that ignores case, then whole runs of the built ktb. A debug build: the
     # tests share it. The other crates' tests run on Linux only.
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 20
     env:
       CARGO_PROFILE_DEV_DEBUG: 0 # a smaller cache
     steps:
+      - name: Check Rosetta for the Intel release smoke test
+        run: arch -x86_64 /usr/bin/true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -177,6 +177,6 @@ A `stale` record that is still true needs no new record. `ktb check --confirm <i
 
 ## Generated files
 
-- `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`.
+- `.ktesio/cache/` is git-ignored and can be rebuilt with `ktb sync --full`. Parsed records are cached per kind in `.ktesio/cache/records-<kind>`, checked per entry by file metadata and rebuilt automatically on edits, a `ktb` upgrade or a changed `.ktesio/installed` stamp; deleting them only makes the next read parse from disk.
 - `.ktesio/learned/<member>.toml` holds routing outcomes shared with teammates. It is committed. See [Teams](@/docs/routing.md#teams).
 - Every file is written whole, through a temp file and one rename. `ktb` writes none through a link that leads out of the repo: `record`, `share`, `check --confirm` and `import` exit 3 and name the link. `.ktesio` itself, or a folder in it other than `cache/`, may be a link to elsewhere in the repo.

@@ -30,9 +30,9 @@ jobs:
       - run: cargo build --release --locked
       - name: Keep the figures
         run: echo "BENCH_OUT=$RUNNER_TEMP/bench.jsonl" >> "$GITHUB_ENV"
-      - name: Up to 10,000 records and 50,000 files (measured only)
+      - name: Up to 10,000 records and 50,000 files, new worktree sync CPU at 50,000 files (< 0.5x first sync)
         run: python3 scripts/bench-scale.py target/release/ktb --tier full
-      - name: The same with the embedding model on (measured only)
+      - name: The same with the embedding model on (< 0.5x first sync CPU at 50,000 files)
         run: python3 scripts/bench-scale.py target/release/ktb --tier full --model minishlab/potion-base-8M
       - name: Benchmark figures of this run
         if: ${{ !cancelled() && env.BENCH_OUT }}

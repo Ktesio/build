@@ -22,10 +22,10 @@ from bench_records import write_records
 
 # What each kind counts, whichever call the C library picks. `?`: not on every CPU.
 KINDS = {"open": ("openat", "?open"), "stat": ("statx", "newfstatat", "fstat", "?stat", "?lstat"), "read": ("read",)}
-# {command: {kind: calls per record}}, measured on Linux with ktb 0.0.35 (dec-n9t51z).
+# {command: {kind: calls per record}}, measured on Linux (dec-n9t51z, dec-st8qtg).
 CAPS = {
-    "status": {"open": 1, "stat": 3, "read": 2},
-    "recall <id>": {"open": 1, "stat": 3, "read": 2},
+    "status": {"open": 0, "stat": 1, "read": 0},
+    "recall <id>": {"open": 0, "stat": 1, "read": 0},
     "sync (no change)": {"open": 0, "stat": 1, "read": 0},
 }
 # A call made for each record adds a whole one. Less is a buffer read more often.

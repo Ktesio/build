@@ -34,6 +34,54 @@ pub fn linked_worktree(root: &Path, at: &Path) -> bool {
     dot.is_file() && back && real(&theirs).parent() == Some(&shared(&real(&ours)).join("worktrees"))
 }
 
+/// Other checkouts (main worktree and linked worktrees) sharing the same git
+/// repository as `root`, discovered from `.git` metadata without spawning git.
+/// Empty when `GIT_*` overrides are set or `root` is not a git checkout root.
+pub fn sibling_worktrees(root: &Path) -> Vec<PathBuf> {
+    if PLACES.iter().any(|v| std::env::var_os(v).is_some()) {
+        return Vec::new();
+    }
+    let Some(ours) = git_dir(root) else {
+        return Vec::new();
+    };
+    let me = real(root);
+    let common = shared(&real(&ours));
+    let mut out = Vec::new();
+    let mut push = |cand: PathBuf| {
+        let c = real(&cand);
+        if c != me && c.is_dir() && !out.contains(&c) {
+            out.push(c);
+        }
+    };
+    if common.file_name().and_then(|s| s.to_str()) == Some(".git") {
+        if let Some(main) = common.parent() {
+            if main.join(".git").is_dir() {
+                push(main.to_path_buf());
+            }
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(common.join("worktrees")) {
+        for ent in rd.flatten() {
+            let wt_gitdir = ent.path();
+            let Ok(back) = std::fs::read_to_string(wt_gitdir.join("gitdir")) else {
+                continue;
+            };
+            let dot = real(&wt_gitdir).join(back.trim());
+            if dot.file_name().and_then(|s| s.to_str()) != Some(".git") {
+                continue;
+            }
+            if let Some(wt_root) = dot.parent() {
+                if wt_root.join(".git").is_file()
+                    && git_dir(wt_root).is_some_and(|d| real(&d) == real(&wt_gitdir))
+                {
+                    push(wt_root.to_path_buf());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The inherited variables that say where git reads and writes.
 const PLACES: [&str; 5] = [
     "GIT_DIR",

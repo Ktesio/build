@@ -17,6 +17,7 @@ mod moves;
 mod newer;
 mod ops;
 mod progress;
+mod rec_cache;
 mod record;
 mod scan;
 pub mod signal;
@@ -29,7 +30,7 @@ pub use branch::{
     named as branch_slice, on_branch, slice_commits, slice_history, task as branch_task,
     task_commit,
 };
-pub use checkout::{linked_worktree, own_checkout};
+pub use checkout::{linked_worktree, own_checkout, sibling_worktrees};
 pub use config::{
     Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
     Tiers, Trackers, Verify, VerifyRule, changelog,
@@ -63,6 +64,7 @@ pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, link_out, parse, render,
     set_status, stays_in_repo, valid_id, validate, well_formed, write_atomic, write_in_repo,
 };
+pub use scan::clean_index_stats;
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
     closed_mark, date, est_tokens, framework_block, given_up, new_id, path_matches, printable,

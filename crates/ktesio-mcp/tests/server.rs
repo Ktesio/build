@@ -383,12 +383,16 @@ fn parsed_records_are_kept_between_calls() {
     ok(&mut s, "status", json!({}));
     assert_eq!(s.parsed(), base, "a second status parses no record again");
 
-    // An edit to one decision re-parses the two decisions, not the lesson.
+    // An edit to one decision re-parses only that decision, not the other or the lesson.
     let path = sb.root().join(format!(".ktesio/decisions/{first}.md"));
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, format!("{text}\nAmounts never go negative.\n")).unwrap();
     ok(&mut s, "status", json!({}));
-    assert_eq!(s.parsed(), base + 2, "only the decisions are parsed again");
+    assert_eq!(
+        s.parsed(),
+        base + 1,
+        "only the edited decision is parsed again"
+    );
 
     // A kind folder that is a symlink can be pointed at another folder.
     let lessons = sb.root().join(".ktesio/lessons");

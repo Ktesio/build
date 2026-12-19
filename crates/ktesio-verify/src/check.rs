@@ -14,7 +14,7 @@ use ktesio_model::{Config, Kind, Record, Repo, Result, git, git_history, path_ma
 use ktesio_store::Store;
 use serde::{Deserialize, Serialize};
 
-use crate::{changed_files, st};
+use crate::st;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -603,8 +603,16 @@ fn status_findings<'a>(
 pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Result<CheckOut> {
     let t0 = Instant::now();
     let all = a.scope == "all";
-    // Keep the cache in step first; it is incremental and usually a no-op.
-    let said = ktesio_index::sync_to_read(repo, cfg, store, &mut ktesio_index::Models::default())?;
+    // Run `git status` once, then reuse its clean entries so sync avoids a
+    // redundant full-tree `lstat` pass on top of status.
+    let ch = crate::changes(repo)?;
+    let said = ktesio_index::sync_to_read_with_dirty(
+        repo,
+        cfg,
+        store,
+        &mut ktesio_index::Models::default(),
+        ch.git.then_some(&ch.dirty),
+    )?;
     let (records, bad) = repo.load(&Kind::ALL)?;
     let mut out = CheckOut {
         scope: if all { "all".into() } else { "touched".into() },
@@ -898,7 +906,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .collect::<std::result::Result<_, _>>()
             .map_err(st)?
     };
-    let changed = changed_files(repo)?;
+    let changed = ch.files;
     let with_paths: Vec<&&Record> = act
         .iter()
         .filter(|r| !r.meta.paths.is_empty() && r.meta.kind != Kind::Question)

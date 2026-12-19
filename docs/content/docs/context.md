@@ -24,12 +24,15 @@ Sync is incremental. An unchanged file costs a `stat`, and text that was embedde
 
 - dependency folders, build output and folders whose name starts with a dot, such as `node_modules/`, `vendor/`, `target/` and `dist/`;
 - generated files, such as `*.min.js` and `*.pb.go`;
+- binary files (a NUL byte in the first 8 KiB is classified as `binary` with zero symbols and no tree-sitter parse, regardless of extension); pathological source files cancel deterministically at a parse work budget;
 - files git ignores;
 - anything listed in `[index] skip`;
 - files larger than `[index] max_file_kb` (1,024 KB by default).
 - a symlink that resolves outside the repo, and anything that is not a regular file, such as a device or a FIFO: never opened, and dropped from the index if an earlier sync read it.
 
 A listed file that is gone from disk (deleted without `git rm`), that this user may not read, or that grew past `max_file_kb` leaves the index at the next sync: `removed` counts it, and `check` calls a record on a deleted one `gone`. A disk that fails doesn't empty the index: files whose read fails with an I/O error, and all of them when none of several listed files is there, keep what was indexed, and `warning` says so. If they really are deleted, `ktb sync --full` drops them.
+
+A first or large sync parses, inserts and embeds files in bounded chunks inside one SQLite transaction so peak memory stays bounded while keeping the update atomic.
 
 Git says which files there are. When it can't read the checkout (another user's, no git on `PATH`), sync writes nothing, keeps the index as it was and says why in `warning`: a walk of the folders would index what git ignores. `pack` and `recall --text` then answer from that index with the same `warning`, or exit 3 when nothing is indexed yet. Run `ktb sync` again once git works. A git that hangs is stopped and sync exits 3. So does `sync --full` over an index a newer `ktb` made, which it keeps. Only a folder with no git repo is walked.
 

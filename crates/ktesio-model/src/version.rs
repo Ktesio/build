@@ -91,12 +91,16 @@ pub fn stamp_text(root: &Path) -> String {
     }
 }
 
+/// The version in a stamp's text when it is newer than this ktb.
+pub(crate) fn stamp_newer_from(text: &str) -> Option<String> {
+    let v = text.split_whitespace().next()?;
+    (ver(v).is_some() && newer(v, crate::VERSION)).then(|| v.to_string())
+}
+
 /// The version the stamp in `root` names, when it is newer than this ktb,
 /// whatever its files: an older ktb may import documents otherwise.
 pub fn stamp_newer(root: &Path) -> Option<String> {
-    let text = stamp_text(root);
-    let v = text.split_whitespace().next()?;
-    (ver(v).is_some() && newer(v, crate::VERSION)).then(|| v.to_string())
+    stamp_newer_from(&stamp_text(root))
 }
 
 #[cfg(test)]

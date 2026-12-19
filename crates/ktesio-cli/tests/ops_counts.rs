@@ -18,15 +18,15 @@ use serde_json::{Value, json};
 /// a process that has parsed none yet. Lower a cap in the change that makes
 /// the command parse fewer; never raise one without a measured reason.
 const CAPS: &[(&str, [usize; 2])] = &[
-    ("status", [40, 400]),
-    ("recall <id>", [40, 400]),
-    ("recall --text", [40, 400]),
+    ("status", [0, 0]),
+    ("recall <id>", [0, 0]),
+    ("recall --text", [0, 0]),
     ("sync", [0, 0]),
     ("pack", [0, 0]),
-    ("check", [40, 400]),
-    ("digest --peek", [40, 400]),
-    ("plan", [40, 400]),
-    ("sync, one record edited", [40, 400]),
+    ("check", [0, 0]),
+    ("digest --peek", [0, 0]),
+    ("plan", [0, 0]),
+    ("sync, one record edited", [1, 1]),
 ];
 
 struct Repo(PathBuf);
@@ -71,6 +71,16 @@ impl Repo {
         }
         r.git(&["add", "-A"]);
         r.git(&["commit", "-qm", "start"]);
+        // Settled mtimes so a coarse clock boundary cannot mark a fixture file racy.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for dir in [".ktesio/intents", ".ktesio/decisions"] {
+            for ent in fs::read_dir(r.0.join(dir)).unwrap().flatten() {
+                let _ = fs::File::options()
+                    .write(true)
+                    .open(ent.path())
+                    .and_then(|f| f.set_modified(old));
+            }
+        }
         r.call("sync", json!({}));
         r
     }
