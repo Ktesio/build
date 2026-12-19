@@ -158,7 +158,6 @@ name = "ktesio-embed"
 version = "0.0.36"
 dependencies = [
  "memmap2",
- "serde",
  "serde_json",
 ]
 
@@ -237,8 +236,6 @@ version = "0.0.36"
 dependencies = [
  "ktesio-model",
  "rusqlite",
- "serde",
- "serde_json",
 ]
 
 [[package]]
