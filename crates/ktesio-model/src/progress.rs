@@ -571,7 +571,8 @@ pub enum View<'a> {
 impl View<'_> {
     /// Roots excluded from every citation scan, including verify's work tree
     /// search. The repo's index skips only affect signals.
-    pub const CITATION_EXCLUDES: &[&str] = &[".ktesio", ".agents", ".claude", ".codex"];
+    pub const CITATION_EXCLUDES: &'static [&'static str] =
+        &[".ktesio", ".agents", ".claude", ".codex"];
 
     /// Whether a repo-relative path can supply a citation.
     pub fn citation_path(path: &str) -> bool {
