@@ -142,6 +142,16 @@ pub fn meter_partial(store: &Store, row: i64, u: &Usage) -> Result<()> {
     Ok(())
 }
 
+/// Settle a call whose host never started: it cost nothing for certain,
+/// which is not the same as a call that did not say what it cost.
+pub fn settle_unstarted(store: &Store, row: i64) -> Result<()> {
+    let free = Usage {
+        usd: Some(0.0),
+        ..Default::default()
+    };
+    settle(store, row, &free)
+}
+
 pub fn settle(store: &Store, row: i64, u: &Usage) -> Result<()> {
     store
         .conn
@@ -153,9 +163,31 @@ pub fn settle(store: &Store, row: i64, u: &Usage) -> Result<()> {
     Ok(())
 }
 
+/// Why a nested `ktb run` may start nothing more: its goal run is no longer
+/// running, or its `ktb` died, which nothing may have settled yet. Nobody
+/// is left to hold it to the cap or to end what it starts.
+pub fn ended(store: &Store, run: &str) -> Option<String> {
+    let (goal, status): (String, String) = store
+        .conn
+        .query_row(
+            "SELECT goal, status FROM goal_runs WHERE id=?1",
+            [run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    // An in-memory store has no cache folder: no lock to check.
+    let cache = store.path.parent().filter(|p| !p.as_os_str().is_empty());
+    if status == "running" && cache.is_none_or(|c| ktesio_guard::goal_alive(c, run)) {
+        return None;
+    }
+    Some(format!(
+        "goal run {run} has ended, so nothing more starts in its session; `ktb run --intent {goal}` goes on with the goal"
+    ))
+}
+
 /// The goal run a nested `ktb run` meters against, from [`ENV`]. Fails
-/// closed: a set variable that names no running goal run in this clone is
-/// an error, never an uncapped run.
+/// closed: a set variable that names no running goal run in this clone, or
+/// one whose `ktb` died, is an error, never an uncapped run.
 pub fn from_env(store: &Store) -> Result<Option<(String, Cap)>> {
     let Some(run) = std::env::var(ENV).ok().filter(|v| !v.is_empty()) else {
         return Ok(None);
@@ -175,18 +207,23 @@ pub fn from_env(store: &Store) -> Result<Option<(String, Cap)>> {
         .optional()
         .map_err(st)?;
     match cap {
-        Some(c) => Ok(Some((run, c))),
+        Some(c) => match ended(store, &run) {
+            Some(why) => Err(Error::env(why)),
+            None => Ok(Some((run, c))),
+        },
         None => Err(Error::usage(format!(
             "{ENV}={run} names no running goal run in this clone; unset it to run without a goal"
         ))),
     }
 }
 
-/// End the goal runs whose owner died (its OS lock is free, dec-a67bmb)
-/// while their row still says running: mark them error with no question
-/// open, close their spend rows, and kill the process groups their pids
-/// file lists. A run whose lock can't be checked, or that has no lock
-/// file (an older build's run), is left alone.
+/// End the goal runs whose owner died (its OS lock is free, dec-mf02m6)
+/// while their row still says running: clear their question, kill the
+/// process groups their pids file lists, mark them error and close their
+/// spend rows. One whose session this ktb runs in keeps its row, lock file
+/// and list, for a ktb outside that session to end. A run whose lock can't
+/// be checked, or that has no lock file (an older build's run), is left
+/// alone.
 pub fn reconcile(store: &Store) -> Result<()> {
     // An in-memory store has no cache folder: nothing to reconcile.
     let Some(cache) = store.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
@@ -209,25 +246,47 @@ pub fn reconcile(store: &Store) -> Result<()> {
         let Ok(Some(held)) = ktesio_model::lock_file(&lock, std::time::Duration::ZERO) else {
             continue;
         };
-        let held = Owned(lock, held);
         // Zero when its owner settled it since the list was read.
-        let ended = store
+        let running = store
             .conn
             .execute(
-                "UPDATE goal_runs SET status='error', ask='' WHERE id=?1 AND status='running'",
+                "UPDATE goal_runs SET ask='' WHERE id=?1 AND status='running'",
                 [&id],
             )
             .map_err(st)?;
-        if ended == 1 {
+        if running == 1 {
+            if end_left(&cache.join(format!("{id}.pids"))) > 0 {
+                eprintln!(
+                    "ktb: goal run {id} was killed, and this command runs in the session it left; the next `ktb run` outside it ends it"
+                );
+                continue;
+            }
+            store
+                .conn
+                .execute("UPDATE goal_runs SET status='error' WHERE id=?1", [&id])
+                .map_err(st)?;
             store
                 .conn
                 .execute("UPDATE spend SET open=0 WHERE run=?1 AND open=1", [&id])
                 .map_err(st)?;
-            ktesio_hosts::kill_listed(&cache.join(format!("{id}.pids")));
         }
-        drop(held);
+        drop(Owned(lock, held));
     }
     Ok(())
+}
+
+/// End the agents, checks, commits and sessions a run that was killed left
+/// on its pids file, and say so: their work so far stays in the tree. How
+/// many stay, because this ktb runs in them.
+pub fn end_left(pids: &std::path::Path) -> usize {
+    let left = ktesio_hosts::kill_listed(pids);
+    if left.ended > 0 {
+        eprintln!(
+            "ktb: a run that was killed left {} process group(s) running here; ended. What they changed stays in the tree",
+            left.ended
+        );
+    }
+    left.kept
 }
 
 /// A goal run's lock: its file goes first, then the OS lock, on any return.
@@ -396,6 +455,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
         .ok_or_else(|| Error::env(format!("{} is held", lock_path.display())))?;
     let lock = Owned(lock_path, lock);
     reconcile(store)?;
+    crate::runner::end_left_by_run(&repo.root);
     if a.reset_spend {
         store
             .conn
@@ -468,6 +528,8 @@ fn drive(
     // Parts not done after their session, and why: passed over, so parts
     // that don't depend on them still get built.
     let mut blocked: Vec<(String, String)> = Vec::new();
+    // The last session's host failed: it would fail the next one too.
+    let mut down: Option<String> = None;
     let mut asker = crate::cap::Asker {
         store,
         run: id,
@@ -491,6 +553,10 @@ fn drive(
         };
         if view.done {
             out.pass = true;
+            break;
+        }
+        if let Some(why) = down {
+            out.stopped = why;
             break;
         }
         let max = *budget.get_or_insert(2 * view.of.saturating_sub(view.done_n).max(1));
@@ -540,15 +606,8 @@ fn drive(
             break;
         }
         let row = meter_start(store, id, &format!("session {}", part.id))?;
-        // The session's own group, listed on the first watch so a later
-        // run can end it if this one dies.
-        let mut session = 0u32;
         // At the cap the session keeps running while the person is asked.
         let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
-            if session == 0 {
-                session = pgid;
-                list(pids, pgid);
-            }
             let tick = meter_partial(store, row, u)
                 .and_then(|_| spent(store, id))
                 .and_then(|s| asker.tick(over(cap, s), pgid));
@@ -580,17 +639,13 @@ fn drive(
             ],
             Some(&mut watch),
         );
-        // Reaped, its group killed: off the list, so a reused id is never
-        // hit. A session killed at its limit kills the nested `ktb run`, but
-        // not the agents it started in their own process groups.
-        unlist(pids, session);
+        // A session killed at its limit kills the nested `ktb run`, but not
+        // the agents it started in their own process groups.
         ktesio_hosts::kill_listed(pids);
-        if ex.is_err() {
-            settle(store, row, &Usage::default())?;
-        }
         let ex = match ex {
             Ok(ex) => ex,
             Err(e) => {
+                settle_unstarted(store, row)?;
                 out.stopped = format!("{} session did not start: {e}", part.id);
                 break;
             }
@@ -659,6 +714,13 @@ fn drive(
             );
             break;
         }
+        // With no error from its API, "nothing done" is read off the work
+        // tree, which doesn't show the commits of the session's nested runs.
+        down = crate::runner::host_down(runner, &ex).filter(|_| {
+            !ex.error.is_empty()
+                || ktesio_model::git(&repo.root, &["rev-parse", "HEAD"])
+                    .is_ok_and(|h| h.trim() == base)
+        });
         if !done {
             let why = ex
                 .reply
@@ -671,18 +733,6 @@ fn drive(
         }
     }
     Ok(())
-}
-
-/// Add the session's group to the pids file.
-fn list(pids: &std::path::Path, pgid: u32) {
-    ktesio_model::signal::list(pids, pgid);
-}
-
-/// Take the session's group off the pids file.
-fn unlist(pids: &std::path::Path, pgid: u32) {
-    if pgid != 0 {
-        ktesio_model::signal::unlist(pids, pgid);
-    }
 }
 
 /// Stash a stopped session's uncommitted work; true when there was some.
@@ -878,7 +928,7 @@ mod tests {
                 .process_group(0)
                 .spawn()
                 .unwrap();
-            std::fs::write(cache.join("run-dead.pids"), format!("{}\n", c.id())).unwrap();
+            signal::list(&cache.join("run-dead.pids"), c.id());
             c
         };
         assert!(ktesio_guard::goal_alive(&cache, "run-live"));

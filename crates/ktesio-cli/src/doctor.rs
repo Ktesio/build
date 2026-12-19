@@ -3,12 +3,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use ktesio_hosts::{self as hosts, AGENTS, Cap, Env, Host, SKILLS, State};
 use ktesio_model::{
-    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, in_git, newer, ver,
+    Config, GitError, Kind, Repo, Result, VERSION, est_tokens, git, git_find, git_find_stdin,
+    in_git, newer, ver,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -138,6 +138,14 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
                 REINIT,
             )
         });
+        if let Some(i) = ignored_records(&r.root) {
+            k.push(row(
+                "records in git",
+                if i.private { State::Partial } else { State::No },
+                i.say(),
+                Ignored::FIX,
+            ));
+        }
     }
     if let Some(r) = &repo {
         k.push(
@@ -364,7 +372,7 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
         });
     }
 
-    let critical = ["config", "on PATH", "mcp server", "git"];
+    let critical = ["config", "on PATH", "mcp server", "git", "records in git"];
     let ok = !unusable
         && k.iter()
             .all(|c| !(critical.contains(&c.name) && c.state == State::No));
@@ -711,27 +719,52 @@ fn other_workflows(root: &Path, env: &Env) -> Cap {
 
 /// The `on PATH` row for the `ktb` hosts start (`first`): its version, the
 /// latest release the update check last saw (its cache; no network here),
-/// and a newer `ktb` it shadows, later on PATH or installed by mise.
+/// and a newer `ktb` it shadows, later on PATH or installed by mise. `no`
+/// when it can't run: the hosts that start it can't either.
 fn path_row(first: &Path, env: &Env) -> Cap {
     let me = std::env::current_exe()
         .ok()
         .and_then(|e| e.canonicalize().ok());
+    let data = mise_data();
+    let in_data = |p: &Path| data.as_ref().is_some_and(|d| p.starts_with(d));
+    let is_shim = |p: &Path| {
+        data.as_ref()
+            .is_some_and(|d| p.starts_with(d.join("shims")))
+    };
     // Only absolute paths are asked: a relative PATH entry names whatever
-    // folder doctor runs in. A mise shim must not install a missing version.
-    let version_of = |p: &Path, secs: u64| -> Option<String> {
+    // folder doctor runs in. A mise shim must not install a missing version,
+    // so its failure says nothing about a run that may. `Err` says why a
+    // `ktb` can't run; `Ok(None)`, that it gave no version.
+    let version_of = |p: &Path, secs: u64| -> std::result::Result<Option<String>, String> {
         if me.is_some() && p.canonicalize().ok() == me {
-            return Some(VERSION.to_string());
+            return Ok(Some(VERSION.to_string()));
         }
         if !p.is_absolute() {
-            return None;
+            return Ok(None);
         }
         let quiet = [("MISE_NOT_FOUND_AUTO_INSTALL", "0")];
-        let line = hosts::version_with(p, Duration::from_secs(secs), &quiet)?;
-        let v = line.strip_prefix("ktb ")?.trim();
-        ver(v).is_some().then(|| v.to_string())
+        let line = match hosts::ask_version(p, Duration::from_secs(secs), &quiet) {
+            Ok((st, line)) if st.success() && !line.is_empty() => line,
+            Ok((st, _)) if !st.success() && !is_shim(p) => {
+                return Err(format!("fails: `ktb --version` ended with {st}"));
+            }
+            Err(hosts::NoAnswer::Start(e)) => return Err(format!("can't be started: {e}")),
+            Ok(_) | Err(hosts::NoAnswer::Slow) => return Ok(None),
+        };
+        let v = line.strip_prefix("ktb ").map(str::trim);
+        Ok(v.filter(|v| ver(v).is_some()).map(str::to_string))
     };
-    let Some(v) = version_of(first, 5) else {
-        return row("on PATH", State::Yes, first.display().to_string(), "");
+    let v = match version_of(first, 5) {
+        Ok(Some(v)) => v,
+        Ok(None) => return row("on PATH", State::Yes, first.display().to_string(), ""),
+        Err(why) => {
+            return row(
+                "on PATH",
+                State::No,
+                format!("{} {why}", first.display()),
+                "reinstall ktb there, or remove that file: hosts start the first `ktb` on PATH",
+            );
+        }
     };
     let mut how = format!("{}, ktb {v}", first.display());
     // The newest copy that loses to `first`: later on PATH, or in mise's
@@ -739,11 +772,10 @@ fn path_row(first: &Path, env: &Env) -> Cap {
     // A `first` from mise (a shim, an install) that runs a version mise
     // holds runs the one mise is set to, maybe an older one pinned on
     // purpose. A shim with no version set runs the next `ktb` on PATH.
-    let data = mise_data();
     let installs = data.as_deref().map(mise_installs).unwrap_or_default();
     // Under mise's folder (a shim), or a link to one of its installs, as
     // `ktb update` tells them apart.
-    let in_mise = data.as_ref().is_some_and(|d| first.starts_with(d))
+    let in_mise = in_data(first)
         || first
             .canonicalize()
             .is_ok_and(|c| crate::update::from_mise(&c));
@@ -755,7 +787,7 @@ fn path_row(first: &Path, env: &Env) -> Cap {
         .filter(|p| p != first)
         .take(3);
     let found = later
-        .filter_map(|p| Some((version_of(&p, 2)?, p, false)))
+        .filter_map(|p| Some((version_of(&p, 2).ok()??, p, false)))
         .chain(
             installs
                 .into_iter()
@@ -942,6 +974,55 @@ fn human(o: &Out) -> String {
     s
 }
 
+/// The ignore rule that keeps new records out of git.
+pub struct Ignored {
+    rule: String,
+    file: String,
+    line: String,
+    /// It is in `.git/info/exclude`, this clone's own list, where someone
+    /// puts it who means to keep the records to themselves.
+    private: bool,
+}
+
+impl Ignored {
+    pub const FIX: &'static str = "remove or narrow that rule, then commit .ktesio/";
+
+    pub fn say(&self) -> String {
+        format!(
+            "git ignores new records (`{}`, line {} of {}), so they are never committed and no other clone sees them",
+            self.rule, self.line, self.file
+        )
+    }
+}
+
+/// Whether git ignores a new record of any kind. One git call, for `init`
+/// and `doctor` only; `None` when git can't say.
+pub fn ignored_records(root: &Path) -> Option<Ignored> {
+    let mut input = Vec::new();
+    for k in Kind::ALL {
+        input.extend_from_slice(
+            format!("{}/{}/x.md\0", ktesio_model::KTESIO_DIR, k.dir()).as_bytes(),
+        );
+    }
+    let out = git_find_stdin(root, &["check-ignore", "-v", "-z", "--stdin"], &input).ok()??;
+    // Four NUL-delimited fields per match: `<file>\0<line>\0<rule>\0<path>\0`.
+    // A `!` rule that lets a path in is listed too.
+    let mut fields = out.split('\0');
+    while let (Some(file), Some(line), Some(rule), Some(_path)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    {
+        if !rule.is_empty() && !rule.starts_with('!') {
+            return Some(Ignored {
+                private: file.replace('\\', "/").ends_with("info/exclude"),
+                line: line.into(),
+                file: file.into(),
+                rule: rule.into(),
+            });
+        }
+    }
+    None
+}
+
 /// Git as ktb's reads find it: its version, why it can't read this
 /// checkout, and the settings and disk space that slow or stop it. `no`
 /// only in a checkout git can't read, where commands stop or go stale.
@@ -983,7 +1064,7 @@ fn git_row(root: &Path) -> Cap {
             how.push_str(&format!("; {key} {}", v.trim()));
         }
     }
-    if let Some(kb) = free_kb(root) {
+    if let Some(kb) = ktesio_model::free_kb(root) {
         how.push_str(&format!("; {:.1} GB free", kb as f64 / 1024.0 / 1024.0));
         if kb < 1024 * 1024 {
             fix.push("free some disk space: git and the index stop when it runs out");
@@ -995,23 +1076,6 @@ fn git_row(root: &Path) -> Cap {
         State::Partial
     };
     row("git", state, how, fix.join("; "))
-}
-
-/// Free space where `root` is, in KB, as `df` tells it; none on Windows.
-fn free_kb(root: &Path) -> Option<u64> {
-    let o = Command::new("df").arg("-Pk").arg(root).output().ok()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    // "/dev/disk1 971350180 478233028 434907848 53% /": from the percent
-    // back, as a device or a mount point may hold spaces.
-    let mut cols = text.lines().nth(1)?.split_whitespace();
-    let mut last = None;
-    loop {
-        let c = cols.next()?;
-        if c.ends_with('%') && last.is_some() {
-            return last;
-        }
-        last = c.parse().ok();
-    }
 }
 
 /// Index and embedding rows. Opening the cache is cheap; no sync runs here.

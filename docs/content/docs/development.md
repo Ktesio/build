@@ -149,7 +149,7 @@ The workflow builds `ktb` for x86_64 and arm64 Linux, arm64 and x86_64 macOS, an
 - **crates** publishes every workspace crate to crates.io in dependency order, with [trusted publishing](https://crates.io/docs/trusted-publishing): the job trades its GitHub OIDC identity for a short-lived token, so no token is stored. Crates already at the version are skipped, so a re-run after a partial publish uploads only the rest. `cargo install ktesio-build` installs `ktb`. Pre-releases publish too; `cargo install` skips them unless asked for the exact version.
 - **homebrew** writes `Formula/ktb.rb` (macOS and Linux, arm64 and x86_64) from the checksums and pushes it to [Ktesio/homebrew-tap](https://github.com/Ktesio/homebrew-tap) with a GitHub App token, so `brew install ktesio/tap/ktb` works. It skips pre-releases, and it skips the push while this repository is private, because brew downloads the archives anonymously.
 
-When the release run ends, the `release-check` workflow installs the new version on clean runners through `install.sh` and `install.ps1`, Homebrew, cargo and mise, updates to it with `ktb update` from the release before (mise pins a version, so only the install), and runs the smoke script from the release's own tag on the result (`dec-xyz7jk`). It needs no secret. A failure names the channel and the version that was left in an annotation on the run: fix it in a new version, or yank the crate so `ktb update` stops offering it. **Run workflow** checks the latest release again. `scripts/check-release.sh CHANNEL VERSION [PREVIOUS]` runs one channel by hand, in a container or with `HOME` set to an empty folder.
+When the release run ends, the `release-check` workflow installs the new version on clean runners through `install.sh` and `install.ps1`, Homebrew, cargo and mise, updates to it with `ktb update` from the release before (mise pins a version, so only the install), and runs the smoke script from the release's own tag on the result (`dec-xyz7jk`). It needs no secret. A failure names the channel and the version that was left in an annotation on the run: fix it in a new version, or [withdraw it](#withdraw-a-release). **Run workflow** checks the latest release again. `scripts/check-release.sh CHANNEL VERSION [PREVIOUS]` runs one channel by hand, in a container or with `HOME` set to an empty folder.
 
 The install scripts, `docs/static/install.sh` and `install.ps1`, download `ktb-<tag>-<target>.tar.gz` (`.zip` on Windows) and `SHA256SUMS` from the release, so renaming a release asset breaks them. `scripts/test-install.sh` and `scripts/test-install.ps1` test them against a fake release; `.github/workflows/install.yml` runs both when any of these files change.
 
@@ -157,7 +157,18 @@ A pull request that changes the workflow runs every job without publishing: it b
 
 crates.io versions can't be replaced or deleted, only yanked. Check the version before you merge the release pull request.
 
-`ktb update` takes the latest version from the crates.io index and the binary from the GitHub release, so keep crates publishing after the release, and keep the archive names (`ktb-vX.Y.Z-<target>.tar.gz`, `.zip` on Windows, holding a `ktb-vX.Y.Z-<target>/` folder) and the `SHA256SUMS` format as they are. Yanking a crate version also stops `ktb update` offering it.
+`ktb update` takes the latest version from the crates.io index and the binary from the GitHub release, so keep crates publishing after the release, and keep the archive names (`ktb-vX.Y.Z-<target>.tar.gz`, `.zip` on Windows, holding a `ktb-vX.Y.Z-<target>/` folder) and the `SHA256SUMS` format as they are.
+
+### Withdraw a release
+
+A fix in a new version is the first choice. When a release must not be used until then:
+
+1. Yank it: `cargo yank ktesio-build@X.Y.Z`. `ktb update` then stops offering it, and from that version it goes back to the newest one that was not yanked, for release binaries and cargo installs.
+2. Make the release before it the latest one, which the install scripts take: `gh release edit vW.X.Y --latest`.
+3. Revert the `Formula/ktb.rb` commit in [Ktesio/homebrew-tap](https://github.com/Ktesio/homebrew-tap). `ktb update` prints the Homebrew steps back, and they need that formula.
+4. Say in the release's notes what a repo needs whose skills and agents that version installed (`.ktesio/installed` names it): after going back, delete that file, run `ktb init` and commit. `ktb update` says so too, and `ktb update --init` does it.
+
+Keep the GitHub release and its files: a repo may pin that version with mise.
 
 ### One-time setup
 

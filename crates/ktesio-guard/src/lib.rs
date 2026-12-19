@@ -1030,6 +1030,41 @@ pub fn plan(
         params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
+    // A newer slice for the same intent replaces the stopped-slice note so
+    // `status` does not keep pointing at the superseded slice.
+    if !a.intent.is_empty()
+        && let Ok(note) = tx.query_row("SELECT v FROM meta WHERE k=?1", [STOPPED], |r| {
+            r.get::<_, String>(0)
+        })
+        && let Some((stopped_id, _)) = note.split_once(' ')
+        && let Ok(stopped_intent) =
+            tx.query_row("SELECT intent FROM slices WHERE id=?1", [stopped_id], |r| {
+                r.get::<_, String>(0)
+            })
+        && !stopped_intent.is_empty()
+    {
+        let follow = |id: &str| -> String {
+            let mut cur = id;
+            let mut seen = BTreeSet::new();
+            while seen.insert(cur) {
+                let next = records.iter().find(|r| {
+                    r.meta.kind == Kind::Intent && r.meta.supersedes.iter().any(|s| s == cur)
+                });
+                match next {
+                    Some(n) => cur = &n.meta.id,
+                    None => break,
+                }
+            }
+            cur.to_string()
+        };
+        if stopped_id == slice
+            || stopped_intent == a.intent
+            || follow(&stopped_intent) == follow(&a.intent)
+        {
+            tx.execute("DELETE FROM meta WHERE k=?1", [STOPPED])
+                .map_err(st)?;
+        }
+    }
     // Before any task is routed: a kept task whose goal, files or check
     // changed is not the one that was triaged, so its verdict goes; and
     // verdicts given now for tasks that already have ids go in, so every
@@ -1929,28 +1964,32 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
 /// A copy of a task that an older build's re-plan left at the task's own
 /// position is not work: beside a done one, or beside one tried more often.
 pub fn open_slices(store: &Store) -> Result<Vec<ktesio_model::OpenSlice>> {
-    open_slices_conn(&store.conn)
+    slices_conn(&store.conn, "s.status='open'", []).map_err(st)
 }
 
-fn open_slices_conn(
+/// The slices `which` picks that have a task left to do, newest first.
+fn slices_conn(
     conn: &ktesio_store::rusqlite::Connection,
-) -> Result<Vec<ktesio_model::OpenSlice>> {
-    let mut q = conn
-        .prepare(
-            "SELECT s.id, s.intent,
-                    sum(t.status='planned'), sum(t.status='stopped'),
-                    sum(t.status='done'), sum(t.status!='done')
-             FROM slices s JOIN tasks t ON t.slice=s.id
-             WHERE s.status='open' AND NOT EXISTS (
-                 SELECT 1 FROM tasks d
-                 WHERE d.slice=t.slice AND d.idx=t.idx AND d.id!=t.id
-                   AND trim(d.goal)=trim(t.goal) AND t.status!='done'
-                   AND (d.status='done' OR d.attempts>t.attempts))
-             GROUP BY s.id HAVING sum(t.status!='done') > 0
-             ORDER BY s.at DESC",
-        )
-        .map_err(st)?;
-    q.query_map([], |r| {
+    which: &str,
+    args: impl ktesio_store::rusqlite::Params,
+) -> ktesio_store::rusqlite::Result<Vec<ktesio_model::OpenSlice>> {
+    let mut q = conn.prepare(&format!(
+        "SELECT s.id, s.intent,
+                sum(t.status='planned'), sum(t.status='stopped'),
+                sum(t.status='done'), sum(t.status!='done'),
+                sum(t.status='failed'),
+                (SELECT substr(v, length(s.id) + 2) FROM meta
+                 WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' ')
+         FROM slices s JOIN tasks t ON t.slice=s.id
+         WHERE {which} AND NOT EXISTS (
+             SELECT 1 FROM tasks d
+             WHERE d.slice=t.slice AND d.idx=t.idx AND d.id!=t.id
+               AND trim(d.goal)=trim(t.goal) AND t.status!='done'
+               AND (d.status='done' OR d.attempts>t.attempts))
+         GROUP BY s.id HAVING sum(t.status!='done') > 0
+         ORDER BY s.at DESC"
+    ))?;
+    q.query_map(args, |r| {
         Ok(ktesio_model::OpenSlice {
             id: r.get(0)?,
             intent: r.get(1)?,
@@ -1958,18 +1997,86 @@ fn open_slices_conn(
             stopped: r.get::<_, i64>(3)? as u32,
             done: r.get::<_, i64>(4)? as u32,
             unfinished: r.get::<_, i64>(5)? as u32,
+            failed: r.get::<_, i64>(6)? as u32,
+            refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             ..Default::default()
         })
-    })
-    .map_err(st)?
-    .collect::<std::result::Result<_, _>>()
-    .map_err(st)
+    })?
+    .collect()
+}
+
+/// The `meta` row naming the slice a run stopped last and when:
+/// `<slice> <unix seconds>`.
+const STOPPED: &str = "stopped_slice";
+
+/// The `meta` row saying why the host refused to start on a slice:
+/// `<slice> <why>`.
+const REFUSED: &str = "refused_slice";
+
+/// Note that the host's CLI refused ktb's flags on `slice`, so that `status`
+/// does not say to run it as it is.
+pub fn note_refused(store: &Store, slice: &str, why: &str) -> Result<()> {
+    Ok(store.set_meta(REFUSED, &format!("{slice} {why}"))?)
+}
+
+/// Forget [`note_refused`]: a run starts, which finds out anew.
+pub fn clear_refused(store: &Store) -> Result<()> {
+    store
+        .conn
+        .execute("DELETE FROM meta WHERE k=?1", [REFUSED])
+        .map_err(st)?;
+    Ok(())
+}
+
+/// How long `status` names a stopped slice.
+const STOPPED_S: i64 = 7 * 24 * 3600;
+
+/// Note that a run stopped `slice` now, for [`stopped_slice`].
+pub fn note_stopped(store: &Store, slice: &str) -> Result<()> {
+    Ok(store.set_meta(STOPPED, &format!("{slice} {}", now()))?)
+}
+
+/// The slice a run stopped last, for `status`: while it is still stopped,
+/// has a task left to do, and for a week. Two lookups by key.
+pub fn stopped_slice(store: &Store) -> Option<ktesio_model::OpenSlice> {
+    stopped_slice_conn(&store.conn)
+}
+
+fn stopped_slice_conn(
+    conn: &ktesio_store::rusqlite::Connection,
+) -> Option<ktesio_model::OpenSlice> {
+    let note: String = conn
+        .query_row("SELECT v FROM meta WHERE k=?1", [STOPPED], |r| r.get(0))
+        .ok()?;
+    let (slice, at) = note.split_once(' ')?;
+    if now() - at.parse::<i64>().ok()? > STOPPED_S {
+        return None;
+    }
+    let s = slices_conn(conn, "s.id=?1 AND s.status='stopped'", [slice])
+        .ok()?
+        .pop()?;
+    if !s.intent.is_empty() {
+        let newer: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM slices n
+                 JOIN slices o ON o.id=?1
+                 WHERE n.intent=?2 AND n.id!=?1
+                   AND (n.at > o.at OR (n.at = o.at AND n.status != 'stopped')))",
+                params![s.id, s.intent],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if newer {
+            return None;
+        }
+    }
+    Some(s)
 }
 
 /// The OS lock a goal run holds from before its row is written until its
 /// row says how it ended, beside its pids file in the cache folder. A
 /// `running` row whose lock is free belongs to a run that died
-/// (dec-a67bmb).
+/// (dec-mf02m6).
 pub fn goal_lock(cache: &std::path::Path, run: &str) -> std::path::PathBuf {
     cache.join(format!("{run}.lock"))
 }
@@ -2042,19 +2149,66 @@ fn unfinished_tasks(
         .collect())
 }
 
-/// [`open_slices`] and [`cap_ask`] without creating run state: nothing when
-/// this clone has never planned anything, so `status` stays a few file reads.
+/// [`open_slices`], [`cap_ask`] and [`stopped_slice`] from an already-open
+/// store, reporting an unreadable run state in the last tuple slot instead
+/// of failing.
+pub fn local_in(
+    store: &Store,
+) -> (
+    Vec<ktesio_model::OpenSlice>,
+    Option<ktesio_model::CapAsk>,
+    Option<ktesio_model::OpenSlice>,
+    Option<String>,
+) {
+    match slices_conn(&store.conn, "s.status='open'", []) {
+        Ok(slices) => (slices, cap_ask(store), stopped_slice(store), None),
+        Err(e) => (
+            Vec::new(),
+            None,
+            None,
+            Some(ktesio_store::sql_error("run state unreadable", &e)),
+        ),
+    }
+}
+
+/// [`open_slices`], [`cap_ask`] and [`stopped_slice`] without creating run
+/// state: nothing when this clone has never planned anything, so `status`
+/// stays a few file reads. Last, why the run state could not be read: "no
+/// open slice" would be a guess then.
 pub fn local_at(
     root: &std::path::Path,
-) -> (Vec<ktesio_model::OpenSlice>, Option<ktesio_model::CapAsk>) {
-    // Read only: no migration, no WAL files, nothing written by a status.
-    let Some(Ok(conn)) = ktesio_store::open_read_only(root) else {
-        return (Vec::new(), None);
+) -> (
+    Vec<ktesio_model::OpenSlice>,
+    Option<ktesio_model::CapAsk>,
+    Option<ktesio_model::OpenSlice>,
+    Option<String>,
+) {
+    // Read only: no migration, nothing written by a status.
+    let Some(conn) = ktesio_store::open_read_only(root) else {
+        return (Vec::new(), None, None, None);
     };
-    (
-        open_slices_conn(&conn).unwrap_or_default(),
-        cap_ask_conn(&conn, &root.join(".ktesio/cache")),
-    )
+    let read = || {
+        let bad = |e| ktesio_store::sql_error("run state unreadable", &e);
+        let conn = conn.map_err(bad)?;
+        // Another ktb is making the cache: no run state yet.
+        let made = conn
+            .prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(bad)?;
+        if !made {
+            return Ok((Vec::new(), None, None));
+        }
+        let slices = slices_conn(&conn, "s.status='open'", []).map_err(bad)?;
+        Ok((
+            slices,
+            cap_ask_conn(&conn, &root.join(".ktesio/cache")),
+            stopped_slice_conn(&conn),
+        ))
+    };
+    match read() {
+        Ok((slices, ask, stopped)) => (slices, ask, stopped, None),
+        Err::<_, String>(e) => (Vec::new(), None, None, Some(e)),
+    }
 }
 
 #[cfg(test)]

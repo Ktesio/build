@@ -101,13 +101,29 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0 |
+| `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0. An entry can also be `{ run = "npm test", paths = ["web"] }`, which runs only for a change under its paths: see [Commands with paths](#commands-with-paths) |
 | `detect` | `true` | with no `commands`, run the test, type and lint commands detected from the repo. `false` runs none: only task checks, rules and controls |
 | `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
 | `detach` | `true` | run each command in its own process group with no stdin, so a timeout or Ctrl-C ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one. On Windows a timeout ends the command's whole process tree either way |
 | `require_ac_tests` | `true` | each acceptance check of the intent must be cited by a test, as `int-xxxxxx#ac1`. A `docs` or `chore` task cites its checks in the commit |
 | `timeout_s` | `900` | seconds one command may run. `ktb verify --timeout` or `KTESIO_VERIFY_TIMEOUT_S` overrides it for one run |
 | `commit_timeout_s` | `300` | seconds `git commit` may take, hooks and signing included, for a task's commit and a revert's. Past it git is stopped and verify errors with the index as it was. Raise it for a slow pre-commit hook |
+
+### Commands with paths
+
+```toml
+[verify]
+commands = [
+  "cargo fmt --all --check",
+  { run = "npm test --workspace web", paths = ["web", "packages/**"] },
+]
+```
+
+A command with `paths` runs when a changed file is under one of them, and is left out otherwise. A command written as a string always runs. Each path is a file, a folder or a glob from the repo root. `*` stands for any part of one name and `**` for any number of folders, so `*.ts` covers only the top folder and `**/*.ts` every folder. `[` is an ordinary character, as in `app/[id]`. The list must name everything the command reads: a test that checks a runbook in `docs/` needs that file in its paths. [What a command's paths leave out](@/docs/verification.md#what-a-command-s-paths-leave-out) says when all commands run anyway.
+
+Both keys are needed. An unknown key, an empty list, or a path no file can match (a leading `/` or `./`, `..`, `//`, `!`, `?`, `{a,b}`, a backslash, `**` inside a name as in `web/**.js`, or `[jt]` next to a `*`) is an error with exit 3.
+
+`ktb` 0.0.35 and older don't know this form. They refuse the whole file (`invalid type: map, expected a string`) with exit 3 in every command that reads it, so nothing is skipped in silence. Move everyone to a newer `ktb` before you use it.
 
 ## `[[verify.rules]]`
 
@@ -140,7 +156,7 @@ How `ktb run` drives tasks and goals headless. See [Headless and goal runs](@/do
 | `host` | `""` | the host to run on: a `[tiers]` key. Empty means the host `ktb` runs inside, else the first one in `ktesio.toml` |
 | `cmd` | `""` | a custom runner, in place of a host CLI (see below) |
 | `timeout_s` | `1800` | seconds one attempt may take |
-| `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off. The check is a read-only `git status` that takes no lock |
+| `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off. The check is a read-only `git status` that takes no lock, every 10 s (or every `stall_s`, if that is shorter). One that takes longer than that is stopped and settles nothing, so a hook that hangs leaves the attempt to `timeout_s`, which the checks' own time counts toward |
 | `max_usd` | `0.0` | goal runs: the spend cap in USD. `0` means none |
 | `max_tokens` | `0` | goal runs: the spend cap in tokens. `0` means none. A goal run needs one cap, here or as a flag |
 | `goal_tier` | `"balanced"` | the tier of the session that plans and drives each intent of a goal: `fast`, `balanced` or `deep` |

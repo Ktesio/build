@@ -57,7 +57,9 @@ pub(crate) fn limit_in(root: &Path) -> Duration {
 /// gets SIGTERM, then SIGKILL after [`TERM_GRACE`]: with no terminal, its
 /// whole process group, hooks included; with one (on stdin or stderr), git
 /// alone, which keeps ktb's group so a passphrase prompt on the terminal
-/// can still read it and Ctrl-C still reaches it.
+/// can still read it and Ctrl-C still reaches it. In its own group it is
+/// listed while it runs, for the next `ktb run` to end if this ktb is
+/// killed.
 pub(crate) fn run(
     root: &Path,
     args: &[&str],
@@ -87,6 +89,7 @@ pub(crate) fn run(
     let started = SystemTime::now();
     let t0 = Instant::now();
     let mut child = c.spawn()?;
+    let _listed = ktesio_model::signal::Listed::new(child.id(), group);
     let mut pause = Duration::from_millis(2);
     loop {
         if let Some(status) = child.try_wait()? {

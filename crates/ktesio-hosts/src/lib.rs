@@ -9,9 +9,11 @@ mod exec;
 mod install;
 
 pub use caps::{Cap, State, caps};
-pub use detect::{Detected, Env, codex_trusted, detect, tiers_for, version, version_with};
+pub use detect::{
+    Detected, Env, NoAnswer, ask_version, codex_trusted, detect, tiers_for, version, version_with,
+};
 pub use exec::{
-    DENY, ExecOut, Limits, PIDS_ENV, Runner, Usage, WATCH_EVERY, Watch, Watcher,
+    DENY, ExecOut, Left, Limits, PIDS_ENV, Runner, Usage, WATCH_EVERY, Watch, Watcher,
     codex_rollout_usage, copilot_usage, exec, exec_watched, kill_listed, listed_groups,
     parse_claude, parse_codex, parse_copilot, zcode_cli,
 };

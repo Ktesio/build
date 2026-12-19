@@ -26,7 +26,7 @@ if [ -z "$FAKE_NOOP" ] && [ "$KTESIO_INTENT" != "$FAKE_SKIP" ]; then
   printf '{"intent":"%s","tasks":[{"goal":"build %s","files":["tests/cited.rs"],"check":"%s","acs":[%s]}]}' \
     "$KTESIO_INTENT" "$KTESIO_INTENT" "${FAKE_CHECK:-true}" "$acs" | ktb plan --json > "$FAKE_TMP/plan.out"
   slice=$(sed -n 's/.*"slice":"\(slc-[0-9a-z]*\)".*/\1/p' "$FAKE_TMP/plan.out")
-  ktb run "$slice" --json > "$FAKE_TMP/run.out"
+  ktb run "$slice" ${FAKE_HOST:+--host "$FAKE_HOST"} --json > "$FAKE_TMP/run.out"
 fi
 if [ -n "$FAKE_HOLD" ]; then sleep "$FAKE_HOLD"; fi
 echo "built $KTESIO_INTENT"
@@ -492,6 +492,53 @@ fn call_without_usage_stops_the_run() {
     );
 }
 
+/// int-7kc2k6#ac7: a session whose host is not there costs nothing, so the
+/// next run of the goal says so again and the one after the host is back
+/// goes on, all under the same cap.
+#[test]
+fn session_that_never_started_costs_nothing() {
+    let r = Repo::new("nohost", 60);
+    let (g, a, _b) = r.goal();
+    let run = ["run", "--intent", &g, "--max-usd", "5"];
+    for _ in 0..2 {
+        let out = r.ktb(
+            &[&run[..], &["--host", "claude"]].concat(),
+            &[("KTESIO_CLAUDE_BIN", "/nonexistent/claude")],
+        );
+        let why = out["stopped"].as_str().unwrap();
+        assert!(
+            why.starts_with(&format!("{a} session did not start: ")),
+            "{out}"
+        );
+        assert_eq!(out["spent"]["unmetered"], false, "{out}");
+        assert_eq!(out["spent"]["usd_partial"], false, "{out}");
+        assert_eq!(out["spent"]["tokens"], 0, "{out}");
+    }
+    let out = r.ktb(&run, &[]);
+    assert_eq!(out["pass"], true, "{out}");
+}
+
+/// int-7kc2k6#ac7: so does an attempt of a nested run; the session that
+/// ran it is metered, and the goal run goes on to the next part.
+#[test]
+fn attempt_that_never_started_costs_nothing() {
+    let r = Repo::new("nonested", 60);
+    let (g, a, b) = r.goal();
+    let out = r.ktb(
+        &["run", "--intent", &g, "--max-usd", "5"],
+        &[
+            ("FAKE_HOST", "claude"),
+            ("KTESIO_CLAUDE_BIN", "/nonexistent/claude"),
+        ],
+    );
+    let nested = std::fs::read_to_string(r.dir.join("tmp/run.out")).unwrap();
+    assert!(nested.contains("host unavailable: "), "{nested}");
+    assert_eq!(ids(&out), vec![a, b], "{out}");
+    assert_eq!(out["spent"]["unmetered"], false, "{out}");
+    assert_eq!(out["spent"]["tokens"], 2000, "{out}");
+    assert_eq!(out["spent"]["usd"], 1.0, "{out}");
+}
+
 /// int-vj7tyd#ac2: a nested run fails closed when its goal run is not
 /// running, instead of running uncapped.
 #[test]
@@ -802,7 +849,7 @@ fn dead_run_stops_the_cap_and_is_reconciled() {
             .spawn()
             .unwrap()
     };
-    std::fs::write(cache.join("run-dead.pids"), format!("{}\n", agent.id())).unwrap();
+    ktesio_model::signal::list(&cache.join("run-dead.pids"), agent.id());
     let st = r.ktb(&["status"], &[]);
     assert!(
         !st["next"]["cmd"]

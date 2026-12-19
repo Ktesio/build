@@ -15,7 +15,7 @@ Ktesio Build has no server and no accounts. A team shares it through git: the re
 | `ktesio.toml` | yes | the config, one file for every engineer and host |
 | `.ktesio/intents/`, `decisions/`, `contracts/`, `assumptions/`, `questions/`, `lessons/`, `controls/` | yes | the records, one Markdown file each |
 | `.ktesio/installed` | yes | which `ktb` wrote the skills and agents |
-| `.ktesio/learned/` | yes, once you share routing | routing outcomes, one file per clone |
+| `.ktesio/learned/` | yes, once you share routing | routing outcomes, one file per checkout |
 | `.agents/skills/`, `.claude/skills/`, `.claude/agents/`, `.github/agents/`, `.zcode/agents/` | yes | the skills and tier agents |
 | `.mcp.json`, `.codex/config.toml`, `.agents/mcp.json` | yes | the MCP entry of each host |
 | `.opencode/` (`opencode.json` or `opencode.jsonc`, `agents/`) | yes | OpenCode's MCP entry and tier agents |
@@ -103,7 +103,7 @@ Records your teammates merged need nothing more. The next pack includes the ones
 
 `ktb status` names one `next` action. It works out what's left from committed data: each intent's acceptance checks, the tests that cite them, the commit trailers and the intent's status tag. Every clone at the same commit gets the same list of what's left. Two `next` steps also read this clone's own run state: an open cap question and an open slice. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
 
-Two answers come from the clone's own run state and differ by machine: an open cap question of a goal run, and an open slice to resume.
+Two answers come from the clone's own run state and differ by machine: an open cap question of a goal run, and an open slice to resume. So does `stopped`, the slice a run here stopped last.
 
 A record has no owner. `next` can name the same intent for two engineers, so agree who builds what in your tracker. An intent's `ref` holds the tracker reference.
 
@@ -134,8 +134,9 @@ usd = 3.1
 ```
 
 - **One row per task kind and tier:** the number of outcomes, the first-try passes, the tokens and the USD.
-- **No task text and no names.** The member id is random. It is made once per clone and kept in the run state.
-- **One file per clone,** so two engineers never edit the same file.
+- **No task text and no names.** The member id is random. It is made once per checkout and kept in the run state and in the git dir (`ktesio-member`).
+- **One file per checkout,** so two engineers never edit the same file, and neither do two branches: a linked worktree has its own run state, id and file.
+- **It outlives the cache.** After `git clean -fdx` or a deleted `.ktesio/cache`, the next `share` takes the id from the git dir and adds to the counts in that file. When the run state and the git dir disagree, the run state wins.
 
 `ktb plan` reads every other member's file, so a teammate's runs teach your router. It skips a file that is a link, a FIFO or not a regular file, is over 256 KiB, doesn't parse, or has a row counting more than 1,000,000 outcomes. Each skipped file is named in the plan's `warn` list, and the plan goes on without it: fix or delete the file. A `.ktesio/learned` folder that is a link is not followed; plan names it and reads no file in it. [Routing and learning](@/docs/routing.md#teams) says how the counts are used.
 

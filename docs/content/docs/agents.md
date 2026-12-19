@@ -16,7 +16,7 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 
 | Tool | Does |
 | --- | --- |
-| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`, and `review` on a branch with a slice: see [Review lenses](@/docs/verification.md#review-lenses). When git can't answer, `git` says why and how to fix it; nothing counts as cited or built then. A git that hangs makes `status` an error instead. With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
+| `status` | repo state: host, tier models, last sync, open assumptions and questions, findings, and `next`. It adds `skills` when the installed skills are behind this `ktb`, `review` on a branch with a slice (see [Review lenses](@/docs/verification.md#review-lenses)), and `stopped` when a run stopped a slice with work left (see [A stopped slice](@/docs/status.md#a-stopped-slice)). When git can't answer, `git` says why and how to fix it; nothing counts as cited or built then. A git that hangs makes `status` an error instead. When this checkout's run state can't be read, `run_state` says why: an open slice may be missing then. With `left: true`, also what's left (see [What's left](@/docs/status.md#what-s-left-and-what-s-next)) |
 | `recall` | records by id, active records by kind, text search, or a walk over links from an id |
 | `record` | writes a record and returns its id and path, and `inherited` when `supersedes` filled `ref`, `source` or `paths`. A decision that supersedes decisions also gets `built_on`: the commits that cite the old ones and the unfinished tasks on their paths, with a count of commits that only touch the paths, bounded and with a `note` when a list may be short. Assumptions need `confidence` (0–1) and `leash` |
 | `sync` | updates the index from changed files and records |
@@ -25,6 +25,8 @@ To install Ktesio Build for your user, follow [install.md](https://build.ktesio.
 | `verify` | checks a task and commits it with trailers, then returns `next` |
 | `check` | drift between records and code |
 | `digest` | the one screen since the last digest. Given `accept` or `reject` and an assumption id, it settles that assumption |
+
+When the cache can't be written (a full disk, a read-only checkout), `recall` with text, `pack`, `check` and `digest` still answer: `stale` in the reply says why the index is as last synced. See [When the cache can't be written](@/docs/search.md#when-the-cache-can-t-be-written).
 
 `recall` cuts its reply to `[budgets] reply` tokens (2,000 by default). `pack` is cut to its tier's budget.
 
@@ -105,7 +107,7 @@ Pass `tokens` with what the host reported for the task, or 0 when the task neede
 - `ran[]`: each with `cmd`, `ok` and `ms`, and `timeout: true` on a check stopped at the timeout before it finished. The MCP tool's schema does not list a timeout, but a call that passes `"timeout": N` (seconds above 0) gets it as `--timeout N` does. To change it for every call, set `KTESIO_VERIFY_TIMEOUT_S` in the server's environment and restart it
 - `failure`: the failed command, its failure lines (at most 40) and, when lines were left out, the path of the full log
 - in each `ran[]` entry, also: `why` it ran (`the task's check`, `[verify] commands`, a rule, a coverage floor, a control, or found in the build files), and on a failed check `failed` (the tests its output names as failing) and `infra: true` when the machine failed, not the code
-- `flags`: things to look at that aren't failures, such as untracked files left out of the commit, or a `warn` control that failed (the commit names it as `Ktesio-Warn`)
+- `flags`: things to look at that aren't failures, such as untracked files left out of the commit, a `warn` control that failed (the commit names it as `Ktesio-Warn`), or `[verify]` commands not run because no change is under their paths
 - `left_out`: changes in the tree that aren't the task's, so its commit leaves them out: files its `files` don't cover, records its slice didn't write, untracked files from before the slice. `git add` one that is the task's work and verify again. A record is the slice's when it links the slice's intent (or an older id of it that a status move replaced), a task or an assumption, or has a path under the task's files; a slice review's fix to a file no done task names needs `git add` too. With `--commit`, a tracked file among them (not a record, and not one a task in its parallel group names) holds the commit: `pass` is false, `next` is `pause`, and `failure` says how to go on. See [What a commit holds](@/docs/verification.md#what-a-commit-holds).
 - `sha`: the commit
 - `index_error`: set only when the commit landed and updating `.ktesio/cache/index.db` after it failed. `pass` and `sha` stand. An `index:` error is the search index, which `ktb sync` retries, unless it says a newer `ktb` made the index: then run `ktb update`, or `ktb sync --full` to stay on this one ([Two versions on one cache](@/docs/search.md#two-versions-on-one-cache)); a `state:` error means the run state for this verify was not stored; for a planned task, verifying it again with nothing left to commit marks it done from its commit's `Ktesio-Task:` trailer

@@ -97,15 +97,84 @@ struct Index {
     gitdir: PathBuf,
     /// The git dir linked worktrees share.
     common: PathBuf,
+    /// A sparse index: a path that ends in `/` stands for a whole folder.
+    sparse: bool,
 }
 
 fn be32(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
 
-/// The index of a repo whose `.git` is at `root`. `None` for anything
-/// this reader doesn't handle.
+/// The index of a repo whose `.git` is at `root`, one entry per file.
+/// `None` for anything this reader doesn't handle.
 fn index(root: &Path) -> Option<Index> {
+    any_index(root).filter(|i| !i.sparse)
+}
+
+/// The folders ktb and the hosts it sets up read, for [`sparse_out`].
+const FOLDERS: [&str; 7] = [
+    ".ktesio",
+    ".agents",
+    ".claude",
+    ".codex",
+    ".github/agents",
+    ".opencode",
+    ".zcode",
+];
+
+/// Which [`FOLDERS`] of the repo at `root` git tracks but a sparse checkout
+/// leaves off the disk; none unless `.ktesio` is one. Read from git's own
+/// files, so no process starts: one `stat` where nothing is sparse. The
+/// index decides, not the patterns: it says what git tracks, and a checkout
+/// that is no longer sparse keeps its pattern file. With `--sparse-index`,
+/// git collapses `.github/` into one entry, so `.github/agents` is included
+/// from that entry only when Copilot is configured or active (`copilot`).
+pub(crate) fn sparse_out(root: &Path, copilot: bool) -> Vec<&'static str> {
+    let Some((top, dir)) = root
+        .ancestors()
+        .find_map(|d| Some((d, crate::git::git_dir(d)?)))
+    else {
+        return Vec::new();
+    };
+    if !dir.join("info/sparse-checkout").is_file() {
+        return Vec::new();
+    }
+    let Some(Index { entries, .. }) = any_index(top) else {
+        return Vec::new();
+    };
+    // The index names files from the repo's top folder.
+    let under: String = root
+        .strip_prefix(top)
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|c| format!("{}/", c.as_os_str().to_string_lossy()))
+        .collect();
+    let out: Vec<&str> = FOLDERS
+        .into_iter()
+        .filter(|f| {
+            let at = format!("{under}{f}/");
+            let collapsed_parent = f
+                .rsplit_once('/')
+                .filter(|_| *f != ".github/agents" || copilot)
+                .map(|(p, _)| format!("{under}{p}/"));
+            entries.iter().any(|e| {
+                // A folder that is one entry is left out, though ktb may have
+                // made it again for its cache.
+                (e.path.starts_with(&at)
+                    && (e.path.ends_with('/')
+                        || e.special && std::fs::symlink_metadata(top.join(&e.path)).is_err()))
+                    || collapsed_parent.as_deref() == Some(e.path.as_str())
+            })
+        })
+        .collect();
+    if out.first() == Some(&".ktesio") {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
+fn any_index(root: &Path) -> Option<Index> {
     if [
         "GIT_DIR",
         "GIT_INDEX_FILE",
@@ -184,6 +253,7 @@ fn index(root: &Path) -> Option<Index> {
     let mut v = Vec::with_capacity(n);
     let mut i = 12;
     let mut prev = String::new();
+    let mut sparse = false;
     for _ in 0..n {
         let s = |k: usize| be32(&b, i + 4 * k);
         let stat = [s(0)?, s(1)?, s(2)?, s(3)?, s(5)?, s(9)?];
@@ -231,10 +301,7 @@ fn index(root: &Path) -> Option<Index> {
             i += (len + 8) & !7;
             p
         };
-        if mode & 0o170000 == 0o040000 {
-            // A sparse index: directories stand for their files.
-            return None;
-        }
+        sparse |= mode & 0o170000 == 0o040000;
         prev.clone_from(&name);
         v.push(Entry {
             path: name,
@@ -249,9 +316,10 @@ fn index(root: &Path) -> Option<Index> {
     let mut e = i;
     while e + 8 <= b.len().saturating_sub(20) {
         let sig = &b[e..e + 4];
-        if sig == b"link" || sig == b"sdir" {
+        if sig == b"link" {
             return None;
         }
+        sparse |= sig == b"sdir";
         e = e.checked_add(8)?.checked_add(be32(&b, e + 4)? as usize)?;
     }
     Some(Index {
@@ -259,6 +327,7 @@ fn index(root: &Path) -> Option<Index> {
         at,
         gitdir,
         common,
+        sparse,
     })
 }
 
@@ -475,7 +544,6 @@ fn seed_scan_from_sibling(root: &Path, fp: u64) -> Option<String> {
 
 /// Write the cache: lines per blob id, sorted by id.
 fn store(root: &Path, fp: u64, keep: &[(&str, &[&str])]) {
-    let file = root.join(CACHE);
     let mut t = format!("ktb-scan {fp:x}\n");
     for (id, lines) in keep {
         t.push_str(&format!("{id} {}\n", lines.len()));
@@ -485,13 +553,8 @@ fn store(root: &Path, fp: u64, keep: &[(&str, &[&str])]) {
         }
     }
     // Best effort: a status that can't write still answers.
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    if root.join(".ktesio").is_dir()
-        && std::fs::create_dir_all(root.join(".ktesio/cache")).is_ok()
-        && std::fs::write(&tmp, t).is_ok()
-        && std::fs::rename(&tmp, &file).is_err()
-    {
-        let _ = std::fs::remove_file(&tmp);
+    if root.join(".ktesio").is_dir() {
+        let _ = crate::record::write_in_repo(root, CACHE, t.as_bytes());
     }
 }
 

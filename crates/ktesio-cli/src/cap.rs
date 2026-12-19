@@ -221,7 +221,7 @@ impl Asker<'_> {
 /// question is open. True when the person kept `part`'s session running.
 /// No question within a few seconds (no goal session watching) is a no,
 /// and so is Ctrl-C, SIGTERM or SIGHUP, or a goal run whose `ktb` died
-/// with the question open (its lock is free, dec-a67bmb). A paused
+/// with the question open (its lock is free, dec-mf02m6). A paused
 /// question waits as long as the goal run lives.
 pub fn wait_kept(store: &Store, run: &str, part: &str) -> Result<bool> {
     // An in-memory store has no cache folder: no lock to check.
@@ -382,6 +382,7 @@ mod tests {
 
     /// int-ctxn13#ac1: STOP and CONT reach the session's group and the
     /// listed agent groups, never what `1`, `0`, `-1` or a word would.
+    #[cfg(unix)]
     #[test]
     fn stop_and_continue_skip_what_would_reach_beyond_the_agents() {
         let dir = std::env::temp_dir().join(format!("ktesio-cap-pids-{}", std::process::id()));
@@ -389,12 +390,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pids = dir.join("run.pids");
         let me = std::process::id();
-        // A pid none of the protected ones is: the filter passes it alone.
-        let other = (40_000u32..)
-            .find(|n| ktesio_hosts::listed_groups(&n.to_string()) == [*n])
+        let mut agent = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
             .unwrap();
-        std::fs::write(&pids, format!("1\n0\n-1\nabc\n{me}\n {other} \n")).unwrap();
-        assert_eq!(groups(4242, &pids), [4242, other]);
+        let other = agent.id();
+        std::fs::write(&pids, format!("1 5\n0 5\n-1 5\nabc\n{other}\n")).unwrap();
+        ktesio_model::signal::list(&pids, me);
+        ktesio_model::signal::list(&pids, other);
+        let found = groups(4242, &pids);
+        let _ = agent.kill();
+        let _ = agent.wait();
+        assert_eq!(found, [4242, other]);
         assert_eq!(groups(4242, &dir.join("none.pids")), [4242]);
     }
 }

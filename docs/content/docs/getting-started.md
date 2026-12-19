@@ -77,7 +77,7 @@ ktb doctor    # what each host can do here, and the fallback when it can't
 
 `ktb init` writes inside the repo: `ktesio.toml`, `.ktesio/`, the skills in `.agents/skills/`, each host's agent files and MCP entry, and a marked block in `AGENTS.md`. Review the files and commit them. The one exception is Codex: its tier profiles go in `~/.codex/`, and `init` writes them only after you confirm, or with `--yes`. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. After writing its files, `init` fetches the embedding model once per machine (about 30 MB); when it can't, it says so in an `embeddings` note and still succeeds, and `ktb sync` fetches it later. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
 
-`ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH`, `mcp server` or `git` row is `no`, or the `index` row says the cache is damaged or a newer `ktb` made it: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
+`ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH`, `mcp server`, `git` or `records in git` row is `no`, or the `index` row says the cache is damaged or a newer `ktb` made it: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
 
 Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
@@ -144,9 +144,14 @@ After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` s
 | a cargo `target/` folder | source | nothing; it exits 3 with the command to rebuild |
 | anywhere else, such as `~/.local/bin` | binary | replaces `ktb` in place |
 
-For a binary it downloads `ktb-vX.Y.Z-<target>` from the GitHub release, checks it against the release's `SHA256SUMS`, runs it once to confirm the version, and swaps it in with one rename, so a failed download never leaves a broken `ktb`. The folder must be writable by you. Downloads are https only. After brew or cargo it checks that the new version is installed, since the Homebrew formula can lag a release by a few minutes. It never prompts, so it is safe in scripts.
+For a binary it downloads `ktb-vX.Y.Z-<target>` from the GitHub release, checks it against the release's `SHA256SUMS`, runs it once to confirm the version (it gets 10 s to answer), and swaps it in with one rename, so a failed download never leaves a broken `ktb`. A download that stalls for 30 s is given up and tried again, and a folder that a killed update left beside `ktb` is removed by the next one. The folder must be writable by you. Downloads are https only. After brew or cargo it checks that the new version is installed, since the Homebrew formula can lag a release by a few minutes. It never prompts, so it is safe in scripts.
 
-On a terminal, `ktb` also tells you once a day when a newer version is out. It checks at most once a day, in the background, so no command waits on the network. Runs that agents make (output piped, inside Claude Code or Codex, or `ktb mcp`) never check. `KTESIO_NO_UPDATE_CHECK=1` (any value but empty or `0`) turns the check off, and it is off when `CI` is set. The latest version comes from the crates.io index, which every release reaches after its binaries; yanked versions and pre-releases are skipped (pre-releases count if you run one).
+When the version you run was withdrawn (yanked on crates.io), `ktb update` installs the newest one that was not, also when that is an older one. It does so for a release binary and a cargo install. For Homebrew, mise and a build from source it exits 3 and prints the steps. The reply has `withdrawn: true`, and when going back a `note` with what each repo may need:
+
+- The older `ktb` may refuse the index the newer one wrote: `ktb sync --full` in that repo rebuilds it ([Two versions on one cache](@/docs/search.md#two-versions-on-one-cache)).
+- It also refuses to replace skills and agents the withdrawn version installed, the one `.ktesio/installed` names. `ktb update --init` in that repo replaces them as it goes back. Afterwards, or by hand: delete `.ktesio/installed`, run `ktb init` and commit.
+
+On a terminal, `ktb` also tells you once a day when a newer version is out, or when yours was withdrawn. It checks at most once a day, in the background, so no command waits on the network. Runs that agents make (output piped, inside Claude Code or Codex, or `ktb mcp`) never check. `KTESIO_NO_UPDATE_CHECK=1` (any value but empty or `0`) turns the check off, and it is off when `CI` is set. The latest version comes from the crates.io index, which every release reaches after its binaries; yanked versions and pre-releases are skipped (pre-releases count if you run one).
 
 ### Pinning a version for a repo
 
@@ -157,7 +162,7 @@ On a terminal, `ktb` also tells you once a day when a newer version is out. It c
 "github:Ktesio/build" = "0.0.35"
 ```
 
-`mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet.
+`mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet (the one about a withdrawn version does not).
 
 ## Next
 

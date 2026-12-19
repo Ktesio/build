@@ -39,7 +39,8 @@ pub struct TaskRun {
     /// done, stopped, paused (an assumption needs settling, or a git
     /// operation finishing, which ends the run), skipped (a dependency
     /// stopped or paused), capped (a goal run's cap is reached),
-    /// interrupted (Ctrl-C, SIGTERM or SIGHUP; its work stays in the tree),
+    /// interrupted (Ctrl-C, SIGTERM or SIGHUP, or the goal run it belongs
+    /// to ended; its work stays in the tree),
     /// unavailable (the host failed: the task keeps its state, records no
     /// outcome for the attempt, and the run stops with its slice open), error (verify itself failed; its work
     /// stays in the tree and the run stops), removed (a re-plan dropped it
@@ -71,9 +72,10 @@ pub struct RunOut {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub interrupted: String,
     /// Why the run stopped early, other than a signal: `host unavailable:
-    /// <error>`, `verify failed: <error>`, `no agent was started: <git's
-    /// error>`, or the git operation nobody finished, which keeps every task
-    /// from its commit.
+    /// <error>`, `host refused: <why>` (its CLI does not know a flag ktb
+    /// passes), `verify failed: <error>`, `no agent was started: <git's
+    /// error>`, the goal run it belongs to that ended, or the git operation
+    /// nobody finished, which keeps every task from its commit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stopped: String,
     pub ms: u64,
@@ -274,6 +276,26 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     } else {
         Some(run_lock(&repo.root)?)
     };
+    // Started by a goal run: meter every attempt, start none past its cap.
+    // Asked before anything is changed: a session whose goal run died gets
+    // no further than this.
+    let goal = if a.dry_run {
+        None
+    } else {
+        crate::goal::from_env(store)?
+    };
+    // Holding the lock, this is the only run here: what an earlier one
+    // listed and never took off was left by its death, and would work on
+    // beside the agents started now.
+    let _listing = if a.dry_run {
+        None
+    } else {
+        let pids = repo.root.join(RUN_PIDS);
+        crate::goal::end_left(&pids);
+        crate::goal::reconcile(store)?;
+        ktesio_guard::clear_refused(store)?;
+        Some(signal::Listing::at(pids))
+    };
     let all = rows(store, &slice)?;
     if all.is_empty() {
         // Run state is this checkout's; the slice's commits travel with
@@ -300,12 +322,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         runner: runner.key().into(),
         ..Default::default()
     };
-    // Started by a goal run: meter every attempt, start none past its cap.
-    let goal = if a.dry_run {
-        None
-    } else {
-        crate::goal::from_env(store)?
+    // Read again around each attempt: killed, it can't end this run, which
+    // a host may have started in a process group of its own.
+    let goal_ended = |store: &Store| {
+        let (run, _) = goal.as_ref()?;
+        crate::goal::ended(store, run)
     };
+    let mut orphaned = false;
     let mut capped = false;
     // Set when a git operation half way in this checkout ends the run.
     let mut unfinished = false;
@@ -452,6 +475,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 tr.status = "interrupted".into();
                 break;
             }
+            if let Some(why) = goal_ended(store) {
+                tr.status = "interrupted".into();
+                out.stopped = why;
+                orphaned = true;
+                break;
+            }
             let env = [
                 ("KTESIO_TIER", t.tier.clone()),
                 ("KTESIO_MODEL", tier.model.clone()),
@@ -491,7 +520,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             );
             let usage: Usage = ex.as_ref().map(|e| e.usage.clone()).unwrap_or_default();
             if let Some(row) = spend_row {
-                crate::goal::settle(store, row, &usage)?;
+                match &ex {
+                    Ok(_) => crate::goal::settle(store, row, &usage)?,
+                    Err(_) => crate::goal::settle_unstarted(store, row)?,
+                }
             }
             let tokens = usage.total();
             out.tokens += tokens;
@@ -506,24 +538,35 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             } else {
                 usage.model.clone()
             };
+            // Its goal run died meanwhile: the next run may be at work in
+            // this tree by now, and may be what ended the agent. No verify,
+            // no commit, no outcome.
+            if let Some(why) = goal_ended(store).filter(|_| signal::caught().is_none()) {
+                tr.status = "interrupted".into();
+                tr.attempts.push(Attempt {
+                    tier: t.tier.clone(),
+                    model,
+                    effort: tier.effort.clone(),
+                    ok: false,
+                    tokens,
+                    usd: usage.usd,
+                    ms: ex.as_ref().map(|e| e.ms).unwrap_or(0),
+                    failure: why.clone(),
+                });
+                out.stopped = why;
+                orphaned = true;
+                break;
+            }
             // The host failed, not the model (it never started, or exited
             // with no output and no change, or its API returned an error):
             // no verify, no outcome, the task keeps its state and the run
             // stops; a quota or an outage outlasts any retry here. A host
             // that exited on a signal ktb caught too was interrupted.
-            let host_down = match &ex {
-                Err(e) => Some(e.to_string()),
-                Ok(e) if e.host_failed && !e.interrupted && signal::caught().is_none() => Some(
-                    [e.error.trim(), e.reply.trim()]
-                        .into_iter()
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("it exited with no reply")
-                        .to_string(),
-                ),
-                Ok(_) => None,
+            let down = match &ex {
+                Err(e) => Some(format!("host unavailable: {e}")),
+                Ok(e) => host_down(&runner, e),
             };
-            if let Some(why) = host_down {
-                let why = format!("host unavailable: {why}");
+            if let Some(why) = down {
                 tr.status = "unavailable".into();
                 tr.attempts.push(Attempt {
                     tier: t.tier.clone(),
@@ -535,6 +578,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     ms: ex.as_ref().map(|e| e.ms).unwrap_or(0),
                     failure: why.clone(),
                 });
+                // The next run would fail the same way: `status` says so.
+                if ex.as_ref().is_ok_and(|e| !e.refused.is_empty()) {
+                    ktesio_guard::note_refused(store, &slice, &why)?;
+                }
                 out.stopped = why;
                 break;
             }
@@ -715,8 +762,13 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         };
     // A host failure leaves the slice open, so a bare `ktb run` and
     // `ktb status` lead back to its planned task once the host is back. So
-    // does a git operation to finish first.
-    let waits = unfinished || out.tasks.iter().any(|t| t.status == "unavailable");
+    // does a git operation to finish first, a goal run that was killed, and
+    // a hang-up: a terminal that went away, not a person who said stop
+    // (dec-xpcq01).
+    let waits = unfinished
+        || orphaned
+        || out.interrupted == signal::name(signal::SIGHUP)
+        || out.tasks.iter().any(|t| t.status == "unavailable");
     let failed = !out.interrupted.is_empty()
         || !out.stopped.is_empty()
         || out
@@ -743,13 +795,40 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
         } else {
             "UPDATE slices SET status=?2 WHERE id=?1 AND status!='closed'"
         };
-        store
+        let set = store
             .conn
             .execute(sql, params![slice, status])
             .map_err(|e| Error::env(e.to_string()))?;
+        if set > 0 && status == "stopped" {
+            ktesio_guard::note_stopped(store, &slice)?;
+        }
     }
     out.ms = t0.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// How `stopped` starts when the host's CLI refused ktb's flags.
+const REFUSED: &str = "host refused: ";
+
+/// Why nothing more may start on this host, when a call to it failed for
+/// the host's sake (dec-y7ng4d) and not because ktb was told to stop.
+pub(crate) fn host_down(runner: &Runner, ex: &ktesio_hosts::ExecOut) -> Option<String> {
+    if !ex.host_failed || ex.interrupted || signal::caught().is_some() {
+        return None;
+    }
+    if !ex.refused.is_empty() {
+        return Some(format!(
+            "{REFUSED}the {} CLI does not take the command line of ktb {}: {}. `ktb doctor` shows its version; update the CLI or ktb",
+            runner.key(),
+            env!("CARGO_PKG_VERSION"),
+            ex.refused.trim_end_matches('.')
+        ));
+    }
+    let why = [ex.error.trim(), ex.reply.trim()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("it exited with no reply");
+    Some(format!("host unavailable: {why}"))
 }
 
 /// Stash the tree's uncommitted work (`.ktesio` stays) as `msg` and return
@@ -789,6 +868,19 @@ const NO_ANSWER: &str = "no agent was started: ";
 
 /// Where the run lock lives: beside the state it guards.
 const RUN_LOCK: &str = ".ktesio/cache/run.lock";
+
+/// Where a run lists the agents and checks it starts, while they run.
+const RUN_PIDS: &str = ".ktesio/cache/run.pids";
+
+/// End what a killed `ktb run` left on its list, unless one runs here now:
+/// then the list is that one's.
+pub(crate) fn end_left_by_run(root: &std::path::Path) {
+    if let Ok(Some(_lock)) =
+        ktesio_model::lock_file(&root.join(RUN_LOCK), std::time::Duration::ZERO)
+    {
+        crate::goal::end_left(&root.join(RUN_PIDS));
+    }
+}
 
 /// Take the checkout's run lock at once, or say who holds it.
 fn run_lock(root: &std::path::Path) -> Result<ktesio_model::FileLock> {
@@ -849,12 +941,16 @@ pub fn human(o: &RunOut) -> String {
     if !o.interrupted.is_empty() {
         s.push_str(&format!("interrupted by {}\n", o.interrupted));
     }
-    if o.tasks.iter().any(|t| t.status == "unavailable") {
+    if o.stopped.starts_with(REFUSED) {
+        s.push_str("run stopped: running it again fails the same way until the host's CLI and ktb fit each other\n");
+    } else if o.tasks.iter().any(|t| t.status == "unavailable") {
         s.push_str("run stopped: the host failed; the task is left to run again later\n");
     } else if o.stopped.starts_with("verify failed: ") {
         s.push_str("run stopped: verify failed\n");
     } else if o.stopped.starts_with(NO_ANSWER) {
         s.push_str("run stopped: git gave no answer in this checkout\n");
+    } else if !o.stopped.is_empty() && o.tasks.iter().any(|t| t.status == "interrupted") {
+        s.push_str(&format!("run stopped: {}\n", o.stopped));
     } else if !o.stopped.is_empty() {
         s.push_str(
             "run stopped: a git operation in this checkout must be finished first; no other task was started\n",

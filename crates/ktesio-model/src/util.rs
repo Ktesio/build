@@ -850,6 +850,27 @@ mod path_tests {
     }
 }
 
+/// Free space where `root` is, in KB, as `df` tells it; none on Windows.
+pub fn free_kb(root: &std::path::Path) -> Option<u64> {
+    let o = std::process::Command::new("df")
+        .arg("-Pk")
+        .arg(root)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    // "/dev/disk1 971350180 478233028 434907848 53% /": from the percent
+    // back, as a device or a mount point may hold spaces.
+    let mut cols = text.lines().nth(1)?.split_whitespace();
+    let mut last = None;
+    loop {
+        let c = cols.next()?;
+        if c.ends_with('%') && last.is_some() {
+            return last;
+        }
+        last = c.parse().ok();
+    }
+}
+
 /// The metadata of a file the repo holds, read as untrusted: a regular
 /// file, or a symlink that resolves to one inside `root`. Anything else (a
 /// link out of the repo, a device such as `/dev/zero`, a FIFO, a folder)

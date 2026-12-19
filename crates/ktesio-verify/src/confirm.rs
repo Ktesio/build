@@ -147,13 +147,10 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
         files: blobs(repo, &refs)?,
     };
     let rel = format!("{DIR}/{id}.toml");
-    let p = repo.root.join(&rel);
-    std::fs::create_dir_all(p.parent().expect("has a folder"))?;
     let text = toml::to_string(&stamp).map_err(|e| Error::usage(e.to_string()))?;
-    std::fs::write(
-        &p,
-        format!("# `ktb check --confirm {id}`: still true for these files as they are.\n{text}"),
-    )?;
+    let text =
+        format!("# `ktb check --confirm {id}`: still true for these files as they are.\n{text}");
+    ktesio_model::write_in_repo(&repo.root, &rel, text.as_bytes())?;
     Ok(ConfirmOut {
         id: id.to_string(),
         path: rel,

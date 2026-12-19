@@ -30,13 +30,15 @@ Sync is incremental. An unchanged file costs a `stat`, and text that was embedde
 - files larger than `[index] max_file_kb` (1,024 KB by default).
 - a symlink that resolves outside the repo, and anything that is not a regular file, such as a device or a FIFO: never opened, and dropped from the index if an earlier sync read it.
 
+A listed file that is gone from disk (deleted without `git rm`), that this user may not read, or that grew past `max_file_kb` leaves the index at the next sync: `removed` counts it, and `check` calls a record on a deleted one `gone`. A disk that fails doesn't empty the index: files whose read fails with an I/O error, and all of them when none of several listed files is there, keep what was indexed, and `warning` says so. If they really are deleted, `ktb sync --full` drops them.
+
 A first or large sync parses, inserts and embeds files in bounded chunks inside one SQLite transaction so peak memory stays bounded while keeping the update atomic.
 
 Git says which files there are. When it can't read the checkout (another user's, no git on `PATH`), sync writes nothing, keeps the index as it was and says why in `warning`: a walk of the folders would index what git ignores. `pack` and `recall --text` then answer from that index with the same `warning`, or exit 3 when nothing is indexed yet. Run `ktb sync` again once git works. A git that hangs is stopped and sync exits 3. So does `sync --full` over an index a newer `ktb` made, which it keeps. Only a folder with no git repo is walked.
 
 ### When to run it
 
-`pack`, `plan`, `check` and `recall --text` sync before they answer, so a pack matches the tree; when git can't list the files, the reply's `warning` says it may not. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
+`pack`, `plan`, `check` and `recall --text` sync before they answer, so a pack matches the tree; when git can't list the files, or another sync writes the index for longer than 10 s, the `warning` of a `pack`, `check` or `recall` reply says it may not. Run `ktb sync` yourself, or the `ktb-sync` skill, after a pull or a branch switch: its reply lists `affected`, the records whose `paths` cover code that just changed. Those are the records to read again.
 
 `ktb sync --full` parses every file again. Use it only when the index looks wrong, or to take back an index a newer `ktb` made (see [Search](@/docs/search.md#two-versions-on-one-cache)).
 
@@ -46,7 +48,7 @@ Search uses full text and embeddings together. The embeddings run locally, insid
 
 - **The model.** `minishlab/potion-base-8M` by default, a static [model2vec](https://github.com/MinishLab/model2vec) model.
 - **The one download.** `ktb init` fetches the model with `curl` into the user cache folder after it writes its files, once per machine, over https only, at most 1 GiB a file. Every repo on the machine shares it. When init can't fetch it, init still succeeds and its reply says `embeddings: off (model not fetched: <why>; run ktb sync)`.
-- **How long a fetch may take.** `ktb init`, `ktb sync` and the MCP `sync` tool fetch a missing model with the full limits: three tries a file, 10 s to connect, each try cut off after 10 minutes, and when another session is fetching it they wait for it under a lock (up to 31 minutes), then load its copy. They try every time they find the model missing. The sync that `pack`, `recall --text`, `plan`, `verify`, `check` and `import` run first tries at most once an hour, with one try, 3 s to connect and 30 s a file, and doesn't wait for another session's fetch, so a dead network costs those commands about 3 s. `KTESIO_HOME` moves the folder.
+- **How long a fetch may take.** `ktb init`, `ktb sync` and the MCP `sync` tool fetch a missing model with the full limits: three tries a file, 10 s to connect, each try cut off after 10 minutes or once it gets under 1 KB/s for 30 s, and no retry once 10 minutes have passed. When another session is fetching it, they wait for it under a lock (up to 61 minutes, longer than a fetch can take), then load its copy. They try every time they find the model missing. The sync that `pack`, `recall --text`, `plan`, `verify`, `check` and `import` run first tries at most once an hour, with one try, 3 s to connect and 30 s a file, and doesn't wait for another session's fetch, so a dead network costs those commands about 3 s. `KTESIO_HOME` moves the folder.
 - **Another model, or none.** Set `[index] model` to a hub name, to a local folder that holds a model, or to `off`. A local folder gets its `model.kte` next to its files, which are kept. The next sync after a change of model embeds everything again.
 - **Without a model.** Search falls back to full text plus graph walks, as it does when the model files are broken. The `embeddings` row of `ktb doctor` says when that is the case, and why: `model not fetched: run ktb sync` when the model was never fetched. Doctor fetches nothing.
 

@@ -59,7 +59,7 @@ Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and 
 ktb doctor
 ```
 
-Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH`, `mcp server` or `git` is `no`, or when `.ktesio/cache/index.db` is damaged or a newer `ktb` made it. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
+Prints a `yes`, `partial` or `no` row for each part of Ktesio Build and each host capability, with the fallback in effect. It takes no flags. It exits 3 when `config`, `on PATH`, `mcp server`, `git` or `records in git` is `no`, or when `.ktesio/cache/index.db` is damaged or a newer `ktb` made it. [Hosts](@/docs/hosts.md#what-doctor-shows) explains every row.
 
 ### status
 
@@ -188,7 +188,7 @@ ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--res
 ktb run --answer keep|pause|kill|continue|redo [RUN]
 ```
 
-The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass. A host failure (an outage or a spent quota) stops the run with no outcome recorded, the slice still open and `stopped` naming the error. So does an unfinished rebase, cherry-pick or merge in the checkout.
+The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass. A host failure (an outage or a spent quota) stops the run with no outcome recorded, the slice still open and `stopped` naming the error. So does an unfinished rebase, cherry-pick or merge in the checkout. SIGHUP leaves the slice open too; Ctrl-C and SIGTERM mark it stopped.
 
 - `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host, alphabetically, among the tiers in `ktesio.toml` that can run headless. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
 - `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
@@ -286,12 +286,12 @@ Writes this clone's routing outcomes to `.ktesio/learned/<member>.toml`. Commit 
 ktb update [--dry-run] [--init]
 ```
 
-Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. Run inside a repo, it writes nothing there: when the repo's skills and agents are behind, it lists the files `ktb init` would change and says to run it (`repo.next`).
+Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. When the running version was withdrawn, that may be an older one. Run inside a repo, it writes nothing there: when the repo's skills and agents are behind, it lists the files `ktb init` would change and says to run it (`repo.next`).
 
 - `--dry-run` says what is newer and what `update` would run, and writes nothing.
-- `--init` also runs the new `ktb`'s `init` in the repo, on whatever branch is checked out, and lists what it changed.
+- `--init` also runs the new `ktb`'s `init` in the repo, on whatever branch is checked out, and lists what it changed. It also replaces files that a withdrawn version installed, which `ktb init` alone refuses.
 
-It exits 3 when `ktb` was installed by mise or built in a cargo `target/` folder, and says what to run. See [Updating](@/docs/getting-started.md#updating).
+It exits 3 when `ktb` was installed by mise or built in a cargo `target/` folder, or when Homebrew would have to go back to an older version, and says what to run. See [Updating](@/docs/getting-started.md#updating).
 
 ### mcp
 
@@ -308,5 +308,5 @@ Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry
 | 0 | ok | |
 | 1 | a check failed | `verify` didn't pass, `check` found an error, a task in `run` didn't pass |
 | 2 | usage error. The message says what to change | an unknown option, `record` without `--title`, `import` with two frameworks and no `--from` |
-| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found, a damaged `.ktesio/cache/index.db`, a git that can't answer `verify`, `check`, `digest`, `plan`, `accept` or `reject`, or `pack` and `recall --text` with nothing indexed, a git that hangs |
+| 3 | environment problem. Run `ktb doctor` | no `ktesio.toml`, a `ktesio.toml` that doesn't parse, `init` with no host found, a damaged `.ktesio/cache/index.db`, one that can't be written for a command that must, a git that can't answer `verify`, `check`, `digest`, `plan`, `accept` or `reject`, or `pack` and `recall --text` with nothing indexed, a git that hangs |
 | 128 + signal | Ctrl-C (130), SIGTERM (143) or SIGHUP (129) arrived while a check ran, or during `run`; the check (its whole process group with `[verify] detach` on, the default) or the agent's process group was killed | Ctrl-C during `verify` or `run`; an MCP client that closed stdin mid-check (129) |

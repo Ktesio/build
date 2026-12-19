@@ -72,6 +72,10 @@ pub struct PackOut {
     /// synced; with git's words.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub warning: Option<String>,
+    /// Why this comes from the index as last synced: the cache can't be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stale: Option<String>,
     pub ms: u64,
 }
 
@@ -583,12 +587,21 @@ fn rec_short(r: &Rec) -> String {
 }
 
 /// Build a context pack. Syncs the index first (a no-op stat pass when
-/// nothing changed) and serves repeated packs from the cache.
+/// nothing changed) and serves repeated packs from the cache. A cache that
+/// can't be written is an error: the caller, `ktb run`, needs it next.
 pub fn pack(repo: &Repo, cfg: &Config, store: &mut Store, args: PackArgs) -> Result<PackOut> {
-    pack_with(repo, cfg, store, args, &mut ktesio_index::Models::default())
+    let (t0, mut models) = (Instant::now(), ktesio_index::Models::default());
+    let quick = ktesio_index::Fetch::Quick;
+    let warning = ktesio_index::sync_with(repo, cfg, store, false, &mut models, quick)?.usable()?;
+    let said = ktesio_index::Said {
+        stale: None,
+        warning,
+    };
+    packed(repo, cfg, store, args, &mut models, said, t0)
 }
 
-/// [`pack`], with the embedding model kept in `models` between calls.
+/// [`pack`] for a person or an agent, with the embedding model kept in
+/// `models` between calls: from a cache that can't be written too.
 pub fn pack_with(
     repo: &Repo,
     cfg: &Config,
@@ -597,16 +610,27 @@ pub fn pack_with(
     models: &mut ktesio_index::Models,
 ) -> Result<PackOut> {
     let t0 = Instant::now();
+    let said = ktesio_index::sync_to_read(repo, cfg, store, models)?;
+    packed(repo, cfg, store, args, models, said, t0)
+}
+
+fn packed(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    args: PackArgs,
+    models: &mut ktesio_index::Models,
+    said: ktesio_index::Said,
+    t0: Instant,
+) -> Result<PackOut> {
     let budget = budget(cfg, args.tier.as_deref())?;
-    let warning =
-        ktesio_index::sync_with(repo, cfg, store, false, models, ktesio_index::Fetch::Quick)?
-            .usable()?;
     let task = planned(repo, store, args.task.trim())?;
     let generation = store.generation()?;
     let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);
     if let Some(hit) = store.cached_pack(key)? {
         if let Ok(mut out) = serde_json::from_str::<PackOut>(&hit) {
-            (out.cached, out.warning) = (true, warning);
+            out.cached = true;
+            (out.warning, out.stale) = (said.warning, said.stale);
             out.ms = t0.elapsed().as_millis() as u64;
             return Ok(out);
         }
@@ -616,7 +640,7 @@ pub fn pack_with(
     // Only a speed-up: a pack that could not be kept (another ktb holding
     // the write lock past the busy wait) is still the answer.
     let _ = store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default());
-    out.warning = warning;
+    (out.warning, out.stale) = (said.warning, said.stale);
     Ok(out)
 }
 
@@ -1250,6 +1274,7 @@ fn build(
         budget,
         cached: false,
         warning: None,
+        stale: None,
         ms: t0.elapsed().as_millis() as u64,
     })
 }
