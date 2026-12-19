@@ -1,0 +1,198 @@
+{
+  "release": "663cdf5d152d7084a4c52ddb38f9881b693a9d29",
+  "history": [
+    {
+      "commit": "02afcf517232b56a24828d78a84dff8335b34629",
+      "parent": "f36d42eb3e38ea479992b90ee0001493ef4a6be2",
+      "title": "fix(progress): follow the complete history of status moves (#391)",
+      "q": "progress follow the complete history of status moves",
+      "targets": [
+        "crates/ktesio-model/src/progress.rs",
+        "crates/ktesio-verify/src/citations.rs",
+        "crates/ktesio-verify/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "93794917b8bbf42099b4b0b3ad1ded3edebbb4f2",
+      "parent": "5bca10a0b32a2b55cf02352a7844ebc5cb8cfea1",
+      "title": "fix(verify): share acceptance citation boundaries with progress (#378)",
+      "q": "verify share acceptance citation boundaries with progress",
+      "targets": [
+        "crates/ktesio-model/src/progress.rs",
+        "crates/ktesio-model/src/scan.rs",
+        "crates/ktesio-verify/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "5bca10a0b32a2b55cf02352a7844ebc5cb8cfea1",
+      "parent": "ffff54968fb8cf5588a302be680d6b635d0781f9",
+      "title": "fix(digest): recognize builds only from commit footers (#388)",
+      "q": "digest recognize builds only from commit footers",
+      "targets": [
+        "crates/ktesio-model/src/progress.rs",
+        "crates/ktesio-verify/src/digest.rs",
+        "crates/ktesio-verify/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "98a2d8388153e18427cb965ffaa44d095ba9fe27",
+      "parent": "9a447f0d192bed80e147f44c3936335ef0912520",
+      "title": "feat(check): group repeated drift findings in human output (#386)",
+      "q": "check group repeated drift findings in human output",
+      "targets": [
+        "crates/ktesio-cli/src/main.rs"
+      ]
+    },
+    {
+      "commit": "1f1858651a9f32cb2efce9ec9c0ba2e78d067a57",
+      "parent": "318355b54b75996dde5c27c9c7ac9d3fd84f2560",
+      "title": "fix(import): distinguish skipped stories by source path (#384)",
+      "q": "import distinguish skipped stories by source path",
+      "targets": [
+        "crates/ktesio-cli/src/import.rs"
+      ]
+    },
+    {
+      "commit": "318355b54b75996dde5c27c9c7ac9d3fd84f2560",
+      "parent": "b0341b76300e1e49da06f82b47da33b829d0eee4",
+      "title": "fix(check): resolve globs against tracked files outside the index (#383)",
+      "q": "check resolve globs against tracked files outside the index",
+      "targets": [
+        "crates/ktesio-verify/src/check.rs"
+      ]
+    },
+    {
+      "commit": "11eab574dfe1bf93441c8a8f46a2b12af8531c90",
+      "parent": "caf36b94f9b8597fd18abc8f14ab5d8ae694277d",
+      "title": "fix(pack): account for headings and repeated records (#381)",
+      "q": "pack account for headings and repeated records",
+      "targets": [
+        "crates/ktesio-context/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "fd54b136e3b5ebadf1812e048df30ea7d2db67f0",
+      "parent": "d15437d56b799d3f0eea3aae2fad805788fd9296",
+      "title": "fix(run): select matching Codex profiles per tier (#379)",
+      "q": "run select matching Codex profiles per tier",
+      "targets": [
+        "crates/ktesio-cli/src/runner.rs",
+        "crates/ktesio-guard/src/lib.rs",
+        "crates/ktesio-hosts/src/exec.rs"
+      ]
+    },
+    {
+      "commit": "421b31d84c9540d6e7161f3ade653b5c673b81e9",
+      "parent": "efdcae3c6c412af22baa64079a5dc3c6fbfe8cc5",
+      "title": "fix(run): stop when Git cannot confirm a stash (#375)",
+      "q": "run stop when Git cannot confirm a stash",
+      "targets": [
+        "crates/ktesio-cli/src/goal.rs",
+        "crates/ktesio-cli/src/runner.rs"
+      ]
+    },
+    {
+      "commit": "875644b973e97a7c47fc14f9b1855cf90292feac",
+      "parent": "262a5347f365630dc2f0a878472eb48954ee65c8",
+      "title": "fix(run): leave previews read-only and unblock successful retries (#371)",
+      "q": "run leave previews read-only and unblock successful retries",
+      "targets": [
+        "crates/ktesio-cli/src/runner.rs"
+      ]
+    },
+    {
+      "commit": "262a5347f365630dc2f0a878472eb48954ee65c8",
+      "parent": "22c22068685089e59571914aca5722f5439144b1",
+      "title": "refactor(hosts): shorten tool schemas and the largest guides (#370)",
+      "q": "hosts shorten tool schemas and the largest guides",
+      "targets": [
+        "crates/ktesio-mcp/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "22c22068685089e59571914aca5722f5439144b1",
+      "parent": "d11d09cc227f366ad7fa4aeb2770abd7ee2b0245",
+      "title": "fix(init): preserve MCP permissions and user settings during refresh (#369)",
+      "q": "init preserve MCP permissions and user settings during refresh",
+      "targets": [
+        "crates/ktesio-hosts/src/install.rs"
+      ]
+    },
+    {
+      "commit": "1f69884265ad73ab4b3984c52bbd65b4e193fb7a",
+      "parent": "a4bc311f70aad318c441c2fad308c53a4cc7781b",
+      "title": "fix(verify): require successful coverage commands and valid percentages (#367)",
+      "q": "verify require successful coverage commands and valid percentages",
+      "targets": [
+        "crates/ktesio-verify/src/lib.rs",
+        "crates/ktesio-verify/src/run.rs"
+      ]
+    },
+    {
+      "commit": "a4bc311f70aad318c441c2fad308c53a4cc7781b",
+      "parent": "341d7cdc1270c75506e60e04ef391e35269c816f",
+      "title": "fix(pack): refuse tasks stranded by a requirement rewrite (#366)",
+      "q": "pack refuse tasks stranded by a requirement rewrite",
+      "targets": [
+        "crates/ktesio-cli/src/runner.rs",
+        "crates/ktesio-context/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "341d7cdc1270c75506e60e04ef391e35269c816f",
+      "parent": "49bf4b7ed9e521c7b7882c59247231861341a2f4",
+      "title": "fix(verify): require evidence for unchanged check tasks (#365)",
+      "q": "verify require evidence for unchanged check tasks",
+      "targets": [
+        "crates/ktesio-verify/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "740ba6c547c885ebaea5416874ab733227783b88",
+      "parent": "6453253c04c332ca2b1fc754f28ab9e70e4c4541",
+      "title": "perf(hosts): parse goal-run usage once per line (#350)",
+      "q": "hosts parse goal-run usage once per line",
+      "targets": [
+        "crates/ktesio-hosts/src/exec.rs"
+      ]
+    },
+    {
+      "commit": "2de1df09a6237a248837685ef6caa0a7e62af5e1",
+      "parent": "fc753fb13d0c33c52644c2e55dd4ae8e54d7cc5a",
+      "title": "fix(verify): cap check output in memory (#348)",
+      "q": "verify cap check output in memory",
+      "targets": [
+        "crates/ktesio-verify/src/log.rs",
+        "crates/ktesio-verify/src/run.rs"
+      ]
+    },
+    {
+      "commit": "fc753fb13d0c33c52644c2e55dd4ae8e54d7cc5a",
+      "parent": "759edc302c9e676c71b52e49e69994e61c1a041e",
+      "title": "fix(run): one ktb run per checkout and survive a mid-run re-plan (#347)",
+      "q": "run one ktb run per checkout and survive a mid-run re-plan",
+      "targets": [
+        "crates/ktesio-cli/src/runner.rs"
+      ]
+    },
+    {
+      "commit": "759edc302c9e676c71b52e49e69994e61c1a041e",
+      "parent": "47f5b4f1a6d36bf73c2355012963954951b9f721",
+      "title": "perf(verify): one grep for all acceptance checks (#346)",
+      "q": "verify one grep for all acceptance checks",
+      "targets": [
+        "crates/ktesio-verify/src/lib.rs"
+      ]
+    },
+    {
+      "commit": "47f5b4f1a6d36bf73c2355012963954951b9f721",
+      "parent": "f3452ecf8a680a3f8ff14a79de545a61fc604776",
+      "title": "fix(embed): serialize model fetches and use per-process temp names (#340)",
+      "q": "embed serialize model fetches and use per-process temp names",
+      "targets": [
+        "crates/ktesio-embed/src/convert.rs",
+        "crates/ktesio-embed/src/lib.rs"
+      ]
+    }
+  ]
+}
