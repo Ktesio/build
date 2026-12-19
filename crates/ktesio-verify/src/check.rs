@@ -314,6 +314,27 @@ fn doc_unchanged(
     Some(true)
 }
 
+/// Git still lists deleted files below a folder replaced by a symlink.
+/// Check each parent before letting repo_file inspect the last component.
+fn tracked_file_exists(root: &Path, file: &str) -> bool {
+    let mut parts = Path::new(file).components();
+    let Some(Component::Normal(name)) = parts.next_back() else {
+        return false;
+    };
+    let mut path = root.to_path_buf();
+    for part in parts {
+        let Component::Normal(dir) = part else {
+            return false;
+        };
+        path.push(dir);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    path.push(name);
+    ktesio_model::repo_file(root, &path).is_ok()
+}
+
 /// The names in each folder asked about, read once however many records
 /// name a file there.
 #[derive(Default)]
@@ -931,6 +952,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     };
     let mut adds = Adds::default();
     let mut names = Names::default();
+    let mut tracked = None;
     for r in with_paths {
         let covers_changed: Vec<&String> = changed
             .iter()
@@ -940,8 +962,26 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             continue;
         }
         for p in &r.meta.paths {
-            let live = indexed.iter().any(|x| path_matches(p, x))
-                || (!p.contains('*') && names.exists(&repo.root, p));
+            if indexed.iter().any(|x| path_matches(p, x)) {
+                continue;
+            }
+            let live = if !p.contains('*') {
+                names.exists(&repo.root, p)
+            } else if ch.git {
+                // The code index skips docs and assets. Git still lists
+                // unstaged deletions, so check matching names on disk.
+                let files = match &tracked {
+                    Some(files) => files,
+                    None => tracked.insert(git(&repo.root, &["ls-files", "-z"])?),
+                };
+                files.split_terminator('\0').any(|file| {
+                    path_matches(p, file)
+                        && tracked_file_exists(&repo.root, file)
+                        && names.exists(&repo.root, file)
+                })
+            } else {
+                false
+            };
             if !live {
                 out.findings.push(f(
                     "gone",

@@ -162,6 +162,8 @@ An intent that is done gets no `dropped` finding, whatever its title or tag says
 
 A record is never edited to fix a finding. Write a new one with `supersedes`.
 
+Before reporting a glob as `gone`, `ktb check` looks for a match in the code index, then among tracked files still on disk in a Git checkout. For example, `docs/*.md` matches `docs/start.md` and `docs/**/*.md` also matches `docs/en/start.md`. If a symlink replaces `docs/`, files at its target do not count as tracked matches. Empty folders, deleted files and untracked assets outside the index do not count. If Git cannot list tracked files, the check exits with code 3. A literal path can still name an untracked file or a folder.
+
 A link to a superseded record is no finding: readers follow it to the live record at the end of the chain. To have the file name the live id, supersede the linking intent with its body word for word and the new link. Its test citations still count, as they do for a restatement.
 
 A `stale` record that is still true needs no new record. `ktb check --confirm <id> [--note T]` writes `.ktesio/confirmed/<id>.toml`: each file under the record that changed after it was written, with its git blob id. Commit it with the change. `check` then leaves those files out until one of them changes again. The `check` tool call does not take it; run the command.
