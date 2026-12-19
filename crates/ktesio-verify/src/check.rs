@@ -931,6 +931,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
     };
     let mut adds = Adds::default();
     let mut names = Names::default();
+    let mut tracked = None;
     for r in with_paths {
         let covers_changed: Vec<&String> = changed
             .iter()
@@ -940,8 +941,25 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             continue;
         }
         for p in &r.meta.paths {
-            let live = indexed.iter().any(|x| path_matches(p, x))
-                || (!p.contains('*') && names.exists(&repo.root, p));
+            if indexed.iter().any(|x| path_matches(p, x)) {
+                continue;
+            }
+            let live = if !p.contains('*') {
+                names.exists(&repo.root, p)
+            } else if ch.git {
+                // The code index skips docs and assets. Git still lists
+                // unstaged deletions, so check matching names on disk.
+                let files = match &tracked {
+                    Some(files) => files,
+                    None => tracked.insert(git(&repo.root, &["ls-files", "-z"])?),
+                };
+                files.split_terminator('\0').any(|file| {
+                    path_matches(p, file)
+                        && ktesio_model::repo_file(&repo.root, &repo.root.join(file)).is_ok()
+                })
+            } else {
+                false
+            };
             if !live {
                 out.findings.push(f(
                     "gone",
