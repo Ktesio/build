@@ -1184,22 +1184,23 @@ pub(crate) fn drop_new_records(
     Ok(())
 }
 
-/// The files commits changed since `day`, each with its commit's day,
+/// The files commits changed since `day`, each with its commit's UTC day,
 /// newest first. With `-z`: without it git quotes a name like `café.rs`,
 /// and no record's path matches that.
 pub(crate) fn changed_since(repo: &Repo, day: &str) -> Result<Vec<(String, String)>> {
-    let since = format!("--since={day}");
+    let since = format!("--since={day}T00:00:00Z");
     let log = git_history(
         &repo.root,
-        &["log", &since, "-z", "--name-only", "--format=\x01%cs"],
+        &["log", &since, "-z", "--name-only", "--format=\x01%ct"],
     )?;
-    let mut at = "";
+    let mut at = String::new();
     let mut out = Vec::new();
     for t in log.split('\0').map(|t| t.trim_start_matches('\n')) {
         if let Some(d) = t.strip_prefix('\x01') {
-            at = d;
+            // Record creation uses UTC. %cs follows the committer's offset.
+            at = d.parse().map(ktesio_model::date).unwrap_or_default();
         } else if !t.is_empty() {
-            out.push((at.to_string(), t.to_string()));
+            out.push((at.clone(), t.to_string()));
         }
     }
     Ok(out)
