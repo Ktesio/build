@@ -154,13 +154,7 @@ pub fn runner(cfg: &Config, host: Option<&str>) -> Result<(Runner, String)> {
         .ok_or_else(|| Error::env("no host configured; run `ktb init`"))?;
     let r = match h.as_str() {
         "claude" => Runner::Claude,
-        // `ktb init` writes the tier profiles to Codex's home, which
-        // `$CODEX_HOME` moves.
-        "codex" => Runner::Codex {
-            profile: ktesio_hosts::Env::from_process()
-                .host_home(ktesio_hosts::Host::Codex)
-                .is_some_and(|d| d.join("ktb-balanced.config.toml").is_file()),
-        },
+        "codex" => Runner::codex(cfg),
         "copilot" => Runner::Copilot,
         "zcode" => {
             let env = ktesio_hosts::Env::from_process();
@@ -396,7 +390,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                 tr.status = "removed".into();
                 break;
             };
-            let tier = tier_cfg(cfg, &host, &t.tier);
+            let mut tier = tier_cfg(cfg, &host, &t.tier);
+            if let Some(effort) = ktesio_guard::task_effort(&store.conn, &t.id, &t.tier)? {
+                tier.effort = effort;
+            }
             let pk = ktesio_context::pack(
                 repo,
                 cfg,

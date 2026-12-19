@@ -182,6 +182,7 @@ impl Repo {
         r.git(&["init", "-q"]);
         r.git(&["config", "user.email", "t@example.com"]);
         r.git(&["config", "user.name", "T"]);
+        r.git(&["config", "commit.gpgsign", "false"]);
         // A detached `git maintenance` or `gc` started by a commit would
         // write into the repo after the test removed it.
         r.git(&["config", "maintenance.auto", "false"]);
@@ -209,11 +210,9 @@ impl Repo {
         self.git(&["commit", "-qm", "config"]);
     }
     fn git(&self, args: &[&str]) -> String {
-        let o = Command::new("git")
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .unwrap();
+        let mut git = Command::new("git");
+        self.env(&mut git, &[]);
+        let o = git.args(args).output().unwrap();
         assert!(
             o.status.success(),
             "git {args:?}: {}",
@@ -226,6 +225,8 @@ impl Repo {
             .env_clear()
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("PATH", &self.path)
             .env("FAKE_TMP", self.dir.join("tmp"))
             .env("KTESIO_APPS_DIR", self.dir.join("apps"))
@@ -399,15 +400,27 @@ fn dry_run_shows_each_hosts_command() {
         "{argv}"
     );
 
-    let (argv, _) = dry("codex", &[]);
+    let (argv, attempt) = dry("codex", &[]);
     assert!(
         argv.starts_with(&format!(
             "codex exec --json --sandbox workspace-write -m codex-{tier} -c model_reasoning_effort="
         )) && argv.ends_with(" -"),
         "{argv}"
     );
-    std::fs::create_dir_all(r.dir.join("home/.codex")).unwrap();
-    std::fs::write(r.dir.join("home/.codex/ktb-balanced.config.toml"), "").unwrap();
+    // int-4kh72e#ac1: the selected tier needs both matching settings.
+    let home = r.dir.join("home/.codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let profile = home.join(format!("ktb-{tier}.config.toml"));
+    std::fs::write(&profile, "").unwrap();
+    assert_eq!(dry("codex", &[]).0, argv);
+    std::fs::write(
+        profile,
+        format!(
+            "model = 'codex-{tier}'\nmodel_reasoning_effort = {}",
+            attempt["effort"]
+        ),
+    )
+    .unwrap();
     let (argv, _) = dry("codex", &[]);
     assert!(
         argv.contains(&format!("--profile ktb-{tier} -")) && !argv.contains(" -m "),

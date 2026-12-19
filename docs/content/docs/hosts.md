@@ -255,7 +255,7 @@ What `partial` means on each host, and what Ktesio Build does instead:
 | Host | Model and effort per task | Usage read back | Cost in USD | Kept inside the repo by |
 | --- | --- | --- | --- | --- |
 | Claude Code | `--model` and `--effort` | tokens, streamed, so a killed run still counts | yes | a `--disallowedTools` rule per denied command |
-| Codex | `--profile ktb-<tier>` when the profiles exist, else `-m` and `-c model_reasoning_effort=` | tokens | no | Codex's `workspace-write` sandbox |
+| Codex | `--profile ktb-<tier>` when that profile matches the tier's model and effort, else `-m` (omitted for `default`) and `-c model_reasoning_effort=` | tokens | no | Codex's `workspace-write` sandbox |
 | Copilot CLI | `--model` and `--effort` | tokens, from `--usage-output-file` | no: Copilot bills premium requests | a `--deny-tool` rule per denied command |
 | ZCode | none: one model per run | tokens, when `zcode -p --json` reports them | no | the prompt only |
 | OpenCode | `--model provider/model#effort` when the tier sets a model; none on `default` | tokens, summed from the `step_finish` events | yes, summed from their `cost` | a bash deny rule per denied command, in `OPENCODE_CONFIG_CONTENT` for the run |

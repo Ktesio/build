@@ -472,10 +472,10 @@ pub fn kind_of(goal: &str) -> String {
 }
 
 /// How a tier lands on a host.
-pub fn run_for(host: Option<&str>, tier: &str, codex_profiles: bool) -> (String, String) {
+pub fn run_for(host: Option<&str>, tier: &str, matching_profile: bool) -> (String, String) {
     match host {
         Some("claude") => ("subagent".into(), format!("ktb-{tier}")),
-        Some("codex") if codex_profiles => {
+        Some("codex") if matching_profile && TIERS.contains(&tier) => {
             ("exec".into(), format!("codex exec --profile ktb-{tier}"))
         }
         _ => ("inline".into(), String::new()),
@@ -825,10 +825,6 @@ pub fn plan(
         .and_then(|h| cfg.tiers.get(h))
         .or_else(|| cfg.tiers.values().next())
         .cloned();
-    let codex_profiles = host == Some("codex")
-        && ktesio_hosts::Env::from_process()
-            .host_home(ktesio_hosts::Host::Codex)
-            .is_some_and(|d| d.join("ktb-balanced.config.toml").is_file());
 
     // --- Calls: cost of being wrong, then ask / probe / assume.
     let mut calls = Vec::new();
@@ -1155,8 +1151,7 @@ pub fn plan(
                     params![o.id, i as i64, grp[i] as i64, json(&deps[i])],
                 )
                 .map_err(st)?;
-                let (model, effort) = tier_of(&o.tier, None);
-                let (run, with) = run_for(host, &o.tier, codex_profiles);
+                let (model, effort) = tier_of(&o.tier, task_effort(&tx, &o.id, &o.tier)?);
                 tasks.push(TaskOut {
                     decisions,
                     id: o.id.clone(),
@@ -1165,8 +1160,8 @@ pub fn plan(
                     tier: o.tier.clone(),
                     model,
                     effort,
-                    run,
-                    with,
+                    run: String::new(),
+                    with: String::new(),
                     group: grp[i],
                     status: o.status.clone(),
                     needs_triage: false,
@@ -1238,6 +1233,16 @@ pub fn plan(
                 }
                 .into(),
             );
+        } else if r.learned
+            && let Some(o) = was
+        {
+            // Keep the triage history for this kind, but don't let run
+            // reuse a discarded effort when learning picks the same tier.
+            tx.execute(
+                "UPDATE triaged SET effort='' WHERE task=?1 AND effort!=''",
+                [&o.id],
+            )
+            .map_err(st)?;
         }
         let planned_asms = task_asms.remove(&i).unwrap_or_default();
         let (id, status, attempts, asms) = match was {
@@ -1273,7 +1278,6 @@ pub fn plan(
             }
         };
         let (model, effort) = tier_of(&r.tier, r.effort.clone());
-        let (run, with) = run_for(host, &r.tier, codex_profiles);
         tx.execute(
             "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts, mat)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -1325,8 +1329,8 @@ pub fn plan(
             tier: r.tier.clone(),
             model,
             effort,
-            run,
-            with,
+            run: String::new(),
+            with: String::new(),
             group: grp[i],
             status: if status == "planned" {
                 String::new()
@@ -1343,6 +1347,15 @@ pub fn plan(
     // nothing to do leaves it finished.
     settle_slice(&tx, &slice, true)?;
     tx.commit().map_err(st)?;
+    // Check profiles outside the write transaction, once the effective
+    // tier and effort are known for both new and retained tasks.
+    let codex = (host == Some("codex")).then(|| ktesio_hosts::Runner::codex(cfg));
+    for task in &mut tasks {
+        let matches = codex.as_ref().is_some_and(|runner| {
+            runner.codex_profile_matches(&task.tier, &task.model, &task.effort)
+        });
+        (task.run, task.with) = run_for(host, &task.tier, matches);
+    }
     // A new slice for an intent is the `planned` event.
     let moved = if replan {
         Vec::new()
@@ -1910,6 +1923,22 @@ pub fn render_card(
         }
     }
     s
+}
+
+/// A stored effort belongs to its verdict's tier. An escalation must
+/// use the new tier's defaults instead.
+pub fn task_effort(
+    conn: &ktesio_store::rusqlite::Connection,
+    id: &str,
+    tier: &str,
+) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT effort FROM triaged WHERE task=?1 AND tier=?2 AND effort!=''",
+        params![id, tier],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(st)
 }
 
 /// A planned task, as verify needs it.
