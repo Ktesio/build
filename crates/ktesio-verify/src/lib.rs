@@ -3117,8 +3117,13 @@ pub fn verify(
             "--no-color",
             "--untracked",
         ];
+        // A long status history multiplies aliases by criteria. Keep
+        // patterns off the command line, especially on Windows.
+        args.extend(["-f", "-"]);
+        let mut patterns = String::new();
         for n in needles.iter().flatten() {
-            args.extend(["-e", n.as_str()]);
+            patterns.push_str(n);
+            patterns.push('\n');
         }
         let excludes: Vec<_> = ktesio_model::View::CITATION_EXCLUDES
             .iter()
@@ -3127,7 +3132,8 @@ pub fn verify(
         args.extend(["--", "."]);
         args.extend(excludes.iter().map(String::as_str));
         let lines = if in_git {
-            ktesio_model::git_find(&repo.root, &args)?.unwrap_or_default()
+            ktesio_model::git_find_stdin(&repo.root, &args, patterns.as_bytes())?
+                .unwrap_or_default()
         } else {
             String::new()
         };
