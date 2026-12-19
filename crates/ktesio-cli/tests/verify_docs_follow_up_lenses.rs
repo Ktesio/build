@@ -1,99 +1,21 @@
 //! A follow-up of docs and records alone is reviewed for what it changes,
 //! not for the risk of the code its task planned (#268).
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[path = "support/verify_repo.rs"]
+mod verify_repo;
 
 use serde_json::{Value, json};
-
-struct Repo {
-    dir: PathBuf,
-}
+use verify_repo::Repo;
 
 impl Repo {
-    /// A git repo with one commit and Ktesio Build initialised.
     fn new(name: &str) -> Repo {
-        let dir =
-            std::env::temp_dir().join(format!("ktesio-docs-lenses-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("repo")).unwrap();
-        std::fs::create_dir_all(dir.join("home")).unwrap();
-        let r = Repo { dir };
-        r.git(&["init", "-q"]);
-        r.git(&["config", "user.email", "t@example.com"]);
-        r.git(&["config", "user.name", "T"]);
-        r.ok(&["init", "--host", "claude", "--json"], "");
+        let r = Repo::init("docs-lenses", name, None);
         // No vectors are needed here, and no test may fetch a model.
         r.put("ktesio.toml", "[index]\nmodel = \"off\"\n");
         r.put("src/auth.rs", "fn login() {}\n");
         r.put("src/util.rs", "fn util() {}\n");
         r.put("docs/guide.md", "Guide\n");
-        r.git(&["add", "-A"]);
-        r.git(&["commit", "-qm", "start"]);
-        r
-    }
-    fn root(&self) -> PathBuf {
-        self.dir.join("repo")
-    }
-    fn put(&self, rel: &str, text: &str) {
-        let p = self.root().join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    fn git(&self, args: &[&str]) -> String {
-        let o = Command::new("git")
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).into_owned()
-    }
-    fn run(&self, args: &[&str], stdin: &str) -> Output {
-        let bin = env!("CARGO_BIN_EXE_ktb");
-        let path = format!(
-            "{}:{}",
-            Path::new(bin).parent().unwrap().display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let mut child = Command::new(bin)
-            .args(args)
-            .current_dir(self.root())
-            .env_clear()
-            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
-            .env("HOME", self.dir.join("home"))
-            // Init's model fetch fails at once, so the test stays offline.
-            .env("KTESIO_HF_ENDPOINT", "file:///nonexistent")
-            .env("KTESIO_APPS_DIR", &self.dir)
-            .env("PATH", path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
-    }
-    /// Run, require success, parse stdout as JSON.
-    fn ok(&self, args: &[&str], stdin: &str) -> Value {
-        let o = self.run(args, stdin);
-        assert!(
-            o.status.success(),
-            "{args:?}: {}{}",
-            String::from_utf8_lossy(&o.stderr),
-            String::from_utf8_lossy(&o.stdout)
-        );
-        serde_json::from_slice(&o.stdout).unwrap_or(Value::Null)
+        r.start()
     }
     fn plan(&self, v: Value) -> Value {
         self.ok(&["plan", "--json"], &v.to_string())
@@ -119,12 +41,6 @@ impl Repo {
                 .map(|l| l.as_str().unwrap().to_string())
                 .collect(),
         )
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
