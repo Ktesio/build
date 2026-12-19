@@ -23,3 +23,6 @@ Tool and model (if any): <!-- for example: Claude Code, claude-opus-5-5 -->
 - [ ] README and `docs/` match any changed command, flag or file format.
 - [ ] Any new design choice is recorded in `.ktesio/decisions/`.
 - [ ] I have read, run and understand every line of this change, and I can answer questions about it.
+
+<!-- If you have a Ktesio Build task, you can leave a blank line below this comment
+and paste its commit trailers as the final paragraph. See CONTRIBUTING.md#squash-merges. -->
