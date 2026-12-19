@@ -39,6 +39,8 @@ You start a change from your agent with the `ktb-build` skill and say what you w
 
 [How it works](https://build.ktesio.dev/docs/how-it-works/) covers each step.
 
+For a code task, cite each acceptance check in a test or script with an ID such as `<intent-id>#ac1`. Both `verify` and `status` ignore citations under `.ktesio/`, `.agents/`, `.claude/` and `.codex/`. [Verification and review](https://build.ktesio.dev/docs/verification/) explains when to stage a test.
+
 ## Install
 
 ```sh
