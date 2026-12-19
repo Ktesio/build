@@ -36,6 +36,8 @@ The MCP server keeps its connection open between calls. Before each call it chec
 
 A cache file is someone else's when it came with a clone. Every connection runs with SQLite's defensive flag on, `trusted_schema` off and `cell_size_check` on. `.ktesio/cache/index.db.vetted` holds the device and inode the file had when this machine made or vetted it; a file that does not match is checked once with `git ls-files`. One git tracks is moved to `index.db.from-git` and a new cache starts, with a line on stderr saying to run `git rm -r --cached .ktesio/cache`. With no git checkout to ask, a file this machine did not make goes to `index.db.unvetted` instead, as does a cache file that is a symlink. The line says how to take the run state in it back. In a checkout where git gives no answer (it hangs, is missing or refuses the folder) nothing is moved: the command exits 3 with git's error, and the cache is used once git answers (`dec-1jaaz6`). A `.ktesio` or `.ktesio/cache` that is a symlink stops the command with a message. Until a command that writes moves such a file, `status` reads none of its run state: no open slices, no cap question and no unfinished tasks (`dec-1jaaz6`).
 
+When a worktree opens `.ktesio/cache/index.db` for the first time, it discovers sibling worktrees from `.git` metadata and seeds index tables and vectors from the most recently active vetted, same-schema sibling via SQLite `VACUUM INTO`, clearing all sibling run-state tables before atomically renaming and vetting the file (`dec-et9pqk`). It also copies the sibling's blob-keyed scan cache if absent. Normal `sync` then re-checks the seeded index against the new worktree's files.
+
 A damaged cache file is reported, never repaired (`dec-q1k2qb`). When SQLite says `index.db` is not a database or is malformed, any command that writes or reads the index or run state (`sync`, `pack`, `plan`, `verify`, `run` and the rest) exits 3 with an error that names the file and the remedy, and the `index` row of `ktb doctor` says `no`. `status` reads the cache read-only and shows no run state from a damaged file instead of failing. The remedy: stop ktb (end the host session that runs `ktb mcp`, which would keep writing to the moved file), then, from the repo root, move the file and its `-wal` and `-shm` into a new folder and rebuild the index:
 
 ```sh
@@ -63,7 +65,7 @@ The index only moves forward (`dec-63s3da`). When a newer `ktb` made the index w
 | File | one summary: path words, doc, up to 24 exported names |
 | Active record | title twice, then the first 600 characters of the body without its `acN` checks |
 
-A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. The id hashes the model file's first MiB, so a replaced file is also checked by a hash of all of it, and a model that shares the id gets no vector from the cache. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync.
+A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. The id hashes the model file's first MiB, so a replaced file is also checked by a hash of all of it, and a model that shares the id gets no vector from the cache. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync below 50,000 files, and amortized from 50,000 files up (swept when churn reaches 10% of `emb`, on `sync --full`, or on a model change; `dec-y33nsy`).
 
 Sync does the embedding. At query time only the query itself is embedded.
 
@@ -104,7 +106,7 @@ Without a model, FTS5 and the graph walks still work.
 
 ## Why vectors stay in SQLite
 
-Vectors are rows in `index.db`, not in a vector database (`dec-0ncvrj`). Measured 2026-11-28 on 4 cores with 256-dimension vectors, top 40:
+Vectors are rows in `index.db`, not in a vector database (`dec-y33nsy`). Measured 2026-11-28 on 4 cores with 256-dimension vectors, top 40:
 
 | Vectors | SQLite `i8` scan (Ktesio Build) | LanceDB 0.41, no index | LanceDB, IVF_PQ index |
 | --- | --- | --- | --- |

@@ -243,15 +243,27 @@ pub(crate) fn well_formed(id: &str) -> bool {
 pub fn heads<'a>(
     records: impl IntoIterator<Item = &'a Record>,
 ) -> std::collections::HashMap<String, String> {
+    heads_from_edges(records.into_iter().filter_map(|r| {
+        (!r.meta.supersedes.is_empty()).then_some((
+            r.meta.id.as_str(),
+            r.meta.created.as_str(),
+            r.meta.supersedes.as_slice(),
+        ))
+    }))
+}
+
+pub(crate) fn heads_from_edges<'a>(
+    edges: impl IntoIterator<Item = (&'a str, &'a str, &'a [String])>,
+) -> std::collections::HashMap<String, String> {
     use std::collections::{HashMap, HashSet};
-    let mut next: HashMap<&str, &Meta> = HashMap::new();
-    for r in records {
-        for old in &r.meta.supersedes {
+    let mut next: HashMap<&str, (&str, &str)> = HashMap::new();
+    for (id, created, supersedes) in edges {
+        for old in supersedes {
             let newer = next
                 .get(old.as_str())
-                .is_none_or(|m| (&m.created, &m.id) < (&r.meta.created, &r.meta.id));
-            if newer && *old != r.meta.id {
-                next.insert(old.as_str(), &r.meta);
+                .is_none_or(|&(c, i)| (c, i) < (created, id));
+            if newer && old != id {
+                next.insert(old.as_str(), (created, id));
             }
         }
     }
@@ -261,8 +273,8 @@ pub fn heads<'a>(
         let mut seen = HashSet::from([old]);
         let live = loop {
             match next.get(at) {
-                Some(m) if !seen.insert(m.id.as_str()) => break None,
-                Some(m) => at = m.id.as_str(),
+                Some(&(_, id)) if !seen.insert(id) => break None,
+                Some(&(_, id)) => at = id,
                 None => break Some(at),
             }
         };
@@ -518,6 +530,8 @@ impl std::fmt::Debug for Repo {
 #[derive(Default)]
 struct Cache {
     kinds: Mutex<HashMap<Kind, Arc<Loaded>>>,
+    /// Kinds whose next load must bypass the on-disk cache (set by `forget`).
+    bypass_disk: Mutex<Vec<Kind>>,
     parsed: AtomicUsize,
 }
 
@@ -528,12 +542,20 @@ struct Cache {
 struct Loaded {
     stamp: Stamp,
     trusted: bool,
-    /// The newer `ktb` the repo's stamp named, when some file did not read
-    /// whole: whether such a file loads hangs on it. `None` when every file
-    /// did, so the stamp was not read.
-    by: Option<Option<String>>,
+    stamp_text: String,
+    at_secs: u64,
+    at_nanos: u32,
     ok: Vec<Record>,
+    ok_entries: Vec<(Entry, Record)>,
     bad: Vec<Invalid>,
+}
+
+/// Result of the fast `recall <id>` path.
+pub(crate) struct Recalled {
+    pub(crate) records: Vec<Record>,
+    pub(crate) missing: Vec<String>,
+    pub(crate) superseded: std::collections::HashSet<String>,
+    pub(crate) heads: HashMap<String, String>,
 }
 
 /// A file whose whole-second time is this close to its listing may still
@@ -543,14 +565,16 @@ const RACY: Duration = Duration::from_secs(2);
 /// One `.md` entry of a kind folder as its listing shows it, not following
 /// a symlink: name, size, modified time and, on unix, inode and change
 /// time (nanoseconds included), which every write moves.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry {
-    name: String,
-    len: u64,
-    modified: Option<SystemTime>,
-    ino: u64,
-    changed: (i64, i64),
-    link: bool,
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) len: u64,
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) ino: u64,
+    pub(crate) changed: (i64, i64),
+    pub(crate) link: bool,
+    pub(crate) is_file: bool,
+    pub(crate) dev: u64,
 }
 
 /// A kind folder's entries sorted by name; `None` when it does not exist.
@@ -559,12 +583,12 @@ type Stamp = Option<Vec<Entry>>;
 impl Entry {
     fn of(name: String, m: &fs::Metadata) -> Entry {
         #[cfg(unix)]
-        let (ino, changed) = {
+        let (ino, changed, dev) = {
             use std::os::unix::fs::MetadataExt;
-            (m.ino(), (m.ctime(), m.ctime_nsec()))
+            (m.ino(), (m.ctime(), m.ctime_nsec()), m.dev())
         };
         #[cfg(not(unix))]
-        let (ino, changed) = (0, (0, 0));
+        let (ino, changed, dev) = (0, (0, 0), 0);
         Entry {
             name,
             len: m.len(),
@@ -572,13 +596,15 @@ impl Entry {
             ino,
             changed,
             link: m.file_type().is_symlink(),
+            is_file: m.file_type().is_file(),
+            dev,
         }
     }
 
     /// Its times leave a later same-size edit unseen: a time (modified, or
     /// changed on unix) in whole seconds and within [`RACY`] of `now`. A
     /// file with no modified time is never trusted.
-    fn racy(&self, now: SystemTime) -> bool {
+    pub(crate) fn racy(&self, now: SystemTime) -> bool {
         let whole_and_near = |t: SystemTime| {
             let whole = t
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -595,6 +621,44 @@ impl Entry {
         });
         self.modified.is_none_or(whole_and_near) || changed.is_some_and(whole_and_near)
     }
+
+    /// Whether this entry's times are racy relative to a cache written at
+    /// `(written_secs, written_nanos)`: a whole-second time in the same second
+    /// (or later), or a sub-second time at or after the cache write instant.
+    pub(crate) fn racy_for_cache(&self, written_secs: u64, written_nanos: u32) -> bool {
+        let Some(m) = self.modified else {
+            return true;
+        };
+        let Ok(d) = m.duration_since(SystemTime::UNIX_EPOCH) else {
+            return true;
+        };
+        let (m_secs, m_nanos) = (d.as_secs(), d.subsec_nanos());
+        let m_racy = if m_nanos == 0 {
+            m_secs >= written_secs
+        } else {
+            (m_secs, m_nanos) >= (written_secs, written_nanos)
+        };
+        if m_racy {
+            return true;
+        }
+        if self.changed != (0, 0) {
+            let (c_secs, c_nanos) = self.changed;
+            let (w_secs, w_nanos) = (written_secs as i64, written_nanos as i64);
+            let c_racy = if c_nanos == 0 {
+                c_secs >= w_secs
+            } else {
+                (c_secs, c_nanos) >= (w_secs, w_nanos)
+            };
+            if c_racy {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_symlink(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 impl Repo {
@@ -610,6 +674,23 @@ impl Repo {
         if let Ok(mut l) = self.cache.kinds.lock() {
             l.clear();
         }
+        if let Ok(mut b) = self.cache.bypass_disk.lock() {
+            for k in Kind::ALL {
+                if !b.contains(&k) {
+                    b.push(k);
+                }
+            }
+        }
+    }
+
+    fn take_bypass(&self, k: Kind) -> bool {
+        if let Ok(mut b) = self.cache.bypass_disk.lock()
+            && let Some(pos) = b.iter().position(|&x| x == k)
+        {
+            b.swap_remove(pos);
+            return true;
+        }
+        false
     }
 
     /// How many record files this `Repo` and its clones have parsed.
@@ -704,33 +785,109 @@ impl Repo {
         Ok(Some(out))
     }
 
-    /// Kind `k`'s records, parsed again only when its folder changed
-    /// since the last `load`, or when that listing was not trusted.
-    fn load_kind(&self, k: Kind) -> Result<Arc<Loaded>> {
+    /// Kind `k`'s records, reusing unchanged entries from memory or from
+    /// `.ktesio/cache/records-<kind>` and parsing only edited, new, symlinked
+    /// or racy entries.
+    fn load_kind(&self, k: Kind, stamp_text: &str, folder_linked: bool) -> Result<Arc<Loaded>> {
         let now = SystemTime::now();
         let stamp = self.stamp(&self.kind_dir(k))?;
-        if let Some(l) = self
-            .cache
-            .kinds
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&k).cloned())
+        let bypass = self.take_bypass(k);
+        self.load_kind_with_stamp(k, stamp, stamp_text, folder_linked, bypass, now)
+    }
+
+    fn load_kind_with_stamp(
+        &self,
+        k: Kind,
+        stamp: Stamp,
+        stamp_text: &str,
+        folder_linked: bool,
+        bypass: bool,
+        now: SystemTime,
+    ) -> Result<Arc<Loaded>> {
+        let prev = if !bypass && !folder_linked {
+            self.cache
+                .kinds
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&k).cloned())
+        } else {
+            None
+        };
+        if let Some(l) = &prev
             && l.trusted
             && l.stamp == stamp
-            && l.by
-                .as_ref()
-                .is_none_or(|b| *b == crate::stamp_newer(&self.root))
+            && l.stamp_text == stamp_text
         {
-            return Ok(l);
+            return Ok(l.clone());
         }
-        let trusted = stamp.iter().flatten().all(|e| !e.link && !e.racy(now));
-        let mut ok = Vec::new();
+        let Some(entries) = stamp.as_deref() else {
+            let l = Arc::new(Loaded {
+                stamp: None,
+                trusted: !folder_linked,
+                stamp_text: stamp_text.to_string(),
+                at_secs: 0,
+                at_nanos: 0,
+                ok: Vec::new(),
+                ok_entries: Vec::new(),
+                bad: Vec::new(),
+            });
+            if !folder_linked && let Ok(mut m) = self.cache.kinds.lock() {
+                m.insert(k, l.clone());
+            }
+            return Ok(l);
+        };
+
+        let prev_match = prev.as_ref().filter(|l| l.stamp_text == stamp_text);
+        let disk = if !bypass && !folder_linked && prev_match.is_none() {
+            crate::rec_cache::read(&self.root, k, stamp_text)
+        } else {
+            None
+        };
+
+        let mut ok = Vec::with_capacity(entries.len());
+        let mut ok_entries = Vec::with_capacity(entries.len());
         let mut bad = Vec::new();
-        let mut by = None;
-        for e in stamp.iter().flatten() {
+        let mut any_parsed = false;
+        let newer_v = crate::version::stamp_newer_from(stamp_text);
+
+        let mut pi = 0usize;
+        let mut di = 0usize;
+        for e in entries {
+            let can_reuse = !bypass && !folder_linked && !e.link && e.is_file && !e.racy(now);
+            let mut reused: Option<Record> = None;
+
+            if can_reuse && let Some(pm) = prev_match {
+                while pi < pm.ok_entries.len() && pm.ok_entries[pi].0.name < e.name {
+                    pi += 1;
+                }
+                if let Some((pe, rec)) = pm.ok_entries.get(pi)
+                    && pe == e
+                    && !e.racy_for_cache(pm.at_secs, pm.at_nanos)
+                {
+                    reused = Some(rec.clone());
+                }
+            } else if can_reuse && let Some(dc) = &disk {
+                while di < dc.entries.len() && dc.entries[di].name < e.name {
+                    di += 1;
+                }
+                if let Some(ce) = dc.entries.get(di)
+                    && ce.matches(e)
+                    && !e.racy_for_cache(dc.written_secs, dc.written_nanos)
+                {
+                    reused = dc.decode_record(ce);
+                }
+            }
+
+            if let Some(rec) = reused {
+                ok_entries.push((e.clone(), rec.clone()));
+                ok.push(rec);
+                continue;
+            }
+
+            any_parsed = true;
             let name = e.name.strip_suffix(".md").unwrap_or(&e.name);
             let rel = Self::rel(k, name);
-            let text = match self.read(&self.root.join(&rel)) {
+            let text = match self.read_entry(&rel, e) {
                 Ok(t) => t,
                 // Not a regular file in the repo, or over the bound.
                 Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
@@ -760,30 +917,54 @@ impl Repo {
                 Ok((m, b, Vec::new()))
             });
             let parsed = parsed.or_else(|e| {
-                let by = by.get_or_insert_with(|| crate::stamp_newer(&self.root));
-                by.as_ref()
+                newer_v
+                    .as_ref()
                     .and_then(|_| newer::read(&text))
                     .filter(|(m, ..)| m.id == name && (m.kind == k || m.kind == Kind::Unknown))
                     .ok_or_else(|| newer::hint(e))
             });
             match parsed {
-                Ok((meta, body, newer)) => ok.push(Record {
-                    meta,
-                    body,
-                    path: rel,
-                    newer,
-                }),
+                Ok((meta, body, newer)) => {
+                    let rec = Record {
+                        meta,
+                        body,
+                        path: rel,
+                        newer,
+                    };
+                    if !e.link && e.is_file && e.modified.is_some() {
+                        ok_entries.push((e.clone(), rec.clone()));
+                    }
+                    ok.push(rec);
+                }
                 Err(e) => bad.push((rel, e.msg().to_string())),
             }
         }
+
+        let need_write = !folder_linked
+            && match (prev_match, &disk) {
+                (Some(pm), _) => any_parsed || pm.ok_entries.len() != ok_entries.len(),
+                (None, Some(dc)) => any_parsed || dc.entries.len() != ok_entries.len(),
+                (None, None) => !ok_entries.is_empty(),
+            };
+        if need_write {
+            crate::rec_cache::write(&self.root, k, stamp_text, now, &ok_entries);
+        }
+
+        let (at_secs, at_nanos) = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+        let trusted = !folder_linked && entries.iter().all(|e| !e.link && !e.racy(now));
         let l = Arc::new(Loaded {
             stamp,
             trusted,
-            by,
+            stamp_text: stamp_text.to_string(),
+            at_secs,
+            at_nanos,
             ok,
+            ok_entries,
             bad,
         });
-        if let Ok(mut m) = self.cache.kinds.lock() {
+        if !folder_linked && let Ok(mut m) = self.cache.kinds.lock() {
             m.insert(k, l.clone());
         }
         Ok(l)
@@ -866,6 +1047,28 @@ impl Repo {
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not UTF-8"))
     }
 
+    /// Read a record file using metadata already gathered by [`Self::stamp`],
+    /// skipping the duplicate `lstat` for regular non-symlink entries.
+    fn read_entry(&self, rel: &str, e: &Entry) -> std::io::Result<String> {
+        let path = self.root.join(rel);
+        if e.link {
+            return self.read(&path);
+        }
+        if !e.is_file {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        let dev_ino = Some((e.dev, e.ino));
+        #[cfg(not(unix))]
+        let dev_ino = None;
+        let b = crate::util::read_regular_file(&path, MAX_FILE, e.len, dev_ino)?;
+        String::from_utf8(b)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not UTF-8"))
+    }
+
     /// The folders under `.ktesio/` that may hold records of kinds this
     /// build does not have, each with its listing: none unless the repo's
     /// stamp names a newer `ktb`.
@@ -896,15 +1099,17 @@ impl Repo {
     /// The records of kinds this build does not have, in a repo a newer
     /// `ktb` set up: what they supersede is superseded. One that does not
     /// read is left to the `ktb` that knows its kind.
-    fn foreign(&self, base: Option<&Path>) -> Vec<Record> {
-        if linked_out(&self.root.join(KTESIO_DIR), base) {
+    fn foreign(&self, base: Option<&Path>, stamp_text: &str) -> Vec<Record> {
+        if crate::version::stamp_newer_from(stamp_text).is_none()
+            || linked_out(&self.root.join(KTESIO_DIR), base)
+        {
             return Vec::new();
         }
         let mut out = Vec::new();
         for (dir, list) in self.foreign_dirs() {
             for e in list {
                 let path = format!("{KTESIO_DIR}/{dir}/{}", e.name);
-                let Ok(text) = self.read(&self.root.join(&path)) else {
+                let Ok(text) = self.read_entry(&path, &e) else {
                     continue;
                 };
                 if let Some((meta, body, newer)) = newer::read(&text)
@@ -921,6 +1126,160 @@ impl Repo {
             }
         }
         out
+    }
+
+    /// Fast path for `recall <id>`: reads only the supersedes table and the
+    /// requested record payloads from warm caches without deserializing or
+    /// cloning unrelated records, falling back to `load_kind` for cold or
+    /// changed kinds.
+    pub(crate) fn recall_ids(&self, ids: &[String]) -> Result<Recalled> {
+        use std::collections::HashSet;
+        let stamp_text = crate::stamp_text(&self.root);
+        let base = fs::canonicalize(&self.root).ok();
+        let ktesio_linked = is_symlink(&self.root.join(KTESIO_DIR));
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut found: HashMap<String, Record> = HashMap::new();
+        let mut sup_edges: Vec<(String, String, Vec<String>)> = Vec::new();
+
+        for k in Kind::ALL {
+            let dir = self.kind_dir(k);
+            if linked_out(&dir, base.as_deref()) {
+                continue;
+            }
+            let folder_linked = ktesio_linked || is_symlink(&dir);
+            let now = SystemTime::now();
+            let stamp = self.stamp(&dir)?;
+            let Some(entries) = stamp else {
+                continue;
+            };
+            let bypass = self.take_bypass(k);
+
+            // Fast path A: warm in-memory kind cache (no cloning of other records).
+            if !bypass && !folder_linked {
+                let mem = self
+                    .cache
+                    .kinds
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&k).cloned());
+                if let Some(l) = mem
+                    && l.trusted
+                    && l.stamp.as_deref() == Some(entries.as_slice())
+                    && l.stamp_text == stamp_text
+                {
+                    for r in &l.ok {
+                        if !r.meta.supersedes.is_empty() {
+                            sup_edges.push((
+                                r.meta.id.clone(),
+                                r.meta.created.clone(),
+                                r.meta.supersedes.clone(),
+                            ));
+                        }
+                        if wanted.contains(r.meta.id.as_str()) {
+                            found.insert(r.meta.id.clone(), r.clone());
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Fast path B: warm disk cache matching every entry in the folder.
+            if !bypass
+                && !folder_linked
+                && let Some(dc) = crate::rec_cache::read(&self.root, k, &stamp_text)
+                && dc.entries.len() == entries.len()
+                && entries.iter().zip(&dc.entries).all(|(e, ce)| {
+                    !e.link
+                        && e.is_file
+                        && !e.racy(now)
+                        && ce.matches(e)
+                        && !e.racy_for_cache(dc.written_secs, dc.written_nanos)
+                })
+            {
+                let mut decoded_ok = true;
+                let mut picked = Vec::new();
+                for ce in &dc.entries {
+                    let id = ce.name.strip_suffix(".md").unwrap_or(&ce.name);
+                    if wanted.contains(id) {
+                        match dc.decode_record(ce) {
+                            Some(rec) => picked.push(rec),
+                            None => {
+                                decoded_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if decoded_ok {
+                    for s in dc.supersedes {
+                        sup_edges.push((s.id, s.created, s.supersedes));
+                    }
+                    for rec in picked {
+                        found.insert(rec.meta.id.clone(), rec);
+                    }
+                    continue;
+                }
+            }
+
+            // Fallback: cold cache or edited/racy/bad entry in this kind.
+            let l = self.load_kind_with_stamp(
+                k,
+                Some(entries),
+                &stamp_text,
+                folder_linked,
+                bypass,
+                now,
+            )?;
+            for r in &l.ok {
+                if !r.meta.supersedes.is_empty() {
+                    sup_edges.push((
+                        r.meta.id.clone(),
+                        r.meta.created.clone(),
+                        r.meta.supersedes.clone(),
+                    ));
+                }
+                if wanted.contains(r.meta.id.as_str()) {
+                    found.insert(r.meta.id.clone(), r.clone());
+                }
+            }
+        }
+
+        for r in self.foreign(base.as_deref(), &stamp_text) {
+            if !r.meta.supersedes.is_empty() {
+                sup_edges.push((
+                    r.meta.id.clone(),
+                    r.meta.created.clone(),
+                    r.meta.supersedes.clone(),
+                ));
+            }
+            if wanted.contains(r.meta.id.as_str()) {
+                found.insert(r.meta.id.clone(), r);
+            }
+        }
+
+        let superseded: HashSet<String> = sup_edges
+            .iter()
+            .flat_map(|(_, _, sups)| sups.iter().cloned())
+            .collect();
+        let heads = heads_from_edges(
+            sup_edges
+                .iter()
+                .map(|(id, created, sups)| (id.as_str(), created.as_str(), sups.as_slice())),
+        );
+        let mut records = Vec::new();
+        let mut missing = Vec::new();
+        for id in ids {
+            match found.remove(id) {
+                Some(r) => records.push(r),
+                None => missing.push(id.clone()),
+            }
+        }
+        Ok(Recalled {
+            records,
+            missing,
+            superseded,
+            heads,
+        })
     }
 
     /// An error when one of the records `ids` holds something this build
@@ -948,27 +1307,31 @@ impl Repo {
     pub fn load(&self, kinds: &[Kind]) -> Result<(Vec<Record>, Vec<Invalid>)> {
         let mut ok = Vec::new();
         let mut bad = Vec::new();
+        let stamp_text = crate::stamp_text(&self.root);
         let base = fs::canonicalize(&self.root).ok();
+        let ktesio_linked = is_symlink(&self.root.join(KTESIO_DIR));
         let mut seen: Vec<Kind> = Vec::new();
         for &k in kinds {
             if seen.contains(&k) {
                 continue;
             }
             seen.push(k);
+            let dir = self.kind_dir(k);
             // A kind folder linked out of the repo holds no records of it.
-            if linked_out(&self.kind_dir(k), base.as_deref()) {
+            if linked_out(&dir, base.as_deref()) {
                 bad.push((
                     format!("{KTESIO_DIR}/{}", k.dir()),
                     "a link out of the repo".to_string(),
                 ));
                 continue;
             }
-            let l = self.load_kind(k)?;
+            let folder_linked = ktesio_linked || is_symlink(&dir);
+            let l = self.load_kind(k, &stamp_text, folder_linked)?;
             ok.extend(l.ok.iter().cloned());
             bad.extend(l.bad.iter().cloned());
         }
         if Kind::ALL.iter().all(|k| seen.contains(k)) {
-            ok.extend(self.foreign(base.as_deref()));
+            ok.extend(self.foreign(base.as_deref(), &stamp_text));
         }
         ok.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
         Ok((ok, bad))
@@ -1035,8 +1398,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let Some(name) = real.file_name() else {
         return Err(named(std::io::ErrorKind::InvalidInput.into()));
     };
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
     let mut name = name.to_os_string();
-    name.push(format!(".tmp{}", std::process::id()));
+    name.push(format!(
+        ".tmp{}.{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = real.with_file_name(name);
     let res = (|| {
         let mut o = fs::OpenOptions::new();

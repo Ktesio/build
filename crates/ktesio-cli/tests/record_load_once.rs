@@ -94,10 +94,10 @@ fn a_second_load_of_an_unchanged_folder_parses_no_file() {
     // Asking for a kind twice lists it once.
     assert_eq!(titles(&repo, &[Kind::Intent, Kind::Intent]), ["Work A"]);
     assert_eq!(repo.parsed(), 1, "parsed once");
-    // A fresh Repo parses for itself.
+    // A fresh Repo reuses the on-disk record cache.
     let other = Repo::new(&d.0);
     assert_eq!(titles(&other, &Kind::ALL), ["Work A"]);
-    assert_eq!((repo.parsed(), other.parsed()), (1, 1));
+    assert_eq!((repo.parsed(), other.parsed()), (1, 0));
 }
 
 #[test]

@@ -69,9 +69,11 @@ def clone_corpus(repo, commit, dest):
             sys.exit(f"cannot get the pinned commit {commit} from {source}:\n{res.stderr}")
 
 def missing(clone, data):
-    """The records and files the question set names that this clone lacks."""
-    out = {r for _, ids in data["recall"] for r in ids
-           if not glob.glob(os.path.join(clone, ".ktesio", "*", f"{r}.md"))}
+    """The records and files that leave a question of the set with no answer in this clone. A
+    record question takes any of its ids: a later one that restates the first is not in the
+    pinned corpus yet."""
+    has = lambda r: glob.glob(os.path.join(clone, ".ktesio", "*", f"{r}.md"))
+    out = {r for _, ids in data["recall"] if not any(map(has, ids)) for r in ids}
     return out | {p for _, p in data["pack"] if not os.path.exists(os.path.join(clone, p))}
 
 def call(args, cwd):

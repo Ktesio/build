@@ -21,6 +21,9 @@ use crate::{GitError, git_find};
 /// More files to grep than this: one full grep is cheaper than a long
 /// pathspec list.
 const PICK_MAX: usize = 256;
+/// Upper bound on `.git/index` bytes read into memory; larger indexes fall
+/// back to git / regular lstat.
+const INDEX_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CACHE: &str = ".ktesio/cache/scan";
 
 /// `git grep` that tells "no matches" (exit 1) from a failure.
@@ -135,8 +138,38 @@ fn index(root: &Path) -> Option<Index> {
         return None;
     }
     let path = gitdir.join("index");
-    let b = std::fs::read(&path).ok()?;
-    let at = mtime(&std::fs::symlink_metadata(&path).ok()?);
+    let lm = std::fs::symlink_metadata(&path).ok()?;
+    if lm.file_type().is_symlink() || !lm.is_file() || lm.len() > INDEX_MAX_BYTES {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::util::NONBLOCK_NOCTTY);
+    }
+    let f = opts.open(&path).ok()?;
+    let got = f.metadata().ok()?;
+    if !got.is_file() || got.len() > INDEX_MAX_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (got.dev(), got.ino()) != (lm.dev(), lm.ino()) {
+            return None;
+        }
+    }
+    let at = mtime(&got);
+    let mut b = Vec::with_capacity(got.len() as usize);
+    {
+        use std::io::Read;
+        f.take(INDEX_MAX_BYTES + 1).read_to_end(&mut b).ok()?;
+    }
+    if b.len() as u64 > INDEX_MAX_BYTES {
+        return None;
+    }
     if b.get(..4)? != b"DIRC" {
         return None;
     }
@@ -145,6 +178,9 @@ fn index(root: &Path) -> Option<Index> {
         return None;
     }
     let n = be32(&b, 8)? as usize;
+    if n > b.len().saturating_sub(12) / 64 {
+        return None;
+    }
     let mut v = Vec::with_capacity(n);
     let mut i = 12;
     let mut prev = String::new();
@@ -176,7 +212,10 @@ fn index(root: &Path) -> Option<Index> {
             while c & 128 != 0 {
                 c = *b.get(j)?;
                 j += 1;
-                drop = ((drop + 1) << 7) + (c & 127) as usize;
+                drop = drop
+                    .checked_add(1)?
+                    .checked_mul(128)?
+                    .checked_add((c & 127) as usize)?;
             }
             let end = j + b.get(j..)?.iter().position(|&x| x == 0)?;
             let keep = prev.len().checked_sub(drop)?;
@@ -213,7 +252,7 @@ fn index(root: &Path) -> Option<Index> {
         if sig == b"link" || sig == b"sdir" {
             return None;
         }
-        e += 8 + be32(&b, e + 4)? as usize;
+        e = e.checked_add(8)?.checked_add(be32(&b, e + 4)? as usize)?;
     }
     Some(Index {
         entries: v,
@@ -232,6 +271,42 @@ fn mtime(m: &std::fs::Metadata) -> (i64, i64) {
 #[cfg(not(unix))]
 fn mtime(_: &std::fs::Metadata) -> (i64, i64) {
     (0, 0)
+}
+
+/// `(size, mtime_ns)` of every regular, non-special, non-racy entry in
+/// `.git/index`, read in one file read without spawning git or calling `lstat`
+/// on working-tree files. `None` outside Unix, outside git, when `GIT_*`
+/// overrides are set, or for index formats the native reader skips (SHA-256,
+/// sparse, split). Callers may trust these only for paths a fresh `git status`
+/// did not report as dirty, untracked, deleted, renamed or typechanged.
+pub fn clean_index_stats(root: &Path) -> Option<HashMap<String, (i64, i64)>> {
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
+    }
+    #[cfg(unix)]
+    {
+        let idx = index(root)?;
+        let mut out = HashMap::with_capacity(idx.entries.len());
+        for e in idx.entries {
+            if e.special || e.mode & 0o170000 != 0o100000 || e.stat[2] == 0 {
+                continue;
+            }
+            let racy = if e.stat[3] == 0 {
+                e.stat[2] as i64 >= idx.at.0
+            } else {
+                (e.stat[2] as i64, e.stat[3] as i64) >= idx.at
+            };
+            if racy {
+                continue;
+            }
+            let mt = (e.stat[2] as i64) * 1_000_000_000 + (e.stat[3] as i64);
+            let sz = e.stat[5] as i64;
+            out.insert(e.path, (sz, mt));
+        }
+        Some(out)
+    }
 }
 
 /// Without Unix stat fields nothing counts as clean: every file is grepped.
@@ -317,7 +392,13 @@ fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<Option<String
     };
     let fp = fingerprint(patterns);
     let file = root.join(CACHE);
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let (text, seeded) = match std::fs::read_to_string(&file) {
+        Ok(t) => (t, false),
+        Err(_) => match seed_scan_from_sibling(root, fp) {
+            Some(t) => (t, true),
+            None => (String::new(), false),
+        },
+    };
     let old = parse(&text, fp);
     // Per entry: its blob id when the file is clean.
     let mut seen = HashSet::new();
@@ -366,10 +447,30 @@ fn cached(root: &Path, patterns: &[&str], skip: &[&str]) -> Result<Option<String
     }
     keep.sort_by_key(|k| k.0);
     keep.dedup_by_key(|k| k.0);
-    if added || keep.len() != old.len() {
+    if seeded || added || keep.len() != old.len() {
         store(root, fp, &keep);
     }
     Ok(Some(out))
+}
+
+/// Read a sibling worktree's blob-keyed scan cache when this checkout has none
+/// yet. Never follows a symlink for `.ktesio`, `.ktesio/cache`, or `scan`.
+fn seed_scan_from_sibling(root: &Path, fp: u64) -> Option<String> {
+    let header = format!("ktb-scan {fp:x}");
+    for sib in crate::sibling_worktrees(root) {
+        if [".ktesio", ".ktesio/cache", CACHE].iter().any(|rel| {
+            std::fs::symlink_metadata(sib.join(rel)).is_ok_and(|m| m.file_type().is_symlink())
+        }) {
+            continue;
+        }
+        let Ok(t) = std::fs::read_to_string(sib.join(CACHE)) else {
+            continue;
+        };
+        if t.lines().next() == Some(header.as_str()) {
+            return Some(t);
+        }
+    }
+    None
 }
 
 /// Write the cache: lines per blob id, sorted by id.
@@ -1041,5 +1142,67 @@ mod tests {
             "{full}"
         );
         assert!(!full_blobs(&root, Blobs::Rev("HEAD~1")).contains("notes.bin"));
+    }
+
+    #[test]
+    fn index_reader_rejects_malformed_and_symlink_indexes() {
+        let dir = std::env::temp_dir().join(format!("ktesio-scan-hard-{}", std::process::id()));
+        let _gone = Gone(vec![dir.clone()]);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+
+        // 1. Oversized entry count `n` in header must return None without OOM.
+        let mut bogus_n = Vec::new();
+        bogus_n.extend_from_slice(b"DIRC");
+        bogus_n.extend_from_slice(&2u32.to_be_bytes());
+        bogus_n.extend_from_slice(&u32::MAX.to_be_bytes());
+        std::fs::write(dir.join(".git/index"), &bogus_n).unwrap();
+        assert!(index(&dir).is_none());
+
+        // 2. v4 varint overflow must return None without panicking.
+        let mut v4_ovf = Vec::new();
+        v4_ovf.extend_from_slice(b"DIRC");
+        v4_ovf.extend_from_slice(&4u32.to_be_bytes());
+        v4_ovf.extend_from_slice(&1u32.to_be_bytes());
+        v4_ovf.resize(12 + 62, 0);
+        // 12 continuation bytes overflow usize in checked_mul(128).
+        v4_ovf.extend_from_slice(&[0xff; 12]);
+        v4_ovf.push(0x00);
+        v4_ovf.extend_from_slice(b"a\0");
+        v4_ovf.resize(v4_ovf.len() + 20, 0);
+        std::fs::write(dir.join(".git/index"), &v4_ovf).unwrap();
+        assert!(index(&dir).is_none());
+
+        // 3. Entry with mtime_sec == 0 is skipped by clean_index_stats.
+        let mut zero_mt = Vec::new();
+        zero_mt.extend_from_slice(b"DIRC");
+        zero_mt.extend_from_slice(&2u32.to_be_bytes());
+        zero_mt.extend_from_slice(&1u32.to_be_bytes());
+        let mut ent = [0u8; 64];
+        // mode at offset 24 (field 6): 0o100644
+        ent[24..28].copy_from_slice(&0o100644u32.to_be_bytes());
+        // path at offset 62: "a\0"
+        ent[62] = b'a';
+        ent[63] = 0;
+        zero_mt.extend_from_slice(&ent);
+        zero_mt.resize(zero_mt.len() + 20, 0);
+        std::fs::write(dir.join(".git/index"), &zero_mt).unwrap();
+        #[cfg(unix)]
+        {
+            let stats = clean_index_stats(&dir).unwrap();
+            assert!(
+                !stats.contains_key("a"),
+                "entry with stat[2] == 0 must be skipped"
+            );
+        }
+
+        // 4. Symlink `.git/index` must be rejected.
+        #[cfg(unix)]
+        {
+            let target = dir.join("real-index");
+            std::fs::write(&target, &zero_mt).unwrap();
+            std::fs::remove_file(dir.join(".git/index")).unwrap();
+            std::os::unix::fs::symlink(&target, dir.join(".git/index")).unwrap();
+            assert!(index(&dir).is_none());
+        }
     }
 }

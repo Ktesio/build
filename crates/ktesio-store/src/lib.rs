@@ -431,6 +431,154 @@ fn harden(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;")
 }
 
+/// Checkout-local tables cleared when seeding a new worktree's cache from a
+/// sibling: run state and cached packs belong to the sibling checkout only.
+const SEED_CLEAR_TABLES: &[&str] = &[
+    "packs",
+    "outcomes",
+    "slices",
+    "tasks",
+    "asm_uses",
+    "verify_cache",
+    "goal_runs",
+    "spend",
+    "triage",
+    "triaged",
+    "team",
+];
+
+/// Best-effort seeding of a missing cache from a vetted, same-schema sibling
+/// worktree, called under [`VetLock`] before `index.db` is created. Uses
+/// SQLite `VACUUM INTO` into a temp file in `dir`, clears checkout-local run
+/// state, and renames atomically into `path`. Also seeds the blob-keyed scan
+/// cache if absent. Any failure leaves `path` absent so the normal open starts
+/// fresh.
+fn seed_from_sibling(root: &Path, dir: &Path, path: &Path) {
+    let mut siblings: Vec<(std::time::SystemTime, PathBuf)> = ktesio_model::sibling_worktrees(root)
+        .into_iter()
+        .filter(|sib| linked_dir(sib).is_none())
+        .filter_map(|sib| {
+            let sib_dir = sib.join(".ktesio/cache");
+            let sib_db = sib_dir.join(DB_FILE);
+            if !vetted(&sib_dir, &sib_db) {
+                return None;
+            }
+            let mt = [sib_db, sib_dir.join(format!("{DB_FILE}-wal"))]
+                .iter()
+                .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
+                .max()
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((mt, sib))
+        })
+        .collect();
+    // Most recently active vetted sibling first.
+    siblings.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    // Seed index.db from the first usable sibling.
+    for (_, sib) in &siblings {
+        let sib_db = sib.join(".ktesio/cache").join(DB_FILE);
+        if seed_db_from(&sib_db, dir, path).is_ok() {
+            break;
+        }
+    }
+
+    // Seed the blob-keyed scan cache if not present yet.
+    let scan_dst = dir.join("scan");
+    if !scan_dst.exists() && !is_link(&scan_dst) {
+        for (_, sib) in &siblings {
+            let scan_src = sib.join(".ktesio/cache/scan");
+            if is_link(&scan_src) || !scan_src.is_file() {
+                continue;
+            }
+            let tmp = dir.join(format!("scan.seed-{}.tmp", std::process::id()));
+            let Ok(mut src) = std::fs::File::open(&scan_src) else {
+                continue;
+            };
+            let Ok(mut dst) = std::fs::File::create_new(&tmp) else {
+                // A collision belongs to someone else. Leave it untouched.
+                break;
+            };
+            let copied = std::io::copy(&mut src, &mut dst);
+            drop(dst);
+            if copied.is_ok() && std::fs::rename(&tmp, &scan_dst).is_ok() {
+                break;
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn seed_db_from(sib_db: &Path, dir: &Path, path: &Path) -> Result<()> {
+    let src = Connection::open_with_flags(
+        sib_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    harden(&src)?;
+    src.busy_timeout(std::time::Duration::from_millis(250))?;
+    if schema(&src)? != Some(SCHEMA) {
+        return Err(Error("sibling schema differs".into()));
+    }
+    let has_rows: bool = src
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM files) OR EXISTS(SELECT 1 FROM recs)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !has_rows {
+        return Err(Error("sibling index empty".into()));
+    }
+    let tmp = dir.join(format!("{DB_FILE}.seed-{}.tmp", std::process::id()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            for suf in ["-wal", "-shm", "-journal"] {
+                let mut s = self.0.as_os_str().to_os_string();
+                s.push(suf);
+                let _ = std::fs::remove_file(PathBuf::from(s));
+            }
+        }
+    }
+    let _cleanup = Cleanup(tmp.clone());
+    let _ = std::fs::remove_file(&tmp);
+    let tmp_str = tmp
+        .to_str()
+        .ok_or_else(|| Error("non-utf8 seed path".into()))?;
+    src.execute("VACUUM INTO ?1", [tmp_str])?;
+    drop(src);
+
+    // Strip sibling checkout-local run state and checkout-specific meta keys.
+    {
+        let mut dst = Connection::open(&tmp)?;
+        harden(&dst)?;
+        let tx = dst.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Equal size and mtime across worktrees can hide different bytes.
+        // SMUDGED forces a local hash check while retaining reusable symbols.
+        tx.execute("UPDATE files SET mtime = -1", [])?;
+        for t in SEED_CLEAR_TABLES {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [t],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if exists {
+                tx.execute(&format!("DELETE FROM \"{t}\""), [])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM meta WHERE k NOT IN ('schema', 'embed_model', 'embed_file', 'embed_print', 'tidy_slices')",
+            [],
+        )?;
+        tx.commit()?;
+    }
+
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 impl Store {
     /// Open (or create) the cache under `root/.ktesio/cache/`.
     pub fn open(root: &Path) -> Result<Store> {
@@ -456,6 +604,7 @@ impl Store {
                     for n in ["-wal", "-shm"] {
                         let _ = std::fs::remove_file(dir.join(format!("{DB_FILE}{n}")));
                     }
+                    seed_from_sibling(root, &dir, &path);
                 }
                 _ if vetted(&dir, &path) => {}
                 _ => {
@@ -847,5 +996,182 @@ mod tests {
         }
         assert!(DAMAGED_REMEDY.contains(DAMAGED_MOVE), "{DAMAGED_REMEDY}");
         assert_eq!(Store::memory().unwrap().damage(), None);
+    }
+
+    /// int-gc2p19#ac2: seeding copies index tables and embeddings from a
+    /// vetted, same-schema sibling via VACUUM INTO, clears all checkout-local
+    /// run-state tables and meta keys, vets the new file, and skips unvetted
+    /// or schema-mismatched siblings.
+    #[test]
+    fn seed_from_sibling_strips_run_state_and_enforces_vetting_and_schema() {
+        let base = std::env::temp_dir().join(format!("ktesio-store-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(base.clone());
+        let main = base.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let git_in = |dir: &Path, args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}: {o:?}");
+        };
+        git_in(&main, &["init", "-q"]);
+        git_in(&main, &["config", "user.email", "t@example.com"]);
+        git_in(&main, &["config", "user.name", "T"]);
+        std::fs::write(main.join("a.txt"), "hi\n").unwrap();
+        git_in(&main, &["add", "a.txt"]);
+        git_in(&main, &["commit", "-qm", "init"]);
+
+        {
+            let s = Store::open(&main).unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO files(path, hash, size, mtime, lang, lines, doc, tokens, eh) \
+                     VALUES('src/a.rs', 42, 10, 100, 'rust', 1, 'doc', X'', 7)",
+                    [],
+                )
+                .unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO syms(file, name, kind, sig, line, exported, doc) \
+                     SELECT id, 'foo', 'fn', 'fn foo()', 1, 0, '' FROM files",
+                    [],
+                )
+                .unwrap();
+            s.conn
+                .execute("INSERT INTO emb(h, v) VALUES(7, X'01020304')", [])
+                .unwrap();
+            s.conn
+                .execute("INSERT INTO packs(key, out) VALUES(1, '{}')", [])
+                .unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO slices(id, intent, at, base, status) VALUES('slc-1', 'int-1', 1, 'abc', 'open')",
+                    [],
+                )
+                .unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO goal_runs(id, goal, at, max_usd, max_tokens, status) \
+                     VALUES('gol-1', 'g', 1, 1.0, 100, 'open')",
+                    [],
+                )
+                .unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO spend(run, at, what, tokens, usd, open) VALUES('gol-1', 1, 'x', 5, 0.1, 0)",
+                    [],
+                )
+                .unwrap();
+            s.conn
+                .execute("INSERT INTO verify_cache(key, at) VALUES(99, 1)", [])
+                .unwrap();
+            s.set_meta("embed_model", "m1").unwrap();
+            s.set_meta("embed_file", "f1").unwrap();
+            s.set_meta("embed_print", "p1").unwrap();
+            s.set_meta("synced", "deadbeef").unwrap();
+            s.set_meta("gen", "9").unwrap();
+            s.set_meta("member", "alice").unwrap();
+            s.set_meta("digest_at", "12345").unwrap();
+        }
+
+        // 1. Closed, vetted, same-schema sibling seeds cleanly.
+        let wt1 = base.join("wt1");
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "wt1", wt1.to_str().unwrap()],
+        );
+        std::fs::write(main.join(".ktesio/cache/scan"), b"scan data").unwrap();
+        let cache = wt1.join(".ktesio/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let tmp = cache.join(format!("scan.seed-{}.tmp", std::process::id()));
+        let sentinel = base.join("sentinel");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sentinel, &tmp).unwrap();
+        #[cfg(not(unix))]
+        std::fs::hard_link(&sentinel, &tmp).unwrap();
+        let ws1 = Store::open(&wt1).unwrap();
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"untouched");
+        assert!(tmp.exists());
+        #[cfg(unix)]
+        assert!(is_link(&tmp));
+        assert!(!cache.join("scan").exists());
+        assert!(vetted(&wt1.join(".ktesio/cache"), &ws1.path));
+        let count = |s: &Store, t: &str| -> i64 {
+            s.conn
+                .query_row(&format!("SELECT count(*) FROM \"{t}\""), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(&ws1, "files"), 1);
+        let seeded: (i64, i64, String) = ws1
+            .conn
+            .query_row(
+                "SELECT mtime, hash, name FROM files JOIN syms ON syms.file = files.id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(seeded, (-1, 42, "foo".to_owned()));
+        assert_eq!(count(&ws1, "emb"), 1);
+        for t in SEED_CLEAR_TABLES {
+            assert_eq!(count(&ws1, t), 0, "table {t} should be cleared");
+        }
+        assert_eq!(ws1.meta("embed_model").unwrap().as_deref(), Some("m1"));
+        assert_eq!(ws1.meta("embed_file").unwrap().as_deref(), Some("f1"));
+        assert_eq!(ws1.meta("embed_print").unwrap().as_deref(), Some("p1"));
+        for k in ["synced", "gen", "rec_print", "digest_at", "member"] {
+            assert_eq!(ws1.meta(k).unwrap(), None, "meta {k} should be cleared");
+        }
+        drop(ws1);
+
+        // A fresh destination without a collision gets the scan bytes.
+        let fresh = base.join("fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        seed_from_sibling(&wt1, &fresh, &fresh.join(DB_FILE));
+        assert_eq!(std::fs::read(fresh.join("scan")).unwrap(), b"scan data");
+
+        // 2. Unvetted sibling is skipped (remove vetting from main and wt1).
+        std::fs::remove_file(main.join(".ktesio/cache").join(VETTED)).unwrap();
+        std::fs::remove_file(wt1.join(".ktesio/cache").join(VETTED)).unwrap();
+        let wt2 = base.join("wt2");
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "wt2", wt2.to_str().unwrap()],
+        );
+        let ws2 = Store::open(&wt2).unwrap();
+        assert_eq!(count(&ws2, "files"), 0, "unvetted siblings must not seed");
+        drop(ws2);
+
+        // 3. Newer-schema sibling is skipped.
+        mark(
+            &main.join(".ktesio/cache"),
+            &main.join(".ktesio/cache").join(DB_FILE),
+        );
+        {
+            let ms = Store::open(&main).unwrap();
+            ms.set_meta("schema", &(SCHEMA + 1).to_string()).unwrap();
+        }
+        let wt3 = base.join("wt3");
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "wt3", wt3.to_str().unwrap()],
+        );
+        let ws3 = Store::open(&wt3).unwrap();
+        assert_eq!(
+            count(&ws3, "files"),
+            0,
+            "newer-schema sibling must not seed"
+        );
     }
 }

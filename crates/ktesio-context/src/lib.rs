@@ -171,31 +171,195 @@ thread_local! {
     static SCORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Brute-force cosine over quantized vectors. `sql` selects (id, vector).
-/// Hits more than `band` below the best one are dropped, so a query that
-/// matches one record well does not drag in every other one.
+/// Deterministic ranking order: higher score first, then smaller id first.
+fn cmp_hit(a: &(f32, i64), b: &(f32, i64)) -> std::cmp::Ordering {
+    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+}
+
+struct TopK {
+    k: usize,
+    band: f32,
+    best: Vec<(f32, i64)>,
+}
+
+impl TopK {
+    fn new(k: usize, band: f32) -> Self {
+        Self {
+            k,
+            band,
+            best: Vec::with_capacity(k + 1),
+        }
+    }
+
+    /// Push `ids` (in ascending id order) sharing score `s`.
+    fn push(&mut self, s: f32, ids: &[i64]) {
+        if self.k == 0 || !s.is_finite() || s <= 0.25 {
+            return;
+        }
+        for &id in ids {
+            let cand = (s, id);
+            if self.best.len() < self.k || cmp_hit(&cand, &self.best[self.best.len() - 1]).is_lt() {
+                let pos = self.best.partition_point(|cur| cmp_hit(cur, &cand).is_lt());
+                self.best.insert(pos, cand);
+                self.best.truncate(self.k);
+            } else {
+                // `ids` are sorted ascending, so no later id at score `s` can beat `best[k-1]`.
+                break;
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<i64> {
+        let top = self.best.first().map_or(0.0, |b| b.0);
+        self.best
+            .into_iter()
+            .filter(|(s, _)| *s > 0.25 && *s >= top - self.band)
+            .map(|(_, id)| id)
+            .collect()
+    }
+}
+
+/// Brute-force cosine over quantized vectors in one sequential pass over `emb`.
+/// `sql` selects `(id, eh)` in ascending `id` order for items with a vector.
+/// Each unique referenced `emb` vector is scored once, with deterministic
+/// `(score DESC, id ASC)` tie order. Hits more than `band` below the best one
+/// are dropped, so a query that matches one record well does not drag in every
+/// other one.
 fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize, band: f32) -> Result<Vec<i64>> {
-    let mut st = store.conn.prepare_cached(sql).map_err(st_err)?;
+    let mut wanted: HashMap<i64, Vec<i64>> = HashMap::new();
+    {
+        let mut st = store.conn.prepare_cached(sql).map_err(st_err)?;
+        let mut rows = st.query([]).map_err(st_err)?;
+        while let Some(r) = rows.next().map_err(st_err)? {
+            let id: i64 = r.get(0).map_err(st_err)?;
+            let eh: i64 = r.get(1).map_err(st_err)?;
+            wanted.entry(eh).or_default().push(id);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    for ids in wanted.values_mut() {
+        if ids.len() > 1 {
+            ids.sort_unstable();
+        }
+    }
+    let mut top = TopK::new(k, band);
+    let emb_count: usize = store
+        .conn
+        .query_row("SELECT count(*) FROM emb", [], |r| r.get::<_, i64>(0))
+        .map_err(st_err)? as usize;
+    if wanted.len().saturating_mul(8) < emb_count {
+        let mut hashes: Vec<i64> = wanted.keys().copied().collect();
+        hashes.sort_unstable();
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT v FROM emb WHERE h = ?1")
+            .map_err(st_err)?;
+        for h in hashes {
+            let Some(ids) = wanted.get(&h) else {
+                continue;
+            };
+            let mut rows = st.query([h]).map_err(st_err)?;
+            if let Some(r) = rows.next().map_err(st_err)? {
+                let v = r.get_ref(0).map_err(st_err)?.as_blob().unwrap_or(&[]);
+                let s = Vector::dot(q, v);
+                #[cfg(test)]
+                SCORED.set(SCORED.get() + 1);
+                top.push(s, ids);
+            }
+        }
+    } else {
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT h, v FROM emb")
+            .map_err(st_err)?;
+        let mut rows = st.query([]).map_err(st_err)?;
+        while let Some(r) = rows.next().map_err(st_err)? {
+            let h: i64 = r.get(0).map_err(st_err)?;
+            let Some(ids) = wanted.get(&h) else {
+                continue;
+            };
+            let v = r.get_ref(1).map_err(st_err)?.as_blob().unwrap_or(&[]);
+            let s = Vector::dot(q, v);
+            #[cfg(test)]
+            SCORED.set(SCORED.get() + 1);
+            top.push(s, ids);
+        }
+    }
+    Ok(top.finish())
+}
+
+/// Score both symbols and module summaries in a single sequential pass over
+/// `emb`, scoring each unique referenced vector once.
+fn vsearch_code(
+    store: &Store,
+    q: &[u8],
+    sym_k: usize,
+    sym_band: f32,
+    file_k: usize,
+    file_band: f32,
+) -> Result<(Vec<i64>, Vec<i64>)> {
+    let mut wanted: HashMap<i64, (Vec<i64>, Vec<i64>)> = HashMap::new();
+    {
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT id, eh FROM syms WHERE eh IS NOT NULL")
+            .map_err(st_err)?;
+        let mut rows = st.query([]).map_err(st_err)?;
+        while let Some(r) = rows.next().map_err(st_err)? {
+            let id: i64 = r.get(0).map_err(st_err)?;
+            let eh: i64 = r.get(1).map_err(st_err)?;
+            wanted.entry(eh).or_default().0.push(id);
+        }
+    }
+    {
+        let mut st = store
+            .conn
+            .prepare_cached("SELECT id, eh FROM files WHERE eh IS NOT NULL")
+            .map_err(st_err)?;
+        let mut rows = st.query([]).map_err(st_err)?;
+        while let Some(r) = rows.next().map_err(st_err)? {
+            let id: i64 = r.get(0).map_err(st_err)?;
+            let eh: i64 = r.get(1).map_err(st_err)?;
+            wanted.entry(eh).or_default().1.push(id);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    for (sids, fids) in wanted.values_mut() {
+        if sids.len() > 1 {
+            sids.sort_unstable();
+        }
+        if fids.len() > 1 {
+            fids.sort_unstable();
+        }
+    }
+    let mut sym_top = TopK::new(sym_k, sym_band);
+    let mut file_top = TopK::new(file_k, file_band);
+    let mut st = store
+        .conn
+        .prepare_cached("SELECT h, v FROM emb")
+        .map_err(st_err)?;
     let mut rows = st.query([]).map_err(st_err)?;
-    let mut best: Vec<(f32, i64)> = Vec::with_capacity(k + 1);
     while let Some(r) = rows.next().map_err(st_err)? {
-        let id: i64 = r.get(0).map_err(st_err)?;
+        let h: i64 = r.get(0).map_err(st_err)?;
+        let Some((sids, fids)) = wanted.get(&h) else {
+            continue;
+        };
         let v = r.get_ref(1).map_err(st_err)?.as_blob().unwrap_or(&[]);
         let s = Vector::dot(q, v);
         #[cfg(test)]
         SCORED.set(SCORED.get() + 1);
-        if best.len() < k || s > best[best.len() - 1].0 {
-            let pos = best.partition_point(|(x, _)| *x >= s);
-            best.insert(pos, (s, id));
-            best.truncate(k);
+        if !sids.is_empty() {
+            sym_top.push(s, sids);
+        }
+        if !fids.is_empty() {
+            file_top.push(s, fids);
         }
     }
-    let top = best.first().map_or(0.0, |b| b.0);
-    Ok(best
-        .into_iter()
-        .filter(|(s, _)| *s > 0.25 && *s >= top - band)
-        .map(|(_, id)| id)
-        .collect())
+    Ok((sym_top.finish(), file_top.finish()))
 }
 
 /// Hits each of a record search's lists holds when they are fused. Fixed,
@@ -237,7 +401,7 @@ pub fn search_records(
         if let Some(qv) = &qv {
             lists.push(vsearch(
                 store,
-                "SELECT r.rid, e.v FROM recs r JOIN emb e ON e.h=r.eh WHERE r.active=1",
+                "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
                 qv,
                 depth,
                 0.12,
@@ -658,20 +822,9 @@ fn build(
             lists.push(fts(store, "sym_fts", &q, 40)?);
         }
         if let Some(qv) = &qvec {
-            lists.push(vsearch(
-                store,
-                "SELECT s.id, e.v FROM syms s JOIN emb e ON e.h=s.eh",
-                qv,
-                40,
-                0.25,
-            )?);
-            file_hits = vsearch(
-                store,
-                "SELECT f.id, e.v FROM files f JOIN emb e ON e.h=f.eh",
-                qv,
-                8,
-                0.2,
-            )?;
+            let (sh, fh) = vsearch_code(store, qv, 40, 0.25, 8, 0.2)?;
+            lists.push(sh);
+            file_hits = fh;
         }
         sym_hits = rrf(&lists).into_iter().take(30).map(|(id, _)| id).collect();
     }
@@ -1247,5 +1400,183 @@ mod tests {
         let r = rrf(&[vec![1, 2, 3], vec![3, 1]]);
         assert_eq!(r[0].0, 1);
         assert_eq!(r[1].0, 3);
+    }
+
+    /// int-gc2p19#ac5: vector search scores each unique `emb` row at most once
+    /// in a single sequential pass and keeps deterministic `(score DESC, id ASC)`
+    /// tie order regardless of `emb.h` ordering.
+    #[test]
+    fn vsearch_scores_shared_vectors_once_and_preserves_tie_order() {
+        let store = Store::memory().unwrap();
+        let q = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let v_hi = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let v_mid = Vector::quantize(&[0.9, 0.1, 0.0, 0.0]);
+        // Deliberately pick emb hashes in reverse order of item ids so a
+        // sequential scan over `emb` visits larger ids before smaller ids.
+        let h_a: i64 = 100; // visited later in `emb`
+        let h_b: i64 = 10; // visited earlier in `emb`
+        let h_c: i64 = 50; // mid score
+        store
+            .conn
+            .execute("INSERT INTO emb(h, v) VALUES(?1, ?2)", params![h_a, v_hi])
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO emb(h, v) VALUES(?1, ?2)", params![h_b, v_hi])
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO emb(h, v) VALUES(?1, ?2)", params![h_c, v_mid])
+            .unwrap();
+        // Also an orphan vector that must never be scored.
+        store
+            .conn
+            .execute("INSERT INTO emb(h, v) VALUES(?1, ?2)", params![1_i64, v_hi])
+            .unwrap();
+
+        // Insert 6 active recs:
+        // rid 1, 3, 5 share h_a (v_hi); rid 2, 4 share h_b (same v_hi -> exact tie with 1,3,5!);
+        // rid 6 has h_c (v_mid).
+        for (rid, eh) in [
+            (1_i64, h_a),
+            (2, h_b),
+            (3, h_a),
+            (4, h_b),
+            (5, h_a),
+            (6, h_c),
+        ] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recs(rid, id, kind, title, body, paths, tags, links, active, hash, eh) \
+                     VALUES(?1, ?2, 'decision', 't', 'b', '[]', '[]', '[]', 1, ?1, ?3)",
+                    params![rid, format!("dec-{rid:06}"), eh],
+                )
+                .unwrap();
+        }
+
+        SCORED.set(0);
+        let top3 = vsearch(
+            &store,
+            "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
+            &q,
+            3,
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(top3, vec![1, 2, 3], "exact ties must break by ascending id");
+        assert_eq!(
+            SCORED.get(),
+            3,
+            "each unique referenced emb vector must be scored once (3 unique, not 6 rows)"
+        );
+
+        // Full depth: all 6 rows returned in exact `(score DESC, id ASC)` order.
+        SCORED.set(0);
+        let top6 = vsearch(
+            &store,
+            "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
+            &q,
+            6,
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(top6, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(SCORED.get(), 3);
+
+        // vsearch_code scores shared vectors across syms and files once in one pass.
+        store
+            .conn
+            .execute(
+                "INSERT INTO files(id, path, hash, size, mtime, lang, lines, doc, tokens, eh) \
+                 VALUES(10, 'src/a.rs', 1, 1, 1, 'rust', 1, '', X'', ?1), \
+                       (20, 'src/b.rs', 2, 1, 1, 'rust', 1, '', X'', ?2)",
+                params![h_a, h_b],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO syms(id, file, name, kind, sig, line, exported, doc, eh) \
+                 VALUES(1, 10, 'a', 'fn', 'fn a()', 1, 1, '', ?1), \
+                       (2, 20, 'b', 'fn', 'fn b()', 1, 1, '', ?2), \
+                       (3, 10, 'c', 'fn', 'fn c()', 2, 1, '', ?1)",
+                params![h_a, h_b],
+            )
+            .unwrap();
+        SCORED.set(0);
+        let (sh, fh) = vsearch_code(&store, &q, 3, 0.2, 2, 0.2).unwrap();
+        assert_eq!(sh, vec![1, 2, 3]);
+        assert_eq!(fh, vec![10, 20]);
+        assert_eq!(
+            SCORED.get(),
+            2,
+            "syms and files sharing h_a and h_b must be scored only once per unique hash"
+        );
+
+        // When `emb` is much larger than `wanted` (wanted.len() * 8 < emb_count),
+        // `vsearch` uses sorted PK lookups and returns the exact same ranking.
+        for extra in 1_000_i64..1_040 {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO emb(h, v) VALUES(?1, ?2)",
+                    params![extra, v_mid],
+                )
+                .unwrap();
+        }
+        SCORED.set(0);
+        let pk_top6 = vsearch(
+            &store,
+            "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
+            &q,
+            6,
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(pk_top6, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(SCORED.get(), 3);
+    }
+
+    #[test]
+    fn vsearch_ignores_nan_and_inf_corrupt_blobs() {
+        let store = Store::memory().unwrap();
+        let q = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let v_good = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let mut v_nan = Vec::with_capacity(8);
+        v_nan.extend_from_slice(&f32::NAN.to_le_bytes());
+        v_nan.extend_from_slice(&[127, 0, 0, 0]);
+        let mut v_inf = Vec::with_capacity(8);
+        v_inf.extend_from_slice(&f32::INFINITY.to_le_bytes());
+        v_inf.extend_from_slice(&[127, 0, 0, 0]);
+
+        for (h, v) in [(1_i64, v_nan), (2, v_inf), (3, v_good)] {
+            store
+                .conn
+                .execute("INSERT INTO emb(h, v) VALUES(?1, ?2)", params![h, v])
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO recs(rid, id, kind, title, body, paths, tags, links, active, hash, eh) \
+                     VALUES(?1, ?2, 'decision', 't', 'b', '[]', '[]', '[]', 1, ?1, ?1)",
+                    params![h, format!("dec-{h:06}")],
+                )
+                .unwrap();
+        }
+
+        let hits = vsearch(
+            &store,
+            "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
+            &q,
+            5,
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(
+            hits,
+            vec![3],
+            "corrupt NaN/+Inf blobs must not poison TopK::best[0]"
+        );
     }
 }

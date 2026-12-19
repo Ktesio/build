@@ -192,6 +192,40 @@ fn a_miss_on_the_pinned_records_fails() {
     assert!(out.contains("FLOOR recall hit@5 1/2 50% < 90%"), "{out}");
 }
 
+/// A decision replaced since the pin: the question takes either id, so the
+/// old one answers in the corpus and the new one in HEAD. A question none of
+/// whose ids the corpus holds can't be gated.
+#[test]
+fn a_replaced_decision_keeps_its_question() {
+    let r = Repo::new("replaced");
+    let set = r.path().join("scripts/bench-recall.json");
+    let mut data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&set).unwrap()).unwrap();
+    r.write(
+        ".ktesio/decisions/dec-000009.md",
+        "+++\nid = \"dec-000009\"\nkind = \"decision\"\ntitle = \"Lanterns burn colza oil\"\n\
+         created = \"2026-12-02\"\nsupersedes = [\"dec-000001\"]\n+++\n\nNo more whales.\n",
+    );
+    data["recall"][0][1] = serde_json::json!(["dec-000001", "dec-000009"]);
+    r.write("scripts/bench-recall.json", &data.to_string());
+    r.commit();
+    let (code, out, err) = r.bench(&r.path(), "1.0");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    for set in ["recall:", "live recall:"] {
+        assert!(lines(&out, set)[0].contains("hit@1 2/2 100%"), "{out}");
+    }
+
+    data["recall"][0][1] = serde_json::json!(["dec-000009"]);
+    r.write("scripts/bench-recall.json", &data.to_string());
+    r.commit();
+    let (code, out, _) = r.bench(&r.path(), "1.0");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("not in the corpus") && out.contains("dec-000009"),
+        "{out}"
+    );
+}
+
 /// int-asf52b#ac1: a checkout without the pinned commit, as CI makes, gets
 /// it from origin; one that cannot says which commit is missing.
 #[test]

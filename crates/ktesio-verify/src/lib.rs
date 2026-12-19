@@ -324,6 +324,10 @@ pub struct Changes {
     /// Staged paths with no file on disk that git does not call deleted:
     /// outside what a sparse checkout holds.
     pub sparse: Vec<String>,
+    /// All unfiltered paths reported by `git status` (including rename origins),
+    /// so `sync_with_dirty` stats every modified, staged, deleted, renamed or
+    /// untracked path while skipping clean tracked entries.
+    pub dirty: std::collections::HashSet<String>,
     /// The repo is in a git checkout. Not in one, there is no change to see.
     pub git: bool,
 }
@@ -358,9 +362,13 @@ pub fn changes(repo: &Repo) -> Result<Changes> {
         }
         // A rename no `git add` staged (its new name is only noted, with
         // `git add -N`): the old name's deletion is a change of its own.
-        if let Some(from) = from.filter(|_| xy.ends_with('R')) {
-            c.files.push(from.to_string());
+        if let Some(from) = from {
+            c.dirty.insert(from.to_string());
+            if xy.ends_with('R') {
+                c.files.push(from.to_string());
+            }
         }
+        c.dirty.insert(path.to_string());
         if xy == "??" {
             c.untracked.push(path.to_string());
         }
@@ -2452,6 +2460,7 @@ pub fn verify(
         removed,
         noted,
         sparse,
+        dirty: _,
         git: in_git,
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
