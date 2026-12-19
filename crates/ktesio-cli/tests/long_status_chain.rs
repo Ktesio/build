@@ -89,6 +89,7 @@ impl Project {
     fn ktb(&self, args: &[&str], input: &str) -> Value {
         let mut c = self
             .command(env!("CARGO_BIN_EXE_ktb"))
+            .env("GIT_TRACE2_EVENT", self.0.join("trace"))
             .args(args)
             .arg("--json")
             .stdin(Stdio::piped())
@@ -265,4 +266,52 @@ fn a_status_move_keeps_yesterdays_docs_trailers() {
     p.git(&["add", "-A"]);
     let status = p.ktb(&["status", "--left"], "");
     assert_eq!(status["left"]["done"], 1, "{status}");
+}
+
+/// int-ch1f2a#ac1: 400 aliases times five criteria exceed a Windows command line.
+#[test]
+fn many_aliases_and_checks_keep_git_arguments_short() {
+    let p = Project::new("many-criteria");
+    let checks = "writes CSV\nac2: header\nac3: body\nac4: escaping\nac5: encoding";
+    p.intent(0, &[], checks);
+    for n in 1..400 {
+        p.intent(n, &[n - 1], checks);
+    }
+    p.git(&["add", "-A"]);
+    p.git(&["commit", "-qm", "start"]);
+    let plan = json!({"intent": id(399), "tasks": [
+        {"goal": "Test CSV", "files": ["tests/export.sh"], "check": "sh tests/export.sh",
+         "acs": ["ac1", "ac2", "ac3", "ac4", "ac5"]}
+    ]});
+    let reply = p.ktb(&["plan"], &plan.to_string());
+    let task = reply["tasks"][0]["id"].as_str().unwrap();
+    p.put(
+        "tests/export.sh",
+        "# int-000000#ac1 int-000000#ac2 int-000000#ac3 int-000000#ac4 int-000000#ac5\nexit 0\n",
+    );
+    p.git(&["add", "-A"]);
+    let result = p.ktb(&["verify", task], "");
+    assert_eq!(result["pass"], true, "{result}");
+    let trace = std::fs::read_to_string(p.0.join("trace")).unwrap();
+    let mut found = false;
+    for event in trace
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+    {
+        if let Some(argv) = event["argv"].as_array()
+            && argv.iter().any(|a| a == "grep")
+            && argv.iter().any(|a| a == "--untracked")
+        {
+            found = true;
+            let len: usize = argv
+                .iter()
+                .map(|a| a.as_str().unwrap().encode_utf16().count() + 1)
+                .sum();
+            assert!(
+                len < 32_767,
+                "git grep would require at least {len} characters"
+            );
+        }
+    }
+    assert!(found, "missing citation search in Git trace");
 }

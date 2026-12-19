@@ -25,7 +25,13 @@ The reply's fields are listed in [Verify output](@/docs/agents.md#verify-output)
 
 Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the repo configures or imports it (else unittest for `tests/test*.py`), ruff, Go, Gradle and Maven. Cargo tests are scoped to the touched crates and their dependents. `[verify] detect = false` runs none of them, for a repo whose task checks already cover them. A configured command can name the paths it covers, so it runs only for a change under them: see [What a command's paths leave out](#what-a-command-s-paths-leave-out).
 
-With `require_ac_tests` (on by default), every acceptance check of the task must be cited by a test as `<intent-id>#ac1`, with no digit after it: `#ac10` does not cite `ac1`. One `git grep` finds the citations for all of a task's checks. A `docs` or `chore` task is exempt: its commit claims its checks in a `Ktesio-Checks` trailer.
+With `require_ac_tests` (on by default), cite each acceptance check in a test as `<intent-id>#ac1`. The number must match exactly. For example, `#ac10` does not cite `ac1`. A `docs` or `chore` task claims its checks in a `Ktesio-Checks` commit trailer instead.
+
+After controls finish, `verify` runs one `git grep` for all of the task's checks. If a control removes the only citation for a check, verification fails.
+
+Both `verify` and `status` ignore citations under the four top-level folders `.ktesio/`, `.agents/`, `.claude/` and `.codex/`, even with `GIT_LITERAL_PATHSPECS=1`. Inline tests and scripts count, even under paths listed in `[index] skip`.
+
+`status` reads tracked files. `verify` also searches untracked files that Git doesn't ignore. If the only citations for a required check are in changes the commit would leave out, `verify --commit` pauses and names them. This includes files present before planning and files the checks create, edit or stage. The citation requirement also applies to prose and build output, even when the separate search for added lines skips them. Stage the test with `git add` and verify again.
 
 Verify runs each applicable `coverage_cmd` every time it reaches the coverage checks. A timeout or nonzero exit blocks the commit even if the command printed `99%`. On success, the last whitespace-separated word ending in `%` must give a finite value from 0 to 100 inclusive and meet or exceed the floor. With an 80% floor, `files 50% total 80%` passes. If the output exceeds 5 MiB, verify reads only complete words in the final 4 MiB. Print the total at the end. A missing percentage or a malformed total such as `files 99% total ?%` fails.
 

@@ -28,7 +28,9 @@ const CACHE: &str = ".ktesio/cache/scan";
 
 /// `git grep` that tells "no matches" (exit 1) from a failure.
 fn grep(root: &Path, args: &[&str]) -> Result<String, GitError> {
-    let mut a = vec!["-c", "core.quotepath=off"];
+    // Full scans use :(exclude) and cache misses use :(literal). Both
+    // need Git to parse the pathspecs even under GIT_LITERAL_PATHSPECS.
+    let mut a = vec!["--no-literal-pathspecs", "-c", "core.quotepath=off"];
     a.extend(args);
     Ok(git_find(root, &a)?.unwrap_or_default())
 }
@@ -559,7 +561,7 @@ fn store(root: &Path, fp: u64, keep: &[(&str, &[&str])]) {
 }
 
 /// `p` is one of `skip` or under one.
-fn skipped(skip: &[&str], p: &str) -> bool {
+pub(crate) fn skipped(skip: &[&str], p: &str) -> bool {
     skip.iter()
         .any(|s| p == *s || p.strip_prefix(s).is_some_and(|r| r.starts_with('/')))
 }

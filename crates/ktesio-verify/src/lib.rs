@@ -629,7 +629,11 @@ fn held_back(
                     .map(move |ac| format!("{id}#{}", ktesio_model::ac_bare(ac)))
             })
             .collect();
-        let scan: Vec<&String> = code.into_iter().filter(|f| !unscanned(f)).collect();
+        let scan: Vec<&String> = code
+            .into_iter()
+            .filter(|f| !unscanned(f))
+            .filter(|f| ktesio_model::View::citation_path(f))
+            .collect();
         each_added(repo, h.born, &scan, &untracked, |f, text| {
             if needles.iter().any(|n| cites(text, n)) {
                 citing.insert(f.to_string());
@@ -724,14 +728,62 @@ fn cites(text: &str, needle: &str) -> bool {
         })
 }
 
-/// The checks no line of `text` cites, each named by its first needle:
-/// `needles[i]` holds the ways (one per id the intent had) to cite check i.
-fn uncited(text: &str, needles: &[Vec<String>]) -> Vec<String> {
-    needles
-        .iter()
-        .filter(|ns| !text.lines().any(|l| ns.iter().any(|n| cites(l, n))))
-        .filter_map(|ns| ns.first().cloned())
-        .collect()
+/// `git grep -H -z` writes path NUL text LF. A path can itself contain a
+/// newline or a check id. Only the text can cite a check.
+fn citation_lines(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        let (path, rest) = text.split_once('\0')?;
+        let (line, tail) = rest.split_once('\n').unwrap_or((rest, ""));
+        text = tail;
+        Some((path, line))
+    })
+    .filter(|(path, _)| ktesio_model::View::citation_path(path))
+}
+
+/// Outside the proposed commit, rely on unchanged evidence only. A check
+/// can create, modify or even stage a file after our initial status scan.
+fn omitted_citations<'a>(
+    repo: &Repo,
+    text: &'a str,
+    files: &[String],
+) -> Result<BTreeSet<&'a str>> {
+    let mut outside: BTreeSet<_> = citation_lines(text)
+        .map(|(path, _)| path)
+        .filter(|path| files.binary_search_by(|p| p.as_str().cmp(path)).is_err())
+        .collect();
+    if !outside.is_empty() {
+        let dirty = changes(repo)?.dirty;
+        outside.retain(|p| dirty.contains(*p));
+    }
+    Ok(outside)
+}
+
+/// Checks with no citation, and files to hold when a check's only citations
+/// are omitted changes. Each check has one needle per intent alias.
+fn uncited(
+    text: &str,
+    needles: &[Vec<String>],
+    omitted: &BTreeSet<&str>,
+) -> (Vec<String>, BTreeSet<String>) {
+    let mut missing = Vec::new();
+    let mut held = BTreeSet::new();
+    'checks: for ns in needles {
+        let mut paths = BTreeSet::new();
+        for (path, line) in citation_lines(text) {
+            if ns.iter().any(|n| cites(line, n)) {
+                if !omitted.contains(path) {
+                    continue 'checks;
+                }
+                paths.insert(path);
+            }
+        }
+        if paths.is_empty() {
+            missing.extend(ns.first().cloned());
+        } else {
+            held.extend(paths.into_iter().map(str::to_owned));
+        }
+    }
+    (missing, held)
 }
 
 /// Calls `f` with each path's added text, one at a time: an untracked
@@ -770,6 +822,7 @@ fn each_added(
     }
     let specs: Vec<String> = old.iter().map(|p| format!(":(literal){p}")).collect();
     let mut args = vec![
+        "--no-literal-pathspecs",
         "-c",
         "core.quotePath=false",
         "diff",
@@ -2157,12 +2210,23 @@ fn git_waiting_for(
     wait: std::time::Duration,
     limit: Option<std::time::Duration>,
 ) -> Result<bounded::Ended> {
+    // Staging, restoring the index and commit --only take our own
+    // :(literal) and :(exclude) pathspecs on stdin.
+    let with_magic;
+    let git_args = if args.contains(&"--pathspec-from-file=-")
+        && std::env::var_os("GIT_LITERAL_PATHSPECS").is_some()
+    {
+        with_magic = [&["--no-literal-pathspecs"][..], args].concat();
+        &with_magic[..]
+    } else {
+        args
+    };
     let t0 = Instant::now();
     let mut pause = std::time::Duration::from_millis(20);
     loop {
         let out = match limit {
-            Some(l) => bounded::run(&repo.root, args, input, l),
-            None => piped(repo, args, input).map(bounded::Ended::Done),
+            Some(l) => bounded::run(&repo.root, git_args, input, l),
+            None => piped(repo, git_args, input).map(bounded::Ended::Done),
         }
         .map_err(|e| Error::env(format!("git {}: {e}", args[0])))?;
         let out = match out {
@@ -2945,44 +3009,6 @@ pub fn verify(
             }
         }
     }
-    // Acceptance checks must each be referenced by a test, except a docs
-    // or chore task's: its commit claims them (`Ktesio-Checks:`) instead.
-    if failure.is_empty()
-        && cfg.verify.require_ac_tests
-        && !claims_checks(&t)
-        && !t.intent.is_empty()
-        && !t.acs.is_empty()
-    {
-        // A test written before a status move cites the id the intent had.
-        let ids = ktesio_model::status_aliases(&records, &t.intent);
-        let needles: Vec<Vec<String>> = t
-            .acs
-            .iter()
-            .map(|ac| {
-                let bare = ktesio_model::ac_bare(ac);
-                ids.iter().map(|id| format!("{id}#{bare}")).collect()
-            })
-            .collect();
-        // One grep for every check. `-F` also matches `#ac1` inside
-        // `#ac10`, so the lines it prints are read again with `cites`.
-        // `--no-color`: a colour code after the match hides the digit.
-        let mut args = vec!["grep", "-h", "-I", "-F", "--no-color", "--untracked"];
-        for n in needles.iter().flatten() {
-            args.extend(["-e", n.as_str()]);
-        }
-        let lines = if in_git {
-            ktesio_model::git_find(&repo.root, &args)?.unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let missing = uncited(&lines, &needles);
-        if !missing.is_empty() {
-            failure = format!(
-                "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
-                missing.join(", ")
-            );
-        }
-    }
     // Controls in scope. A warn control that fails is reported, and named
     // in the commit's `Ktesio-Warn` trailers: an accepted failure (a test
     // red until a deploy step) is recorded, never passed in silence.
@@ -3058,6 +3084,73 @@ pub fn verify(
             }
         }
     }
+    // Controls can rewrite a test. Read citations only after the last command.
+    let mut omitted_tests = BTreeSet::new();
+    // Acceptance checks must each be referenced by a test, except a docs
+    // or chore task's: its commit claims them (`Ktesio-Checks:`) instead.
+    if failure.is_empty()
+        && cfg.verify.require_ac_tests
+        && !claims_checks(&t)
+        && !t.intent.is_empty()
+        && !t.acs.is_empty()
+    {
+        // A test written before a status move cites the id the intent had.
+        let ids = ktesio_model::status_aliases(&records, &t.intent);
+        let needles: Vec<Vec<String>> = t
+            .acs
+            .iter()
+            .map(|ac| {
+                let bare = ktesio_model::ac_bare(ac);
+                ids.iter().map(|id| format!("{id}#{bare}")).collect()
+            })
+            .collect();
+        // One grep for every check. `-F` also matches `#ac1` inside
+        // `#ac10`, so the lines it prints are read again with `cites`.
+        // `--no-color`: a colour code after the match hides the digit.
+        let mut args = vec![
+            "--no-literal-pathspecs",
+            "grep",
+            "-H",
+            "-z",
+            "-I",
+            "-F",
+            "--no-color",
+            "--untracked",
+        ];
+        // A long status history multiplies aliases by criteria. Keep
+        // patterns off the command line, especially on Windows.
+        args.extend(["-f", "-"]);
+        let mut patterns = String::new();
+        for n in needles.iter().flatten() {
+            patterns.push_str(n);
+            patterns.push('\n');
+        }
+        let excludes: Vec<_> = ktesio_model::View::CITATION_EXCLUDES
+            .iter()
+            .map(|s| format!(":(exclude){s}"))
+            .collect();
+        args.extend(["--", "."]);
+        args.extend(excludes.iter().map(String::as_str));
+        let lines = if in_git {
+            ktesio_model::git_find_stdin(&repo.root, &args, patterns.as_bytes())?
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let omitted = if a.commit && !merging && !check_only {
+            omitted_citations(repo, &lines, &files)?
+        } else {
+            BTreeSet::new()
+        };
+        let (missing, held) = uncited(&lines, &needles, &omitted);
+        omitted_tests = held;
+        if !missing.is_empty() {
+            failure = format!(
+                "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
+                missing.join(", ")
+            );
+        }
+    }
     for r in out.ran.iter_mut().filter(|r| r.why.is_empty()) {
         r.why = why_ran(&r.cmd, &t, cfg, &chosen);
     }
@@ -3122,7 +3215,12 @@ pub fn verify(
     // `ktb run` never escalates or stashes over another session's edit. A
     // commit of records alone, or one no check ran for, risks only the
     // citations.
-    if failure.is_empty() && a.commit && !merging && !check_only && !unnamed.is_empty() {
+    if failure.is_empty()
+        && a.commit
+        && !merging
+        && !check_only
+        && (!unnamed.is_empty() || !omitted_tests.is_empty())
+    {
         let h = Held {
             unnamed: &unnamed,
             untracked: &untracked,
@@ -3131,7 +3229,14 @@ pub fn verify(
             checked: !records_only && !out.ran.is_empty(),
             born: head.is_some(),
         };
-        let (ran_with, citing) = held_back(repo, store, &t, h)?;
+        let (ran_with, mut citing) = held_back(repo, store, &t, h)?;
+        if !omitted_tests.is_empty() {
+            // Files written during the checks were absent from the initial status.
+            out.left_out.extend(omitted_tests.iter().cloned());
+            out.left_out.sort();
+            out.left_out.dedup();
+            citing.extend(omitted_tests);
+        }
         let held: Vec<&String> = ran_with.union(&citing).collect();
         if !held.is_empty() {
             let names: Vec<&str> = held.iter().take(8).map(|s| s.as_str()).collect();
@@ -4018,13 +4123,15 @@ mod tests {
                 .collect()
         };
         let n = needles(&["ac1", "ac10", "ac2"]);
+        let missing =
+            |text: &str, needles: &[Vec<String>]| uncited(text, needles, &BTreeSet::new()).0;
         assert_eq!(
-            uncited("/// int-new000#ac10: rows load\n", &n),
+            missing("test.rs\0/// int-new000#ac10: rows load\n", &n),
             ["int-new000#ac1", "int-new000#ac2"]
         );
-        let text = "/// int-new000#ac10\n// int-old000#ac2, int-new000#ac1.\n";
-        assert!(uncited(text, &n).is_empty());
-        assert_eq!(uncited("", &needles(&["ac3"])), ["int-new000#ac3"]);
+        let text = "test.rs\0/// int-new000#ac10\ntest.rs\0// int-old000#ac2, int-new000#ac1.\n";
+        assert!(missing(text, &n).is_empty());
+        assert_eq!(missing("", &needles(&["ac3"])), ["int-new000#ac3"]);
     }
 
     fn subject_cut(s: &str) -> String {
