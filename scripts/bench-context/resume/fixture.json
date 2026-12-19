@@ -1,0 +1,5 @@
+{
+  "goal": "Resume the stopped import task in ingest.py. Preserve the existing parse_id helper and its audit comment. Finish unique_ids(lines) using parse_id, skipping blanks and invalid rows, returning integer IDs in first-seen order without duplicates.",
+  "markers": {"ingest.py": "# Audit: retain leading-zero compatibility"},
+  "plan": {"tasks": [{"goal": "Finish unique_ids(lines) using the existing parse_id helper", "files": ["ingest.py"]}]}
+}
