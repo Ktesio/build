@@ -159,6 +159,28 @@ crates.io versions can't be replaced or deleted, only yanked. Check the version 
 
 `ktb update` takes the latest version from the crates.io index and the binary from the GitHub release, so keep crates publishing after the release, and keep the archive names (`ktb-vX.Y.Z-<target>.tar.gz`, `.zip` on Windows, holding a `ktb-vX.Y.Z-<target>/` folder) and the `SHA256SUMS` format as they are.
 
+### Check release provenance offline
+
+Run [`python3 scripts/test-provenance.py`](https://github.com/Ktesio/build/blob/main/scripts/test-provenance.py) with GitHub CLI (`gh`) on your path. It verifies the public v0.0.36 `SHA256SUMS` and matches all five archive names and digests against the signed statement. The fixtures omit the archives, so this test does not hash their contents.
+
+Both modes use [`gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify) with the same policy. For this release the arguments are:
+
+```sh
+gh attestation verify SHA256SUMS --repo Ktesio/build \
+  --signer-workflow Ktesio/build/.github/workflows/release.yml \
+  --source-ref refs/heads/main \
+  --source-digest 49bf4b7ed9e521c7b7882c59247231861341a2f4
+```
+
+- **Signed in, online.** The command above uses GitHub API access to find attestations and may fetch trust material. On 19 December 2026 a signed-in verification on macOS took 5.13 seconds. Its JSON result was identical to the offline result for this release.
+- **Signed out, offline.** From `scripts/fixtures/provenance`, append `--bundle bundle.jsonl --custom-trusted-root trusted_root.jsonl`. [Prepare both files in advance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline). Verification passed with empty home and config directories, no inherited credentials and blocked HTTP and HTTPS proxies. Changing the checksums, signature, repository, workflow, ref or commit failed, as did missing or malformed proof or roots.
+
+One macOS run measured 39,313,746 bytes for the resolved Homebrew `gh` 2.106.0 executable in either mode. The script reports local sizes in bytes. The manifest took 537, the bundle 10,910 and the root file 39,439. This test adds zero bytes to `ktb`. Installation and updates still check the downloaded checksums alone. Anyone who replaces both the archive and its checksums can pass that check.
+
+**Deployment constraints.** Existing binary installs must remain usable without adding a verifier CLI. The offline test needs `gh`, so this design remains a reference for a future verifier. Publish the pinned attestation action’s `bundle-path` output as a release sidecar. Distribute curated roots separately through a trusted channel and review rotations. Keep the existing single attestation. Obtain the expected commit independently for the requested tag and require the release workflow on `refs/heads/main` or the exact `refs/tags/<tag>` for a hand-pushed tag. Never take the expected identity from the bundle.
+
+Before unpacking, require exactly one entry for the requested tag and target’s full archive name in the verified manifest. Hash the downloaded bytes and require that exact SHA-256 digest. If verification fails or times out, install nothing and leave the current binary and repository intact. Report the failed check. Restore a compatible `gh`, refresh roots from the trusted channel or fetch the matching release files again. If a mismatch persists, report it and keep the installed version. Never fall back to checksums alone.
+
 ### Withdraw a release
 
 A fix in a new version is the first choice. When a release must not be used until then:
