@@ -1983,8 +1983,8 @@ fn briefly(cmds: &[&str]) -> String {
     names.join(", ") + &more
 }
 
-/// Why verify ran `cmd` for task `t`, for the reply; a control's check says
-/// so itself. `chosen` is what it took from `[verify] commands` for this
+/// Why verify ran `cmd` for task `t`. Controls and coverage say so
+/// themselves. `chosen` is what it took from `[verify] commands` for this
 /// change: one that its paths left out ran for a rule.
 fn why_ran(cmd: &str, t: &Task, cfg: &Config, chosen: &[String]) -> String {
     if cmd == t.check.trim() {
@@ -1996,9 +1996,6 @@ fn why_ran(cmd: &str, t: &Task, cfg: &Config, chosen: &[String]) -> String {
     for rule in &cfg.verify.rules {
         if let Some((lvl, _)) = rule.levels.iter().find(|(_, c)| *c == cmd) {
             return format!("[[verify.rules]] {} requires {lvl}", rule.path);
-        }
-        if rule.coverage_cmd == cmd {
-            return format!("[[verify.rules]] coverage floor for {}", rule.path);
         }
     }
     if cmd.starts_with("cargo test --quiet -p ") {
@@ -2962,29 +2959,54 @@ pub fn verify(
             {
                 continue;
             }
-            let (ran, text) = run_cmd(&repo.root, &rule.coverage_cmd, &settings)?;
+            let (mut ran, text) = run::coverage_cmd(&repo.root, &rule.coverage_cmd, &settings)?;
+            ran.why = format!("[[verify.rules]] coverage floor for {}", rule.path);
             if ran.timeout {
                 stopped = Some(timed_out(&ran, settings.timeout_s));
                 out.ran.push(ran);
                 failure = format!("{}: coverage command timed out", rule.path);
                 break;
             }
+            let ok = ran.ok;
             out.ran.push(ran);
-            let pct = text
-                .split(|c: char| c.is_whitespace())
-                .filter_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<f64>().ok()))
-                .next_back();
+            if !ok {
+                hopeless = run::cannot_pass(&rule.coverage_cmd, &text);
+                read_failure(&mut out.ran, &text);
+                failure = format!(
+                    "{}: coverage command failed\n{}",
+                    rule.path,
+                    log::report(&repo.root, log_name, &rule.coverage_cmd, &text)
+                );
+                break;
+            }
+            // Pick the last measurement before parsing: a malformed total
+            // must not fall back to a passing percentage for one file.
+            let Some(number) = text
+                .split_whitespace()
+                .rev()
+                .find_map(|w| w.strip_suffix('%'))
+            else {
+                failure = format!("{}: coverage command printed no percentage", rule.path);
+                break;
+            };
+            let pct = number
+                .parse::<f64>()
+                .ok()
+                .filter(|p| (0.0..=100.0).contains(p));
             match pct {
-                Some(p) if p + 1e-9 >= floor => {}
+                Some(p) if p >= floor => {}
                 Some(p) => {
                     failure = format!(
-                        "{}: coverage {p:.1}% is under the {floor:.1}% floor",
+                        "{}: coverage {p:?}% is under the {floor:?}% floor",
                         rule.path
                     );
                     break;
                 }
                 None => {
-                    failure = format!("{}: coverage command printed no percentage", rule.path);
+                    failure = format!(
+                        "{}: coverage command printed an invalid percentage (expected 0% to 100%)",
+                        rule.path
+                    );
                     break;
                 }
             }

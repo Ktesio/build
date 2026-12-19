@@ -135,7 +135,7 @@ Per-path rules, one `[[verify.rules]]` table each. A rule applies to a task when
 | `require` | `[]` | names of the test levels that must run for these files |
 | `levels` | `{}` | the command for each level name, such as `{ integration = "cargo test --test it" }`. A required level with no command fails verify |
 | `coverage` | none | the minimum line coverage, in percent |
-| `coverage_cmd` | `""` | the command that measures it. Verify reads the last percentage in its output. Both `coverage` and `coverage_cmd` must be set for the floor to apply |
+| `coverage_cmd` | `""` | the command that measures coverage. Set both `coverage` and `coverage_cmd` to enforce the floor. The command must exit with status 0. Verify reads the last whitespace-separated word ending in `%`. It must be a finite percentage from `0%` through `100%`, such as `82.5%` |
 
 ## `[guard]`
 

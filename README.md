@@ -34,7 +34,7 @@ You start a change from your agent with the `ktb-build` skill and say what you w
 
 1. **Plan.** It asks `ktb pack` for the context the change needs, splits the change into small tasks with a check each, and sends them to `ktb plan`, which picks a model tier per task.
 2. **Guard.** A choice that is costly to get wrong goes on one card, with up to 3 questions, asked with the host's question tool or shown as text. Your answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
-3. **Run.** Each task runs on its tier. `ktb verify` runs the task's check and the repo's tests, then makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
+3. **Run.** Each task runs on its tier. `ktb verify` runs the task's check and the repo's tests. If a coverage floor applies, the command must succeed and its last percentage must be valid and meet the floor. Once the checks pass, `ktb verify` makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** You get a digest: the commits made, the assumptions waiting for you and the tokens spent by tier. `ktb accept` turns an assumption into a decision; `ktb reject` lists the commits built on it.
 
 If you rewrite an intent, `ktb pack` and `ktb run` refuse tasks planned for the old requirements. Close the old slice with `ktb plan --close <slice>` and plan the new intent. Changing only the status keeps the plan usable.
