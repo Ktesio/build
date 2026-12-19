@@ -5132,7 +5132,7 @@ fn known_folders(root: &Path) -> BmadFolders {
         if !has("bmad") || has("bmad-custom") {
             continue;
         }
-        let Some(path) = relative_source(source_path(&r.meta.source)) else {
+        let Some(path) = relative_source(root, source_path(&r.meta.source)) else {
             continue;
         };
         let file = root.join(path);
@@ -6537,26 +6537,51 @@ fn source_path(source: &str) -> &str {
 
 /// Records can come from another OS. Normalize both separators and reject
 /// roots, drive prefixes and escapes before joining a source to the repo.
-fn relative_source(path: &str) -> Option<PathBuf> {
+fn relative_source(root: &Path, path: &str) -> Option<PathBuf> {
     if path.starts_with(['/', '\\']) {
         return None;
     }
     let mut rel = PathBuf::new();
+    let mut depth = 0usize;
+    let mut has_parent = false;
     for part in path.split(['/', '\\']) {
         match part {
             "" | "." => continue,
             ".." => {
-                if !rel.pop() {
-                    return None;
-                }
+                depth = depth.checked_sub(1)?;
+                has_parent = true;
             }
             _ if matches!(part.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) => {
                 return None;
             }
-            _ => rel.push(part),
+            _ => depth += 1,
+        }
+        rel.push(part);
+    }
+    if !has_parent {
+        return (depth > 0).then_some(rel);
+    }
+
+    // A link's `..` names the parent of its target. Check each step so a
+    // path cannot leave the repo and re-enter it through a later component.
+    let root = root.canonicalize().ok()?;
+    let mut dir = root.clone();
+    for part in rel.parent()?.components() {
+        dir = dir.join(part).canonicalize().ok()?;
+        if !dir.starts_with(&root) || !dir.is_dir() {
+            return None;
         }
     }
-    (!rel.as_os_str().is_empty()).then_some(rel)
+    // Only the file itself may be missing for a move. A dangling link
+    // or an unreadable directory is not evidence that the file moved.
+    let file = dir.join(rel.file_name()?);
+    let real = match file.symlink_metadata() {
+        Ok(_) => file.canonicalize().ok()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => file,
+        Err(_) => return None,
+    };
+    let path = real.strip_prefix(root).ok()?;
+    (!path.as_os_str().is_empty()).then(|| path.to_path_buf())
 }
 
 /// `body` with each pointer line that names `path`, the record's own
@@ -7615,7 +7640,7 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
             if rk != ik {
                 return None;
             }
-            let rp = relative_source(rp)?;
+            let rp = relative_source(root, rp)?;
             if rp.file_name() != iname {
                 return None;
             }
@@ -7665,7 +7690,7 @@ fn compare<'a>(root: &Path, records: &'a [Record], items: &mut Vec<Item>) -> Com
             // Only a whole-document match (not one shared section heading or
             // clarification) is evidence that the folder itself moved.
             if ik.is_empty()
-                && let Some(rp) = relative_source(source_path(&r.meta.source))
+                && let Some(rp) = relative_source(root, source_path(&r.meta.source))
             {
                 folders.insert((folder(&rp), folder(ip)));
             }
@@ -8257,7 +8282,7 @@ pub fn import_with(
             let path = if skipped.contains(path) || now_paths.contains(path) {
                 path
             } else {
-                let Some(rel) = relative_source(path) else {
+                let Some(rel) = relative_source(&repo.root, path) else {
                     return false;
                 };
                 real = c.rel(&repo.root.join(rel));

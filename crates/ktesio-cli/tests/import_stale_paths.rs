@@ -182,11 +182,104 @@ fn out_of_scope_sources_are_not_stale() {
     assert!(out["stale"].is_null(), "{out}");
 }
 
-/// int-07m5bx#ac2: a missing file outside the repo cannot supply a move.
+#[cfg(unix)]
+fn linked_archive(name: &str) -> Repo {
+    let r = Repo::new(name);
+    let root = r.0.join("repo");
+    r.put(LIVE, STORY);
+    fs::create_dir_all(root.join("team/archive")).unwrap();
+    fs::create_dir(root.join("docs")).unwrap();
+    std::os::unix::fs::symlink("../team/archive", root.join("docs/link")).unwrap();
+    r
+}
+
+/// int-07m5bx#ac2: a link followed by .. reaches the target's parent.
+#[cfg(unix)]
+#[test]
+fn parent_after_link_keeps_an_existing_story_separate() {
+    let r = linked_archive("link-parent");
+    r.put("team/stories/1-2-logout.md", STORY);
+    let source = "docs/link/../stories/1-2-logout.md";
+    assert!(r.0.join("repo").join(source).is_file());
+    r.run(&["record", "intent", "--title", "Team", "--source", source]);
+
+    for out in [
+        r.import(&["--only", LIVE, "--dry-run"]),
+        r.import(&["--only", LIVE]),
+    ] {
+        assert!(item(&out, LIVE)["old"].is_null(), "{out}");
+        assert_eq!(item(&out, LIVE)["state"], "new", "{out}");
+    }
+}
+
+/// int-07m5bx#ac2: a resolved folder with a missing file still permits a move.
+#[cfg(unix)]
+#[test]
+fn parent_after_link_allows_a_real_move() {
+    let r = linked_archive("link-moved");
+    fs::create_dir(r.0.join("repo/team/stories")).unwrap();
+    r.put(OLD, STORY);
+    let old = r.run(&[
+        "record",
+        "intent",
+        "--title",
+        "Team",
+        "--source",
+        "docs/link/../stories/1-2-logout.md",
+    ]);
+    let out = r.reimport(&["--only", LIVE]);
+    assert_eq!(item(&out, LIVE)["old"], old["id"], "{out}");
+}
+
+/// int-07m5bx#ac1: discover the skipped story in the real folder and flag its record.
+#[cfg(unix)]
+#[test]
+fn parent_after_link_finds_the_skipped_story() {
+    let r = linked_archive("link-skipped");
+    let skipped = "team/stories/1-2-logout.md";
+    r.put(skipped, REVIEW);
+    let old = r.run(&[
+        "record",
+        "intent",
+        "--title",
+        "Team",
+        "--tag",
+        "bmad",
+        "--source",
+        r"docs\link\..\stories/1-2-logout.md@Checks#abcd1234",
+    ]);
+    let out = r.reimport(&[]);
+    assert_eq!(out["skipped"], json!([skipped]), "{out}");
+    assert_eq!(out["stale"], json!([old["id"]]), "{out}");
+}
+
+/// int-07m5bx#ac2: a parent step cannot leave the repo and re-enter it.
+#[cfg(unix)]
+#[test]
+fn parent_through_link_cannot_escape_and_return() {
+    let r = Repo::new("link-escape");
+    r.put(LIVE, STORY);
+    let root = r.0.join("repo");
+    fs::create_dir(root.join("docs")).unwrap();
+    std::os::unix::fs::symlink("..", root.join("docs/link")).unwrap();
+    r.run(&[
+        "record",
+        "intent",
+        "--title",
+        "Outside",
+        "--source",
+        "docs/link/../repo/_bmad-output/stories/1-2-logout.md",
+    ]);
+    let out = r.reimport(&[]);
+    assert!(item(&out, LIVE)["old"].is_null(), "{out}");
+}
+
+/// int-07m5bx#ac2: a missing or out-of-scope parent cannot supply a move.
 #[test]
 fn out_of_scope_sources_are_not_moves() {
     for (name, path) in [
         ("escape", r"..\missing/stories/1-2-logout.md"),
+        ("missing", "docs/missing/../stories/1-2-logout.md"),
         #[cfg(unix)]
         ("drive", "C:missing/stories/1-2-logout.md"),
         #[cfg(unix)]
