@@ -6,7 +6,7 @@
 //! resume hint. Nothing here is stored outside the records, so every clone
 //! gives the same answer.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use serde::Serialize;
@@ -948,28 +948,112 @@ struct State<'a> {
     status: Option<&'a str>,
 }
 
-/// The active intent a `depends_on` id stands for: itself, or the intent
-/// that superseded it (restated with another status, rewritten), so a goal
-/// keeps its part. An id only a non-intent superseded stands for nothing.
-fn stands_for<'a>(next: &HashMap<&'a str, &'a str>, id: &'a str) -> &'a str {
-    let mut at = id;
-    for _ in 0..16 {
-        match next.get(at) {
-            Some(n) => at = n,
-            None => break,
+/// Direct successors, chosen *before* testing for rewrites. Looking only at
+/// the final head loses the chosen branch when two forks rejoin.
+struct History<'a> {
+    by_id: HashMap<&'a str, &'a Record>,
+    next: HashMap<&'a str, &'a Record>,
+}
+
+impl<'a> History<'a> {
+    fn new(records: impl Iterator<Item = &'a Record>) -> Self {
+        let mut by_id = HashMap::new();
+        let mut next: HashMap<&str, &Record> = HashMap::new();
+        for r in records {
+            by_id.insert(r.meta.id.as_str(), r);
+            // Same fork rule as crate::heads (dec-9f1y6f).
+            let key = |r: &'a Record| (&r.meta.created, &r.meta.id);
+            for old in &r.meta.supersedes {
+                if old != &r.meta.id && next.get(old.as_str()).is_none_or(|n| key(n) < key(r)) {
+                    next.insert(old.as_str(), r);
+                }
+            }
+        }
+        Self { by_id, next }
+    }
+
+    fn intents(records: &'a [Record]) -> Self {
+        Self::new(records.iter().filter(|r| r.meta.kind == Kind::Intent))
+    }
+
+    /// Visit each selected predecessor once. Once a body changes, no
+    /// earlier citation reaches this head, even if the body changes back.
+    fn walk(&self, head: &'a Record, mut visit: impl FnMut(&'a str, bool)) {
+        if head.meta.supersedes.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::from([head.meta.id.as_str()]);
+        let mut queue = VecDeque::from([(head, true)]);
+        while let Some((at, same)) = queue.pop_front() {
+            for id in &at.meta.supersedes {
+                if self
+                    .next
+                    .get(id.as_str())
+                    .is_none_or(|n| n.meta.id != at.meta.id)
+                    || !seen.insert(id.as_str())
+                {
+                    continue;
+                }
+                let Some(&old) = self.by_id.get(id.as_str()) else {
+                    visit(id, false);
+                    continue;
+                };
+                let carries = same
+                    && old.meta.kind == Kind::Intent
+                    && at.meta.kind == Kind::Intent
+                    && crate::moves::same_intent(old, at);
+                visit(id, carries);
+                queue.push_back((old, carries));
+            }
         }
     }
-    at
+
+    /// Walks from distinct ends are disjoint. A cycle has no end.
+    fn heads(&self, mut visit: impl FnMut(&'a str, &'a Record, bool)) {
+        for (&id, &head) in &self.by_id {
+            if !self.next.contains_key(id) {
+                self.walk(head, |old, same| visit(old, head, same));
+            }
+        }
+    }
+
+    /// The chosen end, and whether the whole path kept the same intent.
+    fn resolve(&self, id: &str) -> Option<(&'a str, bool)> {
+        self.next.get(id)?;
+        let mut result = None;
+        self.heads(|old, head, same| {
+            if old == id {
+                result = Some((head.meta.id.as_str(), same));
+            }
+        });
+        result
+    }
+}
+
+impl Record {
+    /// Superseded ids to report in `check`, with the live record to cite.
+    /// Unlike slice tracking this follows replacements of every kind.
+    pub fn stale_citation_heads(records: &[Self]) -> HashMap<&str, &Self> {
+        let mut heads = HashMap::new();
+        History::new(records.iter()).heads(|old, head, same| {
+            if !same {
+                heads.insert(old, head);
+            }
+        });
+        heads
+    }
+}
+
+fn stands_for<'a>(heads: &HashMap<&'a str, &'a str>, id: &'a str) -> &'a str {
+    heads.get(id).copied().unwrap_or(id)
 }
 
 /// The active intent `id` stands for among `records`: itself, or the
 /// intent that superseded it.
 pub fn live_intent<'a>(records: &'a [Record], id: &'a str) -> &'a str {
-    let intents: Vec<&Record> = records
-        .iter()
-        .filter(|r| r.meta.kind == Kind::Intent)
-        .collect();
-    stands_for(&successors(&intents), id)
+    History::intents(records)
+        .resolve(id)
+        .map_or(id, |(live, _)| live)
 }
 
 /// The live intent `id` stands for when it says what `id` says but for its
@@ -977,14 +1061,8 @@ pub fn live_intent<'a>(records: &'a [Record], id: &'a str) -> &'a str {
 /// [`crate::moves::same_intent`] reads it); else `id` itself. A slice
 /// follows its intent to this id (#265).
 pub fn status_head<'a>(records: &'a [Record], id: &'a str) -> &'a str {
-    let head = live_intent(records, id);
-    let find = |x: &str| {
-        records
-            .iter()
-            .find(|r| r.meta.id == x && r.meta.kind == Kind::Intent)
-    };
-    match (find(id), find(head)) {
-        (Some(a), Some(b)) if head != id && crate::moves::same_intent(a, b) => head,
+    match History::intents(records).resolve(id) {
+        Some((live, true)) => live,
         _ => id,
     }
 }
@@ -996,49 +1074,35 @@ pub fn status_head<'a>(records: &'a [Record], id: &'a str) -> &'a str {
 /// it and fires no move on it (dec-vyps42, dec-1tvwj2). `None` for an
 /// intent that is live, only moved by status, or replaced by a non-intent.
 pub fn stranded<'a>(records: &'a [Record], id: &'a str) -> Option<&'a str> {
-    let head = status_head(records, id);
-    let is_intent = |x: &str| {
-        records
+    let history = History::intents(records);
+    history.by_id.get(id)?;
+    let (live, same) = history.resolve(id)?;
+    (!same
+        && !records
             .iter()
-            .any(|r| r.meta.id == x && r.meta.kind == Kind::Intent)
-    };
-    if head.is_empty() || !is_intent(head) {
-        return None;
-    }
-    let live = live_intent(records, head);
-    let active = !records
-        .iter()
-        .any(|r| r.meta.supersedes.iter().any(|s| s == live));
-    (live != head && active && is_intent(live)).then_some(live)
+            .any(|r| r.meta.supersedes.iter().any(|s| s == live)))
+    .then_some(live)
 }
 
 /// `id` and the intents it superseded, back along `supersedes`, that say
 /// what it says but for their status: the ids a citation of its checks may
 /// name.
 pub fn status_aliases(records: &[Record], id: &str) -> Vec<String> {
-    let by_id: HashMap<&str, &Record> = records
-        .iter()
-        .filter(|r| r.meta.kind == Kind::Intent)
-        .map(|r| (r.meta.id.as_str(), r))
-        .collect();
     let mut ids = vec![id.to_string()];
-    let Some(&head) = by_id.get(id) else {
+    let history = History::intents(records);
+    let Some(&head) = history.by_id.get(id) else {
         return ids;
     };
-    let mut i = 0;
-    while i < ids.len() && ids.len() < 16 {
-        let at = by_id.get(ids[i].as_str()).copied();
-        for old in at
-            .into_iter()
-            .flat_map(|r| &r.meta.supersedes)
-            .filter_map(|s| by_id.get(s.as_str()))
-        {
-            if crate::moves::same_intent(old, head) && !ids.contains(&old.meta.id) {
-                ids.push(old.meta.id.clone());
-            }
-        }
-        i += 1;
+    // A stranded slice can still cite its own earlier status moves, but
+    // an id in a cycle (or leading into one) stands only for itself.
+    if history.next.contains_key(id) && history.resolve(id).is_none() {
+        return ids;
     }
+    history.walk(head, |old, same| {
+        if same {
+            ids.push(old.to_string());
+        }
+    });
     ids
 }
 
@@ -1066,21 +1130,6 @@ pub fn done_and_built(root: &Path, records: &[Record]) -> (HashSet<String>, Hash
             .collect()
     };
     (of(|s| s.done), of(|s| s.built))
-}
-
-/// Superseded intent id -> the live intent at the end of its chain, as
-/// [`crate::heads`] reads it among intents (the newer of two on a fork).
-fn successors<'a>(intents: &[&'a Record]) -> HashMap<&'a str, &'a str> {
-    let heads = crate::record::heads(intents.iter().copied());
-    let ids: HashMap<&str, &'a str> = intents
-        .iter()
-        .map(|r| (r.meta.id.as_str(), r.meta.id.as_str()))
-        .collect();
-    intents
-        .iter()
-        .flat_map(|r| r.meta.supersedes.iter())
-        .filter_map(|s| Some((s.as_str(), *ids.get(heads.get(s.as_str())?.as_str())?)))
-        .collect()
 }
 
 /// Active intents in build order: depth first from the intents nothing
@@ -1158,6 +1207,8 @@ pub struct ProgressArgs<'a> {
 struct Graph<'a> {
     /// Active intents in build order, with their state.
     st: Vec<State<'a>>,
+    /// Slice intent -> (live intent, every change was status-only).
+    slice_heads: HashMap<&'a str, (&'a str, bool)>,
     done_of: HashMap<&'a str, bool>,
     ids: HashSet<&'a str>,
     empty: bool,
@@ -1208,58 +1259,46 @@ fn graph_at<'a>(
         .iter()
         .filter(|r| r.meta.kind == Kind::Intent && !gone.contains(r.meta.id.as_str()))
         .collect();
-    let all_intents: Vec<&Record> = records
-        .iter()
-        .filter(|r| r.meta.kind == Kind::Intent)
-        .collect();
-    let next_of = successors(&all_intents);
+    let mut next_of = HashMap::new();
+    let mut aliases: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut slice_heads = HashMap::new();
+    let history = History::intents(records);
+    history.heads(|old, head, same| {
+        let head = head.meta.id.as_str();
+        next_of.insert(old, head);
+        if history.by_id.contains_key(old) && (same || !gone.contains(head)) {
+            slice_heads.insert(old, (head, same));
+        }
+        if same {
+            aliases.entry(head).or_insert_with(|| vec![head]).push(old);
+        }
+    });
     let cfg = Config::load(root).unwrap_or_default();
     let statuses = Statuses::of(&cfg);
-    // An intent restated word for word (another status, the same body but
-    // for its own status lines) is the same intent under a new id: what
-    // cited or built the old id still counts. A rewrite with another body
-    // starts from nothing.
-    let by_id: HashMap<&str, &Record> = all_intents
-        .iter()
-        .map(|r| (r.meta.id.as_str(), *r))
-        .collect();
-    let same_as = |r: &'a Record| -> Vec<&'a str> {
-        let mut ids = vec![r.meta.id.as_str()];
-        let mut i = 0;
-        while i < ids.len() && ids.len() < 16 {
-            let at = by_id[ids[i]];
-            for old in at
-                .meta
-                .supersedes
-                .iter()
-                .filter_map(|s| by_id.get(s.as_str()))
-            {
-                if crate::moves::same_intent(old, r) && !ids.contains(&old.meta.id.as_str()) {
-                    ids.push(old.meta.id.as_str());
-                }
-            }
-            i += 1;
-        }
-        ids
-    };
     let empty = intents.is_empty();
-    // Any undated intent walks all history, so none of its commits is missed.
-    let since = if intents.iter().all(|r| is_date(&r.meta.created)) {
-        intents
-            .iter()
-            .map(|r| r.meta.created.as_str())
-            .min()
-            .unwrap_or("")
-    } else {
-        ""
-    };
+    // A status-only predecessor may have been built before any live
+    // intent existed. An undated one must leave the log unbounded.
+    let since = intents
+        .iter()
+        .copied()
+        .chain(
+            aliases
+                .values()
+                .flatten()
+                .filter_map(|id| history.by_id.get(id).copied()),
+        )
+        .map(|r| r.meta.created.as_str())
+        .map(|d| if is_date(d) { d } else { "" })
+        .min()
+        .unwrap_or("");
     // The grep and the log run at once: the grep is most of the time.
     let rev = match view {
         View::Rev(r) => Some(r),
         View::Work { .. } | View::Staged { .. } => None,
     };
     let (scanned, logged) = std::thread::scope(|s| {
-        let log = (!empty).then(|| s.spawn(|| built(root, since, rev, &cfg.trackers, &by_id)));
+        let log =
+            (!empty).then(|| s.spawn(|| built(root, since, rev, &cfg.trackers, &history.by_id)));
         let scanned = match (rev, view) {
             (Some(r), _) => scan_rev(root, r),
             (None, View::Staged { .. }) => scan_staged(root),
@@ -1276,7 +1315,7 @@ fn graph_at<'a>(
     let (mut built, mut claimed) = logged.map_err(|e| git = Some(e)).unwrap_or_default();
     if let View::Work { msg } | View::Staged { msg } = view {
         // The commit about to be made counts as made.
-        trailers(&cfg.trackers, &by_id, msg, &mut built, &mut claimed);
+        trailers(&cfg.trackers, &history.by_id, msg, &mut built, &mut claimed);
     }
     cited.extend(claimed);
 
@@ -1288,7 +1327,9 @@ fn graph_at<'a>(
     for r in &ordered {
         let id = r.meta.id.as_str();
         let acs = acs_of(&r.body);
-        let same = same_as(r);
+        let same = aliases
+            .get(id)
+            .map_or(std::slice::from_ref(&id), Vec::as_slice);
         let missing: Vec<String> = acs
             .iter()
             .filter(|ac| !same.iter().any(|i| cited.contains(&format!("{i}#{ac}"))))
@@ -1352,6 +1393,7 @@ fn graph_at<'a>(
     }
     Graph {
         st,
+        slice_heads,
         done_of,
         ids,
         empty,
@@ -1499,10 +1541,13 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
     // not (all stopped or failed): nothing else would show it. Others need
     // a task to run. Only the newest such slice is considered.
     let followed = |mut s: OpenSlice| {
-        s.intent = status_head(records, &s.intent).to_string();
-        if let Some(live) = stranded(records, &s.intent) {
-            s.stranded = true;
-            s.live = live.to_string();
+        match g.slice_heads.get(s.intent.as_str()) {
+            Some(&(head, true)) => s.intent = head.to_string(),
+            Some(&(live, false)) => {
+                s.stranded = true;
+                s.live = live.to_string();
+            }
+            None => {}
         }
         s
     };

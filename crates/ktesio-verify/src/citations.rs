@@ -2,9 +2,9 @@
 //! record id (`Story: int-xxxxxx`, `per dec-xxxxxx`), with the live head
 //! to cite instead. One pass over each file's bytes; no index, no thread.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
-use ktesio_model::{Config, Kind, Record, Repo, changelog, git, heads, path_matches, same_intent};
+use ktesio_model::{Config, Record, Repo, changelog, git, path_matches};
 
 use crate::check::{Finding, f, ref_doc};
 
@@ -107,58 +107,13 @@ fn cited<'a>(text: &'a [u8], want: &dyn Fn(&str) -> bool) -> Vec<(&'a str, usize
     out
 }
 
-/// Superseded intent ids whose live head says the same but for its status
-/// (`--state`, a move): every step from the id to the head kept the body,
-/// as `status` counts them. A citation of one still holds.
-fn restated<'a>(
-    heads: &HashMap<String, String>,
-    by_id: &HashMap<&'a str, &'a Record>,
-) -> BTreeSet<&'a str> {
-    let mut out = BTreeSet::new();
-    let live: BTreeSet<&str> = heads.values().map(String::as_str).collect();
-    for head in live {
-        let Some(&h) = by_id.get(head) else {
-            continue;
-        };
-        if h.meta.kind != Kind::Intent {
-            continue;
-        }
-        // Back along `supersedes`, through intents that say what the head says.
-        let mut ids: Vec<&Record> = vec![h];
-        let mut i = 0;
-        while i < ids.len() {
-            for old in ids[i]
-                .meta
-                .supersedes
-                .iter()
-                .filter_map(|s| by_id.get(s.as_str()))
-            {
-                if old.meta.kind == Kind::Intent
-                    && same_intent(old, h)
-                    && !ids.iter().any(|r| r.meta.id == old.meta.id)
-                {
-                    ids.push(old);
-                }
-            }
-            i += 1;
-        }
-        out.extend(
-            ids[1..]
-                .iter()
-                .map(|r| r.meta.id.as_str())
-                .filter(|id| heads.get(*id).is_some_and(|x| x == head)),
-        );
-    }
-    out
-}
-
 /// `stale-citation` findings: one per file that cites a superseded record,
 /// naming each id with its first line and its live head. `--all` reads
 /// every tracked file; by default, the files changed since `HEAD`, and
 /// every tracked file for ids whose head is a record changed since `HEAD`
 /// (a re-import or a restatement not yet committed). An intent restated
-/// only in status is not superseded here ([`restated`]). Left out: `.ktesio/`,
-/// documents a record was imported from or names in `ref` (editing them
+/// only in status is not superseded here ([`Record::stale_citation_heads`]).
+/// Left out: `.ktesio/`, documents a record was imported from or names in `ref` (editing them
 /// would make that record `source-changed` or `ref-changed`), dated
 /// documents and changelogs, `[check] keep_citations`, symlinks, binary
 /// files and files over `[index] max_file_kb`.
@@ -169,10 +124,7 @@ pub(crate) fn stale_citations(
     changed: &[String],
     all: bool,
 ) -> ktesio_model::Result<Vec<Finding>> {
-    let by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.meta.id.as_str(), r)).collect();
-    let mut heads = heads(records);
-    let same = restated(&heads, &by_id);
-    heads.retain(|old, _| !same.contains(old.as_str()));
+    let heads = Record::stale_citation_heads(records);
     if heads.is_empty() {
         return Ok(Vec::new());
     }
@@ -180,12 +132,8 @@ pub(crate) fn stale_citations(
     // Ids whose head is a record changed since `HEAD`.
     let fresh: BTreeSet<&str> = heads
         .iter()
-        .filter(|(_, h)| {
-            by_id
-                .get(h.as_str())
-                .is_some_and(|r| changed_set.contains(r.path.as_str()))
-        })
-        .map(|(old, _)| old.as_str())
+        .filter(|(_, h)| changed_set.contains(h.path.as_str()))
+        .map(|(&old, _)| old)
         .collect();
     let mut files: BTreeSet<String> = changed.iter().cloned().collect();
     if all || !fresh.is_empty() {
@@ -251,7 +199,7 @@ pub(crate) fn stale_citations(
         let also: Vec<String> = hits[1..]
             .iter()
             .take(SHOWN - 1)
-            .map(|(id, line)| format!("; {id} (line {line}), now {}", heads[*id]))
+            .map(|(id, line)| format!("; {id} (line {line}), now {}", heads[*id].meta.id))
             .collect();
         let more = if hits.len() > SHOWN {
             format!("; and {} more", hits.len() - SHOWN)
@@ -260,9 +208,8 @@ pub(crate) fn stale_citations(
         };
         let mut live: BTreeMap<&str, &Record> = BTreeMap::new();
         for (id, _) in &hits {
-            if let Some(r) = by_id.get(heads[*id].as_str()) {
-                live.insert(r.meta.id.as_str(), r);
-            }
+            let r = heads[*id];
+            live.insert(r.meta.id.as_str(), r);
         }
         let mut hit = f(
             "stale-citation",
@@ -270,7 +217,7 @@ pub(crate) fn stale_citations(
             first,
             format!(
                 "{path}:{line} cites {first}, now {}{}{more}; cite the live ids, or list the file in `[check] keep_citations`",
-                heads[first],
+                heads[first].meta.id,
                 also.concat()
             ),
         )

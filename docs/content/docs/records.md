@@ -134,6 +134,10 @@ The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make i
 
 Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites, unless it is a `docs` or `chore` task: its commit's `Ktesio-Checks:` trailer cites them. `plan` takes checks as `ac1` or `<intent-id>#ac1` of the plan's own intent (or one it superseded), and refuses ones the intent doesn't list and ones that name another intent.
 
+A test can keep citing the original ID through any number of status changes. For example, after a move to review and back to in-progress, the task pack shows the latest ID, and `status`, `check` and `verify` still accept the original citation. A change to the body beyond its status starts a new history for citations and leaves the old slice on its original intent. Restoring the old wording later does not restore its evidence.
+
+When two intents replace the same one, only the newer successor (by `created`, then ID) can inherit the old citation. Ktesio Build checks each step on that branch, even if the branches later merge. A chain that loops has no live end to inherit citations.
+
 A **goal** is an intent with `depends_on` links to other intents, its parts. The links are in build order. `ktb-shape` writes one for a broad ask such as "prepare the release", and `status` reports its progress. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
 
 ## Drift
