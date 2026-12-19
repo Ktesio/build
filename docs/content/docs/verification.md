@@ -121,7 +121,9 @@ Verify ends each task commit with these trailers:
 | `Ktesio-Warn` | one line for each `warn` control that failed, by id. A merge gets it too, in the trailer block git's message ends with. See [A test red by design](#a-test-red-by-design) |
 | the tracker reference | the intent's `ref`, when `[trackers] trailers = true`. The line is `Refs {ref}` unless `[trackers] trailer` sets another format |
 
-When squashing commits, leave a blank line after the subject or body and keep the trailers together in the final paragraph. AI credits such as `Assisted-by:` and `Co-Authored-By:` and the configured tracker line can share that paragraph. Subjects, prose, fenced examples and earlier paragraphs supply no build evidence. Give each task, intent and assumption its own trailer line with the exact ID and no extra text.
+When squashing commits, leave a blank line after the subject or body and keep the trailers together in the final paragraph. AI credits such as `Assisted-by:` and `Co-Authored-By:` and the configured tracker line can share that paragraph. A sign-off beside prose does not make the paragraph count. Subjects, fenced examples and earlier paragraphs supply no build evidence. Give each task, intent and assumption its own trailer line with the exact ID and no extra text.
+
+With `trailer = "{ref}"`, a reference containing spaces, such as `docs/prd.md@FR-56: Refunds`, must match the `ref` of an intent named by a `Ktesio-Intent:` trailer in that paragraph.
 
 - `digest` lists a commit once under its first valid `Ktesio-Task:` ID. It keeps all valid `Ktesio-Assumption:` lines in order. Free-text commits without a task stay out of the list.
 - For each assumption, `digest` counts the commit once and `reject` lists it once, even when the same ID appears twice.
@@ -135,7 +137,7 @@ A revert made by `ktb reject --revert` carries `Ktesio-Rejected`, `Ktesio-Decisi
 ktb verify tsk-… --commit --message "fix(pay): round fees half up"
 ```
 
-`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added. When git reads your message's last paragraph as trailers (such as `Co-Authored-By:`, by `git interpret-trailers` rules), they join that block after yours. Otherwise they start a paragraph of their own. A message needs `--commit`. During a merge it replaces the message git wrote, and the only trailer is `Ktesio-Warn`.
+`--message TEXT` commits under your message. The short form is `-m TEXT`, `--message -` reads the message from stdin, and the MCP field is `message`. Its first line is the subject and the rest is the body, taken as given. The trailers above are still added. They follow your trailers in the same paragraph when Git recognizes the block and it contains only supported lines, such as `Co-Authored-By:` or `Closes #193` beside a sign-off. Otherwise they start a paragraph of their own. A message needs `--commit`. During a merge it replaces the message git wrote, and the only trailer is `Ktesio-Warn`.
 
 ## Records-only commits
 

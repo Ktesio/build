@@ -510,7 +510,9 @@ fn has_separator(line: &str) -> bool {
 /// and at least a quarter of its lines are trailers. A line that opens with
 /// a space continues the trailer above it; `#` lines are comments. git's
 /// default settings are assumed (`core.commentChar`, `trailer.*`).
-fn trailer_block(message: &str, trackers: Option<&Trackers>) -> bool {
+/// Limit Git's sign-off exception to known footer forms. Otherwise a
+/// signed prose example could even make reject --revert undo this commit.
+fn trailer_block(message: &str, tracker_line: impl Fn(&str) -> bool) -> bool {
     const GIT_WRITES: [&str; 2] = ["Signed-off-by: ", "(cherry picked from commit "];
     // git's `isspace`: no form feed or vertical tab.
     let blank = |l: &str| l.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
@@ -531,17 +533,30 @@ fn trailer_block(message: &str, trackers: Option<&Trackers>) -> bool {
                 git_line = true;
                 trailers += 1;
                 held = 0;
-            } else if has_separator(l) || trackers.is_some_and(|t| t.tracker_line(l)) {
+            } else if has_separator(l) || tracker_line(l) {
                 trailers += 1;
                 held = 0;
             } else if l.starts_with([' ', '\t', '\r']) {
                 held += 1;
-            } else {
+            } else if issue_line(l) || l.starts_with("BREAKING CHANGE: ") {
                 others += 1 + std::mem::take(&mut held);
+            } else {
+                return false;
             }
         }
     }
     false
+}
+
+/// Keep ordinary issue references readable after a config change.
+fn issue_line(line: &str) -> bool {
+    line.strip_prefix("Refs ")
+        .is_some_and(|r| !r.is_empty() && !r.contains(char::is_whitespace))
+        || line.split_once(" #").is_some_and(|(verb, n)| {
+            matches!(verb, "Closes" | "Fixes" | "Resolves")
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// The final paragraph after the subject. A blank line in an unclosed
@@ -580,32 +595,48 @@ fn footer(message: &str) -> &str {
 
 /// A prose label or Markdown example can look like a trailer to Git.
 /// Never join generated evidence to a paragraph the reader would ignore.
-fn example_line(line: &str) -> bool {
-    let text = line.trim_ascii();
-    text.starts_with("```")
-        || text.starts_with("~~~")
-        || (text.starts_with("##") && text.trim_start_matches('#').starts_with([' ', '\t']))
-        || line.split_once(':').is_some_and(|(key, value)| {
+fn example_block(block: &str) -> bool {
+    let mut lines = block.lines().peekable();
+    while let Some(line) = lines.next() {
+        let text = line.trim_ascii();
+        if text.starts_with("```")
+            || text.starts_with("~~~")
+            || (text.starts_with("##") && text.trim_start_matches('#').starts_with([' ', '\t']))
+        {
+            return true;
+        }
+        // A label introducing a credit belongs to the credit block. Keep
+        // the sign-off visible to Git when verify appends its own trailers.
+        if line.split_once(':').is_some_and(|(key, value)| {
             value.trim_ascii().is_empty() && !key.contains('-') && has_separator(line)
-        })
+        }) && !lines.peek().is_some_and(|next| {
+            next.split_once(':').is_some_and(|(key, value)| {
+                key.to_ascii_lowercase().ends_with("-by") && !value.trim_ascii().is_empty()
+            })
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 impl Trackers {
     /// Whether verify can append its trailers to the caller's final paragraph.
     /// Use Git's rules before adding any configured tracker reference.
     pub fn ends_in_trailers(message: &str) -> bool {
-        trailer_block(message, None) && !footer(message).lines().any(example_line)
+        trailer_block(message, |_| false) && !example_block(footer(message))
     }
 
     /// Git drops a whole trailer block beside a line like `Refs ABC-12`.
     /// Read the same block for digest, rollback, and progress (including a
     /// pending commit), accepting tracker references alongside token headers.
-    pub fn build_trailers<'a>(&self, message: &'a str) -> Vec<(&'a str, &'a str)> {
+    pub fn build_trailers<'a>(
+        &self,
+        message: &'a str,
+        intents: &HashMap<&str, &Record>,
+    ) -> Vec<(&'a str, &'a str)> {
         let block = footer(message);
-        if block.is_empty()
-            || !trailer_block(message, Some(self))
-            || block.lines().any(example_line)
-        {
+        if block.is_empty() || example_block(block) {
             return Vec::new();
         }
         let mut evidence = Vec::new();
@@ -630,19 +661,19 @@ impl Trackers {
                 evidence.push((key, value));
             }
         }
+        if !trailer_block(message, |line| self.tracker_line(line, &evidence, intents)) {
+            return Vec::new();
+        }
         evidence
     }
 
-    fn tracker_line(&self, line: &str) -> bool {
-        // A reference can include a heading with spaces (docs/prd.md@FR-56: Refunds).
-        // Keep ordinary issue references readable after a config change.
-        if line
-            .strip_prefix("Refs ")
-            .is_some_and(|r| !r.is_empty() && !r.contains(char::is_whitespace))
-            || line
-                .strip_prefix("Closes #")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        {
+    fn tracker_line(
+        &self,
+        line: &str,
+        evidence: &[(&str, &str)],
+        intents: &HashMap<&str, &Record>,
+    ) -> bool {
+        if issue_line(line) {
             return true;
         }
         if !self.trailers {
@@ -653,14 +684,19 @@ impl Trackers {
         } else {
             &self.trailer
         };
+        // A bare placeholder has no distinguishing prefix or suffix. Match
+        // a heading with spaces only for a valid intent trailer in this block.
+        if format == "{ref}" && line.contains(char::is_whitespace) {
+            return evidence.iter().any(|&(key, id)| {
+                key == "Ktesio-Intent" && intents.get(id).is_some_and(|r| r.meta.tracker == line)
+            });
+        }
         let Some((before, after)) = format.split_once("{ref}") else {
             return line == format;
         };
         line.strip_prefix(before)
             .and_then(|v| v.strip_suffix(after))
-            .is_some_and(|r| {
-                !r.trim().is_empty() && (format != "{ref}" || !r.contains(char::is_whitespace))
-            })
+            .is_some_and(|r| !r.trim().is_empty())
     }
 }
 
@@ -672,6 +708,7 @@ fn built(
     since: &str,
     rev: Option<&str>,
     trackers: &Trackers,
+    intents: &HashMap<&str, &Record>,
 ) -> Result<(HashSet<String>, HashSet<String>), GitError> {
     // A bare date means that day at the current time to git: start at
     // UTC midnight, the day `created` is written in.
@@ -691,7 +728,7 @@ fn built(
     let out = git_history(root, &args)?;
     let (mut ids, mut claimed) = (HashSet::new(), HashSet::new());
     for msg in out.split_terminator('\0') {
-        trailers(trackers, msg, &mut ids, &mut claimed);
+        trailers(trackers, intents, msg, &mut ids, &mut claimed);
     }
     Ok((ids, claimed))
 }
@@ -699,11 +736,12 @@ fn built(
 /// `Ktesio-Intent:` ids and `Ktesio-Checks:` citations in trailer lines.
 fn trailers(
     trackers: &Trackers,
+    intents: &HashMap<&str, &Record>,
     msg: &str,
     ids: &mut HashSet<String>,
     claimed: &mut HashSet<String>,
 ) {
-    for (key, value) in trackers.build_trailers(msg) {
+    for (key, value) in trackers.build_trailers(msg, intents) {
         match key {
             "Ktesio-Intent" => {
                 ids.insert(value.to_string());
@@ -1216,7 +1254,7 @@ fn graph_at<'a>(
         View::Work { .. } | View::Staged { .. } => None,
     };
     let (scanned, logged) = std::thread::scope(|s| {
-        let log = (!empty).then(|| s.spawn(|| built(root, since, rev, &cfg.trackers)));
+        let log = (!empty).then(|| s.spawn(|| built(root, since, rev, &cfg.trackers, &by_id)));
         let scanned = match (rev, view) {
             (Some(r), _) => scan_rev(root, r),
             (None, View::Staged { .. }) => scan_staged(root),
@@ -1233,7 +1271,7 @@ fn graph_at<'a>(
     let (mut built, mut claimed) = logged.map_err(|e| git = Some(e)).unwrap_or_default();
     if let View::Work { msg } | View::Staged { msg } = view {
         // The commit about to be made counts as made.
-        trailers(&cfg.trackers, msg, &mut built, &mut claimed);
+        trailers(&cfg.trackers, &by_id, msg, &mut built, &mut claimed);
     }
     cited.extend(claimed);
 

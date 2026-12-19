@@ -3998,7 +3998,7 @@ mod tests {
             ("Fix a\n\nWhy.\n\nCo-Authored-By: C\n <c@x>", true),
             ("Fix a\n\nCloses #1\nSigned-off-by: T <t@x>", true),
             (
-                "Fix a\n\nOne\nTwo\nThree\nFour\nSigned-off-by: T <t@x>",
+                "Fix a\n\nCloses #1\nFixes #2\nResolves #3\nCloses #4\nSigned-off-by: T <t@x>",
                 false,
             ),
             ("Fix a\n\nWhy.\n  \n(cherry picked from commit 0a)", true),
@@ -4014,7 +4014,10 @@ mod tests {
             ("Fix: a", false),
             ("Fix a\n\n: no token", false),
             ("Fix a\n\n folded with nothing above", false),
-            ("Fix a\n\nOne\nTwo\nThree\nSigned-off-by: T <t@x>", true),
+            (
+                "Fix a\n\nCloses #1\nFixes #2\nResolves #3\nSigned-off-by: T <t@x>",
+                true,
+            ),
             ("Fix a\n\nKey: v\n# note\nKey2: v", true),
             ("Fix a\n\nWhy it moved\n# note\nKey: v", false),
             ("Fix a\n\nWhy it moved\n folded\nKey: v", false),

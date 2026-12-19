@@ -209,7 +209,7 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
-When squashing commits, keep the [trailers](https://build.ktesio.dev/docs/verification/#commit-trailers) together in the final paragraph. `ktb digest` lists commits with a valid `Ktesio-Task:` trailer.
+When squashing commits, keep the [trailers](https://build.ktesio.dev/docs/verification/#commit-trailers) together in the final paragraph. Leave a blank line between prose and trailers, even when signing off. `ktb digest` lists commits with a valid `Ktesio-Task:` trailer.
 
 ## License
 

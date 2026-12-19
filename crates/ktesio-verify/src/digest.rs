@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ktesio_model::{Config, Error, Kind, Meta, Repo, Result, Trackers, git_history};
+use ktesio_model::{Config, Error, Kind, Meta, Record, Repo, Result, Trackers, git_history};
 use ktesio_store::Store;
 use ktesio_store::rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -215,9 +215,30 @@ fn since_arg(since: i64) -> Option<String> {
     (since > 0).then(|| format!("--since=@{since} +0000"))
 }
 
+/// Index tracker references once per walk, including superseded intents.
+struct Footers<'a> {
+    trackers: &'a Trackers,
+    intents: HashMap<&'a str, &'a Record>,
+}
+
+impl<'a> Footers<'a> {
+    fn new(trackers: &'a Trackers, records: &'a [Record]) -> Self {
+        let mut intents = HashMap::new();
+        if trackers.trailers && trackers.trailer == "{ref}" {
+            intents.extend(
+                records
+                    .iter()
+                    .filter(|r| r.meta.kind == Kind::Intent && !r.meta.tracker.is_empty())
+                    .map(|r| (r.meta.id.as_str(), r)),
+            );
+        }
+        Self { trackers, intents }
+    }
+}
+
 /// Read NUL-separated sha, subject and full message fields. The grep in
 /// each history walk only selects candidates, never evidence.
-fn parse_log<'a>(log: &'a str, trackers: &'a Trackers) -> impl Iterator<Item = Built> + 'a {
+fn parse_log<'a>(log: &'a str, footers: &'a Footers) -> impl Iterator<Item = Built> + 'a {
     let mut fields = log.split_terminator('\0');
     std::iter::from_fn(move || {
         // Skip any signature output before the sha on older git versions.
@@ -229,7 +250,7 @@ fn parse_log<'a>(log: &'a str, trackers: &'a Trackers) -> impl Iterator<Item = B
             subject: subject.to_string(),
             ..Default::default()
         };
-        for (key, value) in trackers.build_trailers(msg) {
+        for (key, value) in footers.trackers.build_trailers(msg, &footers.intents) {
             match key {
                 "Ktesio-Task" if row.task.is_empty() => row.task = value.to_string(),
                 "Ktesio-Assumption" => row.assumptions.push(value.to_string()),
@@ -242,7 +263,7 @@ fn parse_log<'a>(log: &'a str, trackers: &'a Trackers) -> impl Iterator<Item = B
 }
 
 /// Commits since `since` that carry a valid task trailer.
-fn built(repo: &Repo, trackers: &Trackers, since: i64) -> Result<Vec<Built>> {
+fn built(repo: &Repo, footers: &Footers, since: i64) -> Result<Vec<Built>> {
     let since = since_arg(since);
     let mut args = vec![
         "log",
@@ -254,14 +275,14 @@ fn built(repo: &Repo, trackers: &Trackers, since: i64) -> Result<Vec<Built>> {
     ];
     args.extend(since.as_deref());
     let log = git_history(&repo.root, &args)?;
-    Ok(parse_log(&log, trackers)
+    Ok(parse_log(&log, footers)
         .filter(|row| !row.task.is_empty())
         .collect())
 }
 
 /// One walk for all open assumptions, or for the one being settled.
 /// A repeated trailer counts once per commit in either case.
-fn assumption_commits(repo: &Repo, trackers: &Trackers, grep: &str) -> Result<Vec<Built>> {
+fn assumption_commits(repo: &Repo, footers: &Footers, grep: &str) -> Result<Vec<Built>> {
     let grep = format!("--grep={grep}");
     let log = git_history(
         &repo.root,
@@ -274,7 +295,7 @@ fn assumption_commits(repo: &Repo, trackers: &Trackers, grep: &str) -> Result<Ve
             "--format=%H%x00%s%x00%B",
         ],
     )?;
-    Ok(parse_log(&log, trackers)
+    Ok(parse_log(&log, footers)
         .filter(|row| !row.assumptions.is_empty())
         .collect())
 }
@@ -286,8 +307,14 @@ fn assumption_commits(repo: &Repo, trackers: &Trackers, grep: &str) -> Result<Ve
 /// counts for `asm`.
 pub fn rollback_list(repo: &Repo, asm: &str) -> Result<Vec<(String, String)>> {
     let cfg = Config::load(&repo.root).unwrap_or_default();
+    let records = if cfg.trackers.trailers && cfg.trackers.trailer == "{ref}" {
+        repo.load(&[Kind::Intent])?.0
+    } else {
+        Vec::new()
+    };
+    let footers = Footers::new(&cfg.trackers, &records);
     Ok(rollback_filter(
-        assumption_commits(repo, &cfg.trackers, asm)?,
+        assumption_commits(repo, &footers, asm)?,
         asm,
     ))
 }
@@ -302,9 +329,9 @@ fn rollback_filter(commits: Vec<Built>, asm: &str) -> Vec<(String, String)> {
 
 /// How many commits each assumption has built on it, by the same rule as
 /// `rollback_list`, from one walk of history rather than one per assumption.
-fn rollback_counts(repo: &Repo, trackers: &Trackers) -> Result<HashMap<String, usize>> {
+fn rollback_counts(repo: &Repo, footers: &Footers) -> Result<HashMap<String, usize>> {
     let mut n = HashMap::new();
-    for mut row in assumption_commits(repo, trackers, "Ktesio-Assumption:")? {
+    for mut row in assumption_commits(repo, footers, "Ktesio-Assumption:")? {
         row.assumptions.sort_unstable();
         row.assumptions.dedup();
         for a in row.assumptions {
@@ -323,9 +350,11 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
             None => (now() - WEEK, Start::Week),
         },
     };
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let footers = Footers::new(&cfg.trackers, &records);
     let mut out = DigestOut {
         since,
-        built: built(repo, &cfg.trackers, since)?,
+        built: built(repo, &footers, since)?,
         ..Default::default()
     };
     let drift = check(
@@ -344,7 +373,6 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
         .filter(|f| f.kind != "leash")
         .collect();
     out.drift = drift.iter().map(|f| f.msg.clone()).collect();
-    let (records, _) = repo.load(&Kind::ALL)?;
     out.statuses = ktesio_model::status_table(&repo.root, &records);
     if out.statuses.is_some() {
         out.moves = status_moves(repo, &records, since)?;
@@ -354,7 +382,7 @@ pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Re
     let counts = if waiting.is_empty() {
         HashMap::new()
     } else {
-        rollback_counts(repo, &cfg.trackers)?
+        rollback_counts(repo, &footers)?
     };
     for (id, used, leash) in waiting {
         let r = act.iter().find(|r| r.meta.id == id).expect("active");
@@ -712,7 +740,7 @@ mod tests {
     fn trailers() {
         let msg = "x\n\nKtesio-Task: tsk-111111\nKtesio-Assumption: asm-aaaaaa\nKtesio-Assumption: asm-bbbbbb\n";
         assert_eq!(
-            Trackers::default().build_trailers(msg),
+            Trackers::default().build_trailers(msg, &HashMap::new()),
             [
                 ("Ktesio-Task", "tsk-111111"),
                 ("Ktesio-Assumption", "asm-aaaaaa"),
@@ -734,7 +762,7 @@ mod tests {
              {b}\0two\0two\n\nKtesio-Assumption:  asm-xxxxxx\nKtesio-Assumption: asm-xxxxxx\n\0\
              {c}\0three\0see asm-xxxxxx\n\nKtesio-Assumption: asm-xxxxxy\n\0"
         );
-        let commits: Vec<_> = parse_log(&log, &Trackers::default()).collect();
+        let commits: Vec<_> = parse_log(&log, &Footers::new(&Trackers::default(), &[])).collect();
         assert_eq!(commits.len(), 3);
         assert_eq!(commits[0].sha, a);
         assert_eq!(commits[0].assumptions, ["asm-xxxxxx"]);

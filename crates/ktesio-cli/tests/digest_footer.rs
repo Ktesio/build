@@ -37,7 +37,16 @@ impl Repo {
         )
         .unwrap();
         for (kind, id, extra, body) in [
-            ("intent", "int-aaaaaa", "", "ac1: document it"),
+            (
+                "intent",
+                "int-aaaaaa",
+                if tracker == "{ref}" {
+                    "ref = \"docs/prd.md@FR-56: Refunds\"\n"
+                } else {
+                    ""
+                },
+                "ac1: document it",
+            ),
             (
                 "assumption",
                 "asm-aaaaaa",
@@ -83,6 +92,21 @@ impl Repo {
 
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.run(env!("CARGO_BIN_EXE_ktb"), args)).unwrap()
+    }
+
+    fn verify_docs(&self, msg: &str) -> (String, String) {
+        let plan = json!({"intent": "int-aaaaaa", "tasks": [{
+            "goal": "Document v2", "files": ["README.md"], "kind": "docs", "acs": ["ac1"]
+        }]});
+        fs::write(self.0.join("plan.json"), plan.to_string()).unwrap();
+        let p = self.json(&["plan", "--file", "../plan.json", "--json"]);
+        let task = p["tasks"][0]["id"].as_str().unwrap();
+        fs::write(self.0.join("repo/README.md"), "New arguments\n").unwrap();
+        self.git(&["add", "README.md"]);
+        let v = self.json(&["verify", task, "--commit", "--message", msg, "--json"]);
+        assert_eq!(v["next"], "done", "{v}");
+        let body = self.git(&["log", "-1", "--format=%B"]);
+        (task.to_owned(), body)
     }
 
     fn digest(&self) -> Value {
@@ -147,28 +171,24 @@ fn verify_message_round_trips_git_trailer_blocks() {
         ),
         ("empty", "Reviewed-by:"),
         ("label", "Tests:"),
+        ("signed-label", "Tests:\nSigned-off-by: T <t@example.com>"),
         ("heading", "## Review\nAssisted-by: T"),
         ("comment", "Reviewed-by: T\n# a comment:"),
+        (
+            "signed-example",
+            "The format looks like this.\nKtesio-Task: tsk-abc123\nKtesio-Assumption: asm-aaaaaa\nSigned-off-by: T <t@example.com>",
+        ),
+        ("closes", "Closes #193\nSigned-off-by: T <t@example.com>"),
         ("fixes", "Fixes #193\nSigned-off-by: T <t@example.com>"),
     ] {
         let r = Repo::new(name, "");
         r.commit("Start");
-        let plan = json!({"intent": "int-aaaaaa", "tasks": [{
-            "goal": "Document v2", "files": ["README.md"], "kind": "docs", "acs": ["ac1"]
-        }]});
-        fs::write(r.0.join("plan.json"), plan.to_string()).unwrap();
-        let p = r.json(&["plan", "--file", "../plan.json", "--json"]);
-        let task = p["tasks"][0]["id"].as_str().unwrap();
-        fs::write(r.0.join("repo/README.md"), "New arguments\n").unwrap();
-        r.git(&["add", "README.md"]);
         let msg = format!("feat!: v2\n\n{block}");
-        let v = r.json(&["verify", task, "--commit", "--message", &msg, "--json"]);
-        assert_eq!(v["next"], "done", "{v}");
-        let body = r.git(&["log", "-1", "--format=%B"]);
+        let (task, body) = r.verify_docs(&msg);
         assert!(
             body.starts_with(&format!(
                 "{msg}{}Ktesio-Task: {task}\n",
-                if matches!(name, "label" | "heading") {
+                if matches!(name, "label" | "heading" | "signed-example") {
                     "\n\n"
                 } else {
                     "\n"
@@ -182,7 +202,17 @@ fn verify_message_round_trips_git_trailer_blocks() {
             "--format=%(trailers:key=Ktesio-Task,valueonly)",
         ]);
         assert_eq!(git_task.trim(), task, "{body}");
-        assert_eq!(r.digest()["built"][0]["task"], task, "{body}");
+        if name == "signed-label" {
+            let credit = r.git(&[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Signed-off-by,valueonly)",
+            ]);
+            assert_eq!(credit.trim(), "T <t@example.com>", "{body}");
+        }
+        let d = r.digest();
+        assert_eq!(d["built"][0]["task"], task, "{body}");
+        assert_eq!(d["waiting"][0]["commits"], 0, "{body}");
         assert_eq!(
             r.json(&["status", "--left", "--json"])["left"]["done"],
             1,
@@ -243,4 +273,53 @@ fn tracker_and_credit_keep_the_docs_claim() {
         let s = r.json(&["status", "--left", "--json"]);
         assert_eq!(s["left"]["done"], 1, "{name}: {s}");
     }
+}
+
+/// int-8638wp#ac1: signing an example must never put its file in a rollback.
+#[test]
+fn signed_prose_is_not_evidence() {
+    let r = Repo::new("signed-prose", "");
+    r.commit("Start");
+    let file = r.0.join("repo/example.md");
+    fs::write(&file, "Keep this example.\n").unwrap();
+    r.git(&["add", "example.md"]);
+    r.commit(&format!(
+        "Example\n\nThe format looks like this.\nKtesio-Assumption: asm-aaaaaa\n\
+         Ktesio-Task: tsk-abc123\n{CLAIM}\nSigned-off-by: T <t@example.com>"
+    ));
+    let d = r.digest();
+    let status = r.json(&["status", "--left", "--json"]);
+    let rejected = r.json(&["reject", "asm-aaaaaa", "--note", "No", "--revert", "--json"]);
+    assert!(file.exists(), "{rejected}");
+    assert_eq!(rejected["commits"], json!([]));
+    assert_eq!(d["built"], json!([]));
+    assert_eq!(d["waiting"][0]["commits"], 0);
+    assert_eq!(status["left"]["done"], 0);
+}
+
+/// int-8638wp#ac1, int-8638wp#ac2: a bare tracker placeholder admits the
+/// cited intent's full reference, without admitting arbitrary prose.
+#[test]
+fn bare_tracker_round_trips_the_intents_reference() {
+    let r = Repo::new("bare-ref", "{ref}");
+    r.commit("Start");
+    r.commit(&format!(
+        "Example\n\nKtesio-Task: tsk-abc123\n{CLAIM}\nKtesio-Assumption: asm-aaaaaa\n\
+         docs/prd.md@FR-56: A different heading"
+    ));
+    assert_eq!(r.digest()["built"], json!([]));
+    assert_eq!(r.json(&["status", "--left", "--json"])["left"]["done"], 0);
+    let (task, body) = r.verify_docs("Ship\n\nAssisted-by: T\nKtesio-Assumption: asm-aaaaaa");
+    assert!(
+        body.lines().any(|l| l == "docs/prd.md@FR-56: Refunds"),
+        "{body}"
+    );
+    let sha = r.git(&["rev-parse", "HEAD"]);
+    let d = r.digest();
+    assert_eq!(d["built"][0]["task"], task, "{body}\n{d}");
+    assert_eq!(d["waiting"][0]["commits"], 1);
+    assert_eq!(r.json(&["status", "--left", "--json"])["left"]["done"], 1);
+    let rejected = r.json(&["reject", "asm-aaaaaa", "--note", "No", "--revert", "--json"]);
+    assert_eq!(rejected["commits"], json!([sha.trim()]), "{rejected}");
+    assert!(!r.0.join("repo/README.md").exists());
 }
