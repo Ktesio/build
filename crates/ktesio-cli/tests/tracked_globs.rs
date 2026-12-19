@@ -13,8 +13,10 @@ struct Repo(PathBuf);
 
 impl Repo {
     fn new(name: &str) -> Self {
-        let r = Self(std::env::temp_dir().join(format!("ktb-globs-{name}-{}", std::process::id())));
-        fs::create_dir_all(r.0.join("home")).unwrap();
+        let root = std::env::temp_dir().join(format!("ktb-globs-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let r = Self(root);
+        fs::create_dir(r.0.join("home")).unwrap();
         r.put("ktesio.toml", "[index]\nmodel = \"off\"\n");
         r.put(".gitignore", ".ktesio/cache/\nignored/\n");
         r.git(&["init", "-q", "-b", "main"]);
@@ -113,6 +115,25 @@ fn tracked_files_have_to_match_and_still_be_on_disk() {
     assert_eq!(gone(&mut r.check()), ["dec-aaaaaa"; 2]);
 }
 
+/// int-a5z24j#ac1
+#[cfg(unix)]
+#[test]
+fn a_symlinked_folder_cannot_hide_a_tracked_deletion() {
+    let r = Repo::new("symlink");
+    r.put("docs/guide.md", "# Guide");
+    r.put("docs/en/page.md", "# Page");
+    r.record("dec-aaaaaa", &["docs/*.md", "docs/en/*.md"]);
+    r.commit();
+    let docs = r.0.join("repo/docs");
+    for target in [r.0.join("outside"), r.0.join("repo/other")] {
+        fs::rename(&docs, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &docs).unwrap();
+        assert_eq!(gone(r.check().arg("--all")), ["dec-aaaaaa"; 2]);
+        fs::remove_file(&docs).unwrap();
+        fs::rename(&target, &docs).unwrap();
+    }
+}
+
 /// int-a5z24j#ac2
 #[cfg(unix)]
 #[test]
@@ -161,4 +182,18 @@ PATH=${PATH#*:} exec git "$@"
         format!("{out:?}").contains("cannot list tracked files"),
         "{out:?}"
     );
+}
+
+/// int-a5z24j#ac1, int-t3qgk5#ac14: on case-insensitive disks the old
+/// spelling still opens, but it no longer matches the tracked path.
+#[test]
+fn unstaged_case_change_is_not_a_tracked_glob_match() {
+    let r = Repo::new("rename");
+    r.put("docs/start.md", "# Guide");
+    r.record("dec-aaaaaa", &["docs/*.md"]);
+    r.commit();
+    assert!(gone(r.check().arg("--all")).is_empty());
+    let dir = r.0.join("repo/docs");
+    fs::rename(dir.join("start.md"), dir.join("start.MD")).unwrap();
+    assert_eq!(gone(r.check().arg("--all")), ["dec-aaaaaa"]);
 }

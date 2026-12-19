@@ -314,6 +314,27 @@ fn doc_unchanged(
     Some(true)
 }
 
+/// Git still lists deleted files below a folder replaced by a symlink.
+/// Check each parent before letting repo_file inspect the last component.
+fn tracked_file_exists(root: &Path, file: &str) -> bool {
+    let mut parts = Path::new(file).components();
+    let Some(Component::Normal(name)) = parts.next_back() else {
+        return false;
+    };
+    let mut path = root.to_path_buf();
+    for part in parts {
+        let Component::Normal(dir) = part else {
+            return false;
+        };
+        path.push(dir);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    path.push(name);
+    ktesio_model::repo_file(root, &path).is_ok()
+}
+
 /// The names in each folder asked about, read once however many records
 /// name a file there.
 #[derive(Default)]
@@ -955,7 +976,8 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 };
                 files.split_terminator('\0').any(|file| {
                     path_matches(p, file)
-                        && ktesio_model::repo_file(&repo.root, &repo.root.join(file)).is_ok()
+                        && tracked_file_exists(&repo.root, file)
+                        && names.exists(&repo.root, file)
                 })
             } else {
                 false
