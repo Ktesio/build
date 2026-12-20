@@ -222,3 +222,84 @@ fn keep_higher_learned_tier() {
     assert_ne!(b["tasks"][0]["needs_triage"], true, "{b}");
     assert_eq!(b["tasks"][0]["tier"], "deep", "{b}");
 }
+
+/// int-5vh17v#ac1 A verdict submitted while a check runs belongs to the new plan.
+#[test]
+fn amendment_during_verification_does_not_inherit_the_old_result() {
+    for (name, code) in [("slow-pass", 0), ("slow-fail", 1)] {
+        let r = new(name);
+        r.put("gate.sh",&format!("set -e\ntouch ../started\ni=0\nwhile ! test -f ../ready; do i=$((i+1)); test $i -lt 600; sleep .05; done\nexit {code}\n"));
+        r.git(&["add", "gate.sh"]);
+        r.git(&["commit", "-qm", "Gate"]);
+        let t = json!({"goal":"Check change","files":["gate.sh","work.txt"],"kind":"check","check":"sh gate.sh"});
+        let a = plan(&r, json!({"tasks":[t],"triage":[{"task":0,"tier":"fast"}]}));
+        let id = a["tasks"][0]["id"].as_str().unwrap();
+        let head = r.git(&["rev-parse", "HEAD"]);
+        r.put("work.txt", "pending\n");
+        let o = std::thread::scope(|s| {
+            let job = s.spawn(|| r.run(&["verify", id, "--commit", "--json"], ""));
+            for _ in 0..600 {
+                if r.dir.join("started").exists() || job.is_finished() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if r.dir.join("started").exists() {
+                let mut change =
+                    json!({"slice":a["slice"],"amend":true,"tasks":[{"id":id,"risk":true}]});
+                if code != 0 {
+                    change["triage"] = json!([{"task":0,"tier":"balanced"}]);
+                }
+                plan(&r, change);
+            }
+            std::fs::write(r.dir.join("ready"), "").unwrap();
+            job.join().unwrap()
+        });
+        assert!(
+            !o.status.success()
+                && String::from_utf8_lossy(&o.stderr).contains("changed while verifying"),
+            "{o:?}"
+        );
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+        let b = plan(&r, json!({"slice":a["slice"]}));
+        assert_eq!(b["tasks"][0]["tier"], "balanced", "{b}");
+        assert_eq!(b["tasks"][0]["needs_triage"] == true, code == 0, "{b}");
+        let store = ktesio_store::Store::open(&r.root()).unwrap();
+        let n: i64 = store
+            .conn
+            .query_row("SELECT attempts FROM tasks WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+}
+
+/// int-5vh17v#ac2 Learning takes over effort without discarding review evidence.
+#[test]
+fn learned_effort_wins_after_review() {
+    let r = new("learned-effort");
+    let mut t = task();
+    t["risk"] = json!(true);
+    let a = plan(
+        &r,
+        json!({"tasks":[t],"triage":[{"task":0,"tier":"balanced","effort":"low"}]}),
+    );
+    {
+        let store = ktesio_store::Store::open(&r.root()).unwrap();
+        for i in 0..4 {
+            store.conn.execute("INSERT INTO outcomes(at,task,kind,tier,pass,first_try,tokens,estimated,ms,retries,slice,sha,planning,usd,host) VALUES(1,?1,'custom-security','balanced',1,1,0,0,1,0,'','',0,0,'codex')",[format!("prior-{i}")]).unwrap();
+        }
+    }
+    let b = plan(&r, json!({"slice":a["slice"]}));
+    assert_ne!(b["tasks"][0]["needs_triage"], true, "{b}");
+    assert_eq!(b["tasks"][0]["tier"], "balanced", "{b}");
+    let store = ktesio_store::Store::open(&r.root()).unwrap();
+    let effort: String = store
+        .conn
+        .query_row(
+            "SELECT effort FROM triaged WHERE task=?1",
+            [a["tasks"][0]["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(effort, "", "{b}");
+}

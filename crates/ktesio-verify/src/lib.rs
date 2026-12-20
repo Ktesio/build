@@ -3353,6 +3353,19 @@ pub fn verify(
         return Err(Error::env(format!("{}: cancelled", a.task)));
     }
 
+    // A check may have run for minutes while another caller amended the
+    // task. Freeze replanning only across Git publication, then compare
+    // again within the outcome transaction (including checks without Git).
+    let local = !t.id.is_empty() && !follow_up;
+    let _publication = if local && out.pass && a.commit && !files.is_empty() {
+        ktesio_guard::publication_lock(store)?
+    } else {
+        None
+    };
+    if local {
+        still_current(store, &t)?;
+    }
+
     // Outcome, attempts and next step.
     let attempts = t.attempts + 1;
     // A chore that passed by changing records alone is bookkeeping done
@@ -3685,6 +3698,9 @@ pub fn verify(
     let ms = a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64;
     let pass = out.pass;
     let stored = in_one(store, |s| {
+        if local {
+            still_current(s, &t)?;
+        }
         if pass {
             uses(s, &t)?;
         }
@@ -3727,6 +3743,7 @@ pub fn verify(
         }
         Ok(row)
     });
+    drop(_publication);
     let stored = stored.map(|row| out.outcome = row);
     after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
@@ -3762,11 +3779,27 @@ fn uses(store: &Store, t: &Task) -> Result<()> {
     Ok(())
 }
 
+fn still_current(store: &Store, t: &Task) -> Result<()> {
+    let current = ktesio_guard::task(store, &t.id)?;
+    if current.is_some_and(|mut now| {
+        // Verification itself may have carried the intent to its new id.
+        now.intent.clone_from(&t.intent);
+        now == *t
+    }) {
+        return Ok(());
+    }
+    Err(Error::usage(format!(
+        "{} changed while verifying: check its current plan and retry",
+        t.id
+    )))
+}
+
 /// The state of task `t`, whose commit `sha` landed without it: the
 /// assumptions it used, done, and its slice settled. Its attempts stay as
 /// they are; an outcome is added only when none for `sha` was kept, and
 /// its row id returned.
 fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
+    still_current(store, t)?;
     uses(store, t)?;
     let kept: bool = store
         .conn

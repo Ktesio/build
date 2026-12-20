@@ -564,6 +564,7 @@ pub fn plan(
     a: PlanArgs,
 ) -> Result<PlanOut> {
     if a.close {
+        let _publication = publication_lock(store)?;
         return close(repo, store, &a);
     }
     let mut a = a;
@@ -1022,6 +1023,11 @@ pub fn plan(
     }
     drop(files);
     let mut tasks = Vec::new();
+    let _publication = if replan {
+        publication_lock(store)?
+    } else {
+        None
+    };
     let tx = store.conn.unchecked_transaction().map_err(st)?;
     // Untracked files already here are not this slice's work: verify leaves
     // them out of its commits unless a task names them.
@@ -1242,7 +1248,7 @@ pub fn plan(
             .map(|tr| (tr.tier.clone(), tr.effort.clone()));
         // Not over what outcomes taught the kind, nor over a tier the task
         // escalated to after the verdict.
-        let stored = match (&fresh, was) {
+        let mut stored = match (&fresh, was) {
             (None, Some(o)) if same_task(o, t) && (t.risk || !r.learned) => tx
                 .query_row(
                     "SELECT tier, effort FROM triaged WHERE task=?1",
@@ -1256,6 +1262,12 @@ pub fn plan(
                 }),
             _ => None,
         };
+        // Retain explicit review evidence, but let learning take over effort.
+        if r.learned
+            && let Some((_, effort)) = &mut stored
+        {
+            effort.clear();
+        }
         let verdict = fresh.is_some();
         if let Some((tier, effort)) = fresh.as_ref().or(stored.as_ref()) {
             // Triage may raise a floor but never drop below a risk floor;
@@ -1276,7 +1288,9 @@ pub fn plan(
                 }
                 .into(),
             );
-        } else if r.learned
+        }
+        if r.learned
+            && !verdict
             && let Some(o) = was
         {
             // Keep the triage history for this kind, but don't let run
@@ -1990,8 +2004,25 @@ pub fn task_effort(
     .map_err(st)
 }
 
+/// Serialize publishing a revised plan with the short Git commit and
+/// outcome phase of verify. Never hold a SQLite write lock across Git.
+pub fn publication_lock(store: &Store) -> Result<Option<ktesio_model::FileLock>> {
+    let Some(cache) = store.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    let lock = ktesio_model::lock_file(
+        &cache.join("plan-write.lock"),
+        std::time::Duration::from_secs(2),
+    )
+    .map_err(|e| Error::env(format!("locking the plan for update: {e}")))?
+    .ok_or_else(|| {
+        Error::usage("the plan is being updated or committed, retry after it finishes")
+    })?;
+    Ok(Some(lock))
+}
+
 /// A planned task, as verify needs it.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Task {
     pub id: String,
     pub slice: String,
@@ -2005,6 +2036,10 @@ pub struct Task {
     pub attempts: u32,
     pub status: String,
     pub intent: String,
+    #[serde(skip)]
+    pub risk: bool,
+    #[serde(skip)]
+    pub verdict: Option<(String, String)>,
 }
 
 pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
@@ -2022,12 +2057,12 @@ fn load_task(store: &Store, id: &str, execute: bool) -> Result<Option<Task>> {
         .conn
         .query_row(
             "SELECT t.id, t.slice, t.goal, t.files, t.chk, t.kind, t.tier, t.asms, t.acs, t.attempts, t.status, s.intent,
-             t.risk AND NOT EXISTS (SELECT 1 FROM triaged WHERE task=t.id)
-             FROM tasks t JOIN slices s ON s.id=t.slice WHERE t.id=?1",
+             t.risk, v.tier, v.effort
+             FROM tasks t JOIN slices s ON s.id=t.slice LEFT JOIN triaged v ON v.task=t.id WHERE t.id=?1",
             [id],
             |r| {
                 let v = |s: String| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default();
-                Ok((Task {
+                Ok(Task {
                     id: r.get(0)?,
                     slice: r.get(1)?,
                     goal: r.get(2)?,
@@ -2040,15 +2075,17 @@ fn load_task(store: &Store, id: &str, execute: bool) -> Result<Option<Task>> {
                     attempts: r.get::<_, i64>(9)? as u32,
                     status: r.get(10)?,
                     intent: r.get(11)?,
-                }, r.get::<_,bool>(12)?))
+                    risk: r.get(12)?,
+                    verdict: r.get::<_,Option<String>>(13)?.zip(r.get(14)?),
+                })
             },
         )
         .optional()
         .map_err(st)?;
-    let Some((task, pending)) = row else {
+    let Some(task) = row else {
         return Ok(None);
     };
-    if execute && pending && task.status != "done" {
+    if execute && task.risk && task.verdict.is_none() && task.status != "done" {
         return Err(Error::usage(format!(
             "{} needs triage before run or verify: submit a verdict for this task with plan on slice {}",
             task.id, task.slice
