@@ -59,6 +59,10 @@ fn local<'a>(args: &[&'a str]) -> Vec<&'a str> {
         "core.fsmonitor=false",
         "-c",
         "log.showSignature=false",
+        "-c",
+        "grep.fullName=false",
+        "-c",
+        "blame.ignoreRevsFile=",
     ];
     v.extend_from_slice(args);
     v
@@ -74,7 +78,11 @@ pub fn report<'a>(repo: &Repo, cfg: &Config, status: &'a StatusOut) -> model::Re
         return Ok(out);
     };
     let root = &repo.root;
-    let siblings = model::sibling_worktrees(root);
+    let Some(top) = root.ancestors().find(|p| p.join(".git").exists()) else {
+        return Ok(out);
+    };
+    let relative = root.strip_prefix(top).expect("ancestor");
+    let siblings = model::sibling_worktrees(top);
     if siblings.is_empty() {
         return Ok(out);
     }
@@ -118,11 +126,19 @@ pub fn report<'a>(repo: &Repo, cfg: &Config, status: &'a StatusOut) -> model::Re
             continue;
         };
         for (commit, criteria) in rows {
+            let project = path.join(relative);
             let verified = model::git(root, &local(&["log", "-1", "--format=%B", &commit, "--"]))
+                .inspect_err(|_| {
+                    out.worktree_warnings.push(format!(
+                        "Could not read the message for {commit} on {branch}."
+                    ))
+                })
                 .is_ok_and(|msg| {
                     let trailers = cfg.trackers.build_trailers(&msg, &intents);
                     trailers.iter().any(|&(key, task)| {
-                        key == "Ktesio-Task" && ktesio_store::passed_commit(&path, task, &commit)
+                        key == "Ktesio-Task"
+                            && project.canonicalize().is_ok_and(|p| p == project)
+                            && ktesio_store::passed_commit(&project, task, &commit)
                     })
                 });
             out.worktrees.push(Evidence {
@@ -152,7 +168,15 @@ fn cited(
     if unique.is_empty() {
         return Ok(rows);
     }
-    let mut args = local(&["grep", "--no-textconv", "-I", "-z", "-l", "-F"]);
+    let mut args = local(&[
+        "grep",
+        "--no-color",
+        "--no-textconv",
+        "-I",
+        "-z",
+        "-l",
+        "-F",
+    ]);
     for key in wanted {
         args.extend(["-e", key]);
     }
@@ -169,7 +193,16 @@ fn cited(
         }
         let lines = model::git(
             root,
-            &local(&["blame", "--no-textconv", "--porcelain", &range, "--", file]),
+            &local(&[
+                "blame",
+                "--ignore-revs-file",
+                "",
+                "--no-textconv",
+                "--porcelain",
+                &range,
+                "--",
+                file,
+            ]),
         )?;
         let mut source = None;
         for line in lines.lines() {

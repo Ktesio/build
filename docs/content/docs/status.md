@@ -105,7 +105,7 @@ To drop an intent, supersede it with a decision that says why.
 
 Run `ktb status --left --worktrees` to see which missing criteria on this page have citations on another checked-out local branch. The CLI adds `worktrees` to the JSON reply. Each row gives the branch, commit, criteria and a `verified` flag. The current branch keeps its counts and next step. Merge gates use only the current branch.
 
-The command reads committed lines at each sibling tip and reports the last commit that touched each matching line. It skips commits reachable from this checkout, removed worktrees, detached heads and the usual excluded paths. A commit message alone supplies no citation. The command never checks out a branch or fetches objects. Git read failures appear in `worktree_warnings`.
+For a project in a subdirectory, the command looks in the same subdirectory of each sibling. It ignores personal blame exclusions and grep colors. It reads committed lines at each sibling tip and reports the last commit that touched each matching line. It skips commits reachable from this checkout, removed worktrees, detached heads and the usual excluded paths. A commit message alone supplies no citation. The command never checks out a branch or fetches objects. Git read failures appear in `worktree_warnings`.
 
 A verified commit has a task trailer and a matching passing outcome for that exact commit in the sibling cache. That describes the commit. It does not prove that every cited criterion passed a separate test. An absent, unreadable or busy cache can leave a reference unverified. The command never creates or updates the sibling cache.
 

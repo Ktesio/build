@@ -391,17 +391,35 @@ fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+// A sibling can supply a special file, symlink or oversized marker.
+// Require a regular file before opening it, and bound the read as well.
+fn marker_matches(marker: &Path, id: &str) -> bool {
+    use std::io::Read;
+    let Ok(meta) = marker.symlink_metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != id.len() as u64 {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(marker) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    file.take(id.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == id.as_bytes()
+}
+
 /// Whether this machine made or vetted the cache file at `path`.
 fn vetted(dir: &Path, path: &Path) -> bool {
-    !is_link(path)
-        && file_id(path)
-            .is_some_and(|id| std::fs::read_to_string(dir.join(VETTED)).ok() == Some(id))
+    !is_link(path) && file_id(path).is_some_and(|id| marker_matches(&dir.join(VETTED), &id))
 }
 
 fn mark(root: &Path, path: &Path) {
     if let Some(id) = file_id(path) {
         let rel = format!(".ktesio/cache/{VETTED}");
-        if std::fs::read_to_string(root.join(&rel)).ok().as_deref() != Some(id.as_str()) {
+        if !marker_matches(&root.join(&rel), &id) {
             let _ = ktesio_model::write_in_repo(root, &rel, id.as_bytes());
         }
     }

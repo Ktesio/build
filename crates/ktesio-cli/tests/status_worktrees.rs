@@ -22,6 +22,10 @@ fn setup(name: &str) -> (Repo, String) {
     (r, id)
 }
 fn status(r: &Repo, extra: &[&str]) -> String {
+    status_at(r, extra, "integration")
+}
+
+fn status_at(r: &Repo, extra: &[&str], project: &str) -> String {
     let bin = env!("CARGO_BIN_EXE_ktb");
     let mut cmd = if extra.contains(&"--json") {
         let mut c = Command::new(bin);
@@ -41,7 +45,7 @@ fn status(r: &Repo, extra: &[&str]) -> String {
         c
     };
     let mut child = cmd
-        .current_dir(r.dir.join("integration"))
+        .current_dir(r.dir.join(project))
         .env_clear()
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
         .env("HOME", r.dir.join("home"))
@@ -114,6 +118,13 @@ fn distinguishes_local_verification() {
         "{human}"
     );
     assert_eq!(before, snapshot());
+    let marker = cache.join("index.db.vetted");
+    let original = cache.join("original-marker");
+    std::fs::rename(&marker, &original).unwrap();
+    std::os::unix::fs::symlink(&original, &marker).unwrap();
+    assert_eq!(view(&r)["worktrees"][0]["verified"], false);
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::rename(original, marker).unwrap();
     assert_eq!(r.git(&["status", "--porcelain"]), "");
     r.git(&["-C", "../integration", "merge", "--ff-only", "trial"]);
     assert_eq!(view(&r)["worktrees"], json!([]));
@@ -159,4 +170,48 @@ fn removed_checkouts_are_excluded() {
     assert_eq!(r.ok(args, "")["worktrees"][0]["branch"], "experiment");
     std::fs::remove_dir_all(other).unwrap();
     assert_eq!(r.ok(args, "")["worktrees"], json!([]));
+}
+
+/// int-9t65dk#ac2 Ignore personal blame and grep presentation settings.
+#[test]
+fn configured_blame_and_color() {
+    let (r, id) = setup("ignored");
+    r.put("checks.rs", "// no evidence\n");
+    r.git(&["add", "checks.rs"]);
+    r.git(&["commit", "-qm", "seed"]);
+    r.put("checks.rs", &format!("// {id}#ac1\n"));
+    r.git(&["commit", "-qam", "check"]);
+    let sha = r.git(&["rev-parse", "HEAD"]);
+    let path = r.dir.join("ignored");
+    std::fs::write(&path, &sha).unwrap();
+    r.git(&["config", "blame.ignoreRevsFile", path.to_str().unwrap()]);
+    assert_eq!(view(&r)["worktrees"][0]["commit"], sha.trim());
+    r.git(&["config", "color.grep", "always"]);
+    assert_eq!(view(&r)["worktrees"][0]["commit"], sha.trim());
+}
+
+/// int-9t65dk#ac3 A nested project sees only citations within its directory.
+#[test]
+fn nested_checkout() {
+    let (r, id) = setup("nested");
+    r.put("app/.keep", "");
+    r.git(&["add", "app/.keep"]);
+    r.git(&["mv", "ktesio.toml", ".ktesio", "app"]);
+    r.git(&["commit", "-qm", "project"]);
+    r.git(&["-C", "../integration", "merge", "--ff-only", "trial"]);
+    r.put("app/checks.rs", &format!("// {id}#ac1\n"));
+    r.put("outside.rs", &format!("// {id}#ac2\n"));
+    r.git(&["add", "app/checks.rs", "outside.rs"]);
+    r.git(&["commit", "-qm", "check"]);
+    let s: Value = serde_json::from_str(&status_at(
+        &r,
+        &["--json", "--worktrees"],
+        "integration/app",
+    ))
+    .unwrap();
+    assert_eq!(
+        s["worktrees"][0]["criteria"],
+        json!([format!("{id}#ac1")]),
+        "{s}"
+    );
 }
