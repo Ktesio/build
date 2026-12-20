@@ -1,10 +1,7 @@
 //! Explicit review for tasks without a graph or path history.
-#![cfg(unix)]
-#[path = "support/verify_repo.rs"]
-mod verify_repo;
 
+use super::verify_repo::Repo;
 use serde_json::{Value, json};
-use verify_repo::Repo;
 
 fn new(name: &str) -> Repo {
     let r = Repo::init("task-risk", name, None);
