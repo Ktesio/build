@@ -58,7 +58,9 @@ match is in none of the 4 files in scope: not sized
 
 ### Triage near a boundary
 
-Most tasks never reach a model for routing. A task goes to the `ktb-triage` agent only when nothing is learned for its kind, no task of its kind was triaged in this checkout, and one of these holds:
+A task marked `risk: true` always needs its own verdict, even if the kind has a learned tier. It has a balanced minimum. A verdict cannot lower a higher learned or escalated tier. The task keeps its review while its goal, files and check stay the same.
+
+Most tasks never reach a model for routing. An unflagged task goes to the `ktb-triage` agent only when nothing is learned for its kind, no task of its kind was triaged in this checkout, and one of these holds:
 
 - its score is the first one past a tier boundary (a score of 1 or 4);
 - it is vague: a goal of fewer than five words with no files;
@@ -109,7 +111,7 @@ Every verified attempt is stored as an outcome: task kind, tier, pass, first try
 - **Trying a cheaper tier:** about one task in ten runs one tier lower, to check whether that tier is now enough. It never goes below the floor. `why` prints this as `probing one tier down`.
 - **Floors:** risk tags keep a floor of `balanced`, whatever the history says.
 
-Once a kind has a learned tier, its tasks are no longer sent to triage. Re-planning drops the stored effort override even if the tier stays the same. For example, if triage chose `balanced` with high effort and the learned tier is also `balanced`, `ktb run` uses the effort configured for `balanced`.
+Once a kind has a learned tier, its unflagged tasks are no longer sent to triage. Re-planning drops the stored effort override even if the tier stays the same. For example, if triage chose `balanced` with high effort and the learned tier is also `balanced`, `ktb run` uses the effort configured for `balanced`.
 
 Until a kind has outcomes, `why` says so, for example `no feature outcomes recorded yet`. Commits made without `verify` teach the router nothing. Run state belongs to one checkout, so a new worktree or clone starts with no outcomes of its own: share them as in [Teams](#teams).
 

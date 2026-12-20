@@ -386,7 +386,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             }
             // A re-plan while this run was going removed the task: nothing
             // is left to run for it, and the run goes on.
-            let Some(t) = ktesio_guard::task(store, &row.id)? else {
+            let lookup = if a.dry_run {
+                ktesio_guard::task
+            } else {
+                ktesio_guard::runnable_task
+            };
+            let Some(t) = lookup(store, &row.id)? else {
                 tr.status = "removed".into();
                 break;
             };

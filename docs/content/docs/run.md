@@ -22,6 +22,8 @@ ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
 3. It reads back the token use and, where the host reports it, the cost.
 4. It calls `verify` with `--commit`.
 
+For a task explicitly marked as risky, submit its [triage verdict](@/docs/routing.md) before running or verifying it. You can still preview the run and request a context pack.
+
 The prompt tells the session that only the task's `files` are committed, and to `git add` any other file it needs. What verify left out is in the task's `left_out`. See [What a commit holds](@/docs/verification.md#what-a-commit-holds).
 
 `ktb run SLICE --dry-run` shows the tier, model, effort and command for each planned task. It starts no agents and records no attempts, outcomes or spend. Repeated previews leave tasks, the slice, Git HEAD and your working tree unchanged.

@@ -82,6 +82,7 @@ The `ktb-build` skill encodes this loop for each host.
 - **`check`:** a command that proves the task done. `plan` reads it and never runs it: see [Checks are vetted](@/docs/planning.md#checks-are-vetted-not-run). Pass the JSON from a file or a quoted heredoc (`<<'EOF'`), so your shell leaves the check as you wrote it.
 - **`direction`:** `true` when the call changes scope or user-facing behaviour, else `false`. `plan` refuses any other value, a word such as `"ux"` included.
 - **`kind`:** a short task kind, such as `feature`, `fix`, `test`, `refactor`, `docs` or `rename`. It's inferred from the goal when it's empty. Use `docs` for a change to docs or comments only: it's sized by its file count alone. Use `check` for a task that only runs checks and changes nothing: verify marks it done without a commit.
+- **`risk`:** optional boolean. True requests a verdict for this task and sets a balanced minimum. It stays with the task across amendments and re-plans.
 - **`match`:** optional. Literal text that the files to change contain. With it, `files` can list folders, and the task is sized by the files under them that hold the text: `{"goal": "Rewrite the HACR citations in comments", "files": ["src", "tests"], "match": "HACR-", "kind": "docs"}`. Without it, a folder counts as one file of unknown size.
 - **`tokens`:** the tokens spent planning so far, when the host reports them.
 

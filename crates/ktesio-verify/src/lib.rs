@@ -2510,7 +2510,7 @@ pub fn verify(
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
     let mut planned = if is_id {
-        ktesio_guard::task(store, &a.task)?
+        ktesio_guard::runnable_task(store, &a.task)?
     } else {
         None
     };

@@ -1036,6 +1036,13 @@ pub fn plan(
         params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
+    // Sizing runs before the write transaction. A concurrent re-plan can
+    // have changed the risk flag, scope or retry tier while we were sizing.
+    if replan && old_tasks(store, &slice)? != old {
+        return Err(Error::usage(
+            "the slice changed while planning; retry plan with its current tasks",
+        ));
+    }
     // A newer slice for the same intent replaces the stopped-slice note so
     // `status` does not keep pointing at the superseded slice.
     if !a.intent.is_empty()
@@ -1198,6 +1205,19 @@ pub fn plan(
             if rank(&r.floor) < rank("balanced") {
                 r.floor = "balanced".into();
             }
+            // A review can raise learned routing or an escalation, never lower it.
+            if r.learned && rank(&r.tier) > rank(&r.floor) {
+                r.floor.clone_from(&r.tier);
+            }
+            if let Some(o) = was
+                && o.attempts > 0
+                && o.goal == t.goal
+                && o.files == t.files
+                && o.check == t.check
+                && rank(&o.tier) > rank(&r.floor)
+            {
+                r.floor.clone_from(&o.tier);
+            }
             if rank(&r.tier) < rank(&r.floor) {
                 r.tier = r.floor.clone();
                 r.effort = None;
@@ -1232,7 +1252,7 @@ pub fn plan(
                 .optional()
                 .map_err(st)?
                 .filter(|(tier, _)| {
-                    TIERS.contains(&tier.as_str()) && (o.attempts == 0 || o.tier == *tier)
+                    TIERS.contains(&tier.as_str()) && (t.risk || o.attempts == 0 || o.tier == *tier)
                 }),
             _ => None,
         };
@@ -1564,6 +1584,7 @@ fn same_task(o: &Old, t: &TaskIn) -> bool {
 }
 
 /// A task as an earlier plan of the slice left it.
+#[derive(PartialEq)]
 struct Old {
     id: String,
     idx: i64,
@@ -1987,15 +2008,26 @@ pub struct Task {
 }
 
 pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
-    store
+    load_task(store, id, false)
+}
+
+/// Load the task and its review status in the same snapshot. Context and
+/// previews stay available before the caller submits the verdict.
+pub fn runnable_task(store: &Store, id: &str) -> Result<Option<Task>> {
+    load_task(store, id, true)
+}
+
+fn load_task(store: &Store, id: &str, execute: bool) -> Result<Option<Task>> {
+    let row = store
         .conn
         .query_row(
-            "SELECT t.id, t.slice, t.goal, t.files, t.chk, t.kind, t.tier, t.asms, t.acs, t.attempts, t.status, s.intent
+            "SELECT t.id, t.slice, t.goal, t.files, t.chk, t.kind, t.tier, t.asms, t.acs, t.attempts, t.status, s.intent,
+             t.risk AND NOT EXISTS (SELECT 1 FROM triaged WHERE task=t.id)
              FROM tasks t JOIN slices s ON s.id=t.slice WHERE t.id=?1",
             [id],
             |r| {
                 let v = |s: String| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default();
-                Ok(Task {
+                Ok((Task {
                     id: r.get(0)?,
                     slice: r.get(1)?,
                     goal: r.get(2)?,
@@ -2008,11 +2040,21 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
                     attempts: r.get::<_, i64>(9)? as u32,
                     status: r.get(10)?,
                     intent: r.get(11)?,
-                })
+                }, r.get::<_,bool>(12)?))
             },
         )
         .optional()
-        .map_err(st)
+        .map_err(st)?;
+    let Some((task, pending)) = row else {
+        return Ok(None);
+    };
+    if execute && pending && task.status != "done" {
+        return Err(Error::usage(format!(
+            "{} needs triage before run or verify: submit a verdict for this task with plan on slice {}",
+            task.id, task.slice
+        )));
+    }
+    Ok(Some(task))
 }
 
 /// The open slices with a task left to do, newest first, for `status`: it

@@ -135,3 +135,90 @@ fn older_tasks_default_to_unflagged() {
     let d = plan(&r, json!({"slice":a["slice"],"tasks":[t]}));
     assert_eq!(d["tasks"][0]["needs_triage"], true);
 }
+
+/// int-5vh17v#ac1 A caller may still inspect context. Only an explicit
+/// verdict permits a flagged task to run checks or launch a worker.
+#[test]
+fn wait_for_review() {
+    let r = new("gated");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel='off'\n[run]\ncmd='echo started > worker.txt'\n",
+    );
+    r.git(&["commit", "-qam", "Local worker"]);
+    let t = json!({"goal":"Check authentication","files":["worker.txt","check.txt"],"kind":"check","risk":true,"check":"echo checked > check.txt"});
+    let a = plan(&r, json!({"tasks":[t]}));
+    let id = a["tasks"][0]["id"].as_str().unwrap();
+    let slice = a["slice"].as_str().unwrap();
+    r.ok(&["pack", id, "--json"], "");
+    r.ok(&["run", slice, "--dry-run", "--json"], "");
+    for args in [["verify", id, "--json"], ["run", slice, "--json"]] {
+        let o = r.run(&args, "");
+        assert!(
+            !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("triage"),
+            "{o:?}"
+        );
+        for file in ["worker.txt", "check.txt"] {
+            assert!(!r.root().join(file).exists());
+        }
+    }
+    plan(
+        &r,
+        json!({"slice":slice,"triage":[{"task":0,"tier":"balanced"}]}),
+    );
+    r.ok(&["run", slice, "--json"], "");
+    for file in ["worker.txt", "check.txt"] {
+        assert!(r.root().join(file).exists(), "{file}");
+    }
+}
+
+/// int-5vh17v#ac1 The verdict still applies if a retry raised the tier.
+#[test]
+fn escalation_survives_review() {
+    let r = new("escalation");
+    let mut t = task();
+    t["risk"] = json!(true);
+    let a = plan(&r, json!({"tasks":[t]}));
+    let verdict =
+        json!({"slice":a["slice"],"triage":[{"task":0,"tier":"balanced","effort":"medium"}]});
+    plan(&r, verdict.clone());
+    {
+        let store = ktesio_store::Store::open(&r.root()).unwrap();
+        store
+            .conn
+            .execute("UPDATE tasks SET tier='deep',attempts=2", [])
+            .unwrap();
+    }
+    let b = plan(&r, json!({"slice":a["slice"],"tasks":[t]}));
+    assert_ne!(b["tasks"][0]["needs_triage"], true, "{b}");
+    for v in [b, plan(&r, verdict)] {
+        assert_eq!(v["tasks"][0]["tier"], "deep", "{v}");
+    }
+}
+
+/// int-5vh17v#ac2 A lower stored verdict cannot erase a newly learned tier.
+#[test]
+fn keep_higher_learned_tier() {
+    let r = new("learned");
+    let mut t = task();
+    t["risk"] = json!(true);
+    let a = plan(&r, json!({"tasks":[t]}));
+    plan(
+        &r,
+        json!({"slice":a["slice"],"triage":[{"task":0,"tier":"balanced","effort":"medium"}]}),
+    );
+    {
+        let store = ktesio_store::Store::open(&r.root()).unwrap();
+        for tier in ["fast", "balanced", "deep"] {
+            for i in 0..4 {
+                store.conn.execute(
+                    "INSERT INTO outcomes(at,task,kind,tier,pass,first_try,tokens,estimated,ms,retries,slice,sha,planning,usd,host)
+                     VALUES(1,?1,'custom-security',?2,?3,?3,0,0,1,0,'','',0,0,'codex')",
+                    ktesio_store::rusqlite::params![format!("prior-{tier}-{i}"),tier,tier=="deep"]).unwrap();
+            }
+        }
+    }
+    let b = plan(&r, json!({"slice":a["slice"],"tasks":[t]}));
+    assert_ne!(b["tasks"][0]["needs_triage"], true, "{b}");
+    assert_eq!(b["tasks"][0]["tier"], "deep", "{b}");
+}
