@@ -172,11 +172,11 @@ When `ktb update` checks or refreshes a repo, `repo.skipped` counts skipped step
 An example, shortened:
 
 ```text
-Ktesio Build 0.0.37  /home/you/your-repo
+Ktesio Build 0.0.38  /home/you/your-repo
   yes     config              ktesio.toml, hosts: claude, codex
   yes     rules               AGENTS.md block is current
-  yes     installed files     what ktb 0.0.37 installs
-  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.37
+  yes     installed files     what ktb 0.0.38 installs
+  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.38
 
 Codex
   ready   no
