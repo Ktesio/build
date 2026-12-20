@@ -262,6 +262,21 @@ The script takes the frozen PR titles in `scripts/bench-replay.json` and runs ea
 
 Compare `history.files.any5` with `history.files.all5`. The first counts queries that return at least one changed implementation file in the first five results. The second requires every changed implementation file. Changed paths are a proxy for relevance. The JSON includes paired gains, losses and individual ranks, plus record results on the pin, the frozen release and the independent holdout. The pinned CI floors still apply.
 
+## Comparing planned packs under pressure
+
+Use a full local clone and two release builds of `ktb`. This comparison launches no coding agent. Run it with the cached default model, then with `--model off`.
+
+```sh
+python3 scripts/bench-pressure.py /path/to/current /path/to/candidate
+python3 scripts/bench-pressure.py /path/to/current /path/to/candidate --model off
+```
+
+The six plans in `scripts/bench-pressure.json` each name two real Rust files. Both builds get fresh copies of the v0.0.37 tree with the same task, current and superseded requirements, decision and scoped control. Each tier must include the current criterion, exclusion, command, decision text, control instruction, both files and both required signatures. A record ID alone cannot satisfy that check.
+
+Read `rows` for missing evidence or a stale instruction, and `tiers` for median estimated tokens and the number of smaller packs. A limit that changes no inputs earns no reduction. `eligible` requires a reduction of at least 25% in the balanced median, all required evidence at every tier and no drop in the pinned first and top-five record counts or top-five file count. Run `scripts/bench-holdout.py` as well.
+
+For one reproducible experiment, build the current binary at v0.0.37, then apply `scripts/bench-context/compact.patch` from this checkout to another clean copy of v0.0.37 and build that binary. The patch changes only planned packs. It is an experiment and ships no change to default limits. Estimated input size cannot establish billed cost or task correctness.
+
 ## Model comparison
 
 To evaluate a new model:

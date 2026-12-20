@@ -1,0 +1,80 @@
+[
+  {
+    "id": "800001",
+    "goal": "Keep stale intent references out of completion counts",
+    "ac": "When the intent body changes, old citations must stop counting.",
+    "exclusion": "Do not rewrite the history of earlier intents.",
+    "decision": "A status-only move preserves acceptance references.",
+    "control": "Report a missing criterion even when an earlier body had the same check number.",
+    "check": "cargo test --locked -p ktesio-model",
+    "signatures": {
+      "crates/ktesio-model/src/ops.rs": "pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> Result<StatusOut>",
+      "crates/ktesio-model/src/progress.rs": "pub fn acs_of(body: &str) -> Vec<String>"
+    }
+  },
+  {
+    "id": "800002",
+    "goal": "Preserve record metadata while changing the authoring path",
+    "ac": "A new record must round-trip with the same links.",
+    "exclusion": "Do not change existing record IDs.",
+    "decision": "Only a new file can supersede an earlier decision.",
+    "control": "Keep the previous file byte-for-byte unchanged on failure.",
+    "check": "cargo test --locked -p ktesio-model",
+    "signatures": {
+      "crates/ktesio-model/src/record.rs": "pub fn render(meta: &Meta, body: &str) -> String",
+      "crates/ktesio-model/src/ops.rs": "pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut>"
+    }
+  },
+  {
+    "id": "800003",
+    "goal": "Keep record search available when cache writes fail",
+    "ac": "A read-only checkout can still return ranked records.",
+    "exclusion": "Do not rebuild the cache in a temporary directory.",
+    "decision": "Use the existing model only when its vectors match the index.",
+    "control": "Report the last synced revision with a stale result.",
+    "check": "cargo test --locked -p ktesio-context",
+    "signatures": {
+      "crates/ktesio-context/src/lib.rs": "pub fn recall_text( store: &Store, model: Option<&Model>, text: &str, k: usize, ) -> Result<Vec<String>>",
+      "crates/ktesio-store/src/lib.rs": "pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>>"
+    }
+  },
+  {
+    "id": "800004",
+    "goal": "Honor routing floors for tasks without history",
+    "ac": "A task on a protected path keeps its minimum tier.",
+    "exclusion": "Do not send every new task to deep.",
+    "decision": "Path rules apply to explicitly named new files.",
+    "control": "Do not let a previous verdict on another task lower the floor.",
+    "check": "cargo test --locked -p ktesio-guard",
+    "signatures": {
+      "crates/ktesio-guard/src/lib.rs": "pub fn risk_tags(cfg: &Config, files: &[String]) -> BTreeSet<String>",
+      "crates/ktesio-guard/src/route.rs": "pub fn rank(t: &str) -> usize"
+    }
+  },
+  {
+    "id": "800005",
+    "goal": "Preserve actionable failures through a retry",
+    "ac": "A failed attempt stays visible after successful verification.",
+    "exclusion": "Do not change the stored check output.",
+    "decision": "Repeated diagnostic groups must keep their task IDs.",
+    "control": "Count a failing check once per attempt.",
+    "check": "cargo test --locked -p ktesio-verify",
+    "signatures": {
+      "crates/ktesio-verify/src/digest.rs": "pub fn digest(repo: &Repo, cfg: &Config, store: &mut Store, a: DigestArgs) -> Result<DigestOut>",
+      "crates/ktesio-verify/src/run.rs": "pub fn failing_tests(text: &str) -> Vec<String>"
+    }
+  },
+  {
+    "id": "800006",
+    "goal": "Keep a failed verification out of the committed evidence",
+    "ac": "Only the paths that passed a check may be staged.",
+    "exclusion": "Do not reset unrelated changes in the worktree.",
+    "decision": "Inspect changed files before running coverage rules.",
+    "control": "Preserve the staged state when the command times out.",
+    "check": "cargo test --locked -p ktesio-verify",
+    "signatures": {
+      "crates/ktesio-verify/src/lib.rs": "pub fn changed_files(repo: &Repo) -> Result<Vec<String>>",
+      "crates/ktesio-verify/src/check.rs": "pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Result<CheckOut>"
+    }
+  }
+]
