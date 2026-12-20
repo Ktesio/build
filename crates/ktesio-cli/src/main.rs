@@ -995,10 +995,47 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let scope = a
                 .value("scope")?
                 .unwrap_or_else(|| if all { "all".into() } else { "touched".into() });
-            let confirm = a.value("confirm")?;
+            let mut confirm = a.values("confirm")?;
+            let review = a.flag("review");
+            let expected = a.value("expect")?;
             let note = a.value("note")?.unwrap_or_default();
             a.done()?;
-            if let Some(id) = confirm {
+            if review {
+                if scope != "all" || !confirm.is_empty() || expected.is_some() || !note.is_empty() {
+                    return Err(Error::usage(
+                        "use ktb check --all --review without confirmation options",
+                    ));
+                }
+                let (repo, cfg, mut store) = open_to_read(&cwd)?;
+                let out = ktesio_verify::review_decisions(&repo, &cfg, &mut store)?;
+                emit(json, &out, || human_review(&out))?;
+                return Ok(u8::from(!out.check.ok));
+            }
+            if expected.is_some() || confirm.len() > 1 {
+                if all || scope != "touched" || expected.is_none() {
+                    return Err(Error::usage(
+                        "use --confirm ID [--confirm ID ...] --expect DIGEST --note TEXT without --all or --scope",
+                    ));
+                }
+                let (repo, cfg, mut store) = open_to_read(&cwd)?;
+                let out = ktesio_verify::confirm_reviewed(
+                    &repo,
+                    &cfg,
+                    &mut store,
+                    &confirm,
+                    expected.as_deref().unwrap_or_default(),
+                    &note,
+                )?;
+                emit(json, &out, || {
+                    out.iter()
+                        .map(|c| {
+                            format!("confirmed {} · commit {} with the change\n", c.id, c.path)
+                        })
+                        .collect()
+                })?;
+                return Ok(0);
+            }
+            if let Some(id) = confirm.pop() {
                 if all || scope != "touched" {
                     return Err(Error::usage("--confirm takes no --all or --scope"));
                 }
@@ -1470,6 +1507,29 @@ fn warned(warning: &Option<String>, stale: &Option<String>) -> String {
     let line = |k: &str, v: &Option<String>| v.iter().map(|v| format!("{k}: {v}\n")).collect();
     let s: String = line("stale", stale);
     s + &line("warning", warning)
+}
+
+fn human_review(out: &ktesio_verify::DecisionReview) -> String {
+    let mut s = String::new();
+    for group in &out.groups {
+        s.push_str(&format!("stale · review {}\n", group.digest));
+        for (path, blob) in &group.files {
+            let hash = if blob.is_empty() {
+                "deleted"
+            } else {
+                blob.as_str()
+            };
+            s.push_str(&format!("  {path}  {hash}\n"));
+        }
+        for d in &group.decisions {
+            s.push_str(&format!("    {}  {}\n", d.id, d.title));
+        }
+    }
+    if !out.groups.is_empty() {
+        s.push_str("Review the changes and each decision. Select IDs from one group with ktb check --confirm ID [--confirm ID ...] --expect DIGEST --note TEXT\nOther findings:\n");
+    }
+    s.push_str(&human_check(&out.check));
+    s
 }
 
 fn human_check(out: &ktesio_verify::CheckOut) -> String {

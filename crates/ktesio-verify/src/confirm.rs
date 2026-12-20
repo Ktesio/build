@@ -146,8 +146,13 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
         note: note.trim().to_string(),
         files: blobs(repo, &refs)?,
     };
+    save(repo, &stamp, files)
+}
+
+fn save(repo: &Repo, stamp: &Stamp, files: Vec<String>) -> Result<ConfirmOut> {
+    let id = &stamp.id;
     let rel = format!("{DIR}/{id}.toml");
-    let text = toml::to_string(&stamp).map_err(|e| Error::usage(e.to_string()))?;
+    let text = toml::to_string(stamp).map_err(|e| Error::usage(e.to_string()))?;
     let text =
         format!("# `ktb check --confirm {id}`: still true for these files as they are.\n{text}");
     ktesio_model::write_in_repo(&repo.root, &rel, text.as_bytes())?;
@@ -156,4 +161,177 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
         path: rel,
         files,
     })
+}
+
+/// Stale decisions with exactly the same complete list of changed files.
+#[derive(Debug, Serialize)]
+pub struct ReviewGroup {
+    pub digest: String,
+    pub files: BTreeMap<String, String>,
+    pub decisions: Vec<DecisionTitle>,
+    #[serde(skip)]
+    previous: BTreeMap<String, Stamp>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DecisionTitle {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DecisionReview {
+    #[serde(flatten)]
+    pub check: crate::CheckOut,
+    pub groups: Vec<ReviewGroup>,
+}
+
+// In particular, never turn an unreadable path into a confirmed deletion.
+// The raw hashes bind the review even when Git clean filters normalize edits.
+fn raw_blobs(repo: &Repo, paths: &[&str]) -> Result<BTreeMap<String, String>> {
+    let mut args = vec!["hash-object", "--no-filters", "--"];
+    let mut result = BTreeMap::new();
+    for &path in paths {
+        ktesio_model::stays_in_repo(&repo.root, path)?;
+        match std::fs::symlink_metadata(repo.root.join(path)) {
+            Ok(meta) if meta.is_file() => args.push(path),
+            Ok(_) => {
+                return Err(Error::usage(format!(
+                    "cannot review non-regular file {path}"
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                result.insert(path.to_owned(), String::new());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if args.len() > 3 {
+        let out = git(&repo.root, &args)?;
+        if out.lines().count() != args.len() - 3 {
+            return Err(Error::env("incomplete review hashes"));
+        }
+        for (path, id) in args[3..].iter().zip(out.lines()) {
+            result.insert(path.to_string(), id.to_owned());
+        }
+    }
+    Ok(result)
+}
+
+/// Rebuild the review from a full check for both display and confirmation.
+/// A touched-only view could omit another changed path in the history.
+pub fn review_decisions(
+    repo: &Repo,
+    cfg: &ktesio_model::Config,
+    store: &mut ktesio_store::Store,
+) -> Result<DecisionReview> {
+    let mut check = crate::check(
+        repo,
+        cfg,
+        store,
+        crate::CheckArgs {
+            scope: "all".into(),
+        },
+    )?;
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let decisions: BTreeMap<_, _> = active(&records)
+        .into_iter()
+        .filter(|r| r.meta.kind == Kind::Decision)
+        .map(|r| (r.meta.id.as_str(), r))
+        .collect();
+    let mut by_files: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    check.findings.retain(|f| {
+        if f.kind == "stale"
+            && let Some(r) = decisions.get(f.id.as_str())
+        {
+            by_files.entry(f.files.clone()).or_default().push(*r);
+            return false;
+        }
+        true
+    });
+    let mut groups = Vec::new();
+    for (paths, mut members) in by_files {
+        members.sort_by_key(|r| &r.meta.id);
+        let mut decisions = Vec::new();
+        let mut previous = BTreeMap::new();
+        let mut inputs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        for r in members {
+            let id = &r.meta.id;
+            inputs.push(&r.path);
+            decisions.push(DecisionTitle {
+                id: id.clone(),
+                title: r.meta.title.clone(),
+            });
+            ktesio_model::stays_in_repo(&repo.root, &format!("{DIR}/{id}.toml"))?;
+            if let Some(stamp) = read(repo, id) {
+                previous.insert(id.clone(), stamp);
+            }
+        }
+        let raw = raw_blobs(repo, &inputs)?;
+        let files = blobs(repo, &inputs[..paths.len()])?;
+        let data = serde_json::to_vec(&("ktb-check-v1", &files, &raw, &decisions, &previous))
+            .map_err(|e| Error::env(e.to_string()))?;
+        let digest = ktesio_model::git_find_stdin(&repo.root, &["hash-object", "--stdin"], &data)?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::env("no review digest"))?;
+        groups.push(ReviewGroup {
+            digest: digest.trim().to_owned(),
+            files,
+            decisions,
+            previous,
+        });
+    }
+    Ok(DecisionReview { check, groups })
+}
+
+/// Validate every selection before writing. Stamp only the exact snapshot
+/// compared above, so a later edit will still be reported by the next check.
+pub fn confirm_reviewed(
+    repo: &Repo,
+    cfg: &ktesio_model::Config,
+    store: &mut ktesio_store::Store,
+    ids: &[String],
+    expected: &str,
+    note: &str,
+) -> Result<Vec<ConfirmOut>> {
+    if ids.is_empty() || note.trim().is_empty() || expected.trim().is_empty() {
+        return Err(Error::usage(
+            "select --confirm ID with --expect DIGEST and --note TEXT",
+        ));
+    }
+    let review = review_decisions(repo, cfg, store)?;
+    if !review.check.ok {
+        return Err(Error::usage("fix check errors before confirming decisions"));
+    }
+    let mut group = review
+        .groups
+        .into_iter()
+        .find(|g| g.digest == expected)
+        .ok_or_else(|| Error::usage("review has changed; run ktb check --all --review again"))?;
+    let mut selected = std::collections::BTreeSet::new();
+    for id in ids {
+        if !selected.insert(id) || !group.decisions.iter().any(|d| &d.id == id) {
+            return Err(Error::usage(format!(
+                "{id} is duplicated or outside the reviewed group"
+            )));
+        }
+        let rel = format!("{DIR}/{id}.toml");
+        ktesio_model::stays_in_repo(&repo.root, &rel)?;
+        if repo.root.join(&rel).exists() && !group.previous.contains_key(id) {
+            return Err(Error::usage(format!(
+                "cannot read existing confirmation {rel}"
+            )));
+        }
+    }
+    let date = ktesio_model::today();
+    ids.iter()
+        .map(|id| {
+            let mut stamp = group.previous.remove(id).unwrap_or_default();
+            stamp.id = id.clone();
+            stamp.date = date.clone();
+            stamp.note = note.trim().to_owned();
+            stamp.files.extend(group.files.clone());
+            save(repo, &stamp, group.files.keys().cloned().collect())
+        })
+        .collect()
 }

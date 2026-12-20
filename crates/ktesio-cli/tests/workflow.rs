@@ -9,6 +9,8 @@ mod node_summary;
 mod npm_diagnostic;
 #[path = "workflow/record_whitespace.rs"]
 mod record_whitespace;
+#[path = "workflow/review_decisions.rs"]
+mod review_decisions;
 #[path = "workflow/status_pending.rs"]
 mod status_pending;
 #[path = "workflow/status_worktrees.rs"]
