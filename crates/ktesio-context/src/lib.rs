@@ -25,6 +25,12 @@ use ktesio_store::{Store, fts_query};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
+#[cfg(test)]
+mod trace;
+
+const RECORD_VECTORS: &str = "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL";
+const RECORD_BAND: f32 = 0.12;
+const VECTOR_MIN: f32 = 0.25;
 const RRF_K: f64 = 60.0;
 /// bm25 weights of `rec_fts`'s columns: a word in a record's title, id or
 /// subject counts eight times one in its body. A title names what the record
@@ -197,7 +203,7 @@ impl TopK {
 
     /// Push `ids` (in ascending id order) sharing score `s`.
     fn push(&mut self, s: f32, ids: &[i64]) {
-        if self.k == 0 || !s.is_finite() || s <= 0.25 {
+        if self.k == 0 || !s.is_finite() || s <= VECTOR_MIN {
             return;
         }
         for &id in ids {
@@ -217,7 +223,7 @@ impl TopK {
         let top = self.best.first().map_or(0.0, |b| b.0);
         self.best
             .into_iter()
-            .filter(|(s, _)| *s > 0.25 && *s >= top - self.band)
+            .filter(|(s, _)| *s > VECTOR_MIN && *s >= top - self.band)
             .map(|(_, id)| id)
             .collect()
     }
@@ -444,13 +450,7 @@ pub fn search_records(
             lists.push(hits.into_iter().map(|h| h.0).collect());
         }
         if let Some(qv) = &qv {
-            lists.push(vsearch(
-                store,
-                "SELECT rid, eh FROM recs WHERE active=1 AND eh IS NOT NULL",
-                qv,
-                depth,
-                0.12,
-            )?);
+            lists.push(vsearch(store, RECORD_VECTORS, qv, depth, RECORD_BAND)?);
         }
         let cut = lists.iter().any(|l| l.len() >= depth);
         let mut hits = rrf(&lists);

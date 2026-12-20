@@ -205,6 +205,29 @@ CI checks the pinned corpus against the thresholds in `FLOORS` for the repo’s 
 
 Each floor is above the no-model result, so broken embeddings fail CI.
 
+### Diagnosing changes in live recall
+
+The pinned floors stay the same for every PR. Live scores can move when new records compete with older answers. CI reports that movement on every PR. For retrieval changes, it also builds the base revision and compares both binaries on separate copies of the proposed tree (`dec-v8wsv0`). A net loss at first place or in the first five fails the comparison. Third place is reported for diagnosis. If the two binaries disagree about active targets, if any question has no active answer or if the model fails to load, the comparison fails.
+
+The extra check covers the context, embedding, index and store sources, the CLI and MCP entry points, record and configuration handling, and `ktesio.toml`. A PR that only adds records or docs skips the second build.
+
+To compare a local release build with a saved base binary on the committed HEAD, run the following commands.
+
+```sh
+python3 scripts/recall_pair.py target/release/ktb --baseline /path/to/base/ktb
+```
+
+For individual ranks, build the release binary from the same source as the test harness and run the following in a clone with the release tags and cached model.
+
+```sh
+cargo build --release --locked
+python3 scripts/recall_trace.py target/release/ktb --output /tmp/recall.jsonl
+```
+
+The trace replays v0.0.35 through v0.0.38, once on a clean index per revision and once on an index updated in release order. Use `--refs v0.0.38 HEAD` for another comparison, or `--model off` for text only. Choose a new output file for each run. Run from a normal shell outside Git hooks. The snapshot tools refuse inherited checkout settings such as `GIT_DIR` and `GIT_INDEX_FILE` before writing temporary checkouts. Each row identifies the question by position in the recall array and groups questions with overlapping accepted IDs. It includes inactive text positions, semantic scores and exclusions, the two votes before filtering, equal scores, link swaps and final IDs. A missing fixed rank can still appear on a later page. The script checks the CLI's first one, five and ten results and the second page of five. Compare the printed summaries for hit counts, reciprocal rank through ten, answers excluded from both lists and gains or losses involving ties.
+
+### Prior measurements
+
 Measured 2026-12-19 on the pinned corpus, commit `37a6724c`:
 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
