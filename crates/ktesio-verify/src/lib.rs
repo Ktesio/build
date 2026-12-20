@@ -2489,7 +2489,19 @@ pub fn verify(
     cfg: &Config,
     store: &mut Store,
     host: Option<&str>,
+    a: VerifyArgs,
+) -> Result<VerifyOut> {
+    verify_attempt(repo, cfg, store, host, a, None)
+}
+
+/// For a runner, bind verification to the exact task sent to the worker.
+pub fn verify_attempt(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    host: Option<&str>,
     mut a: VerifyArgs,
+    dispatched: Option<&Task>,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
@@ -2510,10 +2522,18 @@ pub fn verify(
     } = changes(repo)?;
     let is_id = a.task.len() == 10 && a.task.starts_with("tsk-");
     let mut planned = if is_id {
-        ktesio_guard::task(store, &a.task)?
+        ktesio_guard::runnable_task(store, &a.task)?
     } else {
         None
     };
+    if let Some(sent) = dispatched
+        && planned.as_ref() != Some(sent)
+    {
+        return Err(Error::usage(format!(
+            "{} changed while the worker was running: inspect the worktree and retry with the current plan",
+            sent.id
+        )));
+    }
     // A task this checkout never planned, that this branch's commits name
     // (`status` gives it under `review` in every worktree): its fixes go in
     // as follow-ups, scoped to the files its slice's commits changed. This
@@ -2725,17 +2745,17 @@ pub fn verify(
         && head.is_some()
     {
         if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id)? {
+            // This invocation made no commit. Only report recovery after
+            // the task snapshot and the entire repair transaction succeed.
+            if let Some(row) = in_one(store, |s| heal(s, &t, &sha))? {
+                out.outcome = row;
+            }
             out.pass = true;
             out.sha = sha;
             // The reply that would have asked for a task review was lost
             // with the state: a risky task still gets its review.
             let tags = ktesio_guard::tags_for(cfg, &rec_tags, &t.files);
             out.review = lenses(&t.files, &tags, &BTreeSet::new());
-            let healed = in_one(store, |s| heal(s, &t, &out.sha));
-            if let Ok(Some(row)) = healed {
-                out.outcome = row;
-            }
-            after_commit(&mut out, healed.map(drop))?;
             out.flags.push(format!(
                 "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
                 &out.sha[..out.sha.len().min(12)]
@@ -3347,6 +3367,19 @@ pub fn verify(
         return Err(Error::env(format!("{}: cancelled", a.task)));
     }
 
+    // A check may have run for minutes while another caller amended the
+    // task. Freeze replanning only across Git publication, then compare
+    // again within the outcome transaction (including checks without Git).
+    let local = !t.id.is_empty() && !follow_up;
+    let _publication = if local && out.pass && a.commit && !files.is_empty() {
+        ktesio_guard::publication_lock(store)?
+    } else {
+        None
+    };
+    if local {
+        still_current(store, &t)?;
+    }
+
     // Outcome, attempts and next step.
     let attempts = t.attempts + 1;
     // A chore that passed by changing records alone is bookkeeping done
@@ -3679,6 +3712,9 @@ pub fn verify(
     let ms = a.ms.unwrap_or(t0.elapsed().as_millis() as u64) as i64;
     let pass = out.pass;
     let stored = in_one(store, |s| {
+        if local {
+            still_current(s, &t)?;
+        }
         if pass {
             uses(s, &t)?;
         }
@@ -3721,6 +3757,7 @@ pub fn verify(
         }
         Ok(row)
     });
+    drop(_publication);
     let stored = stored.map(|row| out.outcome = row);
     after_commit(&mut out, stored)?;
     if out.pass && !out.sha.is_empty() {
@@ -3756,11 +3793,27 @@ fn uses(store: &Store, t: &Task) -> Result<()> {
     Ok(())
 }
 
+fn still_current(store: &Store, t: &Task) -> Result<()> {
+    let current = ktesio_guard::task(store, &t.id)?;
+    if current.is_some_and(|mut now| {
+        // Verification itself may have carried the intent to its new id.
+        now.intent.clone_from(&t.intent);
+        now == *t
+    }) {
+        return Ok(());
+    }
+    Err(Error::usage(format!(
+        "{} changed while verifying: check its current plan and retry",
+        t.id
+    )))
+}
+
 /// The state of task `t`, whose commit `sha` landed without it: the
 /// assumptions it used, done, and its slice settled. Its attempts stay as
 /// they are; an outcome is added only when none for `sha` was kept, and
 /// its row id returned.
 fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
+    still_current(store, t)?;
     uses(store, t)?;
     let kept: bool = store
         .conn

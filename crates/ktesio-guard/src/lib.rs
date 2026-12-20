@@ -120,6 +120,9 @@ pub struct TaskIn {
     /// folders: the task is sized by the files under them that hold it.
     #[serde(default, rename = "match")]
     pub matching: String,
+    /// Ask for risk triage even without matching files or decisions.
+    #[serde(default)]
+    pub risk: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -561,6 +564,7 @@ pub fn plan(
     a: PlanArgs,
 ) -> Result<PlanOut> {
     if a.close {
+        let _publication = publication_lock(store)?;
         return close(repo, store, &a);
     }
     let mut a = a;
@@ -675,6 +679,13 @@ pub fn plan(
     };
     let (tasks, keep) = merge(&slice, &old, std::mem::take(&mut a.tasks), a.amend)?;
     a.tasks = tasks;
+    // A risk flag belongs to the task. Re-sending just the goal or an
+    // amendment must not silently lower its floor.
+    for (task, prior) in a.tasks.iter_mut().zip(&keep) {
+        if let Some(k) = prior {
+            task.risk |= old[*k].risk;
+        }
+    }
     let deps = resolve(&a.tasks, &keep, &old)?;
     // A broken check is cheaper to catch now than at verify. One that a
     // re-plan leaves as it was has been vetted, and a done task is history.
@@ -1012,6 +1023,11 @@ pub fn plan(
     }
     drop(files);
     let mut tasks = Vec::new();
+    let _publication = if replan {
+        publication_lock(store)?
+    } else {
+        None
+    };
     let tx = store.conn.unchecked_transaction().map_err(st)?;
     // Untracked files already here are not this slice's work: verify leaves
     // them out of its commits unless a task names them.
@@ -1026,6 +1042,13 @@ pub fn plan(
         params![slice, a.intent, now(), base, a.tokens.unwrap_or(0) as i64, untracked],
     )
     .map_err(st)?;
+    // Sizing runs before the write transaction. A concurrent re-plan can
+    // have changed the risk flag, scope or retry tier while we were sizing.
+    if replan && old_tasks(store, &slice)? != old {
+        return Err(Error::usage(
+            "the slice changed while planning; retry plan with its current tasks",
+        ));
+    }
     // A newer slice for the same intent replaces the stopped-slice note so
     // `status` does not keep pointing at the superseded slice.
     if !a.intent.is_empty()
@@ -1180,6 +1203,32 @@ pub fn plan(
             }
         };
         let mut r = route(cfg, &sig, store, &kind)?;
+        if t.risk {
+            r.needs_triage = true;
+            r.why.retain(|w| !w.starts_with(route::NOT_TRIAGED));
+            r.why
+                .push("explicit risk: task-specific triage and at least balanced".into());
+            if rank(&r.floor) < rank("balanced") {
+                r.floor = "balanced".into();
+            }
+            // A review can raise learned routing or an escalation, never lower it.
+            if r.learned && rank(&r.tier) > rank(&r.floor) {
+                r.floor.clone_from(&r.tier);
+            }
+            if let Some(o) = was
+                && o.attempts > 0
+                && o.goal == t.goal
+                && o.files == t.files
+                && o.check == t.check
+                && rank(&o.tier) > rank(&r.floor)
+            {
+                r.floor.clone_from(&o.tier);
+            }
+            if rank(&r.tier) < rank(&r.floor) {
+                r.tier = r.floor.clone();
+                r.effort = None;
+            }
+        }
         let left: Vec<&str> = tags
             .iter()
             .filter(|x| route::FLOOR_TAGS.contains(&x.as_str()) && !floor_tags.contains(*x))
@@ -1199,8 +1248,8 @@ pub fn plan(
             .map(|tr| (tr.tier.clone(), tr.effort.clone()));
         // Not over what outcomes taught the kind, nor over a tier the task
         // escalated to after the verdict.
-        let stored = match (&fresh, was) {
-            (None, Some(o)) if same_task(o, t) && !r.learned => tx
+        let mut stored = match (&fresh, was) {
+            (None, Some(o)) if same_task(o, t) && (t.risk || !r.learned) => tx
                 .query_row(
                     "SELECT tier, effort FROM triaged WHERE task=?1",
                     [&o.id],
@@ -1209,10 +1258,16 @@ pub fn plan(
                 .optional()
                 .map_err(st)?
                 .filter(|(tier, _)| {
-                    TIERS.contains(&tier.as_str()) && (o.attempts == 0 || o.tier == *tier)
+                    TIERS.contains(&tier.as_str()) && (t.risk || o.attempts == 0 || o.tier == *tier)
                 }),
             _ => None,
         };
+        // Retain explicit review evidence, but let learning take over effort.
+        if r.learned
+            && let Some((_, effort)) = &mut stored
+        {
+            effort.clear();
+        }
         let verdict = fresh.is_some();
         if let Some((tier, effort)) = fresh.as_ref().or(stored.as_ref()) {
             // Triage may raise a floor but never drop below a risk floor;
@@ -1233,7 +1288,9 @@ pub fn plan(
                 }
                 .into(),
             );
-        } else if r.learned
+        }
+        if r.learned
+            && !verdict
             && let Some(o) = was
         {
             // Keep the triage history for this kind, but don't let run
@@ -1257,7 +1314,7 @@ pub fn plan(
                 // A changed, stopped or skipped task starts over; a failed
                 // one goes on where its attempts and escalation left it.
                 let fresh = changed || matches!(o.status.as_str(), "stopped" | "skipped");
-                if !changed && !verdict && o.attempts > 0 {
+                if !changed && !verdict && o.attempts > 0 && rank(&o.tier) >= rank(&r.floor) {
                     r.tier = o.tier.clone();
                 }
                 (
@@ -1279,12 +1336,12 @@ pub fn plan(
         };
         let (model, effort) = tier_of(&r.tier, r.effort.clone());
         tx.execute(
-            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts, mat)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts, mat, risk)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(id) DO UPDATE SET idx=excluded.idx, goal=excluded.goal, files=excluded.files,
                chk=excluded.chk, depends=excluded.depends, kind=excluded.kind, tier=excluded.tier,
                asms=excluded.asms, acs=excluded.acs, grp=excluded.grp, status=excluded.status,
-               attempts=excluded.attempts, mat=excluded.mat",
+               attempts=excluded.attempts, mat=excluded.mat, risk=excluded.risk",
             params![
                 id,
                 slice,
@@ -1300,7 +1357,8 @@ pub fn plan(
                 grp[i] as i64,
                 status,
                 attempts,
-                t.matching
+                t.matching,
+                t.risk
             ],
         )
         .map_err(st)?;
@@ -1534,12 +1592,13 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
     })
 }
 
-/// Whether `t` is still the task `o` was: same goal, files and check.
+/// A newly flagged task needs its own verdict even if the scope has not changed.
 fn same_task(o: &Old, t: &TaskIn) -> bool {
-    o.goal == t.goal && o.files == t.files && o.check == t.check
+    o.goal == t.goal && o.files == t.files && o.check == t.check && o.risk == t.risk
 }
 
 /// A task as an earlier plan of the slice left it.
+#[derive(PartialEq)]
 struct Old {
     id: String,
     idx: i64,
@@ -1554,13 +1613,14 @@ struct Old {
     attempts: i64,
     status: String,
     matching: String,
+    risk: bool,
 }
 
 fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
     let mut q = store
         .conn
         .prepare(
-            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status, mat
+            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status, mat, risk
              FROM tasks WHERE slice=?1 ORDER BY idx, id",
         )
         .map_err(st)?;
@@ -1580,6 +1640,7 @@ fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
             attempts: r.get(10)?,
             status: r.get(11)?,
             matching: r.get(12)?,
+            risk: r.get(13)?,
         })
     })
     .map_err(st)?
@@ -1646,6 +1707,7 @@ fn merge(
             kind: o.kind.clone(),
             acs: o.acs.clone(),
             matching: o.matching.clone(),
+            risk: o.risk,
         })
         .collect();
     let mut keep: Vec<Option<usize>> = (0..old.len()).map(Some).collect();
@@ -1686,6 +1748,7 @@ fn merge(
         if !p.acs.is_empty() {
             t.acs = p.acs;
         }
+        t.risk |= p.risk;
         if !p.matching.is_empty() {
             t.matching = p.matching;
         }
@@ -1941,8 +2004,25 @@ pub fn task_effort(
     .map_err(st)
 }
 
+/// Serialize publishing a revised plan with the short Git commit and
+/// outcome phase of verify. Never hold a SQLite write lock across Git.
+pub fn publication_lock(store: &Store) -> Result<Option<ktesio_model::FileLock>> {
+    let Some(cache) = store.path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    let lock = ktesio_model::lock_file(
+        &cache.join("plan-write.lock"),
+        std::time::Duration::from_secs(2),
+    )
+    .map_err(|e| Error::env(format!("locking the plan for update: {e}")))?
+    .ok_or_else(|| {
+        Error::usage("the plan is being updated or committed, retry after it finishes")
+    })?;
+    Ok(Some(lock))
+}
+
 /// A planned task, as verify needs it.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Task {
     pub id: String,
     pub slice: String,
@@ -1956,14 +2036,29 @@ pub struct Task {
     pub attempts: u32,
     pub status: String,
     pub intent: String,
+    #[serde(skip)]
+    pub risk: bool,
+    #[serde(skip)]
+    pub verdict: Option<(String, String)>,
 }
 
 pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
-    store
+    load_task(store, id, false)
+}
+
+/// Load the task and its review status in the same snapshot. Context and
+/// previews stay available before the caller submits the verdict.
+pub fn runnable_task(store: &Store, id: &str) -> Result<Option<Task>> {
+    load_task(store, id, true)
+}
+
+fn load_task(store: &Store, id: &str, execute: bool) -> Result<Option<Task>> {
+    let row = store
         .conn
         .query_row(
-            "SELECT t.id, t.slice, t.goal, t.files, t.chk, t.kind, t.tier, t.asms, t.acs, t.attempts, t.status, s.intent
-             FROM tasks t JOIN slices s ON s.id=t.slice WHERE t.id=?1",
+            "SELECT t.id, t.slice, t.goal, t.files, t.chk, t.kind, t.tier, t.asms, t.acs, t.attempts, t.status, s.intent,
+             t.risk, v.tier, v.effort
+             FROM tasks t JOIN slices s ON s.id=t.slice LEFT JOIN triaged v ON v.task=t.id WHERE t.id=?1",
             [id],
             |r| {
                 let v = |s: String| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default();
@@ -1980,11 +2075,23 @@ pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
                     attempts: r.get::<_, i64>(9)? as u32,
                     status: r.get(10)?,
                     intent: r.get(11)?,
+                    risk: r.get(12)?,
+                    verdict: r.get::<_,Option<String>>(13)?.zip(r.get(14)?),
                 })
             },
         )
         .optional()
-        .map_err(st)
+        .map_err(st)?;
+    let Some(task) = row else {
+        return Ok(None);
+    };
+    if execute && task.risk && task.verdict.is_none() && task.status != "done" {
+        return Err(Error::usage(format!(
+            "{} needs triage before run or verify: submit a verdict for this task with plan on slice {}",
+            task.id, task.slice
+        )));
+    }
+    Ok(Some(task))
 }
 
 /// The open slices with a task left to do, newest first, for `status`: it

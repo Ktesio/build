@@ -386,7 +386,12 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             }
             // A re-plan while this run was going removed the task: nothing
             // is left to run for it, and the run goes on.
-            let Some(t) = ktesio_guard::task(store, &row.id)? else {
+            let lookup = if a.dry_run {
+                ktesio_guard::task
+            } else {
+                ktesio_guard::runnable_task
+            };
+            let Some(t) = lookup(store, &row.id)? else {
                 tr.status = "removed".into();
                 break;
             };
@@ -597,7 +602,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             let v = if ex.interrupted || (ex.host_failed && signal::caught().is_some()) {
                 None
             } else {
-                match ktesio_verify::verify(
+                match ktesio_verify::verify_attempt(
                     repo,
                     cfg,
                     store,
@@ -614,6 +619,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                         message: String::new(),
                         timeout: None,
                     },
+                    Some(&t),
                 ) {
                     Ok(v) => Some(v),
                     // A check ended by the signal: no outcome was recorded.

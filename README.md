@@ -24,7 +24,7 @@ One run, on 27 November 2026. The same two features cost $5.93 with plain Claude
 | On its own, an agent | With Ktesio Build |
 | --- | --- |
 | **forgets.** Last week's decision ended with the session. | Decisions, intents and assumptions are small files in `.ktesio/`, reviewed in your pull requests. The planner follows a recorded decision without being told to. |
-| **overspends.** Every task runs on the model you left selected. | Each task gets one of three tiers (fast, balanced, deep) from its size and risk, then from what has passed first try in this repo. |
+| **overspends.** Every task runs on the model you left selected. | Each task gets one of three tiers (fast, balanced, deep) from its size and risk, then from what has passed first try in this repo. Set `"risk": true` on a [planned task](https://build.ktesio.dev/docs/planning/) to request triage and at least balanced, even for new files. |
 | **reads too much.** It greps its way to the files that matter and pays for every line. | Each task gets a context pack: the records and code it needs, cut to a token budget. Building one costs no model tokens. |
 | **says "done".** Done means it stopped typing. | Done means the task's check, your tests and your rules passed. Then the task gets one commit, traced to the intent it serves. |
 
