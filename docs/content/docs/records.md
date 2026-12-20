@@ -76,6 +76,12 @@ Without that stamp such a record is `invalid`, as a typo is, and the error adds 
 
 ### Superseding
 
+When you replace a record, write the current rule in terms someone would use to find it. Say what changed and keep exceptions next to the rule. For example, “Guest checkout is disabled because every buyer must sign in before ordering” answers an old question without repeating the old permission. If the rule splits, put each condition with the decision that now owns it.
+
+Check the replacement with `ktb recall --text "is guest checkout still allowed"` and with the new technical term. Read the result to make sure it answers both questions. A high rank alone cannot tell you whether the advice is current.
+
+To try this on sample records, run `python3 scripts/recall_rewrite.py target/release/ktb` with the default model cached. It compares two temporary copies of the v0.0.38 records with identical replacements except for one explanatory sentence each. Use `--model off` for text search alone.
+
 A record written with `supersedes` keeps what ties the old one to the repo. For each of `source`, `ref` and `paths` that the call does not set, `record` takes the value from the superseded records of the same kind:
 
 - `paths` are merged, in the order the records are named.
