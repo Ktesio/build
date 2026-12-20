@@ -205,7 +205,10 @@ fn literal_pathspecs_keep_real_citations() {
     r.git(&["add", path]);
     r.ktb_env.push(("GIT_LITERAL_PATHSPECS", "1"));
     let st = r.ktb(&["status", "--left"], "");
-    assert_eq!(st["left"]["done"], 1, "{st}");
+    // A real staged citation counts as coverage before verify commits it.
+    assert_eq!(st["left"]["done"], 0, "{st}");
+    assert_eq!(st["left"]["intents"][0]["acs"], "1/1", "{st}");
+    assert_eq!(st["left"]["intents"][0]["uncommitted"], json!(["ac1"]));
     r.assert_done(&task);
     assert_eq!(r.git(&["show", &format!("HEAD:{path}")]), script);
     r.ktb_env.push(("GIT_INDEX_FILE", ".git/index"));

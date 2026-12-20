@@ -160,10 +160,14 @@ fn the_original_test_still_counts() {
         );
         assert!(!p.stale(), "{moves} moves");
         let status = p.ktb(&["status", "--left"], "");
-        assert_eq!(status["left"]["done"], 1, "{moves} moves: {status}");
+        assert_eq!(status["left"]["done"], 0, "{moves} moves: {status}");
+        assert_eq!(status["left"]["intents"][0]["uncommitted"], json!(["ac1"]));
         let verify = p.ktb(&["verify", &task], "");
         assert_eq!(verify["pass"], true, "{verify}");
         assert_eq!(verify["slice_intent"]["to"], head, "{verify}");
+        p.git(&["commit", "-qm", "test export"]);
+        let status = p.ktb(&["status", "--left"], "");
+        assert_eq!(status["left"]["done"], 1, "{moves} moves: {status}");
     }
 }
 

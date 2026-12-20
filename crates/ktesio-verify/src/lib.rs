@@ -2534,6 +2534,11 @@ pub fn verify_attempt(
             sent.id
         )));
     }
+    let _verifying = if planned.as_ref().is_some_and(|t| t.status != "done") {
+        ktesio_guard::verifying(store, &a.task)?
+    } else {
+        None
+    };
     // A task this checkout never planned, that this branch's commits name
     // (`status` gives it under `review` in every worktree): its fixes go in
     // as follow-ups, scoped to the files its slice's commits changed. This

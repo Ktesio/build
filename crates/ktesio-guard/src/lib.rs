@@ -2004,6 +2004,30 @@ pub fn task_effort(
     .map_err(st)
 }
 
+fn verify_path(cache: &std::path::Path, task: &str) -> Option<std::path::PathBuf> {
+    (task.len() == 10
+        && task.starts_with("tsk-")
+        && task[4..].bytes().all(|c| c.is_ascii_alphanumeric()))
+    .then(|| cache.join(format!("verify-{task}.lock")))
+}
+
+/// Mark a planned verification for status readers. An interrupted verify
+/// releases the OS lock without leaving a stale running state in SQLite.
+pub fn verifying(store: &Store, task: &str) -> Result<Option<ktesio_model::FileLock>> {
+    let Some(path) = store
+        .path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|p| verify_path(p, task))
+    else {
+        return Ok(None);
+    };
+    ktesio_model::lock_file(&path, std::time::Duration::from_millis(100))
+        .map_err(|e| Error::env(format!("locking verify for {task}: {e}")))?
+        .map(Some)
+        .ok_or_else(|| Error::usage(format!("{task} is already being verified")))
+}
+
 /// Serialize publishing a revised plan with the short Git commit and
 /// outcome phase of verify. Never hold a SQLite write lock across Git.
 pub fn publication_lock(store: &Store) -> Result<Option<ktesio_model::FileLock>> {
@@ -2100,7 +2124,7 @@ fn load_task(store: &Store, id: &str, execute: bool) -> Result<Option<Task>> {
 /// A copy of a task that an older build's re-plan left at the task's own
 /// position is not work: beside a done one, or beside one tried more often.
 pub fn open_slices(store: &Store) -> Result<Vec<ktesio_model::OpenSlice>> {
-    slices_conn(&store.conn, "s.status='open'", []).map_err(st)
+    slices_conn(&store.conn, "s.status='open'", [], store.path.parent()).map_err(st)
 }
 
 /// The slices `which` picks that have a task left to do, newest first.
@@ -2108,6 +2132,7 @@ fn slices_conn(
     conn: &ktesio_store::rusqlite::Connection,
     which: &str,
     args: impl ktesio_store::rusqlite::Params,
+    cache: Option<&std::path::Path>,
 ) -> ktesio_store::rusqlite::Result<Vec<ktesio_model::OpenSlice>> {
     let mut q = conn.prepare(&format!(
         "SELECT s.id, s.intent,
@@ -2115,7 +2140,8 @@ fn slices_conn(
                 sum(t.status='done'), sum(t.status!='done'),
                 sum(t.status='failed'),
                 (SELECT substr(v, length(s.id) + 2) FROM meta
-                 WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' ')
+                 WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' '),
+                group_concat(CASE WHEN t.status!='done' THEN t.id END)
          FROM slices s JOIN tasks t ON t.slice=s.id
          WHERE {which} AND NOT EXISTS (
              SELECT 1 FROM tasks d
@@ -2135,6 +2161,16 @@ fn slices_conn(
             unfinished: r.get::<_, i64>(5)? as u32,
             failed: r.get::<_, i64>(6)? as u32,
             refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+            verifying: r
+                .get::<_, String>(8)?
+                .split(',')
+                .filter(|id| {
+                    cache
+                        .and_then(|p| verify_path(p, id))
+                        .is_some_and(|p| ktesio_model::lock_held(&p))
+                })
+                .map(str::to_owned)
+                .collect(),
             ..Default::default()
         })
     })?
@@ -2188,7 +2224,7 @@ fn stopped_slice_conn(
     if now() - at.parse::<i64>().ok()? > STOPPED_S {
         return None;
     }
-    let s = slices_conn(conn, "s.id=?1 AND s.status='stopped'", [slice])
+    let s = slices_conn(conn, "s.id=?1 AND s.status='stopped'", [slice], None)
         .ok()?
         .pop()?;
     if !s.intent.is_empty() {
@@ -2296,7 +2332,7 @@ pub fn local_in(
     Option<ktesio_model::OpenSlice>,
     Option<String>,
 ) {
-    match slices_conn(&store.conn, "s.status='open'", []) {
+    match slices_conn(&store.conn, "s.status='open'", [], store.path.parent()) {
         Ok(slices) => (slices, cap_ask(store), stopped_slice(store), None),
         Err(e) => (
             Vec::new(),
@@ -2334,7 +2370,13 @@ pub fn local_at(
         if !made {
             return Ok((Vec::new(), None, None));
         }
-        let slices = slices_conn(&conn, "s.status='open'", []).map_err(bad)?;
+        let slices = slices_conn(
+            &conn,
+            "s.status='open'",
+            [],
+            Some(&root.join(".ktesio/cache")),
+        )
+        .map_err(bad)?;
         Ok((
             slices,
             cap_ask_conn(&conn, &root.join(".ktesio/cache")),
