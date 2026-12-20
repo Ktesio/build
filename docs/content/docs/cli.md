@@ -211,6 +211,8 @@ See [Headless and goal runs](@/docs/run.md).
 
 ```text
 ktb check [--all | --scope touched|all]
+ktb check --all --review
+ktb check --confirm ID [--confirm ID ...] --expect DIGEST --note TEXT
 ktb check --confirm ID [--note T]
 ```
 
@@ -218,6 +220,8 @@ Finds drift between records and code: invalid files, broken links, contradiction
 
 - `--all` checks every record against git history. Without it, `check` looks at the records that cover changed files, plus the cheap whole-repo checks.
 - `--scope` takes `touched` (the default) or `all`. `--scope all` is the same as `--all`, and it is the name the MCP `check` tool uses.
+- `--all --review` groups stale decisions by their full set of changed files. JSON puts those decisions in `groups` and keeps other findings in `findings`. See [Review shared changes](@/docs/records.md#review-shared-changes).
+- Repeat `--confirm ID` to select decisions in one group. Include its `--expect` digest and a shared `--note`. The JSON reply lists the confirmations. Both review and confirmation are CLI commands.
 - `--confirm ID` says a `stale` record still holds for the code as it is. It writes `.ktesio/confirmed/<ID>.toml` with each file under the record that `check` names (changed in the working tree, or committed after the record's `created` day) and its git blob id, and `check` leaves those files out until they change again. Records added after it are never listed: a new record is no change to a record over its folder. Commit the file. `--note` says why. The MCP tool does not take it. See [Drift](@/docs/records.md#drift).
 
 ### digest

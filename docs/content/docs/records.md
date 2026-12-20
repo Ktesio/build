@@ -184,6 +184,19 @@ Review each record separately. If it still holds, `ktb check --confirm <id> [--n
 
 `ktb digest` lists the same findings in its drift tables, except `leash`, which it shows with the assumptions to settle. [Check for drift](@/docs/status.md#check-for-drift) covers the command, and the `ktb-check` skill works through the findings with you.
 
+### Review shared changes
+
+If a ledger edit makes many decisions stale, run `ktb check --all --review`. Read the change and each decision. The command shows the complete changed paths and their Git blob IDs once per group, followed by each decision ID and title. A deletion has an empty blob ID in JSON. A decision with an additional changed path goes in a different group.
+
+Select only decisions that still hold. Use the digest printed for that group, for example
+
+```sh
+ktb check --confirm dec-a1b2c3 --confirm dec-d4e5f6 \
+  --expect "$digest" --note "Only the index entry changed"
+```
+
+The digest binds the reviewed versions of the files, decisions and group membership. If any change, review again. Duplicate IDs, a missing note or a selection across groups fail before any confirmation is written. A linked confirmation file or a file naming another ID cannot be used for a batch. Each selected decision keeps its own file under `.ktesio/confirmed/`. Commit those files with the change. Unselected decisions stay stale and another edit brings the warning back. To confirm just one reviewed decision, pass one ID with the digest and note.
+
 ## Generated files
 
 - Git ignores `.ktesio/cache/`. Each `records-<kind>` file caches parsed records. Ktesio Build checks each entry against file metadata and refreshes the cache after edits, upgrades or changes to `.ktesio/installed`. Keep the directory. `ktb sync --full` can rebuild the index, but it cannot recover deleted [run state](@/docs/search.md).
