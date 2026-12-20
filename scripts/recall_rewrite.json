@@ -1,0 +1,92 @@
+[
+  {
+    "family": "storage",
+    "old": "dec-y33nsy",
+    "successors": [
+      {
+        "id": "dec-990000",
+        "explanation": "Search uses the existing SQLite database for its vectors so operators need no separate database service.",
+        "queries": [
+          "is a second database needed for semantic search",
+          "where do embedding vectors get stored and why not a separate vector database",
+          "When do unreferenced vectors get swept for a large repository?",
+          "Is vector cleanup unconditional for 50000 files?"
+        ]
+      }
+    ]
+  },
+  {
+    "family": "reversal",
+    "old": "dec-980000",
+    "successors": [
+      {
+        "id": "dec-990010",
+        "explanation": "Guest checkout is disabled because every buyer must sign in before ordering.",
+        "queries": [
+          "Can a visitor buy something without a login?",
+          "What is the purchaser identity policy?",
+          "Is guest checkout still allowed?"
+        ],
+        "title": "Purchaser identity policy",
+        "body": "Authenticate every purchaser before accepting a basket. Reject anonymous orders."
+      }
+    ],
+    "prior": {
+      "title": "Guest checkout",
+      "body": "Visitors may order products without an account. No login is necessary."
+    }
+  },
+  {
+    "family": "split",
+    "old": "dec-980001",
+    "successors": [
+      {
+        "id": "dec-990020",
+        "explanation": "Daily backups expire after thirty days to limit archive storage, except for the latest two copies.",
+        "queries": [
+          "Do we keep nightly backups forever?",
+          "How long are snapshots retained?",
+          "Which copies survive automatic cleanup?"
+        ],
+        "title": "Archive retention",
+        "body": "Remove snapshots after thirty days. Keep the two newest copies regardless of age."
+      },
+      {
+        "id": "dec-990021",
+        "explanation": "Restarting a worker no longer triggers a restore because recovery requires operator approval.",
+        "queries": [
+          "Can I restore a backup by restarting the worker?",
+          "Who may initiate a recovery?",
+          "Is a restore job automatic on startup?"
+        ],
+        "title": "Recovery authorization",
+        "body": "Only the on-call operator can initiate a recovery. A process restart leaves data untouched."
+      }
+    ],
+    "prior": {
+      "title": "Export and restore",
+      "body": "Keep a nightly backup forever. Restore jobs are triggered automatically when a worker starts."
+    }
+  },
+  {
+    "family": "refinement",
+    "old": "dec-980002",
+    "successors": [
+      {
+        "id": "dec-990030",
+        "explanation": "A thumbnail still lives next to the original photo so gallery pages can load small previews.",
+        "queries": [
+          "Where is the thumbnail kept relative to the photo?",
+          "When does the preview worker run?",
+          "Does upload block on thumbnail generation?"
+        ],
+        "title": "Preview worker scheduling",
+        "body": "Persist the downscaled version alongside the source asset. Generate it asynchronously after upload."
+      }
+    ],
+    "prior": {
+      "title": "Image previews",
+      "body": "Store a thumbnail next to each original photo. Generate it in the request thread."
+    }
+  }
+]
