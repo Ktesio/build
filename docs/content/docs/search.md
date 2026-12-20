@@ -252,6 +252,21 @@ The recall hit@5 floor moved again on 2026-12-11, from 86% to 84% (`dec-q290fg`)
 | this repo | 66% | 84% (49 of 58) | 86% |
 | no model, this repo | 53% | 69% | 68% |
 
+### Mixed record evaluation
+
+Run the development split from a clone with the v0.0.38 commit and cached model. Choose a new output file for every run.
+
+```sh
+python3 scripts/test_recall_eval.py
+python3 scripts/recall_eval.py target/release/ktb --review --output /tmp/recall-dev.json
+```
+
+The two splits each contain 24 questions across 12 topic families, six questions per record kind. Six questions in each split paraphrase public issues and use the records of v0.0.38. The other 18 use an independent fixture with competing records. The output separates those sources and reports first hits, top-five hits and mean reciprocal rank through ten by kind. Four more questions per split ask about obsolete requirements. The script reports the current answer's position and fails if a superseded record appears. This checks which records surface. It cannot judge claims in an agent's prose.
+
+The default uses the development families. Use `--model off` or name another cached model to compare runs. Reserve `--final` for the locked baseline and candidate on the sealed families. The split is public so it can be reproduced. Once evaluated, use it for regression checks only.
+
+`--review` also runs the original 58 questions on v0.0.38. Only accepted active IDs count toward the primary score. A separate useful-answer score credits an additional record for question 8 because it explains the no-change rule and check exception. An installation example naming the executable in question 44 received no extra credit. The printed review includes the reason for each judgment. No auxiliary score changes the CI floors.
+
 ## Replay changes on their parent commits
 
 Run this from a full checkout with a cached model and two built binaries.
