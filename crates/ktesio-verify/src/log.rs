@@ -14,13 +14,15 @@ const TAIL: usize = 3;
 const LOG_DIR: &str = ".ktesio/cache/logs";
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// A successful Node suite may precede a failure in a different runner.
-/// Keep the command output intact, but do not learn from a pass count.
-pub(crate) fn learn_note(failure: &str) -> String {
+/// Keep a bounded grouping key. Leave the verification reply and saved log intact.
+pub(crate) fn learn_note(root: &Path, failure: &str) -> String {
+    let clean = without_color(failure);
     let mut fallback = None;
     let mut count = None;
-    let mut mixed = false;
-    for line in failure.lines().map(str::trim) {
+    let mut diagnostic = None;
+    let mut location = None;
+    let mut package = false;
+    for line in clean.lines().map(str::trim) {
         if line.is_empty() || line.starts_with("$ ") {
             continue;
         }
@@ -43,25 +45,125 @@ pub(crate) fn learn_note(failure: &str) -> String {
             if COUNTS.contains(&field)
                 && let Ok(n) = value.parse::<u64>()
             {
-                mixed = true;
                 if field == "fail" && n > 0 {
                     count.get_or_insert(line);
                 }
                 continue;
             }
         }
-        if mixed && (line.starts_with("AssertionError") || line.starts_with("Error:")) {
-            fallback = Some(line);
-            break;
+        if line.starts_with("> ") || line.starts_with("node:internal/") {
+            package = true;
+            continue;
         }
-        fallback.get_or_insert(line);
+        if line.starts_with("at ") || line.starts_with("❯ ") {
+            if diagnostic.is_some() && location.is_none() {
+                location = source_frame(root, line);
+            }
+            continue;
+        }
+        if package
+            && (line.starts_with("triggerUncaughtException(")
+                || line.starts_with("Node.js v")
+                || line.starts_with("npm ERR!")
+                || line.starts_with("npm error")
+                || line.starts_with('^'))
+        {
+            continue;
+        }
+        let label = line.split([':', ' ', '[']).next().unwrap_or("");
+        if label.ends_with("Error") && line.contains(':') && !passing(line) {
+            if diagnostic.is_some() {
+                break;
+            }
+            diagnostic = Some(line);
+        }
+        if !passing(line) {
+            fallback.get_or_insert(line);
+        }
     }
-    fallback
-        .or(count)
-        .unwrap_or_default()
-        .chars()
-        .take(200)
-        .collect()
+    let text = diagnostic.or(fallback).or(count).unwrap_or_default();
+    if sensitive(text) {
+        return "[redacted diagnostic]".into();
+    }
+    let mut note: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
+    if let Some(frame) = location
+        && note.chars().count() + frame.len() + 4 <= 200
+    {
+        note.push_str(" at ");
+        note.push_str(frame);
+    }
+    note
+}
+
+fn sensitive(text: &str) -> bool {
+    let low = text.to_ascii_lowercase().replace("unexpected token ", "");
+    [
+        "authorization",
+        "bearer ",
+        "password",
+        "passwd",
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "credential",
+        "secret",
+        "private key",
+        "cookie:",
+        "ghp_",
+        "github_pat_",
+        "sk-",
+        "https://",
+        "http://",
+    ]
+    .iter()
+    .any(|key| low.contains(key))
+}
+
+// Only an unambiguous project-relative path with a numeric line and column.
+// Do not dereference paths supplied by the failed command.
+fn source_frame<'a>(root: &Path, line: &'a str) -> Option<&'a str> {
+    let tail = line.trim_end_matches(')').split_whitespace().next_back()?;
+    let tail = tail.trim_start_matches('(');
+    let path = Path::new(tail.strip_prefix("file://").unwrap_or(tail));
+    let frame = if path.is_absolute() {
+        path.strip_prefix(root).ok()?
+    } else {
+        path
+    };
+    let frame = frame.to_str()?;
+    let frame = frame.strip_prefix("./").unwrap_or(frame);
+    let mut parts = frame.rsplitn(3, ':');
+    let _column = parts.next()?.parse::<u32>().ok()?;
+    let _line = parts.next()?.parse::<u32>().ok()?;
+    let file = parts.next()?;
+    if !file
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || b"/_-.".contains(&c))
+        || file
+            .split('/')
+            .any(|p| matches!(p, "" | "." | ".." | "node_modules") || p.starts_with(".env"))
+        || !file.contains('.')
+        || sensitive(file)
+    {
+        return None;
+    }
+    Some(frame)
+}
+
+fn without_color(log: &str) -> std::borrow::Cow<'_, str> {
+    if !log.contains("\x1b[") {
+        return log.into();
+    }
+    let mut rest = log;
+    let mut clean = String::new();
+    while let Some((before, after)) = rest.split_once("\x1b[") {
+        clean.push_str(before);
+        let suffix = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        rest = suffix.strip_prefix('m').unwrap_or(after);
+    }
+    clean.push_str(rest);
+    clean.into()
 }
 
 /// A line that reports a pass, whatever words the test's name holds.

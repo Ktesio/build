@@ -136,6 +136,8 @@ One setup in the repo serves all five hosts. They differ in what they let Ktesio
 
 A `check` task that changes nothing needs at least one passing check. It can finish without a commit. See [Verification](https://build.ktesio.dev/docs/verification/).
 
+In [`ktb digest`](https://build.ktesio.dev/docs/status/), failed npm checks are grouped by their diagnostic within each task kind and tier. A successful retry keeps the original failure in the report.
+
 The MCP tools are `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`.
 
 If Git can't confirm a stash for a stopped task or session, [`ktb run`](https://build.ktesio.dev/docs/run/#when-an-attempt-goes-wrong) stops the whole run. Check `git status` and `git stash list` before you resume. A confirmed save includes the SHA to use with `git stash apply <sha>`.
