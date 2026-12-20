@@ -1,4 +1,8 @@
 """int-c7c2tr#ac3 — keep omissions, link ties, paging and query families visible."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -6,6 +10,27 @@ import recall_trace as trace
 
 
 class Replay(unittest.TestCase):
+    def test_redirected_checkout_fails_before_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "other"
+            redirection = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+            with patch.dict(os.environ, redirection), patch.object(subprocess, "run") as git:
+                with self.assertRaisesRegex(SystemExit, "GIT_DIR"):
+                    trace.replay("ktb", ["HEAD"], [], None, None)
+                with self.assertRaisesRegex(SystemExit, "GIT_DIR"):
+                    trace.BENCH["clone_corpus"](other, "HEAD", Path(tmp) / "copy")
+                git.assert_not_called()
+
+    def test_checkout_failure_does_not_log_credentials(self):
+        remote = "https://example.invalid/private"
+        missing = subprocess.CompletedProcess([], 1)
+        origin = subprocess.CompletedProcess([], 0, stdout=remote)
+        failed = subprocess.CompletedProcess([], 1, stderr=remote)
+        with patch.object(subprocess, "run", side_effect=[missing, origin, origin, failed]):
+            with self.assertRaisesRegex(SystemExit, "pinned commit abc") as error:
+                trace.BENCH["clone_corpus"]("repo", "abc", "dest")
+            self.assertNotIn(remote, str(error.exception))
+
     def test_family_transitive_across_replacements(self):
         queries = [("one", ["c"]), ("two", ["b", "a"]), ("three", ["b", "c"]), ("four", ["d"])]
         self.assertEqual(trace.families(queries), ["a", "a", "a", "d"])

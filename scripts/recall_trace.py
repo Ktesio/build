@@ -97,6 +97,7 @@ def trace(binary, repo, spec, work, queries, snapshot, mode):
 
 
 def replay(binary, refs, queries, spec, output):
+    BENCH["check_checkout_env"]()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
         growing = work / "growing"

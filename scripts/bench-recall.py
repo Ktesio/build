@@ -67,9 +67,17 @@ def set_model(path, spec):
 def git(cwd, *args):
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 
+def check_checkout_env():
+    """A temporary checkout must never inherit the caller's repository or index."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE"):
+        if name in os.environ:
+            sys.exit(f"cannot create a disposable checkout with {name} set")
+
 def clone_corpus(repo, commit, dest):
     """The pinned commit alone, checked out at dest. Fetched from this repo when it has the
     commit, else from its origin: never into this repo, where depth 1 would cut history."""
+    check_checkout_env()
     source = repo
     if git(repo, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
         source = git(repo, "remote", "get-url", "origin").stdout.strip()
@@ -79,7 +87,8 @@ def clone_corpus(repo, commit, dest):
                  ["-C", dest, "checkout", "-q", "FETCH_HEAD"]):
         res = subprocess.run(["git", *args], capture_output=True, text=True)
         if res.returncode != 0:
-            sys.exit(f"cannot get the pinned commit {commit} from {source}:\n{res.stderr}")
+            # Neither the origin nor Git's diagnostics are safe to echo with embedded credentials.
+            sys.exit(f"cannot get the pinned commit {commit} (git exited {res.returncode})")
 
 def targets(clone, data):
     """Use the same active flags as recall. A successor only counts if the question accepts it."""
@@ -199,6 +208,7 @@ def main():
     ap.add_argument("ktb")
     ap.add_argument("--model")
     a = ap.parse_args()
+    check_checkout_env()
     ktb = os.path.abspath(a.ktb)
     repo = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"],
                           check=True, capture_output=True, text=True).stdout.strip()
