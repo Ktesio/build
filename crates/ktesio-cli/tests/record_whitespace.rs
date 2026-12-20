@@ -20,7 +20,6 @@ fn resubmit_after_editing_the_input() {
     for input in [
         "An example. \nac1: Check.\n",
         "An example.\t\r\nac1: Check.\r\n",
-        " \tindented\nac1: Check.",
     ] {
         let out = r.run(ARGS, input);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -74,4 +73,48 @@ fn mcp_preflights_the_same_input() {
         "{reply}"
     );
     assert_eq!(r.git(&["status", "--porcelain"]), "");
+}
+
+/// int-y5jzbb#ac1 Count the submitted lines, but check only stored text.
+#[test]
+fn rendered_whitespace() {
+    let r = new("rendered");
+    let bad = r.run(ARGS, "\n \t \nTitle\r\n \tinside\r\nend");
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("line 4"),
+        "{bad:?}"
+    );
+    let out = r.ok(ARGS, " \t \n \tindented\r\nac1: Check.\r\n");
+    let file = std::fs::read_to_string(r.root().join(out["path"].as_str().unwrap())).unwrap();
+    assert!(file.ends_with("indented\nac1: Check.\n"), "{file}");
+    r.git(&["add", ".ktesio"]);
+    r.git(&["diff", "--cached", "--check"]);
+}
+
+/// int-y5jzbb#ac2 A hand-authored submission is distinct from a batch import.
+#[test]
+fn import_hard_breaks() {
+    let r = new("import");
+    r.put("_bmad-output/planning-artifacts/architecture.md",
+        "# Architecture\n\n## Session database\n\nSave the hash.\nRequire a unique key.\n\n## Session lifetime\n\nRemember the session.  \nKeep this line.\n");
+    r.ok(&["import", "--from", "bmad", "--json"], "");
+    let bodies: Vec<_> = std::fs::read_dir(r.root().join(".ktesio/decisions"))
+        .unwrap()
+        .map(|p| std::fs::read_to_string(p.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        bodies.len() >= 2
+            && bodies
+                .iter()
+                .any(|b| b.contains("Remember the session.  \nKeep this line.")),
+        "{bodies:?}"
+    );
+    let bad = r.run(
+        &[
+            "record", "intent", "--source", "custom", "--title", "Manual", "--json",
+        ],
+        "A  \nB",
+    );
+    assert_eq!(bad.status.code(), Some(2));
 }

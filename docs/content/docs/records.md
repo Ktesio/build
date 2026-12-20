@@ -130,7 +130,7 @@ An intent's `status-<name>` tag names one of the repo's statuses: the built-in `
 
 ### Body
 
-Before saving a new record, `ktb record` and the MCP tool reject trailing spaces or tabs and a space before a tab in indentation. The error names the first affected line in your input, counting from 1. Correct that line and resubmit the body. This applies inside code blocks too. Use a backslash at the end of a Markdown line for a hard break. The check never edits existing records.
+When you submit a new body through `ktb record` or MCP, CRLF line endings become LF. The check ignores whitespace trimmed from the start and end of the body. In the remaining text, it rejects trailing spaces, tabs, carriage returns and a space before a tab in indentation. Imports and status copies keep their existing behavior. The error names the first affected line in your input, counting from 1. Correct that line and resubmit the body. This applies inside code blocks too. Use a backslash at the end of a Markdown line for a hard break. The check never edits existing records.
 
 The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make it state the point: the choice for a decision, the call for an assumption, the rule for a lesson. Then say why, and what would make you revisit it.
 
