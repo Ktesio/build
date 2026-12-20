@@ -2,6 +2,36 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.38] - 2026-12-20
+
+**Upgrading from 0.0.37** — Update `ktb`. If you use mise, set the pin to `0.0.38` and run `mise install`. Run `ktb init` in each repo and review the refreshed files, including `.ktesio/installed`. Commit the changes, restart your agent sessions and check each configured host with `ktb doctor --json`.
+
+### Planning and progress
+
+- `ktb status --left` shows checks cited only in the working tree and names tasks being verified. On unfinished plans, a staged citation can no longer finish an intent or unblock a parent. Planning and goal runs use the same evidence. (#413)
+- `ktb status --left --worktrees` finds citations on sibling worktree branches for checks missing on this page. Unmerged work stays outside this branch’s counts. (#407)
+- Set `risk: true` on a planned task to require a separate triage verdict and at least the balanced tier, even on a new path. (#409)
+
+### Checking and recording decisions
+
+- `ktb check --all --review` shows the files shared by stale decisions once. Select IDs with repeated `--confirm` flags, the reviewed `--expect` digest and a shared `--note`. Each selected decision keeps its own confirmation. (#414)
+- Drift checks compare commit days and record dates in UTC, including changes near midnight. (#405)
+- Record creation identifies accidental trailing whitespace and spaces before indentation tabs before assigning an ID. Existing records stay intact. (#403)
+
+### Diagnostics and context
+
+- Digests skip successful Node summaries such as `ℹ fail 0` when a later test runner reports a failure. (#401)
+- npm retries group by the underlying diagnostic and relevant project location when available. The full log remains available. (#404)
+- Free-text packs can include files named by multiple matching records while keeping the first two code matches. (#400)
+- Independent links can break near ties between the first two hybrid recall results. (#406)
+
+### Testing
+
+- Search comparisons replay historical pull requests on their frozen parent commits. (#399)
+- Six multi-file plans check whether packs keep required instructions, signatures and evidence under context pressure. Default limits are unchanged. (#402)
+- The comparison report checks all 54 trials for complete pairs, costs, retries, failures and safety regressions. (#408)
+- Workflow regression tests share an executable and keep isolated Git fixtures. (#410)
+
 ## [0.0.37] - 2026-12-19
 
 **Upgrading from 0.0.36** — Update `ktb`. For mise, change the version pin to `0.0.37` and run `mise install`. Run `ktb init` in each repo. Review and commit the refreshed files, including `.ktesio/installed` and any changed `mise.toml`. Restart your agent sessions, then check `ready` for your host in `ktb doctor --json`.
@@ -679,6 +709,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.38]: https://github.com/Ktesio/build/releases/tag/v0.0.38
 [0.0.37]: https://github.com/Ktesio/build/releases/tag/v0.0.37
 [0.0.36]: https://github.com/Ktesio/build/releases/tag/v0.0.36
 [0.0.35]: https://github.com/Ktesio/build/releases/tag/v0.0.35
