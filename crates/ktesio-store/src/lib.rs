@@ -566,6 +566,33 @@ pub fn open_read_only(root: &Path) -> Option<rusqlite::Result<Connection>> {
     }))
 }
 
+/// Check for a matching local outcome without touching the other checkout.
+/// Never create a cache, vet a new file, take a lock or create WAL sidecars.
+/// When we cannot safely read a settled snapshot, show references only.
+pub fn passed_commit(root: &Path, task: &str, sha: &str) -> bool {
+    let dir = root.join(".ktesio/cache");
+    let path = dir.join(DB_FILE);
+    let wal = dir.join(format!("{DB_FILE}-wal"));
+    if linked_dir(root).is_some() || !path.is_file() || !vetted(&dir, &path) || wal_logged(&wal) {
+        return false;
+    }
+    let Some(uri) = immutable(&path) else {
+        return false;
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let found = Connection::open_with_flags(uri, flags).and_then(|c| {
+        harden(&c)?;
+        c.query_row(
+            "SELECT 1 FROM outcomes WHERE task=?1 AND sha=?2 AND pass=1 AND planning=0 LIMIT 1",
+            [task, sha],
+            |_| Ok(()),
+        )
+    });
+    found.is_ok() && !wal_logged(&wal) && vetted(&dir, &path)
+}
+
 /// Whether a WAL beside the cache may hold uncheckpointed commits. Any error
 /// other than `NotFound` counts as logged: we must not open `immutable=1`
 /// without knowing the WAL is absent or empty.

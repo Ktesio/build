@@ -258,7 +258,8 @@ pub fn ac_bare(ac: &str) -> &str {
 }
 
 /// `<intent-id>#acN` citations in one line of text.
-fn citations(line: &str, out: &mut HashSet<String>) {
+/// Collect exact intent acceptance references from a source line.
+pub fn citations(line: &str, out: &mut HashSet<String>) {
     let b = line.as_bytes();
     let mut i = 0;
     while let Some(p) = line[i..].find("int-") {

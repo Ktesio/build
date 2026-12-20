@@ -39,6 +39,8 @@ You start a change from your agent with the `ktb-build` skill and say what you w
 3. **Run.** Each task runs on its tier. `ktb verify` runs the task's check and the repo's tests. If a coverage floor applies, the command must succeed and its last percentage must be valid and meet the floor. Once the checks pass, `ktb verify` makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** You get a digest: the commits made, the assumptions waiting for you and the tokens spent by tier. `ktb accept` turns an assumption into a decision; `ktb reject` lists the commits built on it.
 
+Run [`ktb status --left --worktrees`](https://build.ktesio.dev/docs/status/#evidence-in-sibling-worktrees) to find missing checks cited on other local worktree branches. Unmerged work stays out of this branch’s counts.
+
 If you rewrite an intent, `ktb pack` and `ktb run` refuse tasks planned for the old requirements. Close the old slice with `ktb plan --close <slice>` and plan the new intent. Changing only the status keeps the plan usable.
 
 [How it works](https://build.ktesio.dev/docs/how-it-works/) covers each step.
