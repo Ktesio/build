@@ -38,6 +38,9 @@ pub struct OpenSlice {
     /// Planned tasks currently inside verify in this checkout.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub verifying: Vec<String>,
+    /// Stopped work still has pending evidence but must not auto-resume.
+    #[serde(skip)]
+    pub paused: bool,
     pub planned: u32,
     pub stopped: u32,
     /// Tasks whose last attempt failed, with another one to go.
@@ -1626,7 +1629,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
         a.slices
             .into_iter()
             .map(followed)
-            .find(|s| s.to_run() > 0 || s.stranded)
+            .find(|s| !s.paused && (s.to_run() > 0 || s.stranded))
             .filter(wanted)
     });
     // Named beside `next`, not by it: someone said stop.
@@ -2018,7 +2021,18 @@ pub fn goal_view_skipping(
     goal: &str,
     skip: &[String],
 ) -> Option<GoalView> {
-    let g = graph(root, records, false, &[]);
+    goal_with_slices(root, records, goal, skip, &[])
+}
+
+/// Goal evaluation for a checkout with unfinished local tasks.
+pub fn goal_with_slices(
+    root: &Path,
+    records: &[Record],
+    goal: &str,
+    skip: &[String],
+    slices: &[OpenSlice],
+) -> Option<GoalView> {
+    let g = graph_at(root, records, false, &[], View::Work { msg: "" }, slices);
     if !g.ids.contains(goal) {
         return None;
     }

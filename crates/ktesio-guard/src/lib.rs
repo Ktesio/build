@@ -748,9 +748,15 @@ pub fn plan(
     if !a.intent.is_empty() && !a.tasks.is_empty() {
         // A goal is built part by part, so commits and checks name the
         // part. Its own checks are planned once its parts are done.
-        if let Some(part) = ktesio_model::goal_view(&repo.root, &records, &a.intent)
-            .and_then(|v| v.next)
-            .filter(|p| p.id != a.intent)
+        if let Some(part) = ktesio_model::goal_with_slices(
+            &repo.root,
+            &records,
+            &a.intent,
+            &[],
+            &progress_slices(store)?,
+        )
+        .and_then(|v| v.next)
+        .filter(|p| p.id != a.intent)
         {
             return Err(Error::usage(format!(
                 "{} is a goal; plan its next unfinished part instead: intent {} ({}), or run `ktb run --intent {}`",
@@ -2127,6 +2133,14 @@ pub fn open_slices(store: &Store) -> Result<Vec<ktesio_model::OpenSlice>> {
     slices_conn(&store.conn, "s.status='open'", [], store.path.parent()).map_err(st)
 }
 
+// Include stopped slices for evidence, even when too old for the resume hint.
+const UNFINISHED: &str = "s.status IN ('open','stopped')";
+
+/// Plans whose citations must reach HEAD to complete their intent.
+pub fn progress_slices(store: &Store) -> Result<Vec<ktesio_model::OpenSlice>> {
+    slices_conn(&store.conn, UNFINISHED, [], store.path.parent()).map_err(st)
+}
+
 /// The slices `which` picks that have a task left to do, newest first.
 fn slices_conn(
     conn: &ktesio_store::rusqlite::Connection,
@@ -2141,7 +2155,7 @@ fn slices_conn(
                 sum(t.status='failed'),
                 (SELECT substr(v, length(s.id) + 2) FROM meta
                  WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' '),
-                group_concat(CASE WHEN t.status!='done' THEN t.id END)
+                group_concat(CASE WHEN t.status!='done' THEN t.id END), s.status='stopped'
          FROM slices s JOIN tasks t ON t.slice=s.id
          WHERE {which} AND NOT EXISTS (
              SELECT 1 FROM tasks d
@@ -2161,6 +2175,7 @@ fn slices_conn(
             unfinished: r.get::<_, i64>(5)? as u32,
             failed: r.get::<_, i64>(6)? as u32,
             refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+            paused: r.get(9)?,
             verifying: r
                 .get::<_, String>(8)?
                 .split(',')
@@ -2332,7 +2347,7 @@ pub fn local_in(
     Option<ktesio_model::OpenSlice>,
     Option<String>,
 ) {
-    match slices_conn(&store.conn, "s.status='open'", [], store.path.parent()) {
+    match slices_conn(&store.conn, UNFINISHED, [], store.path.parent()) {
         Ok(slices) => (slices, cap_ask(store), stopped_slice(store), None),
         Err(e) => (
             Vec::new(),
@@ -2370,13 +2385,8 @@ pub fn local_at(
         if !made {
             return Ok((Vec::new(), None, None));
         }
-        let slices = slices_conn(
-            &conn,
-            "s.status='open'",
-            [],
-            Some(&root.join(".ktesio/cache")),
-        )
-        .map_err(bad)?;
+        let slices =
+            slices_conn(&conn, UNFINISHED, [], Some(&root.join(".ktesio/cache"))).map_err(bad)?;
         Ok((
             slices,
             cap_ask_conn(&conn, &root.join(".ktesio/cache")),

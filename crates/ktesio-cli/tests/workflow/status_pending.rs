@@ -6,7 +6,17 @@ use std::time::{Duration, Instant};
 /// int-y08bmz#ac1 int-y08bmz#ac2 int-y08bmz#ac3
 #[test]
 fn pending_then_failed_then_committed() {
-    let r = Repo::init("pending", "status", None);
+    observe(false);
+}
+
+/// int-y08bmz#ac1 int-y08bmz#ac2 A resumed slice can still be marked stopped.
+#[test]
+fn resumed_verify() {
+    observe(true);
+}
+
+fn observe(stopped: bool) {
+    let r = Repo::init("pending", if stopped { "resumed" } else { "status" }, None);
     r.put("ktesio.toml", "[index]\nmodel='off'\n");
     r.put(
         "gate.sh",
@@ -26,7 +36,7 @@ exit 2
         .as_str()
         .unwrap()
         .to_owned();
-    r.ok(
+    let parent = r.ok(
         &[
             "record",
             "intent",
@@ -37,7 +47,26 @@ exit 2
             "--json",
         ],
         "Depends on rows\n",
-    );
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dry = || {
+        r.ok(
+            &[
+                "run",
+                "--intent",
+                &parent,
+                "--max-tokens",
+                "100",
+                "--host",
+                "claude",
+                "--dry-run",
+                "--json",
+            ],
+            "",
+        )
+    };
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "records"]);
     let head = || r.git(&["rev-parse", "HEAD"]);
@@ -47,6 +76,15 @@ exit 2
     r.put("checks.rs", &format!("// {id}#ac1 {id}#ac2\n"));
     r.git(&["add", "-A"]);
     let status = || r.ok(&["status", "--left", "--json"], "");
+    if stopped {
+        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db"))
+            .unwrap()
+            .execute(
+                "UPDATE slices SET status='stopped' WHERE id=?1",
+                [a["slice"].as_str().unwrap()],
+            )
+            .unwrap();
+    }
     let before = status();
     let verify = || r.run(&["verify", task, "--commit", "--json"], "");
     let during = std::thread::scope(|s| {
@@ -70,7 +108,9 @@ exit 2
     for x in [&before, &during, &failed] {
         assert_eq!(x["left"]["done"], 0, "{x}");
         assert_eq!(x["left"]["intents"][0]["id"], id, "{x}");
-        assert_eq!(x["left"]["slice"]["id"], a["slice"], "{x}");
+        if !stopped {
+            assert_eq!(x["left"]["slice"]["id"], a["slice"], "{x}");
+        }
     }
     assert_eq!(
         during["left"]["intents"][0]["uncommitted"],
@@ -79,10 +119,30 @@ exit 2
     assert_eq!(during["left"]["intents"][0]["acs"], "2/2");
     assert_eq!(during["left"]["slice"]["verifying"], json!([task]));
     assert_eq!(during["next"]["cmd"], "ktb status --left");
-    assert_eq!(failed["left"]["slice"]["failed"], 1);
+    if !stopped {
+        assert_eq!(failed["left"]["slice"]["failed"], 1);
+    }
+    let view = dry();
+    assert_eq!(view["pass"], false, "{view}");
+    assert!(view["order"][0].as_str().unwrap().contains(&id), "{view}");
+    let plan = r.run(
+        &["plan", "--json"],
+        &json!({"intent":parent,"tasks":[{"goal":"Build goal","files":["parent.rs"]}]}).to_string(),
+    );
+    assert!(!plan.status.success(), "{plan:?}");
+    assert!(
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&plan.stderr),
+            String::from_utf8_lossy(&plan.stdout)
+        )
+        .contains(&id),
+        "{plan:?}"
+    );
     assert!(failed["left"]["slice"]["verifying"].is_null());
     std::fs::write(r.dir.join("pass"), "").unwrap();
     let ok = verify();
     assert_ne!(base, head(), "{ok:?}");
     assert_eq!(status()["left"]["done"], 2);
+    assert_eq!(dry()["pass"], true);
 }

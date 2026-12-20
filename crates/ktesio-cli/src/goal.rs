@@ -441,7 +441,8 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
             "a goal run needs a cap: --max-usd N, --max-tokens N, or [run] max_usd / max_tokens",
         ));
     }
-    let view = ktesio_model::goal_view(&repo.root, &records, &a.intent)
+    let slices = ktesio_guard::progress_slices(store)?;
+    let view = ktesio_model::goal_with_slices(&repo.root, &records, &a.intent, &[], &slices)
         .ok_or_else(|| Error::usage(format!("{} is superseded", a.intent)))?;
     if let Some(e) = &view.git {
         return Err(Error::env(format!(
@@ -466,7 +467,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: GoalArgs) -> Result<
     };
     if a.dry_run {
         out.pass = view.done;
-        out.order = unfinished_order(repo, &records, &a.intent);
+        out.order = unfinished_order(repo, &records, &a.intent, slices);
         out.ms = t0.elapsed().as_millis() as u64;
         return Ok(out);
     }
@@ -570,8 +571,13 @@ fn drive(
         }
         let (records, _) = repo.load(&Kind::ALL)?;
         let skip: Vec<String> = blocked.iter().map(|(p, _)| p.clone()).collect();
-        let Some(view) = ktesio_model::goal_view_skipping(&repo.root, &records, &a.intent, &skip)
-        else {
+        let Some(view) = ktesio_model::goal_with_slices(
+            &repo.root,
+            &records,
+            &a.intent,
+            &skip,
+            &ktesio_guard::progress_slices(store)?,
+        ) else {
             out.stopped = format!("{} was superseded", a.intent);
             break;
         };
@@ -681,7 +687,14 @@ fn drive(
             .execute("UPDATE spend SET open=0 WHERE run=?1 AND open=1", [id])
             .map_err(st)?;
         let (records, _) = repo.load(&Kind::ALL)?;
-        let done = ktesio_model::goal_view(&repo.root, &records, &part.id).is_some_and(|v| v.done);
+        let done = ktesio_model::goal_with_slices(
+            &repo.root,
+            &records,
+            &part.id,
+            &[],
+            &ktesio_guard::progress_slices(store)?,
+        )
+        .is_some_and(|v| v.done);
         out.steps.push(Step {
             intent: part.id.clone(),
             title: part.title.clone(),
@@ -773,13 +786,19 @@ fn drive(
 
 /// Unfinished intents under `goal`, in the order a run would build them,
 /// assuming each finishes.
-fn unfinished_order(repo: &Repo, records: &[ktesio_model::Record], goal: &str) -> Vec<String> {
+fn unfinished_order(
+    repo: &Repo,
+    records: &[ktesio_model::Record],
+    goal: &str,
+    slices: Vec<ktesio_model::OpenSlice>,
+) -> Vec<String> {
     let left = ktesio_model::status(
         repo,
         &Config::default(),
         None,
         ktesio_model::StatusArgs {
             left: true,
+            slices,
             ..Default::default()
         },
     )
