@@ -133,10 +133,10 @@ limit = "under 80 tokens"
 held = "crates/ktesio-cli/tests/budgets.rs"
 measured = ""
 [[ceilings]]
-what = "Finding the right record, among this repo's records at one pinned commit: as the first result (36 of 58 questions), and in the top five (49 of 58)"
+what = "Finding the right record, among this repo's records at one pinned commit: as the first result (38 of 58 questions), and in the top five (49 of 58)"
 limit = "at least 62% and 84%"
 held = "scripts/bench-recall.py"
-measured = "62% and 84%"
+measured = "66% and 84%"
 [[ceilings]]
 what = "Finding the file a task needs among the first five of its context pack, at the same commit (39 of 44 tasks)"
 limit = "at least 80%"

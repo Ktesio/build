@@ -107,7 +107,7 @@ Search lives in `crates/ktesio-context`. Every query takes the same steps:
 
 The two commands use the pipeline differently:
 
-- `ktb recall --text` searches records.
+- `ktb recall --text` searches records. When both text and vector results contribute and the first two scores differ by at most 1% of the second, links can break the tie. The second moves up only if two distinct active matches link to it and the first lacks that support. Self-links and repeated links from the same record add no votes. Only the first two can trade places.
 - `ktb pack` searches symbols and file summaries. It then adds the module neighbours of the hit files (a graph walk) and the records whose `paths` cover them, and cuts the result to the tier budget. See [What a pack contains](@/docs/context.md#what-a-pack-contains).
 
 Without a model, FTS5 and the graph walks still work.
@@ -209,12 +209,12 @@ Measured 2026-12-19 on the pinned corpus, commit `37a6724c`:
 
 | | Recall hit@1 | Recall hit@5 | Pack hit@5 |
 | --- | --- | --- | --- |
-| potion-base-8M | 62% (36 of 58) | 84% (49 of 58) | 89% (39 of 44) |
+| potion-base-8M | 66% (38 of 58) | 84% (49 of 58) | 89% (39 of 44) |
 | no model | 53% (31 of 58) | 71% (41 of 58) | 77% (34 of 44) |
 
 Linux and macOS give the same hits. The script prints the room over each floor, and names a figure that no longer matches the one recorded under `measured` in `bench-recall.json`: update it there, here and in `docs/data/facts.toml`.
 
-Recall sits on both floors: a ranking change that loses one question fails. Room has to come from better ranking, not from a lower floor or a pin with kinder records. Move the pin only to another commit on `main`, when a question needs a record the corpus lacks or ranking should be held on newer records, and measure both ways on both pins.
+Recall has room for two fewer first-place hits on the pin. Losing even one top-five answer would fail the check. Room has to come from better ranking, not from a lower floor or a pin with kinder records. Move the pin only to another commit on `main`, when a question needs a record the corpus lacks or ranking should be held on newer records, and measure both ways on both pins.
 
 Until 2026-12-16 the floors applied to HEAD's records. The questions are about this repo's own records, so every new record competes with the one a question expects, and the scores fall as the repo grows. The rest of this section is that history. Re-measured 2026-11-29, with the records of 21 more pull requests in the tree:
 
