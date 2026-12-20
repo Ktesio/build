@@ -22,6 +22,8 @@ The model only describes: the tasks, and the calls it would otherwise make witho
 | | `card`: the questions for you, already formatted |
 | | `warn`: checks that look broken, and teammate learned files it skipped |
 
+For a risky task, add `"risk": true` to that task in `tasks`. For example, a sign-in flow in a new directory can lack any scoped decision. This flag asks for the task’s own triage verdict even if the planner has seen the same kind before. The task runs at balanced or higher. Check `needs_triage` and reply with `triage` on the same slice. The flag stays with the task ID across amendments and re-plans. A changed goal, check or file list needs a new verdict. Ordinary tasks need no flag.
+
 The tier comes from [routing](@/docs/routing.md). The policy comes from [the guard](#the-guard-the-cost-of-being-wrong).
 
 ## Parallel groups and the walking skeleton

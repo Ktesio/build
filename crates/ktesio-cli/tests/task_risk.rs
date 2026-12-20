@@ -1,0 +1,137 @@
+//! Explicit review for tasks without a graph or path history.
+#![cfg(unix)]
+#[path = "support/verify_repo.rs"]
+mod verify_repo;
+
+use serde_json::{Value, json};
+use verify_repo::Repo;
+
+fn new(name: &str) -> Repo {
+    let r = Repo::init("task-risk", name, None);
+    r.put("ktesio.toml", "[index]\nmodel='off'\n");
+    r.start()
+}
+
+fn task() -> Value {
+    json!({"goal":"Implement code sign-in for invitations","files":["src/accounts/new.rs"],"kind":"custom-security"})
+}
+
+fn plan(r: &Repo, data: Value) -> Value {
+    r.ok(&["plan", "--json"], &data.to_string())
+}
+
+/// int-5vh17v#ac1 A new directory has no indexed lines or past outcomes.
+#[test]
+fn explicit_risk_gets_its_own_verdict() {
+    let r = new("explicit");
+    let mut t = task();
+    t["risk"] = json!(true);
+    let a = plan(&r, json!({"tasks":[t]}));
+    let task = &a["tasks"][0];
+    assert_eq!(task["needs_triage"], true, "{a}");
+    assert_ne!(task["tier"], "fast");
+    assert!(task["why"].to_string().contains("explicit risk"));
+    let b = plan(
+        &r,
+        json!({"slice":a["slice"],"triage":[{"task":0,"tier":"deep","effort":"high"}]}),
+    );
+    assert_eq!(b["tasks"][0]["tier"], "deep", "{b}");
+    assert_ne!(b["tasks"][0]["needs_triage"], true);
+    let c = plan(
+        &r,
+        json!({"slice":a["slice"],"amend":true,"tasks":[{"id":task["id"],"check":"cargo test sign_in"}]}),
+    );
+    assert_eq!(c["tasks"][0]["needs_triage"], true, "{c}");
+    assert_ne!(c["tasks"][0]["tier"], "fast");
+    let d = plan(
+        &r,
+        json!({"slice":a["slice"],"triage":[{"task":0,"tier":"fast"}]}),
+    );
+    assert_ne!(d["tasks"][0]["tier"], "fast", "{d}");
+}
+
+/// int-5vh17v#ac2 Unflagged new files and documentation keep ordinary routing.
+#[test]
+fn explicit_review_is_local_and_survives_replanning() {
+    let r = new("mixed");
+    let mut t = task();
+    let plain =
+        json!({"goal":"Add a text helper","files":["src/plain.rs"],"kind":"custom-security"});
+    let docs =
+        json!({"goal":"Explain security and sign-in","files":["docs/auth.md"],"kind":"docs"});
+    let a = plan(&r, json!({"tasks":[t,plain,docs]}));
+    let b = plan(
+        &r,
+        json!({"slice":a["slice"],"triage":[{"task":0,"tier":"fast"}]}),
+    );
+    assert_eq!(b["tasks"][0]["tier"], "fast");
+    t["risk"] = json!(true);
+    let c = plan(&r, json!({"slice":a["slice"],"tasks":[t,plain,docs]}));
+    assert_eq!(c["tasks"][0]["needs_triage"], true, "{c}");
+    for i in [1, 2] {
+        assert_eq!(c["tasks"][i]["tier"], "fast", "{c}");
+        assert_ne!(c["tasks"][i]["needs_triage"], true);
+    }
+    let d = plan(&r, json!({"slice":a["slice"],"tasks":[task(),plain,docs]}));
+    assert_eq!(d["tasks"][0]["needs_triage"], true, "{d}");
+}
+
+/// int-5vh17v#ac3 Only a boolean is valid. The MCP schema and tool agree.
+#[test]
+fn tool_input_is_typed() {
+    let r = new("schema");
+    let bad = r.run(
+        &["plan", "--json"],
+        r#"{"tasks":[{"goal":"A","risk":"yes"}]}"#,
+    );
+    assert!(!bad.status.success());
+    let mut t = task();
+    t["risk"] = json!(true);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
+    let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plan","arguments":{"tasks":[t]}}});
+    let out = r.run(&["mcp"], &format!("{init}\n{list}\n{call}\n"));
+    let rows: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect();
+    let get = |id: i32| &rows.iter().find(|r| r["id"] == id).unwrap()["result"];
+    let schema = &get(2)["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "plan")
+        .unwrap()["inputSchema"];
+    assert_eq!(
+        schema["properties"]["tasks"]["items"]["properties"]["risk"]["type"],
+        "boolean"
+    );
+    let v: Value = serde_json::from_str(get(3)["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(v["tasks"][0]["needs_triage"], true, "{v}");
+}
+
+/// int-5vh17v#ac2 A cache written before the flag keeps the same task and verdict.
+#[test]
+fn older_tasks_default_to_unflagged() {
+    let r = new("migration");
+    let a = plan(&r, json!({"tasks":[task()]}));
+    let b = plan(
+        &r,
+        json!({"slice":a["slice"],"triage":[{"task":0,"tier":"fast"}]}),
+    );
+    {
+        let store = ktesio_store::Store::open(&r.root()).unwrap();
+        store
+            .conn
+            .execute_batch("ALTER TABLE tasks DROP COLUMN risk")
+            .unwrap();
+    }
+    let c = plan(&r, json!({"slice":a["slice"],"tasks":[task()]}));
+    assert_eq!(b["tasks"][0]["id"], c["tasks"][0]["id"]);
+    assert_eq!(c["tasks"][0]["tier"], "fast");
+    assert_ne!(c["tasks"][0]["needs_triage"], true);
+    let mut t = task();
+    t["risk"] = json!(true);
+    let d = plan(&r, json!({"slice":a["slice"],"tasks":[t]}));
+    assert_eq!(d["tasks"][0]["needs_triage"], true);
+}

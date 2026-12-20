@@ -319,7 +319,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   files TEXT NOT NULL, chk TEXT NOT NULL, depends TEXT NOT NULL, kind TEXT NOT NULL,
   tier TEXT NOT NULL, asms TEXT NOT NULL, acs TEXT NOT NULL, grp INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0,
-  mat TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
+  mat TEXT NOT NULL DEFAULT '', risk INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS tasks_slice ON tasks(slice);
 CREATE TABLE IF NOT EXISTS asm_uses(asm TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY(asm, task)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS verify_cache(key INTEGER PRIMARY KEY, at INTEGER NOT NULL);
@@ -932,6 +932,7 @@ impl Store {
             ("goal_runs", "ask_at", "INTEGER NOT NULL DEFAULT 0"),
             ("goal_runs", "ask_part", "TEXT NOT NULL DEFAULT ''"),
             ("slices", "untracked", "TEXT NOT NULL DEFAULT ''"),
+            ("tasks", "risk", "INTEGER NOT NULL DEFAULT 0"),
             ("tasks", "mat", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let has: bool = self

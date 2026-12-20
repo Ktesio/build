@@ -120,6 +120,9 @@ pub struct TaskIn {
     /// folders: the task is sized by the files under them that hold it.
     #[serde(default, rename = "match")]
     pub matching: String,
+    /// Ask for risk triage even without matching files or decisions.
+    #[serde(default)]
+    pub risk: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -675,6 +678,13 @@ pub fn plan(
     };
     let (tasks, keep) = merge(&slice, &old, std::mem::take(&mut a.tasks), a.amend)?;
     a.tasks = tasks;
+    // A risk flag belongs to the task. Re-sending just the goal or an
+    // amendment must not silently lower its floor.
+    for (task, prior) in a.tasks.iter_mut().zip(&keep) {
+        if let Some(k) = prior {
+            task.risk |= old[*k].risk;
+        }
+    }
     let deps = resolve(&a.tasks, &keep, &old)?;
     // A broken check is cheaper to catch now than at verify. One that a
     // re-plan leaves as it was has been vetted, and a done task is history.
@@ -1180,6 +1190,19 @@ pub fn plan(
             }
         };
         let mut r = route(cfg, &sig, store, &kind)?;
+        if t.risk {
+            r.needs_triage = true;
+            r.why.retain(|w| !w.starts_with(route::NOT_TRIAGED));
+            r.why
+                .push("explicit risk: task-specific triage and at least balanced".into());
+            if rank(&r.floor) < rank("balanced") {
+                r.floor = "balanced".into();
+            }
+            if rank(&r.tier) < rank(&r.floor) {
+                r.tier = r.floor.clone();
+                r.effort = None;
+            }
+        }
         let left: Vec<&str> = tags
             .iter()
             .filter(|x| route::FLOOR_TAGS.contains(&x.as_str()) && !floor_tags.contains(*x))
@@ -1200,7 +1223,7 @@ pub fn plan(
         // Not over what outcomes taught the kind, nor over a tier the task
         // escalated to after the verdict.
         let stored = match (&fresh, was) {
-            (None, Some(o)) if same_task(o, t) && !r.learned => tx
+            (None, Some(o)) if same_task(o, t) && (t.risk || !r.learned) => tx
                 .query_row(
                     "SELECT tier, effort FROM triaged WHERE task=?1",
                     [&o.id],
@@ -1257,7 +1280,7 @@ pub fn plan(
                 // A changed, stopped or skipped task starts over; a failed
                 // one goes on where its attempts and escalation left it.
                 let fresh = changed || matches!(o.status.as_str(), "stopped" | "skipped");
-                if !changed && !verdict && o.attempts > 0 {
+                if !changed && !verdict && o.attempts > 0 && rank(&o.tier) >= rank(&r.floor) {
                     r.tier = o.tier.clone();
                 }
                 (
@@ -1279,12 +1302,12 @@ pub fn plan(
         };
         let (model, effort) = tier_of(&r.tier, r.effort.clone());
         tx.execute(
-            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts, mat)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            "INSERT INTO tasks(id, slice, idx, goal, files, chk, depends, kind, tier, asms, acs, grp, status, attempts, mat, risk)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(id) DO UPDATE SET idx=excluded.idx, goal=excluded.goal, files=excluded.files,
                chk=excluded.chk, depends=excluded.depends, kind=excluded.kind, tier=excluded.tier,
                asms=excluded.asms, acs=excluded.acs, grp=excluded.grp, status=excluded.status,
-               attempts=excluded.attempts, mat=excluded.mat",
+               attempts=excluded.attempts, mat=excluded.mat, risk=excluded.risk",
             params![
                 id,
                 slice,
@@ -1300,7 +1323,8 @@ pub fn plan(
                 grp[i] as i64,
                 status,
                 attempts,
-                t.matching
+                t.matching,
+                t.risk
             ],
         )
         .map_err(st)?;
@@ -1534,9 +1558,9 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
     })
 }
 
-/// Whether `t` is still the task `o` was: same goal, files and check.
+/// A newly flagged task needs its own verdict even if the scope has not changed.
 fn same_task(o: &Old, t: &TaskIn) -> bool {
-    o.goal == t.goal && o.files == t.files && o.check == t.check
+    o.goal == t.goal && o.files == t.files && o.check == t.check && o.risk == t.risk
 }
 
 /// A task as an earlier plan of the slice left it.
@@ -1554,13 +1578,14 @@ struct Old {
     attempts: i64,
     status: String,
     matching: String,
+    risk: bool,
 }
 
 fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
     let mut q = store
         .conn
         .prepare(
-            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status, mat
+            "SELECT id, idx, goal, files, chk, depends, kind, tier, asms, acs, attempts, status, mat, risk
              FROM tasks WHERE slice=?1 ORDER BY idx, id",
         )
         .map_err(st)?;
@@ -1580,6 +1605,7 @@ fn old_tasks(store: &Store, slice: &str) -> Result<Vec<Old>> {
             attempts: r.get(10)?,
             status: r.get(11)?,
             matching: r.get(12)?,
+            risk: r.get(13)?,
         })
     })
     .map_err(st)?
@@ -1646,6 +1672,7 @@ fn merge(
             kind: o.kind.clone(),
             acs: o.acs.clone(),
             matching: o.matching.clone(),
+            risk: o.risk,
         })
         .collect();
     let mut keep: Vec<Option<usize>> = (0..old.len()).map(Some).collect();
@@ -1686,6 +1713,7 @@ fn merge(
         if !p.acs.is_empty() {
             t.acs = p.acs;
         }
+        t.risk |= p.risk;
         if !p.matching.is_empty() {
             t.matching = p.matching;
         }
