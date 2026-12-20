@@ -1,9 +1,6 @@
 //! Commit dates and record dates must use the same day boundary.
-#![cfg(unix)]
-#[path = "support/verify_repo.rs"]
-mod verify_repo;
+use super::verify_repo::Repo;
 use std::process::Command;
-use verify_repo::Repo;
 
 fn stale(name: &str, date: &str) -> bool {
     let r = Repo::init("drift-utc", name, None);

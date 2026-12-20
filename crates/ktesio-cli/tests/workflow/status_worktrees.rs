@@ -1,10 +1,7 @@
 //! Supplemental evidence stays separate from the current checkout's status.
-#![cfg(unix)]
-#[path = "support/verify_repo.rs"]
-mod verify_repo;
+use super::verify_repo::Repo;
 use serde_json::{Value, json};
 use std::process::Command;
-use verify_repo::Repo;
 
 fn setup(name: &str) -> (Repo, String) {
     let r = Repo::init("siblings", name, None);
