@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2  # PR merge and both parents for the paired comparison
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
           components: clippy, rustfmt
@@ -43,6 +44,13 @@ jobs:
         run: python3 scripts/bench-pack.py target/release/ktb
       - name: Retrieval quality on the pinned records (recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80%), plus HEAD's records (measured only)
         run: python3 scripts/bench-recall.py target/release/ktb
+      - name: Test recall comparisons and evaluation scripts
+        run: python3 -m unittest discover -s scripts -p 'test_recall_*.py'
+      - name: Compare live recall on identical records for retrieval changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/recall_pair.py target/release/ktb --base "$BASE_SHA"
       - name: Independent recall and planned task packs by tier, including elapsed time (measured only)
         run: |
           python3 scripts/bench-holdout.py target/release/ktb
