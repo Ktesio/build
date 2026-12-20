@@ -1407,6 +1407,9 @@ fn human_status(s: &model::StatusOut) -> String {
             if !i.acs.is_empty() {
                 extra.push(format!("checks {}", i.acs));
             }
+            if !i.uncommitted.is_empty() {
+                extra.push(format!("uncommitted {}", i.uncommitted.join(" ")));
+            }
             if !i.parts.is_empty() {
                 extra.push(format!("parts {}", i.parts));
             }
@@ -1432,6 +1435,9 @@ fn human_status(s: &model::StatusOut) -> String {
                 "  open slice {}: {} planned, {} done, {} unfinished\n",
                 sl.id, sl.planned, sl.done, sl.unfinished
             ));
+            if !sl.verifying.is_empty() {
+                o.push_str(&format!("    verifying {}\n", sl.verifying.join(" ")));
+            }
             if sl.stranded {
                 o.push_str(&format!(
                     "    stranded: {} was rewritten as {}\n",

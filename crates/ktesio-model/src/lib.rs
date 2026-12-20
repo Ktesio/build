@@ -57,8 +57,8 @@ pub use ops::{
 pub use progress::{
     CapAsk, Facts, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount,
     StatusTable, View, WordCount, ac_bare, ac_id, acs_of, citations, done_and_built, done_intents,
-    facts, goal_view, goal_view_skipping, import_source, live_intent, missing_release_files,
-    status_aliases, status_head, status_table, stranded, try_facts,
+    facts, goal_view, goal_view_skipping, goal_with_slices, import_source, live_intent,
+    missing_release_files, status_aliases, status_head, status_table, stranded, try_facts,
 };
 pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, link_out, parse, render,

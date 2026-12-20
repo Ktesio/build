@@ -30,7 +30,11 @@ An example `next`:
 }
 ```
 
-Both answers are worked out on every call from committed data: records, tracked tests and commit trailers. So every clone gives the same answer. Two steps of `next` also read this clone's run state, an open cap question and an open slice, and so does [`stopped`](#a-stopped-slice). A call costs no tokens and at most two `git` processes on `main` or `master`. On another branch a third, run at the same time, reads the branch's `review`.
+Status reads local records, tracked working files and commit trailers. A citation shows which check a test covers. It does not prove that the test passed.
+
+For an intent with an open or stopped slice, `acs` can already say `2/2` while `uncommitted` lists the checks cited only in the working tree or index. Those citations cannot complete the intent or unblock a dependent until committed. During a planned verify, `left.slice.verifying` lists running task IDs and `next` suggests checking status again. After failure the pending citations stay visible. A successful `verify --commit` publishes the evidence. Explicit done statuses still apply. Without an unfinished plan, status keeps counting citations in tracked working files.
+
+A call costs no tokens. The usual scan uses at most two Git processes on `main` or `master`. Another branch also reads `review`. When an intent with an unfinished plan has citations, status also checks them against `HEAD` once across the open slices.
 
 Matches in tracked files are cached in `.ktesio/cache/scan` under each file's blob id from the git index, so a call greps only the files changed since the last one. With none changed, it reads the index instead of running `git grep`. The scans of a commit or of the index that `sync` and `verify` run for status moves read the same cache: a `git ls-tree` names the blobs. Since git decides per path whether a file is binary, a cached blob serves them only at the path where the index holds it, so moved files are grepped. They add a blob only when the index holds it at that path, never one from an old commit. A repo whose attributes set a `filter`, `working-tree-encoding` or `ident` greps commits in full, since its files can differ from their blobs. Deleting the cache only makes the next call slower.
 
@@ -42,7 +46,7 @@ The reply also carries the host, the tier models, the last sync and the counts o
 
 1. Answer a goal run's open cap question (`ktb run --answer ...`). This comes from this clone's run state.
 2. Fix invalid record files (`ktb check`).
-3. Resume the newest open slice that still has tasks to run, planned or failed with another attempt to go (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped. When the host's CLI refused ktb's flags on that slice, it is `ktb doctor` instead, and `why` quotes the CLI.
+3. Wait for an active verification, otherwise resume the newest open slice that still has tasks to run, planned or failed with another attempt to go (`ktb run <slice>`). This comes from this clone's run state too. Its `why` names `ktb plan --close <slice>` for when that work is done or dropped. When the host's CLI refused ktb's flags on that slice, it is `ktb doctor` instead, and `why` quotes the CLI.
 4. In a repo with `[[status]]`: map the status tags it does not define (`ktb record intent --map-status`). See [Status rules](@/docs/statuses.md#renaming-old-tags).
 5. Build the first unfinished intent whose dependencies are done, preferring one already started (`/ktb-build <id>`).
 6. Untangle unfinished intents that wait on each other, when their `depends_on` links form a cycle.
@@ -119,6 +123,7 @@ A verified commit has a task trailer and a matching passing outcome for that exa
 | `status` | its status, in a repo with `[[status]]` |
 | `acs` | cited checks over all checks, such as `1/3` |
 | `missing` | the checks no tracked test cites yet |
+| `uncommitted` | locally cited checks awaiting a commit for an open slice |
 | `parts` | for a goal: parts done over all parts |
 | `waits` | the unfinished intents it waits on |
 

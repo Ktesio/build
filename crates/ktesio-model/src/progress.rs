@@ -35,6 +35,12 @@ pub struct Next {
 pub struct OpenSlice {
     pub id: String,
     pub intent: String,
+    /// Planned tasks currently inside verify in this checkout.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verifying: Vec<String>,
+    /// Stopped work still has pending evidence but must not auto-resume.
+    #[serde(skip)]
+    pub paused: bool,
     pub planned: u32,
     pub stopped: u32,
     /// Tasks whose last attempt failed, with another one to go.
@@ -86,6 +92,9 @@ pub struct IntentLeft {
     /// Cited checks over all checks, e.g. `1/3`; empty when it has none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub acs: String,
+    /// Checks cited locally but not committed for an open slice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uncommitted: Vec<String>,
     /// Checks no tracked test cites yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
@@ -842,7 +851,7 @@ pub struct Facts {
 /// [`Facts`] per active intent, as `view` shows them. One `git grep` and
 /// one `git log`.
 pub fn facts(root: &Path, records: &[Record], view: View) -> HashMap<String, Facts> {
-    facts_of(&graph_at(root, records, false, &[], view))
+    facts_of(&graph_at(root, records, false, &[], view, &[]))
 }
 
 /// [`facts`], or an error when git could not say: an empty answer would
@@ -852,7 +861,7 @@ pub fn try_facts(
     records: &[Record],
     view: View,
 ) -> Result<HashMap<String, Facts>, GitError> {
-    let g = graph_at(root, records, false, &[], view);
+    let g = graph_at(root, records, false, &[], view, &[]);
     match g.git {
         Some(e) => Err(e),
         None => Ok(facts_of(&g)),
@@ -937,6 +946,7 @@ pub fn import_source(root: &Path) -> Option<&'static str> {
 }
 
 struct State<'a> {
+    uncommitted: Vec<String>,
     rec: &'a Record,
     acs: Vec<String>,
     missing: Vec<String>,
@@ -1251,7 +1261,14 @@ impl Graph<'_> {
 /// Intent states from records and git: one `git grep`, one `git log`.
 /// `skip`: the `[index] skip` paths, which tree signals leave out.
 fn graph<'a>(root: &Path, records: &'a [Record], want_signals: bool, skip: &[String]) -> Graph<'a> {
-    graph_at(root, records, want_signals, skip, View::Work { msg: "" })
+    graph_at(
+        root,
+        records,
+        want_signals,
+        skip,
+        View::Work { msg: "" },
+        &[],
+    )
 }
 
 fn graph_at<'a>(
@@ -1260,6 +1277,7 @@ fn graph_at<'a>(
     want_signals: bool,
     skip: &[String],
     view: View,
+    slices: &[OpenSlice],
 ) -> Graph<'a> {
     let gone: HashSet<&str> = records
         .iter()
@@ -1327,7 +1345,10 @@ fn graph_at<'a>(
         // The commit about to be made counts as made.
         trailers(&cfg.trackers, &history.by_id, msg, &mut built, &mut claimed);
     }
-    cited.extend(claimed);
+    cited.extend(claimed.iter().cloned());
+    // Only status with an unfinished local plan needs a second view.
+    // Read HEAD at most once and keep trailer claims in both views.
+    let mut committed = None;
 
     // State per intent, dependencies first.
     let ordered = order(&intents, &next_of);
@@ -1345,6 +1366,24 @@ fn graph_at<'a>(
             .filter(|ac| !same.iter().any(|i| cited.contains(&format!("{i}#{ac}"))))
             .cloned()
             .collect();
+        let mut uncommitted = Vec::new();
+        if missing.len() < acs.len() && slices.iter().any(|s| same.contains(&s.intent.as_str())) {
+            let at_head = committed.get_or_insert_with(|| {
+                let (mut checks, _) = scan_rev(root, "HEAD")
+                    .map_err(|e| git = Some(e))
+                    .unwrap_or_default();
+                checks.extend(claimed.iter().cloned());
+                checks
+            });
+            uncommitted.extend(
+                acs.iter()
+                    .filter(|ac| {
+                        !missing.contains(ac)
+                            && !same.iter().any(|i| at_head.contains(&format!("{i}#{ac}")))
+                    })
+                    .cloned(),
+            );
+        }
         let mut deps: Vec<&str> = Vec::new();
         for d in r
             .meta
@@ -1370,7 +1409,7 @@ fn graph_at<'a>(
                 deps_done
             }
         } else {
-            missing.is_empty() && deps_done
+            missing.is_empty() && uncommitted.is_empty() && deps_done
         };
         let done = flag_done || is_built;
         let held = !done && !next;
@@ -1383,6 +1422,7 @@ fn graph_at<'a>(
                 .any(|d| done_of.get(d).copied().unwrap_or(false));
         done_of.insert(id, done);
         st.push(State {
+            uncommitted,
             rec: r,
             acs,
             missing,
@@ -1484,7 +1524,14 @@ pub struct Progress {
 }
 
 pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
-    let g = graph(root, records, a.left, a.index_skip);
+    let g = graph_at(
+        root,
+        records,
+        a.left,
+        a.index_skip,
+        View::Work { msg: "" },
+        &a.slices,
+    );
     let table = table_of(&g);
     let Graph {
         st,
@@ -1572,16 +1619,26 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
                         .iter()
                         .any(|x| x.rec.meta.id == s.intent && x.done && !x.acs.is_empty())))
     };
-    let slice = a
+    let stopped = a.stopped.filter(|s| {
+        !a.slices
+            .iter()
+            .any(|other| other.id == s.id && !other.verifying.is_empty())
+    });
+    let running = a
         .slices
-        .into_iter()
-        .map(followed)
-        .find(|s| s.to_run() > 0 || s.stranded)
-        .filter(wanted);
+        .iter()
+        .find(|s| !s.verifying.is_empty())
+        .cloned()
+        .map(followed);
+    let slice = running.or_else(|| {
+        a.slices
+            .into_iter()
+            .map(followed)
+            .find(|s| !s.paused && (s.to_run() > 0 || s.stranded))
+            .filter(wanted)
+    });
     // Named beside `next`, not by it: someone said stop.
-    let stopped = a
-        .stopped
-        .map(followed)
+    let stopped = stopped.map(followed)
         .filter(|s| s.to_run() > 0 && !s.stranded && wanted(s))
         .map(|s| {
             format!(
@@ -1633,6 +1690,12 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
             action: format!("fix {} invalid record file(s)", a.findings),
             cmd: "ktb check".into(),
             why: "records that fail to parse are left out of recall, packs and progress".into(),
+        }
+    } else if let Some(s) = slice.as_ref().filter(|s| !s.verifying.is_empty()) {
+        Next {
+            action: format!("wait for verification of {}", s.verifying.join(", ")),
+            cmd: "ktb status --left".into(),
+            why: format!("verify is running on {}", s.id),
         }
     } else if let Some(s) = slice.as_ref().filter(|s| s.stranded) {
         // A split: another active intent supersedes it directly, and the
@@ -1857,6 +1920,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
                 } else {
                     format!("{}/{}", s.acs.len() - s.missing.len(), s.acs.len())
                 },
+                uncommitted: s.uncommitted.clone(),
                 missing: s.missing.iter().take(10).cloned().collect(),
                 parts: if s.deps.is_empty() {
                     String::new()
@@ -1960,7 +2024,18 @@ pub fn goal_view_skipping(
     goal: &str,
     skip: &[String],
 ) -> Option<GoalView> {
-    let g = graph(root, records, false, &[]);
+    goal_with_slices(root, records, goal, skip, &[])
+}
+
+/// Goal evaluation for a checkout with unfinished local tasks.
+pub fn goal_with_slices(
+    root: &Path,
+    records: &[Record],
+    goal: &str,
+    skip: &[String],
+    slices: &[OpenSlice],
+) -> Option<GoalView> {
+    let g = graph_at(root, records, false, &[], View::Work { msg: "" }, slices);
     if !g.ids.contains(goal) {
         return None;
     }

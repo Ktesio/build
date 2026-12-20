@@ -101,9 +101,7 @@ Records your teammates merged need nothing more. The next pack includes the ones
 
 ## The same next step in every clone
 
-`ktb status` names one `next` action. It works out what's left from committed data: each intent's acceptance checks, the tests that cite them, the commit trailers and the intent's status tag. Every clone at the same commit gets the same list of what's left. Two `next` steps also read this clone's own run state: an open cap question and an open slice. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
-
-Two answers come from the clone's own run state and differ by machine: an open cap question of a goal run, and an open slice to resume. So does `stopped`, the slice a run here stopped last.
+Clean clones at the same commit share acceptance checks, test citations, commit trailers and status tags. Local edits and unfinished plans can change the answer. An uncommitted citation on an open or stopped plan cannot finish a goal. A running verification, a stopped slice or a cap question belongs to this checkout. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
 
 A record has no owner. `next` can name the same intent for two engineers, so agree who builds what in your tracker. An intent's `ref` holds the tracker reference.
 
