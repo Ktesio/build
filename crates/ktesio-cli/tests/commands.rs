@@ -221,7 +221,10 @@ fn help_version_and_command_help() {
     // the kinds line in their footer.
     let o = s.run(&["status", "-h"], "");
     let h = String::from_utf8_lossy(&o.stdout);
-    assert!(h.starts_with("  ktb status [--left [--skip N]]"), "{h}");
+    assert!(
+        h.starts_with("  ktb status [--left [--skip N] [--worktrees]]"),
+        "{h}"
+    );
     assert!(
         h.contains("Output is JSON when piped") && !h.contains("Kinds:"),
         "{h}"

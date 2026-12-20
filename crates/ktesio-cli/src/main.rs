@@ -15,6 +15,7 @@ mod restate;
 mod runner;
 mod update;
 mod upstream;
+mod worktrees;
 
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -85,6 +86,10 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         }
         "status" => {
             let left = a.flag("left");
+            let worktrees = a.flag("worktrees");
+            if worktrees && !left {
+                return Err(Error::usage("--worktrees requires --left"));
+            }
             let skip = skip_arg(&mut a)?;
             if skip.is_some() && !left {
                 return Err(Error::usage("--skip pages --left: add --left"));
@@ -105,7 +110,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 skills,
             };
             let s = model::status(&repo, &cfg, host, args)?;
-            emit(json, &s, || human_status(&s))?;
+            if worktrees {
+                let report = worktrees::report(&repo, &cfg, &s)?;
+                emit(json, &report, || report.human())?;
+            } else {
+                emit(json, &s, || human_status(&s))?;
+            }
             0
         }
         "recall" => {
