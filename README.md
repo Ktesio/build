@@ -236,6 +236,7 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 | [Hosts](https://build.ktesio.dev/docs/hosts/) | the five hosts, what `init` writes, and what each host can and can't do |
 | **Internals** | |
 | [Storage and search](https://build.ktesio.dev/docs/search/) | the SQLite index, the search pipeline and the measurements |
+| [Record recall across four releases](https://build.ktesio.dev/docs/recall-results/) | paired model results, missed answers and how to repeat the checks |
 | [Development](https://build.ktesio.dev/docs/development/) | crate layout, budgets checked in CI, tests, fixtures and releases |
 | [Benchmarks](https://build.ktesio.dev/docs/benchmarks/) | Ktesio Build vs SpecKit vs BMAD vs plain Claude Code, by date and version |
 

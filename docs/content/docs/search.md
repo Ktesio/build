@@ -296,7 +296,8 @@ For one reproducible experiment, build the current binary at v0.0.37, then apply
 
 ## Model comparison
 
-To evaluate a new model:
+The [four-release comparison](@/docs/recall-results.md) covers five static models, ranking experiments, matched rewrites and the remaining misses on v0.0.38.
 
-1. Run `python3 scripts/bench-recall.py target/release/ktb --model org/name`.
-2. If it wins, record a decision with `--supersedes dec-xr8xqw`.
+1. Run `python3 scripts/bench-recall.py target/release/ktb --model org/name` on the same records as the default. Check which questions and pack fields each model loses.
+2. Compare the development split, sync cost, peak memory, index size and query time. Keep the final families for a fixed candidate.
+3. Before proposing a default change, check offline fallback, reindexing and rollback. Record an accepted change with `--supersedes dec-xr8xqw`.
