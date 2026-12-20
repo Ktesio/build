@@ -375,6 +375,47 @@ const REC_DEPTH: usize = 22;
 /// a search may page to, since superseded hits hold list places too.
 const REC_TAIL_DEPTH: usize = 2_000;
 
+/// Resolve a near tie for first place with links from the other hits.
+/// Count distinct active sources and ignore self-links. Never change which
+/// records are in the first five, the tail order, or text-only results.
+fn corroborate(store: &Store, hits: &mut [(i64, f64)]) -> Result<()> {
+    let [first, second, ..] = hits else {
+        return Ok(());
+    };
+    if first.1 > second.1 * 1.01 {
+        return Ok(());
+    }
+    let mut statement = store
+        .conn
+        .prepare_cached("SELECT id, links FROM recs WHERE rid=?1 AND active=1")
+        .map_err(st_err)?;
+    let mut candidates = Vec::new();
+    let mut votes: HashMap<String, usize> = HashMap::new();
+    for &(rid, _) in hits.iter() {
+        let (source, links): (String, String) = statement
+            .query_row([rid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(st_err)?;
+        if candidates.len() < 2 {
+            candidates.push(source.clone());
+        }
+        let links: Vec<String> = serde_json::from_str(&links).unwrap_or_default();
+        let mut seen = HashSet::new();
+        for link in &links {
+            if let Some((_, target)) = link.split_once(':')
+                && target != source
+                && seen.insert(target)
+            {
+                *votes.entry(target.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    let supported = |id: &str| votes.get(id).copied().unwrap_or_default() >= 2;
+    if supported(&candidates[1]) && !supported(&candidates[0]) {
+        hits.swap(0, 1);
+    }
+    Ok(())
+}
+
 /// Hybrid search over records: the `k` best rids. The lists are fused at
 /// [`REC_DEPTH`]; when a page needs more matches than that gives and a
 /// list was cut there, the rest follow in the order of a fusion at
@@ -412,11 +453,12 @@ pub fn search_records(
             )?);
         }
         let cut = lists.iter().any(|l| l.len() >= depth);
-        let ids = rrf(&lists)
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| !past.contains(id))
-            .collect();
+        let mut hits = rrf(&lists);
+        hits.retain(|(id, _)| !past.contains(id));
+        if depth == REC_DEPTH && lists.len() == 2 && lists.iter().all(|l| !l.is_empty()) {
+            corroborate(store, &mut hits)?;
+        }
+        let ids = hits.into_iter().map(|(id, _)| id).collect();
         Ok((ids, cut))
     };
     let (mut out, cut) = fuse(REC_DEPTH)?;
@@ -694,7 +736,7 @@ fn pack_key(
 ) -> i64 {
     xxh3_64(
         format!(
-            "pack-v4\0{version}\0{generation}\0{}\0{budget}\0{}",
+            "pack-v5\0{version}\0{generation}\0{}\0{budget}\0{}",
             serde_json::to_string(args).unwrap_or_default(),
             serde_json::to_string(task).unwrap_or_default()
         )
