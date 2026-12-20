@@ -3287,7 +3287,7 @@ pub fn verify(
     }
     out.pass = failure.is_empty();
     // What failed, in one line, for the learn step.
-    let note = log::learn_note(&failure);
+    let note = log::learn_note(&repo.root, &failure);
     // A failure no attempt can fix stops now instead of retrying.
     out.failure = match &hopeless {
         Some(why) => {
