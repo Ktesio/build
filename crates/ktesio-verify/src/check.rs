@@ -1184,22 +1184,45 @@ pub(crate) fn drop_new_records(
     Ok(())
 }
 
-/// The files commits changed since `day`, each with its commit's day,
+/// The files commits changed since `day`, each with its commit's UTC day,
 /// newest first. With `-z`: without it git quotes a name like `café.rs`,
 /// and no record's path matches that.
 pub(crate) fn changed_since(repo: &Repo, day: &str) -> Result<Vec<(String, String)>> {
-    let since = format!("--since={day}");
+    let since = format!("--since={day}T00:00:00Z");
     let log = git_history(
         &repo.root,
-        &["log", &since, "-z", "--name-only", "--format=\x01%cs"],
+        &[
+            "log",
+            &since,
+            "--no-show-signature",
+            "-z",
+            "--name-only",
+            "--format=%x00%ct",
+        ],
     )?;
-    let mut at = "";
+    let mut at = String::new();
     let mut out = Vec::new();
-    for t in log.split('\0').map(|t| t.trim_start_matches('\n')) {
-        if let Some(d) = t.strip_prefix('\x01') {
-            at = d;
-        } else if !t.is_empty() {
-            out.push((at.to_string(), t.to_string()));
+    // An empty NUL-delimited field cannot be a filename. Git inserts a
+    // newline before the first path only. Other newlines belong to paths.
+    let mut fields = log.split_terminator('\0');
+    let mut first = false;
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
+            // %cs follows the committer's offset. Record creation uses UTC.
+            at = fields
+                .next()
+                .and_then(|d| d.parse().ok())
+                .map(ktesio_model::date)
+                .unwrap_or_default();
+            first = true;
+        } else {
+            let path = if first {
+                field.strip_prefix('\n').unwrap_or(field)
+            } else {
+                field
+            };
+            out.push((at.clone(), path.to_string()));
+            first = false;
         }
     }
     Ok(out)
