@@ -303,3 +303,55 @@ fn learned_effort_wins_after_review() {
         .unwrap();
     assert_eq!(effort, "", "{b}");
 }
+
+/// int-5vh17v#ac1 A new verdict does not retroactively change who did the work.
+#[test]
+fn amendment_during_worker_cannot_claim_a_higher_tier() {
+    let r = new("slow-worker");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel='off'\n[run]\ncmd='sh worker.sh'\n",
+    );
+    r.put("worker.sh","set -e\necho work > work.txt\ntouch ../started\ni=0\nwhile ! test -f ../ready; do i=$((i+1)); test $i -lt 600; sleep .05; done\n");
+    r.git(&["add", "worker.sh", "ktesio.toml"]);
+    r.git(&["commit", "-qm", "Worker"]);
+    let t = json!({"goal":"Check change","files":["work.txt"],"kind":"check","check":"test -s work.txt"});
+    let a = plan(&r, json!({"tasks":[t],"triage":[{"task":0,"tier":"fast"}]}));
+    let id = a["tasks"][0]["id"].as_str().unwrap();
+    let slice = a["slice"].as_str().unwrap();
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let o = std::thread::scope(|s| {
+        let job = s.spawn(|| r.run(&["run", slice, "--json"], ""));
+        for _ in 0..600 {
+            if r.dir.join("started").exists() || job.is_finished() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if r.dir.join("started").exists() {
+            plan(
+                &r,
+                json!({"slice":slice,"amend":true,"tasks":[{"id":id,"risk":true}],"triage":[{"task":0,"tier":"balanced"}]}),
+            );
+        }
+        std::fs::write(r.dir.join("ready"), "").unwrap();
+        job.join().unwrap()
+    });
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.contains("changed while the worker was running"),
+        "{o:?}"
+    );
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+    assert!(r.root().join("work.txt").exists());
+    let store = ktesio_store::Store::open(&r.root()).unwrap();
+    let n: i64 = store
+        .conn
+        .query_row(
+            "SELECT attempts FROM tasks WHERE id=?1 AND tier='balanced'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}

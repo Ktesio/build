@@ -60,7 +60,7 @@ match is in none of the 4 files in scope: not sized
 
 A task marked `risk: true` always needs its own verdict, even if the kind has a learned tier. It has a balanced minimum. A verdict cannot lower a higher learned or escalated tier. The task keeps its review while its goal, files and check stay the same.
 
-If a replan changes the task or its routing during a check, verify rejects the old result. Inspect the new plan and verify again. If a commit is already being written, wait for it to finish before retrying the replan.
+If a replan changes the task or its routing while a worker or a check runs, verification rejects the old result and leaves the work in the checkout. Inspect the new plan and verify again. If a commit is already being written, wait for it to finish before retrying the replan.
 
 Most tasks never reach a model for routing. An unflagged task goes to the `ktb-triage` agent only when nothing is learned for its kind, no task of its kind was triaged in this checkout, and one of these holds:
 

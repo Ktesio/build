@@ -2489,7 +2489,19 @@ pub fn verify(
     cfg: &Config,
     store: &mut Store,
     host: Option<&str>,
+    a: VerifyArgs,
+) -> Result<VerifyOut> {
+    verify_attempt(repo, cfg, store, host, a, None)
+}
+
+/// For a runner, bind verification to the exact task sent to the worker.
+pub fn verify_attempt(
+    repo: &Repo,
+    cfg: &Config,
+    store: &mut Store,
+    host: Option<&str>,
     mut a: VerifyArgs,
+    dispatched: Option<&Task>,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
@@ -2514,6 +2526,14 @@ pub fn verify(
     } else {
         None
     };
+    if let Some(sent) = dispatched
+        && planned.as_ref() != Some(sent)
+    {
+        return Err(Error::usage(format!(
+            "{} changed while the worker was running: inspect the worktree and retry with the current plan",
+            sent.id
+        )));
+    }
     // A task this checkout never planned, that this branch's commits name
     // (`status` gives it under `review` in every worktree): its fixes go in
     // as follow-ups, scoped to the files its slice's commits changed. This
@@ -2725,17 +2745,17 @@ pub fn verify(
         && head.is_some()
     {
         if let Some(sha) = ktesio_model::task_commit(&repo.root, &t.id)? {
+            // This invocation made no commit. Only report recovery after
+            // the task snapshot and the entire repair transaction succeed.
+            if let Some(row) = in_one(store, |s| heal(s, &t, &sha))? {
+                out.outcome = row;
+            }
             out.pass = true;
             out.sha = sha;
             // The reply that would have asked for a task review was lost
             // with the state: a risky task still gets its review.
             let tags = ktesio_guard::tags_for(cfg, &rec_tags, &t.files);
             out.review = lenses(&t.files, &tags, &BTreeSet::new());
-            let healed = in_one(store, |s| heal(s, &t, &out.sha));
-            if let Ok(Some(row)) = healed {
-                out.outcome = row;
-            }
-            after_commit(&mut out, healed.map(drop))?;
             out.flags.push(format!(
                 "healed: commit {} carries this task's trailer, so it is done; its run state was lost and is written now, with no attempt counted",
                 &out.sha[..out.sha.len().min(12)]

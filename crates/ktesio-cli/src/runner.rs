@@ -602,7 +602,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             let v = if ex.interrupted || (ex.host_failed && signal::caught().is_some()) {
                 None
             } else {
-                match ktesio_verify::verify(
+                match ktesio_verify::verify_attempt(
                     repo,
                     cfg,
                     store,
@@ -619,6 +619,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                         message: String::new(),
                         timeout: None,
                     },
+                    Some(&t),
                 ) {
                     Ok(v) => Some(v),
                     // A check ended by the signal: no outcome was recorded.
