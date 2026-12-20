@@ -1619,6 +1619,11 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
                         .iter()
                         .any(|x| x.rec.meta.id == s.intent && x.done && !x.acs.is_empty())))
     };
+    let stopped = a.stopped.filter(|s| {
+        !a.slices
+            .iter()
+            .any(|other| other.id == s.id && !other.verifying.is_empty())
+    });
     let running = a
         .slices
         .iter()
@@ -1633,9 +1638,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
             .filter(wanted)
     });
     // Named beside `next`, not by it: someone said stop.
-    let stopped = a
-        .stopped
-        .map(followed)
+    let stopped = stopped.map(followed)
         .filter(|s| s.to_run() > 0 && !s.stranded && wanted(s))
         .map(|s| {
             format!(

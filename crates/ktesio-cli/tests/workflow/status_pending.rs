@@ -77,13 +77,23 @@ exit 2
     r.git(&["add", "-A"]);
     let status = || r.ok(&["status", "--left", "--json"], "");
     if stopped {
-        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db"))
+        let conn =
+            ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db"))
+                .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .execute(
-                "UPDATE slices SET status='stopped' WHERE id=?1",
-                [a["slice"].as_str().unwrap()],
-            )
-            .unwrap();
+            .as_secs();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(k,v) VALUES('stopped_slice',?1)",
+            [format!("{} {now}", a["slice"].as_str().unwrap())],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE slices SET status='stopped' WHERE id=?1",
+            [a["slice"].as_str().unwrap()],
+        )
+        .unwrap();
     }
     let before = status();
     let verify = || r.run(&["verify", task, "--commit", "--json"], "");
@@ -119,6 +129,11 @@ exit 2
     assert_eq!(during["left"]["intents"][0]["acs"], "2/2");
     assert_eq!(during["left"]["slice"]["verifying"], json!([task]));
     assert_eq!(during["next"]["cmd"], "ktb status --left");
+    if stopped {
+        assert!(before["stopped"].is_string(), "{before}");
+        assert!(during["stopped"].is_null(), "{during}");
+        assert!(failed["stopped"].is_string(), "{failed}");
+    }
     if !stopped {
         assert_eq!(failed["left"]["slice"]["failed"], 1);
     }
