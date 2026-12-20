@@ -195,7 +195,7 @@ ktb check --confirm dec-a1b2c3 --confirm dec-d4e5f6 \
   --expect "$digest" --note "Only the index entry changed"
 ```
 
-The digest binds the reviewed versions of the files, decisions and group membership. If any change, review again. Duplicate IDs, a missing note or a selection across groups fail before any confirmation is written. Each selected decision keeps its own file under `.ktesio/confirmed/`. Commit those files with the change. Unselected decisions stay stale and another edit brings the warning back. To confirm just one reviewed decision, pass one ID with the digest and note.
+The digest binds the reviewed versions of the files, decisions and group membership. If any change, review again. Duplicate IDs, a missing note or a selection across groups fail before any confirmation is written. A linked confirmation file or a file naming another ID cannot be used for a batch. Each selected decision keeps its own file under `.ktesio/confirmed/`. Commit those files with the change. Unselected decisions stay stale and another edit brings the warning back. To confirm just one reviewed decision, pass one ID with the digest and note.
 
 ## Generated files
 

@@ -60,9 +60,26 @@ fn blobs(repo: &Repo, files: &[&str]) -> std::result::Result<BTreeMap<String, St
     Ok(m)
 }
 
+// Atomic writes follow links. A stamp must never alias another decision's
+// file, even when both targets are inside the repository.
+fn stamp_path(repo: &Repo, id: &str) -> Result<String> {
+    let rel = format!("{DIR}/{id}.toml");
+    ktesio_model::stays_in_repo(&repo.root, &rel)?;
+    for (name, dir) in [(DIR, true), (rel.as_str(), false)] {
+        match std::fs::symlink_metadata(repo.root.join(name)) {
+            Ok(m) if (dir && m.is_dir()) || (!dir && m.is_file()) => {}
+            Ok(_) => return Err(Error::usage(format!("invalid confirmation path {name}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(rel)
+}
+
 fn read(repo: &Repo, id: &str) -> Option<Stamp> {
-    let t = std::fs::read_to_string(repo.root.join(DIR).join(format!("{id}.toml"))).ok()?;
-    toml::from_str(&t).ok()
+    let rel = stamp_path(repo, id).ok()?;
+    let t = std::fs::read_to_string(repo.root.join(rel)).ok()?;
+    toml::from_str::<Stamp>(&t).ok().filter(|s| s.id == id)
 }
 
 /// Drop from `hit`, the changed files under the record `id`, the ones a
@@ -151,7 +168,7 @@ pub fn confirm(repo: &Repo, id: &str, note: &str) -> Result<ConfirmOut> {
 
 fn save(repo: &Repo, stamp: &Stamp, files: Vec<String>) -> Result<ConfirmOut> {
     let id = &stamp.id;
-    let rel = format!("{DIR}/{id}.toml");
+    let rel = stamp_path(repo, id)?;
     let text = toml::to_string(stamp).map_err(|e| Error::usage(e.to_string()))?;
     let text =
         format!("# `ktb check --confirm {id}`: still true for these files as they are.\n{text}");
@@ -262,7 +279,6 @@ pub fn review_decisions(
                 id: id.clone(),
                 title: r.meta.title.clone(),
             });
-            ktesio_model::stays_in_repo(&repo.root, &format!("{DIR}/{id}.toml"))?;
             if let Some(stamp) = read(repo, id) {
                 previous.insert(id.clone(), stamp);
             }
@@ -315,8 +331,7 @@ pub fn confirm_reviewed(
                 "{id} is duplicated or outside the reviewed group"
             )));
         }
-        let rel = format!("{DIR}/{id}.toml");
-        ktesio_model::stays_in_repo(&repo.root, &rel)?;
+        let rel = stamp_path(repo, id)?;
         if repo.root.join(&rel).exists() && !group.previous.contains_key(id) {
             return Err(Error::usage(format!(
                 "cannot read existing confirmation {rel}"

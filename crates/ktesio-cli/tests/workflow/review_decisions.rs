@@ -86,6 +86,29 @@ fn explicit_subset_bound_to_content_and_members() {
     reject(&selection(&[&ids[0], &ids[0]], digest));
     reject(&["check", "--confirm", &ids[0], "--confirm", &ids[1]]);
     reject(&["check", "--confirm", &ids[0], "--expect", digest]);
+    reject(&[
+        "check",
+        "--confirm",
+        &ids[0],
+        "--confirm",
+        &ids[23],
+        "--expect",
+        digest,
+        "--note",
+        "--json",
+    ]);
+    // The second destination must be checked before writing the first.
+    std::fs::create_dir_all(stamp(&ids[1]).parent().unwrap()).unwrap();
+    let previous = format!("id = \"{}\"\ndate = \"2026-01-01\"\n", ids[1]);
+    std::fs::write(stamp(&ids[1]), &previous).unwrap();
+    let alias = &ids[23];
+    std::os::unix::fs::symlink(stamp(&ids[1]), stamp(alias)).unwrap();
+    let linked = review(&r);
+    let linked_digest = linked["groups"][0]["digest"].as_str().unwrap();
+    reject(&selection(&selected, linked_digest));
+    assert_eq!(std::fs::read_to_string(stamp(&ids[1])).unwrap(), previous);
+    std::fs::remove_file(stamp(alias)).unwrap();
+    std::fs::remove_file(stamp(&ids[1])).unwrap();
     r.put("ledger.md", "Changed during review\n");
     reject(&args);
     r.put("ledger.md", "Reviewed\n");
@@ -114,6 +137,11 @@ fn explicit_subset_bound_to_content_and_members() {
             .count()
     };
     assert_eq!(count(), 24);
+    // int-42d8wr#ac2 int-42d8wr#ac3 A different record cannot borrow this stamp.
+    let content = std::fs::read_to_string(stamp(&ids[0])).unwrap();
+    std::fs::write(stamp(&ids[1]), content).unwrap();
+    assert_eq!(count(), 24, "a stamp under a different ID proves nothing");
+    std::fs::remove_file(stamp(&ids[1])).unwrap();
     r.put("ledger.md", "Next edit\n");
     assert_eq!(count(), 26);
 }
