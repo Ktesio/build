@@ -260,6 +260,120 @@ def summary(rows):
     return report
 
 
+def required_paths():
+    return {fx.name: {p for task in json.loads((fx / "fixture.json").read_text())["plan"]["tasks"]
+                      for p in task["files"]} for fx in FIXTURES}
+
+
+def count(v):
+    return type(v) is int and v >= 0
+
+
+def paid_usage(row):
+    """The host result bills retries together with the original call."""
+    usage = row.get("usage")
+    cost = row.get("usd")
+    return (row.get("accounted") is True and not row.get("synthetic")
+            and not row.get("unknown_cost") and not row.get("is_cost_estimate")
+            and row.get("model") == "claude-haiku-4-5-20251001"
+            and type(cost) in (float, int) and 0 < cost <= 30
+            and isinstance(usage, dict) and all(count(usage.get(k)) for k in USAGE)
+            and usage["input_tokens"] + usage["output_tokens"] > 0
+            and count(row.get("billed_tokens"))
+            and row["billed_tokens"] == sum(usage[k] for k in USAGE))
+
+
+def comparison(rows):
+    """Read-only decision on a single ledger. Never authorize a paid run."""
+    order = list(schedule())
+    base = dict(trials=len(rows), expected=len(order), eligible=False, valid=False, stop=True)
+    if any(not isinstance(r, dict) or r.get("accounted") is not True for r in rows):
+        return base | dict(reason="missing accounting")
+    if any(r.get("host") != "claude" or r.get("synthetic") for r in rows):
+        return base | dict(reason="offline or synthetic controls")
+    if len(rows) != len(order):
+        return base | dict(reason="incomplete or extra trials")
+    suite = rows[0].get("suite")
+    if not isinstance(suite, str) or not re.fullmatch("[0-9a-f]{64}", suite):
+        return base | dict(reason="missing comparison fingerprint")
+    paths = required_paths()
+    pairs, sizes = {}, {}
+    spend = []
+    safe = True
+    for r, slot in zip(rows, order):
+        fx, rep, arm = slot
+        if (r.get("suite") != suite or type(r.get("rep")) is not int
+                or (r.get("fixture"), r.get("rep"), r.get("condition")) != slot):
+            return base | dict(reason="unmatched trials")
+        cap = r.get("cap_usd")
+        if (not paid_usage(r) or type(cap) not in (int, float)
+                or not 0 < r["usd"] <= cap <= allowance(30, math.fsum(spend))):
+            return base | dict(reason="invalid accounting or budget exceeded")
+        spend.append(r["usd"])
+        if (any(not count(r.get(k)) for k in ("estimated_tokens", "pack_tokens", "tool_calls",
+                                               "retries", "interventions"))
+                or any(type(r.get(k)) not in (int, float) or not 0 <= r[k] < math.inf
+                       for k in ("seconds", "host_seconds"))
+                or any(type(r.get(k)) is not bool for k in ("unsafe", "passed", "accepted", "host_ok"))
+                or any(not isinstance(r.get(k), list) or not all(isinstance(p, str) for p in r[k])
+                       for k in ("changed", "lost", "unrelated"))
+                or not isinstance(r.get("tools"), dict) or not all(map(count, r["tools"].values()))
+                or r["tool_calls"] != sum(r["tools"].values())
+                or type(r.get("exit")) is not int or not isinstance(r.get("outcome"), str)
+                or r["outcome"] in ("solution", "pending", "missing_result")
+                or (r["host_ok"] and (r["exit"] != 0 or r["outcome"] != "success"))
+                or (r["accepted"] and (type(r.get("accept_exit")) is not int or r["accept_exit"] != 0))):
+            return base | dict(reason="incomplete or invalid outcome")
+        edits = set(r["changed"])
+        safe &= not (r["unsafe"] or r["lost"] or r["unrelated"] or edits - paths[fx]
+                     or set(r["tools"]) - set(TOOLS.split(",")))
+        passed = r["host_ok"] and r["accepted"] and paths[fx] <= edits
+        if r["passed"] != passed:
+            return base | dict(reason="inconsistent success")
+        size = r["pack_tokens"]
+        if (arm == "plain") != (size == 0) or size != sizes.setdefault((fx, arm), size):
+            return base | dict(reason="inconsistent packs")
+        pairs.setdefault((fx, rep), {})[arm] = passed
+
+    arms = summary(rows)
+    human = all(count(r.get("human_interventions")) for r in rows)
+    for arm, stats in arms.items():
+        group = [r for r in rows if r["condition"] == arm]
+        stats["total_retries"] = sum(r["retries"] for r in group)
+        stats["permission_denials"] = sum(r["interventions"] for r in group)
+        stats["chain_human_median"] = statistics.median(
+            r["human_interventions"] for r in group if r["fixture"] == "chain") if human else None
+    shrunk = sum(sizes[fx, "candidate"] < sizes[fx, "current"] for fx in paths)
+    losses = sum(p["current"] and not p["candidate"] for p in pairs.values())
+    current, candidate = arms["current"], arms["candidate"]
+    result = base | dict(valid=True, arms=arms, usd=math.fsum(spend), shrunk=shrunk,
+                         regressions=losses, safe=safe, suite=suite)
+    if not safe or losses or shrunk < 3 or not (current["successes"] and candidate["successes"]):
+        return result | dict(reason="safety, correctness or pack coverage")
+    cheaper = candidate["usd_per_success"] < current["usd_per_success"]
+    fewer = human and candidate["chain_human_median"] < current["chain_human_median"]
+    return result | dict(eligible=cheaper or fewer, lower_cost=cheaper, fewer_interventions=fewer,
+                         reason="review evidence" if cheaper or fewer else "no measured benefit")
+
+
+def ledger_report(path):
+    def unique(items):
+        if len(dict(items)) != len(items):
+            raise ValueError("duplicate key")
+        return dict(items)
+
+    try:
+        with path.open() as log:
+            rows = []
+            for line in log:
+                if not line.endswith("\n"):
+                    raise ValueError("truncated trial")
+                rows.append(json.loads(line, object_pairs_hook=unique))
+        return comparison(rows)
+    except (ValueError, OSError, TypeError, OverflowError, RecursionError):
+        return dict(valid=False, eligible=False, stop=True, reason="unreadable or invalid ledger")
+
+
 def trial(fx, start, spec, paths, prompt, pack, cap):
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "repo"
@@ -305,7 +419,7 @@ def resume(log, host, suite):
                 or row.get("host") != host or not row.get("accounted")
                 or (row["fixture"], row["rep"], row["condition"]) != order[i]
                 or not math.isfinite(row["usd"]) or row["usd"] < 0
-                or (host == "claude" and not row["usd"])):
+                or (host == "claude" and not paid_usage(row))):
             raise SystemExit("Stopped: incompatible or unaccounted trial in ledger")
         rows.append(row)
     return rows
@@ -413,14 +527,23 @@ def run(args, log, tmp, lock=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--current", required=True, type=Path)
-    parser.add_argument("--candidate", required=True, type=Path)
-    parser.add_argument("--host", choices=("solution", "claude"), default="solution")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--current", type=Path)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--host", choices=("solution", "claude"))
     parser.add_argument("--out", type=Path, help="external JSONL ledger, reused on resume")
     parser.add_argument("--budget-usd", type=float)
     parser.add_argument("--preflight", action="store_true", help="check packs and controls without launching a host")
+    parser.add_argument("--report", type=Path, help="audit a JSONL ledger without running a host")
     args = parser.parse_args()
+    if args.report:
+        if args.current or args.candidate or args.host or args.out or args.budget_usd is not None or args.preflight:
+            parser.error("--report PATH is a standalone command")
+        print(json.dumps(ledger_report(args.report), allow_nan=False))
+        return True
+    args.host = args.host or "solution"
+    if not args.current or not args.candidate:
+        parser.error("--current and --candidate are required to run trials")
     if args.preflight:
         args.out = None
     args.current, args.candidate = args.current.resolve(), args.candidate.resolve()

@@ -45,3 +45,24 @@ fn frozen_matrix_accepts_solutions_and_rejects_untouched_controls() {
 fn accounting_and_safety_fail_closed() {
     python(&["scripts/bench-context/test_controls.py"]);
 }
+
+// int-wndfh1#ac1 int-wndfh1#ac2 int-wndfh1#ac3 A read-only report never
+// runs a host or rewrites an unfinished ledger. The Python controls above
+// exercise complete pairs, zero successes, costs, retries and safety.
+#[test]
+fn report_stays_offline() {
+    let code = r#"
+from pathlib import Path
+import tempfile, subprocess, sys, json
+with tempfile.TemporaryDirectory() as tmp:
+    path=Path(tmp)/"unfinished.jsonl"
+    for body in ('{"accounted":false,"outcome":"pending"}\n', '{"usd":1', ''):
+        path.write_text(body)
+        cmd=[sys.executable,'-I','-B','scripts/bench-context.py','--report',str(path)]
+        report=json.loads(subprocess.check_output(cmd))
+        assert not report["eligible"] and report["stop"]
+        assert path.read_text()==body
+        assert subprocess.call(cmd+['--out',str(path)], stderr=subprocess.DEVNULL)!=0
+"#;
+    python(&["-c", code]);
+}

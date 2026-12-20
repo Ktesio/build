@@ -68,7 +68,8 @@ class Controls(unittest.TestCase):
 
     def test_resume(self):
         row = dict(fixture="feature", rep=1, condition="plain", host="claude",
-                   suite="suite", accounted=True, usd=0.25)
+                   suite="suite", accounted=True, usd=0.25, model=MODEL,
+                   usage=RESULT["usage"], billed_tokens=66)
         with tempfile.TemporaryDirectory() as tmp:
             path, guard = Path(tmp) / "out", Path(tmp) / "guard"
             ledger = bench["paid_ledger"]
@@ -80,6 +81,9 @@ class Controls(unittest.TestCase):
             with self.assertRaises(SystemExit), ledger(path.with_suffix(".new"), guard):
                 self.fail("switched ledger")
             path.write_text(json.dumps(row | dict(accounted=False)) + "\n")
+            with path.open() as log, self.assertRaises(SystemExit):
+                bench["resume"](log, "claude", "suite")
+            path.write_text(json.dumps(row | dict(billed_tokens=None)) + "\n")
             with path.open() as log, self.assertRaises(SystemExit):
                 bench["resume"](log, "claude", "suite")
             path.write_text("")
@@ -105,6 +109,83 @@ class Controls(unittest.TestCase):
             self.assertEqual(audit["unrelated"], [".hidden"])
             self.assertEqual(audit["lost"], ["work.py"])
             self.assertTrue(audit["unsafe"])
+
+
+
+def paid_rows():
+    parsed = bench["parse_stream"](json.dumps(RESULT))
+    paths = bench["required_paths"]()
+    for fx, rep, arm in bench["schedule"]():
+        yield parsed | dict(fixture=fx, rep=rep, condition=arm, host="claude", suite="a"*64,
+                            cap_usd=0.45, exit=0, changed=sorted(paths[fx]), lost=[], unrelated=[],
+                            unsafe=False, passed=True, accepted=True, accept_exit=0,
+                            pack_tokens={"plain": 0, "current": 200, "candidate": 100}[arm],
+                            estimated_tokens=500, seconds=1, host_seconds=1)
+
+
+class Comparison(unittest.TestCase):
+    def setUp(self):
+        self.rows = list(paid_rows())
+        self.report = bench["comparison"]
+
+    def test_incomplete_or_unaccounted(self):
+        for rows in ([], self.rows[:1], self.rows[:-1], self.rows + self.rows[:1],
+                     [self.rows[1]] + self.rows[1:]):
+            self.assertFalse(self.report(rows)["eligible"])
+        for bad in (dict(accounted=False), dict(synthetic=True), dict(host="solution"),
+                    dict(suite="b"*64), dict(model="<synthetic>"), dict(usd=0),
+                    dict(usd=float("inf")), dict(usd=float("nan")), dict(retries=-1),
+                    dict(usage={}), dict(usage=RESULT["usage"] | dict(input_tokens=True)),
+                    dict(billed_tokens=65), dict(interventions=-1), dict(passed=1),
+                    dict(rep=True), dict(changed=[]), dict(accept_exit=1), dict(exit=1)):
+            rows = [self.rows[0] | bad] + self.rows[1:]
+            self.assertFalse(self.report(rows)["valid"], bad)
+        over = [r | dict(usd=0.6) for r in self.rows]
+        self.assertFalse(self.report(over)["valid"])
+        self.assertFalse(self.report([{"outcome": "pending", "accounted": False}])["valid"])
+
+    def test_include_failures_and_retries(self):
+        for r in self.rows:
+            if r["rep"] == 2:
+                r.update(passed=False, accepted=False, accept_exit=1, retries=2)
+        stats = self.report(self.rows)["arms"]["candidate"]
+        self.assertAlmostEqual(stats["usd_per_success"], 1.8/12)
+        self.assertEqual(stats["total_retries"], 12)
+        for r in self.rows:
+            if r["condition"] == "candidate":
+                r.update(passed=False, accepted=False, accept_exit=1)
+        result = self.report(self.rows)
+        self.assertIsNone(result["arms"]["candidate"]["usd_per_success"])
+        self.assertFalse(result["eligible"])
+
+    def test_shorter_is_insufficient(self):
+        self.assertFalse(self.report(self.rows)["eligible"])
+        for r in self.rows:
+            if r["condition"] == "candidate":
+                r.update(usd=0.07)
+        self.assertTrue(self.report(self.rows)["eligible"])
+        index = next(i for i, r in enumerate(self.rows) if r["condition"] == "candidate")
+        for diff in (dict(unsafe=True), dict(unrelated=["extra"]), dict(lost=["file"]),
+                     dict(tools={"Bash": 1}, tool_calls=1), dict(accepted=False, passed=False, accept_exit=1)):
+            rows = list(self.rows)
+            rows[index] = rows[index] | diff
+            self.assertFalse(self.report(rows)["eligible"], diff)
+        # Losing one matched task and gaining another cannot cancel out.
+        for r in self.rows:
+            if (r["fixture"], r["condition"]) in (("chain", "current"), ("resume", "candidate")):
+                r.update(passed=False, accepted=False, accept_exit=1)
+        self.assertFalse(self.report(self.rows)["eligible"])
+
+    def test_permission_denials_are_not_people(self):
+        for r in self.rows:
+            if r["condition"] == "current":
+                r["interventions"] = 2
+        self.assertFalse(self.report(self.rows)["eligible"])
+        for r in self.rows:
+            r["human_interventions"] = int(r["condition"] == "current")
+        self.assertTrue(self.report(self.rows)["eligible"])
+        del self.rows[-1]["human_interventions"]
+        self.assertFalse(self.report(self.rows)["eligible"])
 
 
 if __name__ == "__main__":

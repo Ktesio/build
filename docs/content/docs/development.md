@@ -132,6 +132,18 @@ Each fixture gets `ktb init`, a plan of tasks and calls with no tiers, `ktb run`
 
 `scripts/bench-compare.py` compares Ktesio Build with SpecKit, BMAD and plain Claude Code. See [Benchmarks](@/docs/benchmarks/_index.md).
 
+### Comparing the cost of successful tasks
+
+Run `python3 scripts/bench-context.py --report /path/to/trials.jsonl` to read one trial ledger. This command launches no host and writes nothing. Check the JSON fields `valid`, `eligible` and `reason`. A successful command only means the report was produced. It never authorizes spending or changes a default.
+
+The report requires one complete rotation of six fixtures, three repetitions and three conditions (plain, current, candidate). It checks order, suite fingerprint, model, charged usage, retry counts and the $30 ceiling. A pending attempt, a duplicate or a missing charge blocks comparison. A solution run checks the fixtures offline. Its zero-dollar rows cannot establish savings.
+
+For each condition, cost per success divides the cost of **all** attempts by successful tasks. It is absent (`null`) with no successes. Host charges already include internal retries. The candidate must shrink at least three fixture packs and preserve every current success on the same fixture and repetition. Unsafe changes, unrelated edits and lost work disqualify the comparison.
+
+`eligible` means the result merits review. Require a lower cost per success or fewer median human interventions on the chained task. The host's permission denials are a separate count. To evaluate the intervention criterion, supply independently observed `human_interventions` on every row of a separate analysis copy. Keep the original ledger unchanged.
+
+Verify the ledger's origin, binaries and actual charges separately. The report checks internal consistency. It cannot authenticate a ledger or turn simulated trials into evidence about a paid host. Check [required pack evidence](@/docs/search.md#comparing-planned-packs-under-pressure) before considering any change.
+
 ## Releases
 
 The workspace `version` in `Cargo.toml` drives `.github/workflows/release.yml`:
