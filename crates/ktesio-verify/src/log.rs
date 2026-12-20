@@ -14,6 +14,56 @@ const TAIL: usize = 3;
 const LOG_DIR: &str = ".ktesio/cache/logs";
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// A successful Node suite may precede a failure in a different runner.
+/// Keep the command output intact, but do not learn from a pass count.
+pub(crate) fn learn_note(failure: &str) -> String {
+    let mut fallback = None;
+    let mut count = None;
+    let mut mixed = false;
+    for line in failure.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with("$ ") {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        if matches!(words.next(), Some("ℹ" | "#")) {
+            let field = words.next().unwrap_or_default();
+            let value = words.next().unwrap_or_default();
+            const COUNTS: &[&str] = &[
+                "tests",
+                "suites",
+                "pass",
+                "fail",
+                "cancelled",
+                "skipped",
+                "todo",
+            ];
+            if field == "duration_ms" && value.parse::<f64>().is_ok() {
+                continue;
+            }
+            if COUNTS.contains(&field)
+                && let Ok(n) = value.parse::<u64>()
+            {
+                mixed = true;
+                if field == "fail" && n > 0 {
+                    count.get_or_insert(line);
+                }
+                continue;
+            }
+        }
+        if mixed && (line.starts_with("AssertionError") || line.starts_with("Error:")) {
+            fallback = Some(line);
+            break;
+        }
+        fallback.get_or_insert(line);
+    }
+    fallback
+        .or(count)
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect()
+}
+
 /// A line that reports a pass, whatever words the test's name holds.
 fn passing(t: &str) -> bool {
     t.ends_with(" ok")

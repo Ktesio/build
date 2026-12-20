@@ -3287,13 +3287,7 @@ pub fn verify(
     }
     out.pass = failure.is_empty();
     // What failed, in one line, for the learn step.
-    let note: String = failure
-        .lines()
-        .find(|l| !l.trim().is_empty() && !l.starts_with("$ "))
-        .unwrap_or("")
-        .chars()
-        .take(200)
-        .collect();
+    let note = log::learn_note(&failure);
     // A failure no attempt can fix stops now instead of retrying.
     out.failure = match &hopeless {
         Some(why) => {
