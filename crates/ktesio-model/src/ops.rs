@@ -655,7 +655,19 @@ fn carry(repo: &Repo, a: &mut RecordArgs) -> Result<Inherited> {
     Ok(got)
 }
 
-pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
+impl RecordArgs {
+    /// Author submission through the CLI or MCP. Imported and generated
+    /// bodies use record() directly so a batch cannot fail partway here.
+    pub fn submit(self, repo: &Repo) -> Result<RecordOut> {
+        write_record(repo, self, true)
+    }
+}
+
+pub fn record(repo: &Repo, a: RecordArgs) -> Result<RecordOut> {
+    write_record(repo, a, false)
+}
+
+fn write_record(repo: &Repo, mut a: RecordArgs, submitted: bool) -> Result<RecordOut> {
     if !repo.root.join(KTESIO_DIR).is_dir() {
         return Err(Error::env("no .ktesio/ folder; run `ktb init`"));
     }
@@ -688,7 +700,7 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
         })?;
     }
     let inherited = carry(repo, &mut a)?;
-    let body = a.body;
+    let mut body = a.body;
     let meta = Meta {
         id: String::new(),
         kind: a.kind,
@@ -727,6 +739,23 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
                 inherited: Inherited::default(),
                 built_on: Vec::new(),
             });
+        }
+    }
+    // Match record::render's trim, retaining the original line numbers.
+    if submitted && !a.copied && body.len() <= crate::record::MAX_BODY {
+        if body.contains("\r\n") {
+            body = body.replace("\r\n", "\n");
+        }
+        let leading = &body[..body.len() - body.trim_start().len()];
+        let offset = leading.matches('\n').count();
+        for (i, line) in body.trim().split('\n').enumerate() {
+            let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            if line.ends_with([' ', '\t', '\r']) || indent.contains(" \t") {
+                return Err(Error::usage(format!(
+                    "whitespace on body line {} would fail git diff --check: remove trailing spaces, tabs or carriage returns and spaces before indentation tabs, then resubmit the body. Use a backslash for a Markdown line break. Nothing was written",
+                    offset + i + 1
+                )));
+            }
         }
     }
     let r = repo.create(meta, &body)?;

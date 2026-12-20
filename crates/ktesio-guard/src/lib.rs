@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 /// task. Read-only. The one entry for the CLI and the MCP `record` tool.
 pub fn record(repo: &Repo, a: RecordArgs) -> Result<ktesio_model::RecordOut> {
     let superseded = (a.kind == Kind::Decision).then(|| a.supersedes.clone());
-    let mut out = ktesio_model::record(repo, a)?;
+    let mut out = a.submit(repo)?;
     if let Some(ids) = superseded.filter(|i| !i.is_empty() && !out.existing) {
         let mut built = ktesio_model::built_on(repo, &ids)?;
         if built.iter().any(|b| !b.paths.is_empty()) {

@@ -30,6 +30,8 @@ One run, on 27 November 2026. The same two features cost $5.93 with plain Claude
 
 ## How a change runs
 
+If `ktb record` reports whitespace that would fail `git diff --check`, fix the named body line and resubmit. The check runs before the record is saved.
+
 Tests can keep citing the original intent ID through any number of status changes. If you rewrite the intent's body, [cite its new ID](https://build.ktesio.dev/docs/records/#body) in the tests that cover it.
 
 You start a change from your agent with the `ktb-build` skill and say what you want. The skill walks four steps: plan, guard, run, settle.
