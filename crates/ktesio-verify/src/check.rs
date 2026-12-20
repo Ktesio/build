@@ -1191,7 +1191,14 @@ pub(crate) fn changed_since(repo: &Repo, day: &str) -> Result<Vec<(String, Strin
     let since = format!("--since={day}T00:00:00Z");
     let log = git_history(
         &repo.root,
-        &["log", &since, "-z", "--name-only", "--format=%x00%ct"],
+        &[
+            "log",
+            &since,
+            "--no-show-signature",
+            "-z",
+            "--name-only",
+            "--format=%x00%ct",
+        ],
     )?;
     let mut at = String::new();
     let mut out = Vec::new();
