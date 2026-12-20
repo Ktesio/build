@@ -178,6 +178,8 @@ Measured figures are one run each: cold start and pack on 29 November 2026, on t
 
 ## Benchmarks
 
+[Mixed record evaluation](https://build.ktesio.dev/docs/search/#mixed-record-evaluation) compares decisions, intents, contracts and lessons on separate development and final questions. The human-reviewed score is reported separately from the original recall benchmark.
+
 Each flow builds the same features from the same prompt in a fresh copy of the repo. A run passes only on acceptance tests the agent never sees. Cost is what Claude Code reports.
 
 Two chained features in a 177k-line Rust workspace:

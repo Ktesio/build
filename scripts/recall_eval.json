@@ -1,0 +1,475 @@
+{
+  "source": "9884de01774944597155472cf8378e81e6741d78",
+  "public": [
+    {
+      "split": "dev",
+      "family": "npm",
+      "issue": 394,
+      "id": "dec-9we6wg",
+      "queries": [
+        "Why do browser failures get grouped under the npm command instead of the assertion?",
+        "What part of a package test log identifies a repeated failure in digest?"
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "risk",
+      "issue": 396,
+      "id": "int-5vh17v",
+      "queries": [
+        "How can the planner ask for triage on a new sign-in directory?",
+        "Can I request cautious routing for just one risky task before there is any code?"
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "space",
+      "issue": 397,
+      "id": "int-y5jzbb",
+      "queries": [
+        "Will a trailing space be caught before a permanent record is saved?",
+        "How do authors avoid a diff check failure from whitespace inside a new intent?"
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "siblings",
+      "issue": 395,
+      "id": "int-9t65dk",
+      "queries": [
+        "How do I see work another local branch has verified without merging it?",
+        "Can status show an experiment in a sibling worktree without crediting its checks here?"
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "pending",
+      "issue": 411,
+      "id": "dec-cteh4v",
+      "queries": [
+        "Why should a cited check stay unfinished while verification is running?",
+        "How can status tell that a task is still testing when all acceptance IDs are already in the tree?"
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "batch",
+      "issue": 412,
+      "id": "dec-fd3h2q",
+      "queries": [
+        "How can I confirm only some stale decisions after reviewing one shared diff?",
+        "What binds a batch review to the files and decisions that I saw?"
+      ]
+    }
+  ],
+  "fixtures": [
+    {
+      "split": "dev",
+      "family": "parcel",
+      "id": "con-100001",
+      "title": "Collection window",
+      "body": "A locker pickup code expires 72 hours after delivery. A replacement code inherits the original expiry.",
+      "queries": [
+        "How long can a parcel stay at the pickup point?",
+        "Does resending a locker PIN extend my deadline?"
+      ],
+      "prior": "Codes last for seven days from the last reminder.",
+      "obsolete": "Does the seven-day clock restart after every reminder?",
+      "neighbours": [
+        [
+          "Parcel pickup alerts",
+          "Send the replacement PIN to the delivery contact only."
+        ],
+        [
+          "Locker capacity",
+          "Route large parcels to stations with a free wide compartment."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "rounding",
+      "id": "con-100002",
+      "title": "Invoice precision",
+      "body": "Round the tax on each invoice line to the nearest cent before summing. Half cents go to the even cent.",
+      "queries": [
+        "Is sales tax rounded before or after adding the items?",
+        "Which way does a half-cent go on one bill entry?"
+      ],
+      "prior": "Round only the final invoice total.",
+      "obsolete": "Should we round just the grand total as before?",
+      "neighbours": [
+        [
+          "Invoice imports",
+          "Keep the original sales tax currency when converting an invoice."
+        ],
+        [
+          "Item totals",
+          "A returned line has a negative quantity and a positive unit price."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "exposure",
+      "id": "con-100003",
+      "title": "Light meter packets",
+      "body": "The exposure duration field is in microseconds. A zero value means the camera did not supply a reading.",
+      "queries": [
+        "What units should the camera send for shutter time?",
+        "How do we encode a missing light meter reading?"
+      ],
+      "neighbours": [
+        [
+          "Camera clock",
+          "Synchronize the shutter timestamp to UTC when taking a burst."
+        ],
+        [
+          "Light readings",
+          "A saturated meter flashes a warning on the display."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "catalogue",
+      "id": "dec-100004",
+      "title": "Sort names by catalogue key",
+      "body": "Filing ignores the initial article in a book title. Showing the unmodified cover text preserves the author's spelling.",
+      "queries": [
+        "Why is The Odyssey on the shelf under O?",
+        "Why do the catalogue and cover use different names when sorting?"
+      ],
+      "prior": "Always order books by their complete printed titles.",
+      "obsolete": "Are articles still included in the alphabetical index?",
+      "neighbours": [
+        [
+          "Author names",
+          "Sort books by family name inside the selected genre."
+        ],
+        [
+          "Library returns",
+          "Scan the barcode on the book cover before shelving."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "mesh",
+      "id": "dec-100005",
+      "title": "Pin shared boundaries",
+      "body": "Adjacent terrain tiles must agree on every border vertex. We simplify interiors only to avoid cracks in the surface.",
+      "queries": [
+        "What keeps gaps from opening between neighbouring map tiles?",
+        "Which vertices are safe to remove when reducing the mesh?"
+      ],
+      "neighbours": [
+        [
+          "Map scale",
+          "The scale bar changes when a user zooms the terrain preview."
+        ],
+        [
+          "Mesh import",
+          "Vertices outside the map extent are logged and rejected."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "choices",
+      "id": "int-100006",
+      "title": "Keep ballot choices private",
+      "body": "A voter can check that a ballot arrived using a receipt. The receipt must not identify the selected candidate.",
+      "queries": [
+        "Can I prove that my vote arrived without revealing my choice?",
+        "What information should be missing from the voting confirmation?"
+      ],
+      "prior": "Receipts include the full selection.",
+      "obsolete": "Where on the receipt can I read the chosen candidate?",
+      "neighbours": [
+        [
+          "Ballot deadlines",
+          "Send a confirmation email after polls close."
+        ],
+        [
+          "Voter list",
+          "Check eligibility once per voting district."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "shelves",
+      "id": "les-100007",
+      "title": "Orphaned stock counts",
+      "body": "Two handheld scanners uploaded the same inventory batch after reconnecting. Deduplicating on batch ID stopped the doubled totals.",
+      "queries": [
+        "Why did warehouse counts double after going online?",
+        "How did we stop duplicate uploads from inflating stock?"
+      ],
+      "neighbours": [
+        [
+          "Scanner battery",
+          "A red indicator means the scanner needs charging."
+        ],
+        [
+          "Inventory reports",
+          "Warehouse stock appears in the online catalogue each evening."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "mail",
+      "id": "les-100008",
+      "title": "Unexpected reminder flood",
+      "body": "Replaying the notification queue after a crash resent delivered letters. Store each provider acknowledgement before advancing the cursor.",
+      "queries": [
+        "What made the mailer send reminders again after a restart?",
+        "What must be saved before moving on to the next notification?"
+      ],
+      "neighbours": [
+        [
+          "Notification sender",
+          "Letters use the return address from the regional office."
+        ],
+        [
+          "Mail queue",
+          "Move messages with undeliverable addresses to a separate folder."
+        ]
+      ]
+    },
+    {
+      "split": "dev",
+      "family": "captions",
+      "id": "les-100009",
+      "title": "Subtitle drift",
+      "body": "Dialogue slowly diverged from the picture because the importer interpreted frame counts as milliseconds. Convert frames with the source frame rate.",
+      "queries": [
+        "Why did speech and captions get further apart during playback?",
+        "What fixed timing when loading subtitles from a film?"
+      ],
+      "neighbours": [
+        [
+          "Film export",
+          "Audio channels use the language of the source recording."
+        ],
+        [
+          "Caption style",
+          "Subtitles use high contrast text against the picture."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "rental",
+      "id": "con-200001",
+      "title": "Bike return event",
+      "body": "The dock emits a return only after the latch closes. A failed lock leaves the trip open.",
+      "queries": [
+        "When can we end a bicycle hire at a station?",
+        "What happens if I push the bike in but the catch stays open?"
+      ],
+      "prior": "Arrival inside the station radius ends the trip.",
+      "obsolete": "Does riding near a dock automatically end my hire?",
+      "neighbours": [
+        [
+          "Bike station capacity",
+          "Show each available bicycle and free parking space on the station map."
+        ],
+        [
+          "Hire duration",
+          "The first hour is included with the annual pass."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "schedule",
+      "id": "con-200002",
+      "title": "Tournament pairing",
+      "body": "Each club meets every other club twice, once at home and once away. Matches against the same opponent must be separated by a round.",
+      "queries": [
+        "How many times do two teams play each other?",
+        "May consecutive rounds feature the same two opponents?"
+      ],
+      "neighbours": [
+        [
+          "Tournament dates",
+          "Move postponed games to the final weekend."
+        ],
+        [
+          "Team registration",
+          "Match each player to a club before the opening round."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "paint",
+      "id": "con-200003",
+      "title": "Swatch wire format",
+      "body": "A colour sample contains three unsigned bytes in red, green, blue order. Transparency travels in a separate optional field.",
+      "queries": [
+        "Where should an alpha value go when sending a paint sample?",
+        "Which component of the colour comes first in the payload?"
+      ],
+      "prior": "Samples send blue first in four packed bytes.",
+      "obsolete": "Is the first byte still the blue channel?",
+      "neighbours": [
+        [
+          "Palette editor",
+          "Keep the last selected sample in the colour history."
+        ],
+        [
+          "Transparency preview",
+          "Show a chequered background behind the paint layer."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "beacon",
+      "id": "dec-200004",
+      "title": "Prefer bearings near the receiver",
+      "body": "Discard distant radio bearings when at least three nearby stations agree. Reflections from mountains make remote readings unreliable.",
+      "queries": [
+        "Why are measurements from faraway towers dropped in the valley?",
+        "How many nearby receivers must agree before we ignore distant signals?"
+      ],
+      "neighbours": [
+        [
+          "Tower maintenance",
+          "Inspect distant stations after a storm."
+        ],
+        [
+          "Signal display",
+          "Use arrows to show the direction of incoming radio transmissions."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "garden",
+      "id": "int-200005",
+      "title": "Resume a watering cycle",
+      "body": "After a power loss, the controller resumes at the first unfinished zone. It must leave the supply valve closed until pressure is stable.",
+      "queries": [
+        "Which part of my garden is watered after a blackout?",
+        "Can irrigation restart while the water pressure is still changing?"
+      ],
+      "prior": "Restart every zone immediately when power returns.",
+      "obsolete": "Should all sprinklers come back on immediately after an outage?",
+      "neighbours": [
+        [
+          "Garden layout",
+          "Give each sprinkler zone a name and a colour."
+        ],
+        [
+          "Pump calibration",
+          "Measure water pressure with the test valve open."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "theatre",
+      "id": "int-200006",
+      "title": "Seats for a companion",
+      "body": "Keep one neighbouring seat bookable with each wheelchair space. Release it for general sale an hour before the show if the space remains free.",
+      "queries": [
+        "Can the person accompanying a wheelchair user sit next to them?",
+        "When may anyone buy the reserved adjacent seat?"
+      ],
+      "prior": "Companion seats go on public sale the previous morning.",
+      "obsolete": "Are companion places released a day before curtain time?",
+      "neighbours": [
+        [
+          "Theatre doors",
+          "Admission starts thirty minutes before the performance."
+        ],
+        [
+          "Box office",
+          "Exchange unsold seats with another theatre only on request."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "clay",
+      "id": "les-200007",
+      "title": "Warped kiln pieces",
+      "body": "Opening the vent during the final cooling stage chilled the rims faster than the bases. Keeping the vent closed prevented the bowls from bending.",
+      "queries": [
+        "Why did the pottery lose its shape after firing?",
+        "What did we change to make the bowls cool evenly?"
+      ],
+      "neighbours": [
+        [
+          "Clay collection",
+          "Weigh each pottery piece before firing."
+        ],
+        [
+          "Kiln capacity",
+          "Stack small bowls on the upper shelf."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "rain",
+      "id": "les-200008",
+      "title": "Silent gauge resets",
+      "body": "Monthly rainfall fell short because a battery swap reset the cumulative counter. Add the previous reading to the new counter after replacement.",
+      "queries": [
+        "Why did the weather report lose a week of rain?",
+        "How do we keep precipitation totals when changing the sensor battery?"
+      ],
+      "neighbours": [
+        [
+          "Weather station",
+          "Send the rain gauge serial number with each report."
+        ],
+        [
+          "Battery warning",
+          "The outdoor sensor reports low voltage once a day."
+        ]
+      ]
+    },
+    {
+      "split": "sealed",
+      "family": "mixer",
+      "id": "les-200009",
+      "title": "Clipped rehearsal tracks",
+      "body": "The recorder applied channel gain twice when a mixer preset was restored. Loading the preset before applying the faders fixed the distortion.",
+      "queries": [
+        "Why did the rehearsal sound overloaded after recalling a scene?",
+        "In what order did we restore the audio desk settings to avoid clipping?"
+      ],
+      "neighbours": [
+        [
+          "Recording format",
+          "Store rehearsals as uncompressed stereo files."
+        ],
+        [
+          "Fader labels",
+          "Name each channel after its instrument before the sound check."
+        ]
+      ]
+    }
+  ],
+  "review": [
+    {
+      "n": 8,
+      "id": "dec-63pvbj",
+      "accept": true,
+      "reason": "Gives the normal no-change rule and the explicit check exception."
+    },
+    {
+      "n": 44,
+      "id": "dec-rn4tt0",
+      "accept": false,
+      "reason": "An installation example mentions the command in passing."
+    }
+  ]
+}
