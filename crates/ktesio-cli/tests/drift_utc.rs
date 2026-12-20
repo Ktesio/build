@@ -10,6 +10,10 @@ fn stale(name: &str, date: &str) -> bool {
     r.put("ktesio.toml", "[index]\nmodel='off'\n");
     let r = r.start();
     r.put(".ktesio/decisions/dec-abcdef.md","+++\nid = \"dec-abcdef\"\nkind = \"decision\"\ntitle = \"Keep rows\"\ncreated = \"2025-02-14\"\npaths = [\"src/rows.rs\"]\n+++\nKeep every row.\n");
+    if name == "marker" {
+        // This is a filename, not the next commit's timestamp.
+        r.put("\x01hide", "another path");
+    }
     r.put("src/rows.rs", "pub fn rows() {}\n");
     r.git(&["add", "-A"]);
     let status = Command::new("git")
@@ -44,4 +48,10 @@ fn same_utc_day() {
 #[test]
 fn next_utc_day() {
     assert!(stale("west", "2025-02-14T18:30:00-06:00"));
+}
+
+/// int-2txhcz#ac2 A pathname cannot override the day of a later file.
+#[test]
+fn control_byte_in_a_path() {
+    assert!(stale("marker", "2025-02-15T00:30:00Z"));
 }
