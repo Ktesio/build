@@ -130,6 +130,8 @@ An intent's `status-<name>` tag names one of the repo's statuses: the built-in `
 
 ### Body
 
+Before saving a new record, `ktb record` and the MCP tool reject trailing spaces or tabs and a space before a tab in indentation. The error names the first affected line in your input, counting from 1. Correct that line and resubmit the body. This applies inside code blocks too. Use a backslash at the end of a Markdown line for a hard break. The check never edits existing records.
+
 The first non-empty line is the summary `recall` shows, cut to 120 bytes. Make it state the point: the choice for a decision, the call for an assumption, the rule for a lesson. Then say why, and what would make you revisit it.
 
 Intent bodies list acceptance checks as `ac1: ...`, `ac2: ...`. A test cites a check as `<intent-id>#ac1` in its name or a comment. With `require_ac_tests`, verify fails a task whose checks no test cites, unless it is a `docs` or `chore` task: its commit's `Ktesio-Checks:` trailer cites them. `plan` takes checks as `ac1` or `<intent-id>#ac1` of the plan's own intent (or one it superseded), and refuses ones the intent doesn't list and ones that name another intent.

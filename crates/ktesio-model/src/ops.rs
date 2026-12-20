@@ -729,6 +729,19 @@ pub fn record(repo: &Repo, mut a: RecordArgs) -> Result<RecordOut> {
             });
         }
     }
+    // Check new author input only. A status restatement copies the previous
+    // body verbatim. Existing records returned above have no new diff.
+    if !a.copied && body.len() <= crate::record::MAX_BODY {
+        for (i, line) in body.trim_end().lines().enumerate() {
+            let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            if line.ends_with([' ', '\t']) || indent.contains(" \t") {
+                return Err(Error::usage(format!(
+                    "whitespace on body line {} would fail git diff --check: remove trailing spaces or tabs and spaces before indentation tabs, then resubmit the body. Use a backslash for a Markdown line break. Nothing was written",
+                    i + 1
+                )));
+            }
+        }
+    }
     let r = repo.create(meta, &body)?;
     Ok(RecordOut {
         id: r.meta.id,
