@@ -811,7 +811,7 @@ fn review_lenses_follow_the_kind_of_file() {
         "{v}"
     );
     assert_eq!(v["review"]["when"], "slice", "{v}");
-    assert!(has_flag(&v, "user-facing files changed"), "{v}");
+    assert!(has_flag(&v, "file extension (src/App.tsx)"), "{v}");
     r.rm("src/App.tsx");
 
     r.put("package.json", "{}\n");
@@ -1216,4 +1216,92 @@ fn detected_cargo_test_is_scoped_to_the_change() {
         ["cargo test --quiet"],
         "the whole workspace: {v}"
     );
+}
+
+/// int-xjap1d#ac1 int-xjap1d#ac2: changing a callback does not prove a label changed.
+#[test]
+fn copy_review_explains_each_path_before_commit() {
+    let r = Repo::new("copy-review");
+    let fixture = "tests/offline/Browser fixture.tsx";
+    let component = "src/Button.tsx";
+    let old =
+        r#"export const A = () => <button onClick={() => setState("hidden")}>Previous</button>;"#;
+    let callback = old.replace("hidden", "private-state");
+    let label = old.replace("Previous", "Private label");
+    r.put(fixture, old);
+    r.put(component, old);
+    r.config("\n[verify]\ndetect = false\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed UI"]);
+    let p = r.plan(
+        json!({"tasks":[{"goal":"Exercise browser state","kind":"test",
+        "files":[fixture,component],"check":"git diff --check"}]}),
+    );
+    let task = &ids(&p)[0];
+    let by_type = json!({"path":fixture,"reason":"file_extension"});
+    let by_text = json!({"path":component,"reason":"jsx_text"});
+    r.put(fixture, &callback);
+    let v = r.verify(&[task]);
+    assert_eq!(v["review"]["copy_triggers"], json!([by_type]), "{v}");
+    assert!(lenses(&v).contains(&"ux".into()) && lenses(&v).contains(&"copy".into()));
+    assert!(
+        has_flag(&v, "file extension") && has_flag(&v, fixture),
+        "{v}"
+    );
+    assert!(!has_flag(&v, "user-facing files changed"), "{v}");
+
+    r.put(fixture, old);
+    r.put(component, &label);
+    let v = r.verify(&[task]);
+    assert_eq!(v["review"]["copy_triggers"], json!([by_text]), "{v}");
+    assert!(has_flag(&v, "JSX text") && has_flag(&v, component), "{v}");
+
+    r.put(fixture, &callback);
+    let v = r.verify(&[task, "--commit"]);
+    assert_eq!(v["pass"], true, "{v}");
+    assert!(v["sha"].is_string(), "{v}");
+    let triggers = v["review"]["copy_triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 2);
+    assert!(
+        triggers.contains(&by_type) && triggers.contains(&by_text),
+        "{v}"
+    );
+    for source in ["Previous", "Private label", "private-state", "setState"] {
+        assert!(!v.to_string().contains(source), "{v}");
+    }
+}
+
+/// int-xjap1d#ac3: never exempt fixtures or email, and preserve the quiet filter.
+#[test]
+fn copy_review_keeps_uncertain_paths_and_skips_comments() {
+    let r = Repo::new("copy-rules");
+    let fixture = "test/story.jsx";
+    r.put(fixture, "const x = <span>Hello</span>;\n");
+    r.put("test/helper.tsx", "const value = 42;\n");
+    r.put("src/partial.tsx", "const x = <span>before</span>;\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed"]);
+    r.put("test/helper.tsx", "// note\nconst value = 42;\n");
+    let v = r.verify(&["Comments"]);
+    assert!(v["review"].get("copy_triggers").is_none(), "{v}");
+    assert!(!lenses(&v).contains(&"copy".into()));
+
+    r.put(fixture, "const x = <span>Changed</span>;\n");
+    r.put("mail/welcome.html", "<p>Message</p>");
+    r.put("locales/en.json", "{}");
+    r.put("src/partial.tsx", "const x = <");
+    let v = r.verify(&["Edit templates"]);
+    let triggers = v["review"]["copy_triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 4, "{v}");
+    for (path, reason) in [
+        (fixture, "jsx_text"),
+        ("mail/welcome.html", "file_extension"),
+        ("locales/en.json", "catalog_path"),
+        ("src/partial.tsx", "file_extension"),
+    ] {
+        assert!(
+            triggers.contains(&json!({"path":path,"reason":reason})),
+            "{v}"
+        );
+    }
 }

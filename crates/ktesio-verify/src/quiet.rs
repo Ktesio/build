@@ -8,34 +8,46 @@ use std::process::{Command, Stdio};
 
 use ktesio_model::Repo;
 
-use crate::is_ui;
+use crate::copy_rule;
 
-/// The UI files among `files` whose change against `HEAD` is comment-only.
+#[derive(Default)]
+pub(crate) struct Changes {
+    pub quiet: BTreeSet<String>,
+    pub jsx_text: BTreeSet<String>,
+}
+
+/// Inspect the same pair of blobs for both the quiet filter and JSX evidence.
 /// New, deleted, unreadable and non-UTF-8 files are never quiet.
-pub(crate) fn comment_only(repo: &Repo, files: &[String]) -> BTreeSet<String> {
+pub(crate) fn inspect(repo: &Repo, files: &[String]) -> Changes {
+    let mut out = Changes::default();
     let ui: Vec<&String> = files
         .iter()
-        .filter(|f| is_ui(f) && !f.contains('\n'))
+        .filter(|f| copy_rule(f).is_some() && !f.contains('\n'))
         .collect();
     if ui.is_empty() {
-        return BTreeSet::new();
+        return out;
     }
     let Some(olds) = head_blobs(repo, &ui) else {
-        return BTreeSet::new();
+        return out;
     };
-    let mut out = BTreeSet::new();
     for (f, old) in ui.into_iter().zip(olds) {
         let Some(old) = old.and_then(|b| String::from_utf8(b).ok()) else {
             continue;
         };
-        let Ok(new) = std::fs::read(repo.root.join(f)) else {
+        let path = repo.root.join(f);
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let Ok(new) = std::fs::read(path) else {
             continue;
         };
         let Ok(new) = String::from_utf8(new) else {
             continue;
         };
         if strip(&old, f).is_some_and(|o| Some(o) == strip(&new, f)) {
-            out.insert(f.clone());
+            out.quiet.insert(f.clone());
+        } else if ktesio_index::extract::jsx_text_changed(f, &old, &new) {
+            out.jsx_text.insert(f.clone());
         }
     }
     out
@@ -341,7 +353,7 @@ mod tests {
         let app = "src/App.tsx".to_string();
         let tags = BTreeSet::new();
         let ux = |files: &[String]| {
-            let q = comment_only(&repo, files);
+            let q = inspect(&repo, files).quiet;
             let l = lenses(files, &tags, &q).lenses;
             (q, l.contains(&"ux") && l.contains(&"copy"))
         };
@@ -354,7 +366,11 @@ mod tests {
         g(&["add", "-A"]);
         g(&["commit", "-qm", "init"]);
         // Untouched compares equal; verify only passes changed files.
-        assert!(comment_only(&repo, std::slice::from_ref(&app)).contains(&app));
+        assert!(
+            inspect(&repo, std::slice::from_ref(&app))
+                .quiet
+                .contains(&app)
+        );
         // Comments and whitespace only: quiet.
         std::fs::write(
             d.join(&app),

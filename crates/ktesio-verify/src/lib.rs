@@ -90,9 +90,26 @@ pub struct VerifyArgs {
     pub stuck: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct CopyTrigger {
+    pub path: String,
+    pub reason: CopyReason,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyReason {
+    FileExtension,
+    CatalogPath,
+    JsxText,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Review {
     pub lenses: Vec<&'static str>,
+    /// Only paths and reasons. A path match does not prove a change to copy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copy_triggers: Vec<CopyTrigger>,
     /// `task`: review this task before its commit (risk tags);
     /// `slice`: review with the slice diff before the PR.
     pub when: &'static str,
@@ -1222,17 +1239,18 @@ fn is_words(f: &str) -> bool {
             .any(|e| f.to_ascii_lowercase().ends_with(e))
 }
 
-/// A file users see: UI code, styles, markup or copy catalogs.
-pub(crate) fn is_ui(f: &str) -> bool {
+/// Path heuristics remain sufficient even when we cannot inspect the content.
+fn copy_rule(f: &str) -> Option<CopyReason> {
+    if f.contains("locales/") || f.contains("i18n/") {
+        return Some(CopyReason::CatalogPath);
+    }
     [
         ".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html", ".swift", ".kt", ".dart",
+        ".strings", ".po",
     ]
     .iter()
     .any(|e| f.ends_with(e))
-        || f.contains("locales/")
-        || f.contains("i18n/")
-        || f.ends_with(".strings")
-        || f.ends_with(".po")
+    .then_some(CopyReason::FileExtension)
 }
 
 /// Review lenses picked from the diff and the task's tags. UI files in
@@ -1276,8 +1294,17 @@ pub fn lenses(files: &[String], tags: &BTreeSet<String>, quiet: &BTreeSet<String
     if risky || deps || sensitive {
         l.push("security");
     }
-    let ui = files.iter().any(|f| is_ui(f) && !quiet.contains(f));
-    if ui {
+    let copy_triggers: Vec<_> = files
+        .iter()
+        .filter(|f| !quiet.contains(*f))
+        .filter_map(|path| {
+            Some(CopyTrigger {
+                reason: copy_rule(path)?,
+                path: path.clone(),
+            })
+        })
+        .collect();
+    if !copy_triggers.is_empty() {
         l.push("ux");
         l.push("copy");
     }
@@ -1287,6 +1314,7 @@ pub fn lenses(files: &[String], tags: &BTreeSet<String>, quiet: &BTreeSet<String
     l.push("consistency");
     Review {
         lenses: l,
+        copy_triggers,
         when: if risky { "task" } else { "slice" },
     }
 }
@@ -1950,20 +1978,20 @@ fn passed_check(r: &Ran) -> bool {
     })
 }
 
-/// Commands by name for a flag: the first few, a long one cut, and how many
-/// more there are. The flag is in every reply while they stay out.
-fn briefly(cmds: &[&str]) -> String {
+/// Keep the human-readable flag short. Structured triggers retain complete paths.
+fn briefly(items: &[impl AsRef<str>]) -> String {
     const SHOWN: usize = 5;
     const LONG: usize = 60;
-    let names: Vec<String> = cmds
+    let names: Vec<String> = items
         .iter()
         .take(SHOWN)
+        .map(AsRef::as_ref)
         .map(|c| match c.char_indices().nth(LONG) {
             Some((i, _)) => format!("`{}…`", c[..i].trim_end()),
             None => format!("`{c}`"),
         })
         .collect();
-    let more = cmds.len().saturating_sub(SHOWN);
+    let more = items.len().saturating_sub(SHOWN);
     let more = if more > 0 {
         format!(" (+{more} more)")
     } else {
@@ -2797,9 +2825,14 @@ pub fn verify_attempt(
     if !merging && !elsewhere && !words_only {
         tags.extend(ktesio_guard::tags_for(cfg, &rec_tags, &t.files));
     }
-    let quiet = quiet::comment_only(repo, seen);
     if !(merging && seen.is_empty()) {
-        out.review = lenses(seen, &tags, &quiet);
+        let changes = quiet::inspect(repo, seen);
+        out.review = lenses(seen, &tags, &changes.quiet);
+        for trigger in &mut out.review.copy_triggers {
+            if changes.jsx_text.contains(&trigger.path) {
+                trigger.reason = CopyReason::JsxText;
+            }
+        }
     }
 
     // Leash: a spent assumption pauses this branch until it is settled.
@@ -3202,9 +3235,24 @@ pub fn verify_attempt(
             ));
         }
     }
-    if out.review.lenses.contains(&"copy") {
-        out.flags
-            .push("user-facing files changed: confirm the copy matches the intent".into());
+    if !out.review.copy_triggers.is_empty() {
+        let reasons: Vec<_> = out
+            .review
+            .copy_triggers
+            .iter()
+            .map(|t| {
+                let reason = match t.reason {
+                    CopyReason::FileExtension => "file extension",
+                    CopyReason::CatalogPath => "catalog path",
+                    CopyReason::JsxText => "JSX text changed",
+                };
+                format!("{reason} ({})", t.path.escape_debug())
+            })
+            .collect();
+        out.flags.push(format!(
+            "check copy against the intent for {}",
+            briefly(&reasons)
+        ));
     }
 
     // A failed warning is allowed alongside a pass, but cannot prove the

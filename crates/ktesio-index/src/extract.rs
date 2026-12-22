@@ -97,6 +97,94 @@ pub fn is_generated(src: &str) -> bool {
     })
 }
 
+// Share the deterministic work limit and parser reset with verification.
+fn parse_bounded(lang: Lang, code: &str, budget: u64) -> (Option<tree_sitter::Tree>, u64) {
+    let mut work: u64 = 0;
+    let mut last_off: usize = 0;
+    let parsed = PARSERS.with(|p| {
+        let mut p = p.borrow_mut();
+        let parser = p.entry(lang).or_insert_with(|| {
+            let mut ps = Parser::new();
+            ps.set_language(&lang.language()).expect("grammar version");
+            ps
+        });
+        let bytes = code.as_bytes();
+        let len = bytes.len();
+        let mut cb = |state: &ParseState| {
+            let off = state.current_byte_offset();
+            let step =
+                if state.has_error() && off < len && off.saturating_sub(last_off) < STALL_BYTES {
+                    ERROR_STALL_WEIGHT
+                } else {
+                    1
+                };
+            last_off = off;
+            work = work.saturating_add(step);
+            if work >= budget {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let opts = ParseOptions::new().progress_callback(&mut cb);
+        let tree = parser.parse_with_options(
+            &mut |i, _| if i < len { &bytes[i..] } else { &[] },
+            None,
+            Some(opts),
+        );
+        if tree.is_none() {
+            parser.reset();
+        }
+        tree
+    });
+    (parsed, work)
+}
+
+/// Compare literal JSX children only. If either parse is uncertain, callers
+/// must still review the file on the strength of its extension.
+pub fn jsx_text_changed(path: &str, before: &str, after: &str) -> bool {
+    if !path.ends_with(".tsx") && !path.ends_with(".jsx") {
+        return false;
+    }
+    let Some(lang) = Lang::for_path(path) else {
+        return false;
+    };
+    let Some(old) = jsx_text(lang, before) else {
+        return false;
+    };
+    jsx_text(lang, after).is_some_and(|new| old != new)
+}
+
+fn jsx_text(lang: Lang, src: &str) -> Option<Vec<&str>> {
+    // Limit this optional second look even on a large, valid generated bundle.
+    if src.len() > 256 * 1024 || is_binary(src.as_bytes()) {
+        return None;
+    }
+    let tree = parse_bounded(lang, src, PARSE_WORK_BUDGET).0?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let mut cursor = tree.walk();
+    let mut text = vec![];
+    loop {
+        let node = cursor.node();
+        if matches!(node.kind(), "jsx_text" | "html_character_reference") {
+            let value = src.get(node.byte_range())?.trim();
+            if !value.is_empty() {
+                text.push(value);
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Some(text);
+            }
+        }
+    }
+}
+
 /// Extract a file. `None` when the language is unsupported.
 pub fn extract(path: &str, src: &str) -> Option<FileInfo> {
     extract_bounded(path, src, PARSE_WORK_BUDGET).map(|(info, _, _)| info)
@@ -143,46 +231,8 @@ fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64,
     } else {
         src
     };
-    let mut work: u64 = 0;
-    let mut last_off: usize = 0;
-    let parsed = PARSERS.with(|p| {
-        let mut p = p.borrow_mut();
-        let parser = p.entry(lang).or_insert_with(|| {
-            let mut ps = Parser::new();
-            ps.set_language(&lang.language()).expect("grammar version");
-            ps
-        });
-        let bytes = code.as_bytes();
-        let len = bytes.len();
-        let mut cb = |state: &ParseState| {
-            let off = state.current_byte_offset();
-            let step =
-                if state.has_error() && off < len && off.saturating_sub(last_off) < STALL_BYTES {
-                    ERROR_STALL_WEIGHT
-                } else {
-                    1
-                };
-            last_off = off;
-            work = work.saturating_add(step);
-            if work >= budget {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        };
-        let opts = ParseOptions::new().progress_callback(&mut cb);
-        match parser.parse_with_options(
-            &mut |i, _| if i < len { &bytes[i..] } else { &[] },
-            None,
-            Some(opts),
-        ) {
-            Some(tree) => Some(walk(lang, code, tree.root_node())),
-            None => {
-                parser.reset();
-                None
-            }
-        }
-    });
+    let (tree, work) = parse_bounded(lang, code, budget);
+    let parsed = tree.map(|tree| walk(lang, code, tree.root_node()));
     let Some(mut info) = parsed else {
         return Some((
             FileInfo {
@@ -704,6 +754,34 @@ fn file_doc(lang: Lang, src: &str, root: Node) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jsx_evidence_requires_a_change_to_literal_children_and_two_valid_parses() {
+        let path = "mail.tsx";
+        let label = "const view = <p>Hi <b>there</b></p>;";
+        assert!(jsx_text_changed(
+            path,
+            label,
+            &label.replace("there", "friends")
+        ));
+        assert!(!jsx_text_changed(path, label, "const view = <p>"));
+        assert!(!jsx_text_changed(
+            path,
+            label,
+            &format!("{}{}", " ".repeat(256 * 1024), label)
+        ));
+        let string = r#"const example = "<p>text</p>";"#;
+        assert!(!jsx_text_changed(
+            path,
+            string,
+            &string.replace("text", "new")
+        ));
+        assert!(!jsx_text_changed(
+            path,
+            label,
+            &format!("// <p>text</p>\n{label}")
+        ));
+    }
 
     fn names(i: &FileInfo) -> Vec<(String, bool)> {
         i.syms
