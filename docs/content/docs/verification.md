@@ -249,7 +249,24 @@ The risk tags that raise `security` are `security`, `auth`, `money`, `payment`, 
 
 A task carries the tags of the files it changed and of the files it names. A follow-up on a done task that changes only records and prose (`.md`, `.markdown`, `.rst`, `.adoc`) carries only the tags of what it changed, as a `docs` task over those files does, so a docs fix after a risky task is reviewed with the slice.
 
-A UI file is UI code, a stylesheet, markup or a copy catalogue. A UI file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises `ux` and `copy`. With `copy` raised, `flags` also asks you to confirm that the copy matches the intent.
+A UI file is UI code, a stylesheet, markup or a copy catalogue. A UI file that equals its committed version once comments, trailing spaces and blank lines are dropped doesn't count. When verify can't tell, it raises `ux` and `copy`. The flag asks you to check the copy against the intent and summarizes up to five paths.
+
+In the CLI JSON and MCP reply, `review.copy_triggers` lists the relative path and reason for each file that prompted review. A callback change in a browser fixture and a label edit in a component can appear together.
+
+```json
+{
+  "copy_triggers": [
+    {"path": "tests/Browser.tsx", "reason": "file_extension"},
+    {"path": "src/Button.tsx", "reason": "jsx_text"}
+  ]
+}
+```
+
+- `file_extension` means the file type warrants a look. A callback, style or dynamic label can affect what users see.
+- `catalog_path` means the path matches the `locales/` or `i18n/` rule.
+- `jsx_text` means literal text between JSX tags changed compared with HEAD. This checks syntax in `.jsx` and `.tsx`, without running the component. It cannot establish what appeared on screen.
+
+Tests, fixtures and email templates follow the same rules as other files. If either version is missing, unparseable or larger than 256 KiB, the JSX comparison falls back to the path rule. The list omits source text and is absent when no file triggers review.
 
 `when` says at which point to review:
 
