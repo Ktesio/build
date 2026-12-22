@@ -2,6 +2,24 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.39] - 2026-12-23
+
+**Upgrading from 0.0.38** — Run `ktb update`. If you use mise, set the pin to `0.0.39` and run `mise install` instead. Run `ktb init` in each repo, review and commit the refreshed files, then restart your agent sessions. Check each configured host with `ktb doctor --json`.
+
+### Verification
+
+- `ktb verify` explains why it asks for UX and copy review. A callback edit in a TSX fixture can trigger review by file type. A change to literal text between JSX tags gets a separate reason. The terminal shows up to five paths. CLI JSON and MCP list every path and reason in `review.copy_triggers`, including matches on translation catalog paths. (#421)
+
+### Search and records
+
+- The [recall comparison](https://build.ktesio.dev/docs/recall-results/) shows which answers five embedding models found or missed across four releases. The default model and ranking stay the same. (#419)
+- The records guide explains how to preserve useful search terms when a rule changes and how to check that a replacement answers the old question under the current policy. (#418)
+
+### Testing
+
+- Retrieval PRs compare the proposed and base binaries on the same records. CI blocks a net loss of first-place or top-five hits. All PRs still run the pinned checks. A trace helps contributors find where an answer lost rank. (#417)
+- Recall tests report results for mixed record types and human-reviewed alternatives separately. The original 58 questions and their scoring stay the same. (#416)
+
 ## [0.0.38] - 2026-12-20
 
 **Upgrading from 0.0.37** — Update `ktb`. If you use mise, set the pin to `0.0.38` and run `mise install`. Run `ktb init` in each repo and review the refreshed files, including `.ktesio/installed`. Commit the changes, restart your agent sessions and check each configured host with `ktb doctor --json`.
@@ -709,6 +727,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.39]: https://github.com/Ktesio/build/releases/tag/v0.0.39
 [0.0.38]: https://github.com/Ktesio/build/releases/tag/v0.0.38
 [0.0.37]: https://github.com/Ktesio/build/releases/tag/v0.0.37
 [0.0.36]: https://github.com/Ktesio/build/releases/tag/v0.0.36
