@@ -595,8 +595,8 @@ fn verify_bundle(
 
     // 6. Verify DSSE PAE signature with leaf certificate's public key.
     let leaf_spki_der = leaf_cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|e| Error::env(format!("failed to encode leaf SPKI: {e}")))?;
     let leaf_key = PublicKey::from_spki_der(&leaf_spki_der, None)?;
@@ -902,7 +902,7 @@ fn verify_against_ca(leaf: &Certificate, chain: &[Certificate], at_time: i64) ->
     for (idx, issuer) in chain.iter().enumerate() {
         check_cert_validity(issuer, at_time, "CA certificate")?;
         check_is_ca(issuer)?;
-        if current.tbs_certificate.issuer != issuer.tbs_certificate.subject {
+        if current.tbs_certificate().issuer() != issuer.tbs_certificate().subject() {
             return Err(Error::env(format!(
                 "certificate issuer mismatch at chain depth {idx}"
             )));
@@ -912,7 +912,7 @@ fn verify_against_ca(leaf: &Certificate, chain: &[Certificate], at_time: i64) ->
     }
     // Root must be self-signed.
     let root = chain.last().unwrap();
-    if root.tbs_certificate.issuer != root.tbs_certificate.subject {
+    if root.tbs_certificate().issuer() != root.tbs_certificate().subject() {
         return Err(Error::env(
             "trusted CA chain does not terminate at a self-signed root",
         ));
@@ -923,14 +923,14 @@ fn verify_against_ca(leaf: &Certificate, chain: &[Certificate], at_time: i64) ->
 
 fn check_cert_validity(cert: &Certificate, at_time: i64, label: &str) -> Result<()> {
     let nb = cert
-        .tbs_certificate
-        .validity
+        .tbs_certificate()
+        .validity()
         .not_before
         .to_unix_duration()
         .as_secs() as i64;
     let na = cert
-        .tbs_certificate
-        .validity
+        .tbs_certificate()
+        .validity()
         .not_after
         .to_unix_duration()
         .as_secs() as i64;
@@ -962,15 +962,15 @@ fn check_is_ca(cert: &Certificate) -> Result<()> {
 
 fn verify_cert_signature(cert: &Certificate, issuer: &Certificate) -> Result<()> {
     let tbs = cert
-        .tbs_certificate
+        .tbs_certificate()
         .to_der()
         .map_err(|e| Error::env(format!("failed to encode TBS certificate: {e}")))?;
     let spki = issuer
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|e| Error::env(format!("failed to encode issuer SPKI: {e}")))?;
-    let alg = cert.signature_algorithm.oid.to_string();
+    let alg = cert.signature_algorithm().oid.to_string();
     let key = match alg.as_str() {
         OID_ECDSA_SHA256 => PublicKey::from_spki_der(&spki, Some("PKIX_ECDSA_P256_SHA_256"))?,
         OID_ECDSA_SHA384 => PublicKey::from_spki_der(&spki, Some("PKIX_ECDSA_P384_SHA_384"))?,
@@ -980,7 +980,7 @@ fn verify_cert_signature(cert: &Certificate, issuer: &Certificate) -> Result<()>
             )));
         }
     };
-    key.verify(&tbs, cert.signature.raw_bytes())
+    key.verify(&tbs, cert.signature().raw_bytes())
         .map_err(|_| Error::env("X.509 certificate signature verification failed"))
 }
 
@@ -1165,9 +1165,8 @@ fn verify_statement(
 }
 
 fn find_ext_der<'a>(cert: &'a Certificate, oid: &str) -> Option<&'a [u8]> {
-    cert.tbs_certificate
-        .extensions
-        .as_ref()?
+    cert.tbs_certificate()
+        .extensions()?
         .iter()
         .find_map(|ext| (ext.extn_id.to_string() == oid).then_some(ext.extn_value.as_bytes()))
 }

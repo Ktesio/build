@@ -15,15 +15,14 @@ use p256::ecdsa::signature::Signer as _;
 use serde_json::json;
 use x509_cert::Certificate;
 use x509_cert::attr::AttributeTypeAndValue;
-use x509_cert::certificate::{TbsCertificate, Version};
 use x509_cert::der::asn1::{BitString, Ia5String, OctetString, UtcTime, Utf8StringRef};
-use x509_cert::der::{Any, Encode, Tag};
+use x509_cert::der::{Any, Decode, Encode, Tag};
 use x509_cert::ext::Extension;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{
     BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages, SubjectAltName,
 };
-use x509_cert::name::{Name, RelativeDistinguishedName};
+use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{AlgorithmIdentifierOwned, ObjectIdentifier, SubjectPublicKeyInfoOwned};
 use x509_cert::time::{Time, Validity};
@@ -93,7 +92,7 @@ impl TestAuthority {
         let rekor_key = p256::ecdsa::SigningKey::from_slice(&rekor_bytes).unwrap();
         let rekor_spki_der = ec_spki(
             "1.2.840.10045.3.1.7",
-            rekor_key.verifying_key().to_encoded_point(false).as_bytes(),
+            rekor_key.verifying_key().to_sec1_point(false).as_bytes(),
         )
         .to_der()
         .unwrap();
@@ -321,7 +320,81 @@ fn make_name(cn: &str) -> Name {
     let value = Any::new(Tag::Utf8String, cn.as_bytes()).unwrap();
     let atv = AttributeTypeAndValue { oid, value };
     let rdn = RelativeDistinguishedName::try_from(vec![atv]).unwrap();
-    Name::from(vec![rdn])
+    let mut seq = RdnSequence::default();
+    seq.push(rdn);
+    Name::from_der(&seq.to_der().unwrap()).unwrap()
+}
+
+fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    let n = body.len();
+    if n < 0x80 {
+        out.push(n as u8);
+    } else if n <= 0xff {
+        out.push(0x81);
+        out.push(n as u8);
+    } else if n <= 0xffff {
+        out.push(0x82);
+        out.push((n >> 8) as u8);
+        out.push(n as u8);
+    } else {
+        out.push(0x83);
+        out.push((n >> 16) as u8);
+        out.push((n >> 8) as u8);
+        out.push(n as u8);
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn der_seq(parts: &[&[u8]]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for p in parts {
+        body.extend_from_slice(p);
+    }
+    der_tlv(0x30, &body)
+}
+
+fn build_cert(
+    serial: u8,
+    issuer: &Name,
+    validity: Validity,
+    subject: &Name,
+    spki: &SubjectPublicKeyInfoOwned,
+    extensions: &[Extension],
+    signer: &p384::ecdsa::SigningKey,
+) -> Certificate {
+    // [0] EXPLICIT INTEGER 2 (v3)
+    let version = der_tlv(0xa0, &[0x02, 0x01, 0x02]);
+    let serial_der = SerialNumber::from(serial).to_der().unwrap();
+    let alg = alg_ecdsa_sha384();
+    let alg_der = alg.to_der().unwrap();
+    let issuer_der = issuer.to_der().unwrap();
+    let validity_der = validity.to_der().unwrap();
+    let subject_der = subject.to_der().unwrap();
+    let spki_der = spki.to_der().unwrap();
+    let ext_ders: Vec<Vec<u8>> = extensions.iter().map(|e| e.to_der().unwrap()).collect();
+    let ext_refs: Vec<&[u8]> = ext_ders.iter().map(Vec::as_slice).collect();
+    let exts_seq = der_seq(&ext_refs);
+    let exts_tagged = der_tlv(0xa3, &exts_seq);
+
+    let tbs_der = der_seq(&[
+        &version,
+        &serial_der,
+        &alg_der,
+        &issuer_der,
+        &validity_der,
+        &subject_der,
+        &spki_der,
+        &exts_tagged,
+    ]);
+    let sig: p384::ecdsa::Signature = p384::ecdsa::signature::Signer::sign(signer, &tbs_der);
+    let sig_der = BitString::from_bytes(sig.to_der().as_bytes())
+        .unwrap()
+        .to_der()
+        .unwrap();
+    let cert_der = der_seq(&[&tbs_der, &alg_der, &sig_der]);
+    Certificate::from_der(&cert_der).unwrap()
 }
 
 fn time_from_unix(secs: u64) -> Time {
@@ -350,49 +423,33 @@ fn der_utf8(s: &str) -> Vec<u8> {
 fn make_ca_cert(key: &p384::ecdsa::SigningKey, seed: u8) -> Certificate {
     let spki = ec_spki(
         "1.3.132.0.34",
-        key.verifying_key().to_encoded_point(false).as_bytes(),
+        key.verifying_key().to_sec1_point(false).as_bytes(),
     );
     let name = make_name(&format!("test-fulcio-root-{seed}"));
-    let tbs = TbsCertificate {
-        version: Version::V3,
-        serial_number: SerialNumber::from(seed.max(1)),
-        signature: alg_ecdsa_sha384(),
-        issuer: name.clone(),
-        validity: Validity {
-            not_before: time_from_unix(1_577_836_800), // 2020-01-01
-            not_after: time_from_unix(2_051_222_400),  // 2035-01-01
-        },
-        subject: name,
-        subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: Some(vec![
-            ext(
-                "2.5.29.19",
-                true,
-                BasicConstraints {
-                    ca: true,
-                    path_len_constraint: None,
-                }
+    let validity = Validity::new(
+        time_from_unix(1_577_836_800), // 2020-01-01
+        time_from_unix(2_051_222_400), // 2035-01-01
+    );
+    let exts = vec![
+        ext(
+            "2.5.29.19",
+            true,
+            BasicConstraints {
+                ca: true,
+                path_len_constraint: None,
+            }
+            .to_der()
+            .unwrap(),
+        ),
+        ext(
+            "2.5.29.15",
+            true,
+            KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign)
                 .to_der()
                 .unwrap(),
-            ),
-            ext(
-                "2.5.29.15",
-                true,
-                KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign)
-                    .to_der()
-                    .unwrap(),
-            ),
-        ]),
-    };
-    let tbs_der = tbs.to_der().unwrap();
-    let sig: p384::ecdsa::Signature = p384::ecdsa::signature::Signer::sign(key, &tbs_der);
-    Certificate {
-        tbs_certificate: tbs,
-        signature_algorithm: alg_ecdsa_sha384(),
-        signature: BitString::from_bytes(sig.to_der().as_bytes()).unwrap(),
-    }
+        ),
+    ];
+    build_cert(seed.max(1), &name, validity, &name, &spki, &exts, key)
 }
 
 fn make_leaf_cert(
@@ -403,7 +460,7 @@ fn make_leaf_cert(
 ) -> Certificate {
     let spki = ec_spki(
         "1.2.840.10045.3.1.7",
-        leaf_key.verifying_key().to_encoded_point(false).as_bytes(),
+        leaf_key.verifying_key().to_sec1_point(false).as_bytes(),
     );
     let signer_uri = format!(
         "https://github.com/{}/{}@{}",
@@ -414,45 +471,37 @@ fn make_leaf_cert(
         Ia5String::new(&signer_uri).unwrap(),
     )]);
     let eku = ExtendedKeyUsage(vec![ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.3")]);
-
-    let tbs = TbsCertificate {
-        version: Version::V3,
-        serial_number: SerialNumber::from(2u8),
-        signature: alg_ecdsa_sha384(),
-        issuer: ca_cert.tbs_certificate.subject.clone(),
-        validity: Validity {
-            not_before: time_from_unix((INTEGRATED_TIME - 60) as u64),
-            not_after: time_from_unix((INTEGRATED_TIME + 600) as u64),
-        },
-        subject: Name::from(vec![]),
-        subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: Some(vec![
-            ext(
-                "2.5.29.15",
-                true,
-                KeyUsage(KeyUsages::DigitalSignature.into())
-                    .to_der()
-                    .unwrap(),
-            ),
-            ext("2.5.29.37", false, eku.to_der().unwrap()),
-            ext("2.5.29.17", true, san.to_der().unwrap()),
-            ext("1.3.6.1.4.1.57264.1.8", false, der_utf8(&opts.issuer)),
-            ext("1.3.6.1.4.1.57264.1.9", false, der_utf8(&signer_uri)),
-            ext("1.3.6.1.4.1.57264.1.11", false, der_utf8(&opts.runner_env)),
-            ext("1.3.6.1.4.1.57264.1.12", false, der_utf8(&repo_uri)),
-            ext("1.3.6.1.4.1.57264.1.13", false, der_utf8(&opts.commit)),
-            ext("1.3.6.1.4.1.57264.1.14", false, der_utf8(&opts.source_ref)),
-        ]),
-    };
-    let tbs_der = tbs.to_der().unwrap();
-    let sig: p384::ecdsa::Signature = p384::ecdsa::signature::Signer::sign(ca_key, &tbs_der);
-    Certificate {
-        tbs_certificate: tbs,
-        signature_algorithm: alg_ecdsa_sha384(),
-        signature: BitString::from_bytes(sig.to_der().as_bytes()).unwrap(),
-    }
+    let validity = Validity::new(
+        time_from_unix((INTEGRATED_TIME - 60) as u64),
+        time_from_unix((INTEGRATED_TIME + 600) as u64),
+    );
+    let empty_subject = Name::from_der(&RdnSequence::default().to_der().unwrap()).unwrap();
+    let exts = vec![
+        ext(
+            "2.5.29.15",
+            true,
+            KeyUsage(KeyUsages::DigitalSignature.into())
+                .to_der()
+                .unwrap(),
+        ),
+        ext("2.5.29.37", false, eku.to_der().unwrap()),
+        ext("2.5.29.17", true, san.to_der().unwrap()),
+        ext("1.3.6.1.4.1.57264.1.8", false, der_utf8(&opts.issuer)),
+        ext("1.3.6.1.4.1.57264.1.9", false, der_utf8(&signer_uri)),
+        ext("1.3.6.1.4.1.57264.1.11", false, der_utf8(&opts.runner_env)),
+        ext("1.3.6.1.4.1.57264.1.12", false, der_utf8(&repo_uri)),
+        ext("1.3.6.1.4.1.57264.1.13", false, der_utf8(&opts.commit)),
+        ext("1.3.6.1.4.1.57264.1.14", false, der_utf8(&opts.source_ref)),
+    ];
+    build_cert(
+        2,
+        ca_cert.tbs_certificate().subject(),
+        validity,
+        &empty_subject,
+        &spki,
+        &exts,
+        ca_key,
+    )
 }
 
 fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
