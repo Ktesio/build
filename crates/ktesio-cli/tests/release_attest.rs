@@ -86,6 +86,17 @@ fn every_published_file_is_attested_before_the_upload() {
     let sums = &sums[..sums.find("\n      - ").unwrap_or(sums.len())];
     assert!(sums.contains("working-directory: dist\n"), "{sums}");
     assert!(sums.contains("> SHA256SUMS\n"), "{sums}");
+
+    // The publish step copies the action's bundle-path output into dist/ so
+    // `ktb update` can fetch `provenance.jsonl` alongside SHA256SUMS.
+    assert!(
+        publish.contains("BUNDLE: ${{ steps.attest.outputs.bundle-path }}"),
+        "{publish}"
+    );
+    assert!(
+        publish.contains("cp \"$BUNDLE\" dist/provenance.jsonl"),
+        "{publish}"
+    );
 }
 
 /// int-khdqdp#ac1: only the job that attests may mint attestations; the
