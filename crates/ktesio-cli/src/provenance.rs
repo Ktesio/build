@@ -17,8 +17,6 @@
 //!    matching ref, optional commit digest, and subjects covering both the archive
 //!    and `SHA256SUMS`.
 
-#![allow(dead_code)] // Wired into `update.rs` in the next task.
-
 use std::collections::HashSet;
 
 use ed25519_compact as ed25519;
@@ -94,6 +92,7 @@ impl Policy {
 
 /// Verified provenance metadata returned when verification succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct VerifiedProof {
     pub source_ref: String,
     pub commit: String,
