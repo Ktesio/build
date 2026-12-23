@@ -150,7 +150,15 @@ When an install is needed, `ktb update` chooses the method from the location of 
 | a cargo `target/` folder | source | nothing; it exits 3 with the command to rebuild |
 | anywhere else, such as `~/.local/bin` | binary | replaces `ktb` in place |
 
-For a binary install, `ktb update` downloads the release archive over HTTPS, checks it against `SHA256SUMS` and gives the new binary 10 seconds to report its version. To check the release provenance yourself, see [Verify a download](#verify-a-download). On Unix one rename replaces the binary. On Windows the updater first renames the running executable. The install folder must be writable.
+For a binary install, `ktb update` downloads the release archive and `SHA256SUMS` over HTTPS, checks the archive's SHA-256 against `SHA256SUMS`, and verifies the release's Sigstore build provenance attestation in-process before extracting or executing the new binary. It checks the Fulcio certificate chain and Rekor transparency log proof against a curated Sigstore Public Good trusted root compiled into `ktb`, and requires the attestation to match `Ktesio/build`, `.github/workflows/release.yml`, and `refs/heads/main` (or `refs/tags/vX.Y.Z` for a hand-pushed tag) for both the archive and `SHA256SUMS`. No GitHub CLI or login is required; `ktb update` fetches `provenance.jsonl` beside the release assets and falls back to GitHub's public Attestations API for earlier releases. Only `curl` and HTTPS access are needed.
+
+If provenance proof is missing, invalid, unavailable, or for another file, repository, workflow, or ref, `ktb update` installs nothing, exits 3, explains why, and leaves the installed binary and repository intact. To recover from a failed check:
+
+- **Transient fetch or rate-limit failure**: wait a moment and run `ktb update` again.
+- **Root rotation before your `ktb` updated**: download and review the updated Sigstore Public Good trusted root from a trusted channel, then pass its path via `KTESIO_PROVENANCE_ROOT=/path/to/trusted_root.json ktb update`.
+- **Persistent mismatch or offline verification**: verify the download by hand with `gh attestation verify` (see [Verify a download](#verify-a-download)), or switch to Homebrew, Cargo, or mise. Do not install an unverified archive.
+
+After provenance passes, `ktb update` unpacks the archive and gives the new binary 10 seconds to report its version. On Unix one rename replaces the binary. On Windows the updater first renames the running executable. The install folder must be writable.
 
 A transfer below 1 KB/s for 30 seconds stops. A later binary update removes temporary update folders older than an hour. After Homebrew or Cargo runs, `ktb update` checks the installed version. The Homebrew formula can lag a release by a few minutes.
 

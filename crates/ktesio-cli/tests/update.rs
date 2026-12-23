@@ -2,6 +2,8 @@
 
 #[path = "support/exe.rs"]
 mod exe;
+#[path = "support/provenance.rs"]
+mod prov;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -16,6 +18,7 @@ impl Sandbox {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("home")).unwrap();
         std::fs::create_dir_all(d.join("index/kt/es")).unwrap();
+        prov::write_default_root(&d.join("trusted_root.json"));
         Sandbox(d)
     }
     fn index(&self, versions: &[&str]) {
@@ -50,6 +53,7 @@ impl Sandbox {
                 "KTESIO_RELEASES_ENDPOINT",
                 format!("file://{}", self.0.join("rel").display()),
             )
+            .env("KTESIO_PROVENANCE_ROOT", self.0.join("trusted_root.json"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -386,6 +390,9 @@ mod binary {
             format!("{}  other.zip\n{sums}", "1".repeat(64)),
         )
         .unwrap();
+        if good_sum {
+            prov::sign_release_dir(&rel, &archive);
+        }
     }
 
     #[test]

@@ -30,3 +30,7 @@ ktesio-verify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 xxhash-rust.workspace = true
+ed25519-compact.workspace = true
+p256.workspace = true
+p384.workspace = true
+x509-cert.workspace = true

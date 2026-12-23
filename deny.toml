@@ -14,4 +14,4 @@ unknown-git = "deny"
 
 # The licences of everything linked into the released binary.
 [licenses]
-allow = ["Apache-2.0", "MIT", "BSL-1.0", "Unicode-3.0", "Zlib"]
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "BSL-1.0", "Unicode-3.0", "Zlib"]

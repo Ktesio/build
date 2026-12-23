@@ -10,6 +10,7 @@ mod doctor;
 mod goal;
 mod import;
 mod init;
+mod provenance;
 mod report;
 mod restate;
 mod runner;

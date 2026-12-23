@@ -414,6 +414,60 @@ fn releases_url() -> String {
         .to_string()
 }
 
+fn attestations_url() -> Option<String> {
+    if let Ok(v) = std::env::var("KTESIO_ATTESTATIONS_ENDPOINT") {
+        let v = v.trim().trim_end_matches('/');
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    if std::env::var("KTESIO_RELEASES_ENDPOINT")
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    Some("https://api.github.com/repos/Ktesio/build/attestations".into())
+}
+
+fn load_trusted_roots() -> Result<crate::provenance::TrustedRoots> {
+    if let Ok(path) = std::env::var("KTESIO_PROVENANCE_ROOT")
+        && !path.is_empty()
+    {
+        let text = fs::read_to_string(&path).map_err(|e| {
+            Error::env(format!(
+                "could not read trusted root {path}: {e}; installed nothing. \
+                 The installed ktb and repository were left unchanged"
+            ))
+        })?;
+        return crate::provenance::parse_trusted_roots(&text).map_err(|e| {
+            Error::env(format!(
+                "invalid trusted root {path}: {e}; installed nothing. \
+                 The installed ktb and repository were left unchanged"
+            ))
+        });
+    }
+    crate::provenance::embedded_roots()
+}
+
+fn fetch_provenance(base: &str, archive: &str, digest: &str) -> Result<Vec<u8>> {
+    match curl(&format!("{base}/provenance.jsonl"), None, 60) {
+        Ok(bytes) => Ok(bytes),
+        Err(sidecar_err) => {
+            if let Some(api) = attestations_url() {
+                if let Ok(bytes) = curl(&format!("{api}/sha256:{digest}"), None, 60) {
+                    return Ok(bytes);
+                }
+            }
+            Err(Error::env(format!(
+                "release provenance for {archive} is unavailable ({sidecar_err}); installed nothing. \
+                 The installed ktb and repository were left unchanged. \
+                 Retry later, verify manually with `gh attestation verify`, or update through Homebrew, Cargo or mise"
+            )))
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct UpdateOut {
     pub current: &'static str,
@@ -930,19 +984,25 @@ fn fetch_and_swap(exe: &Path, v: &str, target: &str, tmp: &Path) -> Result<()> {
     let a = tmp.join(&archive);
     curl(&format!("{base}/{archive}"), Some(&a), 600)?;
     let sums = curl(&format!("{base}/SHA256SUMS"), None, 60)?;
-    let want = String::from_utf8_lossy(&sums)
-        .lines()
-        .find_map(|l| {
-            let (h, f) = l.split_once(char::is_whitespace)?;
-            (f.trim().trim_start_matches('*') == archive).then(|| h.to_ascii_lowercase())
-        })
-        .ok_or_else(|| Error::env(format!("SHA256SUMS has no line for {archive}")))?;
+    let want = crate::provenance::parse_sums_entry(&sums, &archive)?;
     let got = hex(&sha256(&fs::read(&a)?));
     if got != want {
         return Err(Error::env(format!(
             "checksum mismatch for {archive}: SHA256SUMS says {want}, download is {got}"
         )));
     }
+    let bundle = fetch_provenance(&base, &archive, &got)?;
+    let roots = load_trusted_roots()?;
+    let policy = crate::provenance::Policy::for_release(v);
+    let _proof =
+        crate::provenance::verify_release(&bundle, &roots, &policy, &archive, &got, &sums)
+            .map_err(|e| {
+                Error::env(format!(
+                    "release provenance check failed for {archive}: {e}; installed nothing. \
+                     The installed ktb and repository were left unchanged. \
+                     Retry later, verify manually with `gh attestation verify`, or update through Homebrew, Cargo or mise"
+                ))
+            })?;
     // Windows 10+ ships bsdtar, which reads zip; name it, since Git's GNU tar
     // may come first on PATH. Relative names keep `C:` out of tar's args.
     let tar = if cfg!(windows) {
@@ -1178,7 +1238,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// SHA-256 (FIPS 180-4), to check release archives without a dependency.
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
