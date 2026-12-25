@@ -465,7 +465,10 @@ def run(args, log, tmp, lock=None):
         if os.getenv("XDG_CACHE_HOME"):
             cache = Path(os.environ["XDG_CACHE_HOME"]) / "ktesio"
         cache = Path(os.getenv("KTESIO_HOME") or cache)
-        model = Path("models") / MODEL.replace("/", "--") / "model.kte"
+        model_dir = Path("models") / MODEL.replace("/", "--")
+        model = model_dir / "model.kte2"
+        if not (cache / model).is_file():
+            model = model_dir / "model.kte"
         if not (cache / model).is_file():
             raise SystemExit(f"Missing cached {MODEL}")
     for fx in FIXTURES:

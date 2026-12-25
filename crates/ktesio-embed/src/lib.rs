@@ -21,7 +21,10 @@ pub use convert::{Fetch, MAX_FILE_BYTES, MAX_TOKENIZER_BYTES, convert_dir, fetch
 
 /// The default model: small, English, 256 dimensions (~8 MB on disk once converted).
 pub const DEFAULT_MODEL: &str = "minishlab/potion-base-8M";
-pub const MODEL_FILE: &str = "model.kte";
+pub const MODEL_FILE: &str = "model.kte2";
+/// Legacy `KTE1` filename written by older `ktb` releases, kept separate so
+/// old and new `ktb` binaries can share the same user model cache cleanly.
+pub const LEGACY_MODEL_FILE: &str = "model.kte";
 /// Legacy format (`KTE1`, sequential length-prefixed vocab) and zero-copy
 /// format (`KTE2`, mmap'd sorted vocab index + string pool).
 const MAGIC_V1: &[u8; 4] = b"KTE1";
@@ -92,10 +95,22 @@ fn f32_at(b: &[u8], at: usize) -> f32 {
     f32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes"))
 }
 
+fn resolve_model_path(dir: &Path) -> PathBuf {
+    let v2 = dir.join(MODEL_FILE);
+    if v2.exists() {
+        return v2;
+    }
+    let v1 = dir.join(LEGACY_MODEL_FILE);
+    if v1.exists() {
+        return v1;
+    }
+    v2
+}
+
 impl Model {
-    /// Load `<dir>/model.kte`.
+    /// Load `<dir>/model.kte2` (falling back to legacy `<dir>/model.kte`).
     pub fn load(dir: &Path) -> Result<Model> {
-        let path = dir.join(MODEL_FILE);
+        let path = resolve_model_path(dir);
         convert::regular(&path)?;
         let f = fs::File::open(&path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
         // SAFETY: the file is only read; Ktesio Build replaces it by rename, never in place.
@@ -381,7 +396,7 @@ impl Vector {
 /// replaced by rename, never in place, so the same identity means the same
 /// model. `None` when there is no such file.
 pub fn file_id(spec: &str) -> Option<String> {
-    let path = model_dir(spec)?.join(MODEL_FILE);
+    let path = resolve_model_path(&model_dir(spec)?);
     fs::metadata(path).ok().map(|m| ident(&m))
 }
 
@@ -468,15 +483,21 @@ pub fn open_with(spec: &str, how: Fetch) -> Result<Model> {
             convert_dir(&dir, &dir)?;
             return Model::load(&dir);
         }
+        if has(LEGACY_MODEL_FILE) {
+            return Model::load(&dir);
+        }
         return Err(not_found());
     }
     // A hub model: `dir` is one checked folder inside ktb's cache. A model
-    // that loads needs no lock: `model.kte` is only ever replaced by rename.
+    // that loads needs no lock: `model.kte2` is only ever replaced by rename.
     if has(MODEL_FILE) {
         if let Ok(m) = Model::load(&dir) {
             return Ok(m);
         }
     } else if !has("model.safetensors") && !fetch_ok {
+        if has(LEGACY_MODEL_FILE) {
+            return Model::load(&dir);
+        }
         return Err(not_found());
     }
     let _lock = convert::FetchLock::take(&dir, how.wait())?;
@@ -496,7 +517,12 @@ pub fn open_with(spec: &str, how: Fetch) -> Result<Model> {
     // A ktb that takes no lock (an older build) may have finished it meanwhile.
     let got = got.or_else(|e| Model::load(&dir).map_err(|_| e));
     if got.is_err() {
-        let _ = fs::remove_dir_all(&dir);
+        if has(LEGACY_MODEL_FILE) {
+            let _ = fs::remove_file(dir.join(MODEL_FILE));
+            convert::remove_originals(&dir);
+        } else {
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
     got
 }
@@ -649,7 +675,7 @@ pub(crate) mod tests {
         raw.extend_from_slice(&q);
         let d1 = d.join("v1");
         fs::create_dir_all(&d1).unwrap();
-        fs::write(d1.join(MODEL_FILE), &raw).unwrap();
+        fs::write(d1.join(LEGACY_MODEL_FILE), &raw).unwrap();
         let m1 = Model::load(&d1).unwrap();
         assert!(!m1.is_zero_copy());
         assert_eq!(m1.tokens("Payments config"), m2.tokens("Payments config"));
