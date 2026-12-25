@@ -15,13 +15,76 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use xxhash_rust::xxh3::xxh3_64;
+
 use crate::record::{Entry, KTESIO_DIR, Kind, Meta, Record, write_atomic};
 
 const MAGIC: &[u8; 8] = b"KTBRECS\0";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 /// Hard ceiling on a single kind's cache file; anything larger is ignored on
 /// read and skipped on write so a corrupt or planted file cannot exhaust RAM.
 pub(crate) const MAX_CACHE_FILE: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirStamp {
+    pub(crate) ino: u64,
+    pub(crate) m_secs: u64,
+    pub(crate) m_nanos: u32,
+    pub(crate) c_secs: i64,
+    pub(crate) c_nanos: i64,
+}
+
+impl DirStamp {
+    pub(crate) fn read(dir: &Path) -> Option<Self> {
+        let m = fs::symlink_metadata(dir).ok()?;
+        if m.file_type().is_symlink() || !m.is_dir() {
+            return None;
+        }
+        let d = m
+            .modified()
+            .ok()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?;
+        #[cfg(unix)]
+        let (ino, c_secs, c_nanos) = {
+            use std::os::unix::fs::MetadataExt;
+            (m.ino(), m.ctime(), m.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let (ino, c_secs, c_nanos) = (0u64, 0i64, 0i64);
+        Some(Self {
+            ino,
+            m_secs: d.as_secs(),
+            m_nanos: d.subsec_nanos(),
+            c_secs,
+            c_nanos,
+        })
+    }
+
+    pub(crate) fn racy(&self, now: SystemTime, written_secs: u64, written_nanos: u32) -> bool {
+        let Ok(n) = now.duration_since(SystemTime::UNIX_EPOCH) else {
+            return true;
+        };
+        if self.m_nanos == 0 {
+            if self.m_secs >= n.as_secs() || self.m_secs >= written_secs {
+                return true;
+            }
+        } else if (self.m_secs, self.m_nanos) >= (written_secs, written_nanos) {
+            return true;
+        }
+        if (self.c_secs, self.c_nanos) != (0, 0) {
+            let (w_secs, w_nanos) = (written_secs as i64, written_nanos as i64);
+            if self.c_nanos == 0 {
+                if self.c_secs >= w_secs {
+                    return true;
+                }
+            } else if (self.c_secs, self.c_nanos) >= (w_secs, w_nanos) {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct CachedEntry {
@@ -54,19 +117,33 @@ pub(crate) struct SupersedeRow {
 pub(crate) struct DiskCache {
     pub(crate) written_secs: u64,
     pub(crate) written_nanos: u32,
+    pub(crate) dir_stamp: DirStamp,
     pub(crate) entries: Vec<CachedEntry>,
     pub(crate) supersedes: Vec<SupersedeRow>,
-    payloads: Vec<u8>,
+    buf: Vec<u8>,
+    payloads_start: usize,
+    payloads_len: usize,
 }
 
 impl DiskCache {
     pub(crate) fn decode_record(&self, e: &CachedEntry) -> Option<Record> {
-        let start = e.payload_offset as usize;
+        let start = self.payloads_start.checked_add(e.payload_offset as usize)?;
         let end = start.checked_add(e.payload_len as usize)?;
-        let slice = self.payloads.get(start..end)?;
+        let limit = self.payloads_start.checked_add(self.payloads_len)?;
+        if end > limit {
+            return None;
+        }
+        let slice = self.buf.get(start..end)?;
         let mut r = Reader::new(slice);
         let rec = decode_rec(&mut r)?;
         r.eof().then_some(rec)
+    }
+
+    pub(crate) fn find_entry(&self, name: &str) -> Option<&CachedEntry> {
+        self.entries
+            .binary_search_by(|e| e.name.as_str().cmp(name))
+            .ok()
+            .map(|i| &self.entries[i])
     }
 }
 
@@ -82,12 +159,53 @@ fn is_real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+/// O(1)-syscall lookup for `recall <id>` on a single kind directory:
+/// verifies the directory's own stat against the cached `DirStamp` (no
+/// `read_dir` and no per-record `lstat`), `lstat`s only the requested
+/// `<id>.md` file(s), and decodes only those records plus the small
+/// supersedes table. Returns `None` on any mismatch or racy timestamp so the
+/// caller falls back to full validation.
+pub(crate) fn lookup_direct(
+    root: &Path,
+    k: Kind,
+    stamp_text: &str,
+    dir: &Path,
+    wanted_ids: &[&str],
+    now: SystemTime,
+) -> Option<(Vec<Record>, Vec<SupersedeRow>)> {
+    let dir_stamp = DirStamp::read(dir)?;
+    let dc = read(root, k, stamp_text)?;
+    if dc.dir_stamp != dir_stamp || dir_stamp.racy(now, dc.written_secs, dc.written_nanos) {
+        return None;
     }
-    h
+    let mut picked = Vec::with_capacity(wanted_ids.len());
+    for &id in wanted_ids {
+        let name = format!("{id}.md");
+        let path = dir.join(&name);
+        match fs::symlink_metadata(&path) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.is_file() {
+                    return None;
+                }
+                let entry = Entry::from_meta(name.clone(), &m);
+                if entry.racy(now) || entry.racy_for_cache(dc.written_secs, dc.written_nanos) {
+                    return None;
+                }
+                let ce = dc.find_entry(&name)?;
+                if !ce.matches(&entry) {
+                    return None;
+                }
+                picked.push(dc.decode_record(ce)?);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if dc.find_entry(&name).is_some() {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    Some((picked, dc.supersedes))
 }
 
 /// Read and verify `.ktesio/cache/records-<kind>`. Any mismatch, symlink,
@@ -109,98 +227,128 @@ pub(crate) fn read(root: &Path, k: Kind, stamp_text: &str) -> Option<DiskCache> 
     #[cfg(not(unix))]
     let dev_ino = None;
     let buf = crate::util::read_regular_file(&path, MAX_CACHE_FILE, meta.len(), dev_ino).ok()?;
-    decode_file(&buf, stamp_text)
+    decode_file(buf, stamp_text)
 }
 
-fn decode_file(buf: &[u8], stamp_text: &str) -> Option<DiskCache> {
+fn decode_file(buf: Vec<u8>, stamp_text: &str) -> Option<DiskCache> {
     if buf.len() < MAGIC.len() + 8 {
         return None;
     }
     let body_len = buf.len() - 8;
     let expected = u64::from_le_bytes(buf[body_len..].try_into().ok()?);
-    if fnv1a(&buf[..body_len]) != expected {
+    if xxh3_64(&buf[..body_len]) != expected {
         return None;
     }
-    let mut r = Reader::new(&buf[..body_len]);
-    if r.take_bytes(8)? != MAGIC {
-        return None;
-    }
-    if r.read_u32()? != FORMAT_VERSION {
-        return None;
-    }
-    if r.read_str()? != crate::VERSION {
-        return None;
-    }
-    if r.read_str()? != stamp_text {
-        return None;
-    }
-    let written_secs = r.read_u64()?;
-    let written_nanos = r.read_u32()?;
-    if written_nanos >= 1_000_000_000 {
-        return None;
-    }
-    let entry_count = r.read_u32()? as usize;
-    // Sanity bound before allocating from an untrusted file (each index row is at least 56 bytes).
-    if entry_count > (r.buf.len() - r.pos) / 56 {
-        return None;
-    }
-    let mut entries = Vec::with_capacity(entry_count);
-    for _ in 0..entry_count {
-        let name = r.read_string()?;
-        let len = r.read_u64()?;
-        let m_secs = r.read_u64()?;
-        let m_nanos = r.read_u32()?;
-        if m_nanos >= 1_000_000_000 {
+    let (written_secs, written_nanos, dir_stamp, entries, supersedes, payloads_start, payloads_len) = {
+        let mut r = Reader::new(&buf[..body_len]);
+        if r.take_bytes(8)? != MAGIC {
             return None;
         }
-        let ino = r.read_u64()?;
-        let c_secs = r.read_i64()?;
-        let c_nanos = r.read_i64()?;
-        let payload_offset = r.read_u32()?;
-        let payload_len = r.read_u32()?;
-        let modified = SystemTime::UNIX_EPOCH.checked_add(Duration::new(m_secs, m_nanos))?;
-        entries.push(CachedEntry {
-            name,
-            len,
-            modified,
-            ino,
-            changed: (c_secs, c_nanos),
-            payload_offset,
-            payload_len,
-        });
-    }
-    let sup_count = r.read_u32()? as usize;
-    if sup_count > entry_count {
-        return None;
-    }
-    let mut supersedes = Vec::with_capacity(sup_count);
-    for _ in 0..sup_count {
-        let id = r.read_string()?;
-        let created = r.read_string()?;
-        let sups = r.read_str_vec()?;
-        supersedes.push(SupersedeRow {
-            id,
-            created,
-            supersedes: sups,
-        });
-    }
-    let payloads_len = r.read_u32()? as usize;
-    let payloads = r.take_bytes(payloads_len)?.to_vec();
-    if !r.eof() {
-        return None;
-    }
-    for e in &entries {
-        let end = (e.payload_offset as usize).checked_add(e.payload_len as usize)?;
-        if end > payloads.len() {
+        if r.read_u32()? != FORMAT_VERSION {
             return None;
         }
-    }
+        if r.read_str()? != crate::VERSION {
+            return None;
+        }
+        if r.read_str()? != stamp_text {
+            return None;
+        }
+        let written_secs = r.read_u64()?;
+        let written_nanos = r.read_u32()?;
+        if written_nanos >= 1_000_000_000 {
+            return None;
+        }
+        let dir_ino = r.read_u64()?;
+        let dir_m_secs = r.read_u64()?;
+        let dir_m_nanos = r.read_u32()?;
+        if dir_m_nanos >= 1_000_000_000 {
+            return None;
+        }
+        let dir_c_secs = r.read_i64()?;
+        let dir_c_nanos = r.read_i64()?;
+        let dir_stamp = DirStamp {
+            ino: dir_ino,
+            m_secs: dir_m_secs,
+            m_nanos: dir_m_nanos,
+            c_secs: dir_c_secs,
+            c_nanos: dir_c_nanos,
+        };
+        let entry_count = r.read_u32()? as usize;
+        // Sanity bound before allocating from an untrusted file (each index row is at least 56 bytes).
+        if entry_count > (r.buf.len() - r.pos) / 56 {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(entry_count);
+        for _ in 0..entry_count {
+            let name = r.read_string()?;
+            let len = r.read_u64()?;
+            let m_secs = r.read_u64()?;
+            let m_nanos = r.read_u32()?;
+            if m_nanos >= 1_000_000_000 {
+                return None;
+            }
+            let ino = r.read_u64()?;
+            let c_secs = r.read_i64()?;
+            let c_nanos = r.read_i64()?;
+            let payload_offset = r.read_u32()?;
+            let payload_len = r.read_u32()?;
+            let modified = SystemTime::UNIX_EPOCH.checked_add(Duration::new(m_secs, m_nanos))?;
+            entries.push(CachedEntry {
+                name,
+                len,
+                modified,
+                ino,
+                changed: (c_secs, c_nanos),
+                payload_offset,
+                payload_len,
+            });
+        }
+        let sup_count = r.read_u32()? as usize;
+        if sup_count > entry_count {
+            return None;
+        }
+        let mut supersedes = Vec::with_capacity(sup_count);
+        for _ in 0..sup_count {
+            let id = r.read_string()?;
+            let created = r.read_string()?;
+            let sups = r.read_str_vec()?;
+            supersedes.push(SupersedeRow {
+                id,
+                created,
+                supersedes: sups,
+            });
+        }
+        let payloads_len = r.read_u32()? as usize;
+        let payloads_start = r.pos;
+        r.take_bytes(payloads_len)?;
+        if !r.eof() {
+            return None;
+        }
+        for e in &entries {
+            let end = (e.payload_offset as usize).checked_add(e.payload_len as usize)?;
+            if end > payloads_len {
+                return None;
+            }
+        }
+        (
+            written_secs,
+            written_nanos,
+            dir_stamp,
+            entries,
+            supersedes,
+            payloads_start,
+            payloads_len,
+        )
+    };
     Some(DiskCache {
         written_secs,
         written_nanos,
+        dir_stamp,
         entries,
         supersedes,
-        payloads,
+        buf,
+        payloads_start,
+        payloads_len,
     })
 }
 
@@ -244,7 +392,20 @@ pub(crate) fn write(
     let Ok(at) = snapshot_at.duration_since(SystemTime::UNIX_EPOCH) else {
         return;
     };
-    let Some(bytes) = encode_file(stamp_text, at.as_secs(), at.subsec_nanos(), items) else {
+    let dir_stamp = DirStamp::read(&ktesio.join(k.dir())).unwrap_or(DirStamp {
+        ino: 0,
+        m_secs: 0,
+        m_nanos: 0,
+        c_secs: 0,
+        c_nanos: 0,
+    });
+    let Some(bytes) = encode_file(
+        stamp_text,
+        at.as_secs(),
+        at.subsec_nanos(),
+        dir_stamp,
+        items,
+    ) else {
         return;
     };
     if bytes.len() as u64 > MAX_CACHE_FILE {
@@ -257,6 +418,7 @@ fn encode_file(
     stamp_text: &str,
     written_secs: u64,
     written_nanos: u32,
+    dir_stamp: DirStamp,
     items: &[(Entry, Record)],
 ) -> Option<Vec<u8>> {
     let mut payloads = Vec::new();
@@ -289,6 +451,11 @@ fn encode_file(
     write_str(&mut out, stamp_text)?;
     write_u64(&mut out, written_secs);
     write_u32(&mut out, written_nanos);
+    write_u64(&mut out, dir_stamp.ino);
+    write_u64(&mut out, dir_stamp.m_secs);
+    write_u32(&mut out, dir_stamp.m_nanos);
+    write_i64(&mut out, dir_stamp.c_secs);
+    write_i64(&mut out, dir_stamp.c_nanos);
     write_u32(&mut out, u32::try_from(kept.len()).ok()?);
 
     for &(idx, poff, plen, m_secs, m_nanos) in &kept {
@@ -314,7 +481,7 @@ fn encode_file(
 
     write_u32(&mut out, u32::try_from(payloads.len()).ok()?);
     out.extend_from_slice(&payloads);
-    let sum = fnv1a(&out);
+    let sum = xxh3_64(&out);
     write_u64(&mut out, sum);
     Some(out)
 }
@@ -523,7 +690,7 @@ mod tests {
     use super::*;
 
     fn finish_with_checksum(mut body: Vec<u8>) -> Vec<u8> {
-        let c = fnv1a(&body);
+        let c = xxh3_64(&body);
         body.extend_from_slice(&c.to_le_bytes());
         body
     }
@@ -538,10 +705,15 @@ mod tests {
         write_str(&mut bad_written, "stamp").unwrap();
         write_u64(&mut bad_written, 100);
         write_u32(&mut bad_written, 1_000_000_000);
+        write_u64(&mut bad_written, 0);
+        write_u64(&mut bad_written, 0);
+        write_u32(&mut bad_written, 0);
+        write_i64(&mut bad_written, 0);
+        write_i64(&mut bad_written, 0);
         write_u32(&mut bad_written, 0);
         write_u32(&mut bad_written, 0);
         write_u32(&mut bad_written, 0);
-        assert!(decode_file(&finish_with_checksum(bad_written), "stamp").is_none());
+        assert!(decode_file(finish_with_checksum(bad_written), "stamp").is_none());
 
         // m_secs == u64::MAX with m_nanos >= 1_000_000_000 would panic in Duration::new
         let mut bad_entry = Vec::new();
@@ -551,6 +723,11 @@ mod tests {
         write_str(&mut bad_entry, "stamp").unwrap();
         write_u64(&mut bad_entry, 100);
         write_u32(&mut bad_entry, 0);
+        write_u64(&mut bad_entry, 0);
+        write_u64(&mut bad_entry, 0);
+        write_u32(&mut bad_entry, 0);
+        write_i64(&mut bad_entry, 0);
+        write_i64(&mut bad_entry, 0);
         write_u32(&mut bad_entry, 1);
         write_str(&mut bad_entry, "dec-aaaaaa").unwrap();
         write_u64(&mut bad_entry, 10);
@@ -563,6 +740,6 @@ mod tests {
         write_u32(&mut bad_entry, 0);
         write_u32(&mut bad_entry, 0);
         write_u32(&mut bad_entry, 0);
-        assert!(decode_file(&finish_with_checksum(bad_entry), "stamp").is_none());
+        assert!(decode_file(finish_with_checksum(bad_entry), "stamp").is_none());
     }
 }

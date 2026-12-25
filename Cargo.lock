@@ -455,6 +455,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -462,7 +463,9 @@ name = "ktesio-store"
 version = "0.0.39"
 dependencies = [
  "ktesio-model",
+ "memmap2",
  "rusqlite",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -97,19 +97,13 @@ fn superseded(records: &[Record]) -> HashSet<&str> {
 }
 
 pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> Result<StatusOut> {
-    let (records, bad) = repo.load(&Kind::ALL)?;
-    let gone = superseded(&records);
-    let mut open = Open::default();
-    for r in records
-        .iter()
-        .filter(|r| !gone.contains(r.meta.id.as_str()))
-    {
-        match r.meta.kind {
-            Kind::Assumption => open.assumptions += 1,
-            Kind::Question => open.questions += 1,
-            _ => {}
-        }
-    }
+    let loaded = repo.load_for_status()?;
+    let open = Open {
+        assumptions: loaded.open_assumptions,
+        questions: loaded.open_questions,
+    };
+    let records = loaded.intents;
+    let bad = loaded.bad;
     let tiers = match host.and_then(|h| cfg.tiers.get(h).map(|t| (h, t))) {
         Some((h, t)) => BTreeMap::from([(h.to_string(), t.clone())]),
         None => cfg.tiers.clone(),
@@ -120,7 +114,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         .filter(|s| !s.is_empty());
     // The branch's slice comes from git, read while progress runs. A repo
     // with no intent has built nothing to review.
-    let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
+    let intents = !records.is_empty();
     let (mut p, review) = std::thread::scope(|s| {
         let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());

@@ -22,7 +22,11 @@ pub use convert::{Fetch, MAX_FILE_BYTES, MAX_TOKENIZER_BYTES, convert_dir, fetch
 /// The default model: small, English, 256 dimensions (~8 MB on disk once converted).
 pub const DEFAULT_MODEL: &str = "minishlab/potion-base-8M";
 pub const MODEL_FILE: &str = "model.kte";
-const MAGIC: &[u8; 4] = b"KTE1";
+/// Legacy format (`KTE1`, sequential length-prefixed vocab) and zero-copy
+/// format (`KTE2`, mmap'd sorted vocab index + string pool).
+const MAGIC_V1: &[u8; 4] = b"KTE1";
+pub(crate) const MAGIC_V2: &[u8; 4] = b"KTE2";
+const KTE2_ENTRY_BYTES: usize = 12;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -50,10 +54,22 @@ pub enum Scheme {
     Unigram = 1,
 }
 
+enum Vocab {
+    /// Legacy `KTE1`: heap-allocated map built on load.
+    Owned(HashMap<Box<str>, u32>),
+    /// Zero-copy `KTE2`: sorted `(offset: u32, len: u16, pad: u16, tok_id: u32)`
+    /// table and UTF-8 string pool read directly from `Model::map`.
+    Mmap {
+        index_at: usize,
+        count: usize,
+        pool_at: usize,
+    },
+}
+
 pub struct Model {
     map: memmap2::Mmap,
     dim: usize,
-    vocab: HashMap<Box<str>, u32>,
+    vocab: Vocab,
     unk: Option<u32>,
     lowercase: bool,
     scheme: Scheme,
@@ -86,7 +102,9 @@ impl Model {
         let map = unsafe { memmap2::Mmap::map(&f)? };
         let file = ident(&f.metadata()?);
         let b = &map[..];
-        if b.len() < 24 || &b[..4] != MAGIC {
+        let is_v2 = b.len() >= 28 && &b[..4] == MAGIC_V2;
+        let is_v1 = b.len() >= 24 && &b[..4] == MAGIC_V1;
+        if !is_v1 && !is_v2 {
             return Err(Error(format!(
                 "{}: not a Ktesio Build model",
                 path.display()
@@ -105,27 +123,81 @@ impl Model {
         // Every count and offset comes from the file, so each is checked
         // against its length: a bad file is an error, never a panic.
         let truncated = || Error(format!("{}: truncated", path.display()));
-        // A vocabulary entry takes at least its two length bytes.
-        if n > (b.len() - 24) / 2 {
-            return Err(truncated());
-        }
-        let mut at = 24;
-        let mut vocab = HashMap::with_capacity(n);
-        for i in 0..n {
-            let len = b.get(at..at + 2).ok_or_else(truncated)?;
-            let len = u16::from_le_bytes([len[0], len[1]]) as usize;
-            at += 2;
-            let s = b.get(at..at + len).ok_or_else(truncated)?;
-            let s = std::str::from_utf8(s).map_err(|e| Error(e.to_string()))?;
-            vocab.insert(s.into(), i as u32);
-            at += len;
-        }
-        let at = at.div_ceil(4) * 4;
-        let table = 4 * n;
+        let corrupt = |why: &str| Error(format!("{}: {why}", path.display()));
+        let (vocab, at) = if is_v2 {
+            let pool_len = u32_at(b, 24) as usize;
+            let index_at = 28usize;
+            let index_bytes = n.checked_mul(KTE2_ENTRY_BYTES).ok_or_else(truncated)?;
+            let pool_at = index_at
+                .checked_add(index_bytes)
+                .filter(|&p| p <= b.len())
+                .ok_or_else(truncated)?;
+            let pool_end = pool_at
+                .checked_add(pool_len)
+                .filter(|&e| e <= b.len())
+                .ok_or_else(truncated)?;
+            let pool = &b[pool_at..pool_end];
+            // Validate offsets, token ids, and sorted order without allocating.
+            let mut prev: Option<&[u8]> = None;
+            for i in 0..n {
+                let e = index_at + i * KTE2_ENTRY_BYTES;
+                let off = u32_at(b, e) as usize;
+                let len = u16::from_le_bytes([b[e + 4], b[e + 5]]) as usize;
+                let tok_id = u32_at(b, e + 8) as usize;
+                if tok_id >= n {
+                    return Err(corrupt("a vocabulary token id is out of range"));
+                }
+                let end = off
+                    .checked_add(len)
+                    .filter(|&x| x <= pool_len)
+                    .ok_or_else(truncated)?;
+                let slice = &pool[off..end];
+                if let Some(p) = prev
+                    && slice < p
+                {
+                    return Err(corrupt("vocabulary index is not sorted"));
+                }
+                prev = Some(slice);
+            }
+            let aligned = pool_end.div_ceil(4).checked_mul(4).ok_or_else(truncated)?;
+            if aligned > b.len() {
+                return Err(truncated());
+            }
+            (
+                Vocab::Mmap {
+                    index_at,
+                    count: n,
+                    pool_at,
+                },
+                aligned,
+            )
+        } else {
+            // Legacy KTE1: a vocabulary entry takes at least its two length bytes.
+            if n > (b.len() - 24) / 2 {
+                return Err(truncated());
+            }
+            let mut at = 24;
+            let mut map_v = HashMap::with_capacity(n);
+            for i in 0..n {
+                let len = b.get(at..at + 2).ok_or_else(truncated)?;
+                let len = u16::from_le_bytes([len[0], len[1]]) as usize;
+                at += 2;
+                let s = b.get(at..at + len).ok_or_else(truncated)?;
+                let s = std::str::from_utf8(s).map_err(|e| Error(e.to_string()))?;
+                map_v.insert(s.into(), i as u32);
+                at += len;
+            }
+            (Vocab::Owned(map_v), at.div_ceil(4) * 4)
+        };
+        let table = n.checked_mul(4).ok_or_else(truncated)?;
         let weights_at = (flags & 2 != 0).then_some(at);
-        let mapping_at =
-            (flags & 4 != 0).then(|| at + if weights_at.is_some() { table } else { 0 });
-        let scales_at = mapping_at.or(weights_at).map_or(at, |t| t + table);
+        let mapping_at = (flags & 4 != 0)
+            .then(|| at.checked_add(if weights_at.is_some() { table } else { 0 }))
+            .flatten();
+        let scales_at = mapping_at
+            .or(weights_at)
+            .map_or(Some(at), |t| t.checked_add(table))
+            .ok_or_else(truncated)?;
         let rows_at = rows
             .checked_mul(4)
             .and_then(|s| scales_at.checked_add(s))
@@ -136,7 +208,6 @@ impl Model {
             .filter(|&end| end <= b.len())
             .ok_or_else(truncated)?;
         // Every token must point at a row, as `row` reads it unchecked.
-        let corrupt = |why: &str| Error(format!("{}: {why}", path.display()));
         match mapping_at {
             Some(m) => {
                 if (0..n).any(|i| u32_at(b, m + 4 * i) as usize >= rows) {
@@ -165,6 +236,40 @@ impl Model {
 
     pub fn dim(&self) -> usize {
         self.dim
+    }
+
+    /// True when the loaded model uses the zero-copy `KTE2` format.
+    pub fn is_zero_copy(&self) -> bool {
+        matches!(self.vocab, Vocab::Mmap { .. })
+    }
+
+    pub(crate) fn lookup(&self, piece: &str) -> Option<u32> {
+        match &self.vocab {
+            Vocab::Owned(m) => m.get(piece).copied(),
+            Vocab::Mmap {
+                index_at,
+                count,
+                pool_at,
+            } => {
+                let b = &self.map[..];
+                let target = piece.as_bytes();
+                let mut lo = 0usize;
+                let mut hi = *count;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let e = index_at + mid * KTE2_ENTRY_BYTES;
+                    let off = u32_at(b, e) as usize;
+                    let len = u16::from_le_bytes([b[e + 4], b[e + 5]]) as usize;
+                    let s = &b[pool_at + off..pool_at + off + len];
+                    match s.cmp(target) {
+                        std::cmp::Ordering::Less => lo = mid + 1,
+                        std::cmp::Ordering::Greater => hi = mid,
+                        std::cmp::Ordering::Equal => return Some(u32_at(b, e + 8)),
+                    }
+                }
+                None
+            }
+        }
     }
 
     /// The whole model file. [`Model::id`] hashes only its first MiB, so
@@ -237,15 +342,35 @@ impl Vector {
     }
 
     /// Cosine similarity of two quantized normalized vectors.
+    /// Processes 16-byte chunks into 4 independent i32 lanes so LLVM emits
+    /// NEON/SSE2/AVX2 vector multiply-add instructions with zero `unsafe`.
+    #[inline]
     pub fn dot(a: &[u8], b: &[u8]) -> f32 {
         if a.len() != b.len() || a.len() < 5 {
             return 0.0;
         }
         let sa = f32_at(a, 0);
         let sb = f32_at(b, 0);
-        let mut acc: i32 = 0;
-        for (x, y) in a[4..].iter().zip(&b[4..]) {
-            acc += (*x as i8 as i32) * (*y as i8 as i32);
+        let va = &a[4..];
+        let vb = &b[4..];
+        let mut s0: i32 = 0;
+        let mut s1: i32 = 0;
+        let mut s2: i32 = 0;
+        let mut s3: i32 = 0;
+        let mut ca = va.chunks_exact(16);
+        let mut cb = vb.chunks_exact(16);
+        for (xa, xb) in ca.by_ref().zip(cb.by_ref()) {
+            for i in 0..4 {
+                let o = i * 4;
+                s0 += (xa[o] as i8 as i32) * (xb[o] as i8 as i32);
+                s1 += (xa[o + 1] as i8 as i32) * (xb[o + 1] as i8 as i32);
+                s2 += (xa[o + 2] as i8 as i32) * (xb[o + 2] as i8 as i32);
+                s3 += (xa[o + 3] as i8 as i32) * (xb[o + 3] as i8 as i32);
+            }
+        }
+        let mut acc = s0 + s1 + s2 + s3;
+        for (&x, &y) in ca.remainder().iter().zip(cb.remainder()) {
+            acc += (x as i8 as i32) * (y as i8 as i32);
         }
         acc as f32 * sa * sb
     }
@@ -474,5 +599,111 @@ pub(crate) mod tests {
             "parse HTTP Config file"
         );
         assert_eq!(split_ident("kb-fast"), "kb fast");
+    }
+
+    /// int-fx8wvh#ac1: `convert_dir` writes zero-copy `KTE2`, `Model::load`
+    /// reads both `KTE2` and legacy `KTE1` with identical embeddings, rejects
+    /// corrupt/unsorted `KTE2` files, and SIMD `Vector::dot` matches scalar.
+    #[test]
+    fn kte2_zero_copy_and_legacy_kte1_parity() {
+        let d = std::env::temp_dir().join(format!("ktesio-kte2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let _rm = Rm(d.clone());
+        tiny_model(&d);
+        let m2 = Model::load(&d).unwrap();
+        assert!(m2.is_zero_copy());
+        assert_eq!(&m2.bytes()[..4], MAGIC_V2);
+
+        // Build an equivalent legacy KTE1 file and confirm identical embeddings.
+        let words = [
+            "[PAD]", "[UNK]", "parse", "config", "file", "##s", "export", "csv", "money", "pay",
+            "##ment", "user", "login",
+        ];
+        let dim = 8usize;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(MAGIC_V1);
+        for x in [dim as u32, words.len() as u32, words.len() as u32, 2u32] {
+            raw.extend_from_slice(&x.to_le_bytes());
+        }
+        raw.extend_from_slice(&[1u8, 0, 0, 0]);
+        for w in words {
+            raw.extend_from_slice(&(w.len() as u16).to_le_bytes());
+            raw.extend_from_slice(w.as_bytes());
+        }
+        while raw.len() % 4 != 0 {
+            raw.push(0);
+        }
+        let mut q = Vec::new();
+        for i in 0..words.len() {
+            let row: Vec<f32> = (0..dim)
+                .map(|j| if j == i % dim { 1.0 } else { 0.05 * j as f32 })
+                .collect();
+            let max = row.iter().fold(0f32, |m, x| m.max(x.abs()));
+            let s = max / 127.0;
+            raw.extend_from_slice(&s.to_le_bytes());
+            q.extend(
+                row.iter()
+                    .map(|x| (x / s).round().clamp(-127.0, 127.0) as i8 as u8),
+            );
+        }
+        raw.extend_from_slice(&q);
+        let d1 = d.join("v1");
+        fs::create_dir_all(&d1).unwrap();
+        fs::write(d1.join(MODEL_FILE), &raw).unwrap();
+        let m1 = Model::load(&d1).unwrap();
+        assert!(!m1.is_zero_copy());
+        assert_eq!(m1.tokens("Payments config"), m2.tokens("Payments config"));
+        assert_eq!(
+            m1.embed("parse config files"),
+            m2.embed("parse config files")
+        );
+
+        // Corrupt KTE2: unsorted index is rejected cleanly.
+        let mut bad = m2.bytes().to_vec();
+        let e0 = bad[28..40].to_vec();
+        let e1 = bad[40..52].to_vec();
+        bad[28..40].copy_from_slice(&e1);
+        bad[40..52].copy_from_slice(&e0);
+        let db = d.join("unsorted");
+        fs::create_dir_all(&db).unwrap();
+        fs::write(db.join(MODEL_FILE), &bad).unwrap();
+        assert!(
+            Model::load(&db)
+                .err()
+                .expect("unsorted")
+                .to_string()
+                .contains("not sorted")
+        );
+
+        // Corrupt KTE2: out-of-range token id is rejected.
+        let mut bad_tok = m2.bytes().to_vec();
+        bad_tok[36..40].copy_from_slice(&9999u32.to_le_bytes());
+        let dt = d.join("badtok");
+        fs::create_dir_all(&dt).unwrap();
+        fs::write(dt.join(MODEL_FILE), &bad_tok).unwrap();
+        assert!(
+            Model::load(&dt)
+                .err()
+                .expect("out of range")
+                .to_string()
+                .contains("out of range")
+        );
+
+        // SIMD Vector::dot matches exact scalar dot across 256-dim and odd dims.
+        for dlen in [5usize, 16, 33, 256] {
+            let va: Vec<f32> = (0..dlen).map(|i| (i as f32 * 0.37).sin()).collect();
+            let vb: Vec<f32> = (0..dlen).map(|i| (i as f32 * 0.73).cos()).collect();
+            let qa = Vector::quantize(&va);
+            let qb = Vector::quantize(&vb);
+            let sa = f32_at(&qa, 0);
+            let sb = f32_at(&qb, 0);
+            let scalar: i32 = qa[4..]
+                .iter()
+                .zip(&qb[4..])
+                .map(|(&x, &y)| (x as i8 as i32) * (y as i8 as i32))
+                .sum();
+            let want = scalar as f32 * sa * sb;
+            assert!((Vector::dot(&qa, &qb) - want).abs() < 1e-6);
+        }
     }
 }

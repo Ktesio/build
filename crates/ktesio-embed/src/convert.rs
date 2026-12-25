@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::{Error, MAGIC, MODEL_FILE, Result, Scheme};
+use crate::{Error, MAGIC_V2, MODEL_FILE, Result, Scheme};
 
 const FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetensors"];
 
@@ -458,8 +458,31 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
         return Err(Error(format!("{rows} rows for {n} tokens and no mapping")));
     }
 
-    let mut out = Vec::with_capacity(32 + n * 12 + rows * (dim + 4));
-    out.extend_from_slice(MAGIC);
+    // Build KTE2 zero-copy sorted vocabulary index + string pool.
+    let mut entries: Vec<(u32, &str)> = Vec::with_capacity(n);
+    for (idx, (_, w)) in vocab.iter().enumerate() {
+        // A longer piece is cut on a char boundary, so the file stays UTF-8.
+        let mut len = w.len().min(u16::MAX as usize);
+        while !w.is_char_boundary(len) {
+            len -= 1;
+        }
+        entries.push((idx as u32, &w[..len]));
+    }
+    entries.sort_unstable_by(|a, b| a.1.as_bytes().cmp(b.1.as_bytes()).then(a.0.cmp(&b.0)));
+    let mut pool = Vec::with_capacity(entries.iter().map(|(_, s)| s.len()).sum());
+    let mut index = Vec::with_capacity(n * 12);
+    for (tok_id, s) in &entries {
+        let off = fits("vocabulary pool", pool.len())?;
+        pool.extend_from_slice(s.as_bytes());
+        index.extend_from_slice(&off.to_le_bytes());
+        index.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        index.extend_from_slice(&0u16.to_le_bytes());
+        index.extend_from_slice(&tok_id.to_le_bytes());
+    }
+    let pool_len = fits("vocabulary pool", pool.len())?;
+
+    let mut out = Vec::with_capacity(32 + index.len() + pool.len() + rows * (dim + 4));
+    out.extend_from_slice(MAGIC_V2);
     for x in header {
         out.extend_from_slice(&x.to_le_bytes());
     }
@@ -467,15 +490,9 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<()> {
         | if weights.is_some() { 2 } else { 0 }
         | if mapping.is_some() { 4 } else { 0 };
     out.extend_from_slice(&[flags, scheme as u8, 0, 0]);
-    for (_, w) in &vocab {
-        // A longer piece is cut on a char boundary, so the file stays UTF-8.
-        let mut len = w.len().min(u16::MAX as usize);
-        while !w.is_char_boundary(len) {
-            len -= 1;
-        }
-        out.extend_from_slice(&(len as u16).to_le_bytes());
-        out.extend_from_slice(&w.as_bytes()[..len]);
-    }
+    out.extend_from_slice(&pool_len.to_le_bytes());
+    out.extend_from_slice(&index);
+    out.extend_from_slice(&pool);
     while out.len() % 4 != 0 {
         out.push(0);
     }

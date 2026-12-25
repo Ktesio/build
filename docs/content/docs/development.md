@@ -72,7 +72,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Retrieval quality, on the records of one pinned commit | recall hit@1 >= 62% and hit@5 >= 84%, pack hit@5 >= 80% | `scripts/bench-recall.py` |
 | Record files one command parses | with a warm cache, zero for unchanged records and one for a sync after one record edit | `crates/ktesio-cli/tests/ops_counts.rs` |
 | Work of a sync after one edit, and of a search | exactly its cap: files whose module edges are computed, rows the vector sweep reads, vectors scored | unit tests in `ktesio-index` and `ktesio-context` |
-| File system calls per record | with a warm cache, 1 stat, 0 opens and 0 reads for `status`, `recall <id>` and an unchanged sync (±0.1 per record) | `scripts/syscalls.py` (Linux) |
+| File system calls per record | with a warm cache, 0 opens and 0 reads for `status`, `recall <id>` and an unchanged sync; 0 stats per record for `recall <id>`, 1 stat per record for `status` and unchanged sync (±0.1 per record) | `scripts/syscalls.py` (Linux) |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
 | Git processes one command starts | exact counts of 2 for sync, status, pack and `recall --text`, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 14 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 

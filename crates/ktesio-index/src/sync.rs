@@ -1644,8 +1644,14 @@ fn sync_once(
     }
     ktesio_store::stamp(&tx, full)?;
     tx.commit()?;
-    if let Some(h) = moved.filter(|_| !in_memory) {
-        let _ = ktesio_model::write_in_repo(root, MARKER, h.as_bytes());
+    if !in_memory {
+        if let Some(h) = moved {
+            let _ = ktesio_model::write_in_repo(root, MARKER, h.as_bytes());
+        }
+        // Keep the mmap'd vector slab aligned with the committed generation.
+        if store.open_vector_slab().is_none() {
+            store.sync_vector_slab();
+        }
     }
     out.synced = head;
     (out.symbols, out.edges) = counts(store)?;

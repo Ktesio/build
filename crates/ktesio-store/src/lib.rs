@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use ktesio_model::{VERSION, newer};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+mod slab;
 pub use rusqlite;
+pub use slab::VectorSlab;
 
 pub const DB_FILE: &str = "index.db";
 /// The `meta` key that holds the version of the newest `ktb` that wrote
@@ -1085,6 +1087,29 @@ impl Store {
     /// cached packs keyed on it never go stale.
     pub fn generation(&self) -> Result<u64> {
         Ok(self.meta("gen")?.and_then(|s| s.parse().ok()).unwrap_or(0))
+    }
+
+    /// Open the memory-mapped quantized vector slab if present and matching
+    /// this store's current generation. Returns `None` for in-memory stores or
+    /// when missing/stale/corrupt so callers fall back to SQLite `emb`.
+    pub fn open_vector_slab(&self) -> Option<VectorSlab> {
+        if self.path == Path::new(MEMORY) {
+            return None;
+        }
+        let generation = self.generation().ok()?;
+        slab::open(&self.path, generation)
+    }
+
+    /// Atomically rebuild `.ktesio/cache/vectors.slab` from SQLite `emb`.
+    /// Best-effort: no-op for in-memory or read-only stores.
+    pub fn sync_vector_slab(&self) -> bool {
+        if self.path == Path::new(MEMORY) || self.unwritable.is_some() {
+            return false;
+        }
+        let Ok(generation) = self.generation() else {
+            return false;
+        };
+        slab::rebuild(&self.conn, &self.path, generation)
     }
 
     pub fn bump_generation(&self) -> Result<u64> {

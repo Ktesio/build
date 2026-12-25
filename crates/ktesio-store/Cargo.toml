@@ -12,4 +12,6 @@ workspace = true
 
 [dependencies]
 ktesio-model.workspace = true
+memmap2.workspace = true
 rusqlite.workspace = true
+xxhash-rust.workspace = true

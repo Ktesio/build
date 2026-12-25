@@ -301,10 +301,8 @@ fn truncated_and_corrupted_model_files_are_errors() {
     // A mapping entry past the last row.
     let mut b = kte(&t, "map", true);
     let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
-    let mut at = 24;
-    for _ in 0..n {
-        at += 2 + u16::from_le_bytes([b[at], b[at + 1]]) as usize;
-    }
+    let pool_len = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
+    let at = 28 + 12 * n + pool_len;
     let mapping_at = at.div_ceil(4) * 4 + 4 * n; // after the weights
     b[mapping_at + 4..mapping_at + 8].copy_from_slice(&1_000_000u32.to_le_bytes());
     let e = try_load(&t.join("map-out"), &b).unwrap_err();
