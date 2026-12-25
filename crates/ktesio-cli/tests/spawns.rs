@@ -17,16 +17,16 @@ use serde_json::{Value, json};
 /// The test fails on any other count: lower a cap in the change that makes
 /// the command start fewer; never raise one without a measured reason.
 const CAPS: &[(&str, usize)] = &[
-    ("sync", 2),
+    ("sync", 1),
     ("status", 2),
-    ("pack", 2),
-    ("recall --text", 2),
+    ("pack", 1),
+    ("recall --text", 1),
     ("recall <id>", 0),
-    ("check", 3),
-    ("digest", 4),
-    ("plan", 5),
+    ("check", 2),
+    ("digest", 3),
+    ("plan", 3),
     ("verify", 6),
-    ("verify --commit", 14),
+    ("verify --commit", 12),
 ];
 
 struct Repo {
@@ -160,8 +160,8 @@ fn cap(name: &str) -> usize {
     CAPS.iter().find(|(n, _)| *n == name).unwrap().1
 }
 
-/// int-qfs6ja#ac1: status, pack, `recall --text`, `recall <id>`, sync,
-/// check, digest, plan and verify each start no more git processes than
+/// int-qfs6ja#ac1, int-dt2t6z#ac3: status, pack, `recall --text`, `recall <id>`,
+/// sync, check, digest, plan and verify each start no more git processes than
 /// their cap, and a cap left above the count fails until it is lowered.
 /// int-7j94kj#ac7: verify greps once for a task's two checks.
 #[test]

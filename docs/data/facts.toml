@@ -148,7 +148,7 @@ limit = "at least 90%"
 held = ".github/workflows/ci.yml"
 measured = "96%"
 [[ceilings]]
-what = "Git processes one command starts, from none for <code>recall</code> by id to 14 for <code>verify --commit</code>"
+what = "Git processes one command starts, from none for <code>recall</code> by id to 12 for <code>verify --commit</code>"
 limit = "exactly its cap"
 held = "crates/ktesio-cli/tests/spawns.rs"
 measured = ""

@@ -38,8 +38,9 @@ pub use config::{
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
 pub use git::{
-    GitError, GitFault, GitRead, drop_own_lock, git, git_cmd, git_dir, git_find, git_find_stdin,
-    git_history, git_start, git_write, in_git, own_group, partial_clone,
+    GitDirs, GitError, GitFault, GitRead, HeadState, drop_own_lock, git, git_cmd, git_dir,
+    git_dirs, git_find, git_find_stdin, git_history, git_start, git_write, in_git, own_group,
+    partial_clone, read_branch_native, read_head_native, resolve_head,
 };
 pub use impact::{BuiltCommit, BuiltOn, MAX_COMMITS, MAX_TASKS, built_on, normal_paths};
 pub use lock::{FileLock, lock_file, lock_held, lock_holder};
@@ -64,7 +65,7 @@ pub use record::{
     KTESIO_DIR, Kind, Meta, RELS, Record, Repo, fit_title, follow, heads, link_out, parse, render,
     set_status, stays_in_repo, valid_id, validate, well_formed, write_atomic, write_in_repo,
 };
-pub use scan::clean_index_stats;
+pub use scan::{WorktreeChanges, clean_index_stats, tracked_files_native, worktree_changes_native};
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
     closed_mark, date, est_tokens, framework_block, given_up, new_id, path_matches, printable,

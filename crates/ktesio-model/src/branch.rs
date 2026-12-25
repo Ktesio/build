@@ -78,28 +78,16 @@ pub fn on_branch(root: &Path) -> Option<BranchSlice> {
 /// no default-branch ref exists, loose or packed. A git dir it can't read
 /// (refs in a reftable) leaves it to git.
 fn skip(root: &Path) -> bool {
-    let dot = root.join(".git");
-    let dir = if dot.is_dir() {
-        dot
-    } else {
-        let Some(d) = std::fs::read_to_string(&dot)
-            .ok()
-            .and_then(|s| s.strip_prefix("gitdir:").map(|d| d.trim().to_string()))
-        else {
-            return false;
-        };
-        root.join(d)
+    let Some(dirs) = crate::git_dirs(root) else {
+        return false;
     };
-    let head = std::fs::read_to_string(dir.join("HEAD")).unwrap_or_default();
     if matches!(
-        head.trim(),
-        "ref: refs/heads/main" | "ref: refs/heads/master"
+        crate::read_branch_native(root).as_deref(),
+        Some("main" | "master")
     ) {
         return true;
     }
-    // A linked worktree keeps its refs in the main git dir.
-    let common =
-        std::fs::read_to_string(dir.join("commondir")).map_or(dir.clone(), |c| dir.join(c.trim()));
+    let common = &dirs.common_dir;
     if !common.join("refs").is_dir() || common.join("reftable").exists() {
         return false;
     }

@@ -1019,8 +1019,12 @@ fn split_staged(
 /// this process, so two verifies in one checkout never share one.
 fn msg_file(repo: &Repo, msg: &str) -> Result<std::path::PathBuf> {
     let name = format!("KTESIO_COMMIT_MSG_{}", std::process::id());
-    let p = git(&repo.root, &["rev-parse", "--git-path", &name])?;
-    let p = repo.root.join(p.trim_end_matches(['\r', '\n']));
+    let p = if let Some(dirs) = ktesio_model::git_dirs(&repo.root) {
+        dirs.git_dir.join(&name)
+    } else {
+        let p = git(&repo.root, &["rev-parse", "--git-path", &name])?;
+        repo.root.join(p.trim_end_matches(['\r', '\n']))
+    };
     std::fs::write(&p, msg).map_err(|e| Error::env(format!("{}: {e}", p.display())))?;
     Ok(p)
 }
@@ -3612,15 +3616,18 @@ pub fn verify_attempt(
             // Only now: the commit is what they were due for.
             out.flags
                 .extend(ktesio_model::keep_moves(repo, &kept, None));
-            // The commit is made: its sha comes from git, else from the git
-            // dir's files. `done` is never said without it.
-            out.sha = match git(&repo.root, &["rev-parse", "HEAD"]) {
-                Ok(sha) => sha.trim().to_string(),
-                Err(e) => bounded::head_commit(&repo.root).ok_or_else(|| {
-                    Error::env(format!(
-                        "the commit was made, but git could not name it: {e}. Check `git log -1`; verify a planned task again to record it as done"
-                    ))
-                })?,
+            // The commit is made: its sha comes from the git dir's files first,
+            // falling back to git. `done` is never said without it.
+            out.sha = match ktesio_model::read_head_native(&repo.root) {
+                ktesio_model::HeadState::Commit(sha) => sha,
+                _ => match git(&repo.root, &["rev-parse", "HEAD"]) {
+                    Ok(sha) => sha.trim().to_string(),
+                    Err(e) => bounded::head_commit(&repo.root).ok_or_else(|| {
+                        Error::env(format!(
+                            "the commit was made, but git could not name it: {e}. Check `git log -1`; verify a planned task again to record it as done"
+                        ))
+                    })?,
+                },
             };
         } else if a.commit && !in_git {
             out.flags
