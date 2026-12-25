@@ -559,7 +559,7 @@ pub(crate) struct Recalled {
 }
 
 pub(crate) struct StatusRecords {
-    pub(crate) intents: Vec<Record>,
+    pub(crate) records: Vec<Record>,
     pub(crate) open_assumptions: usize,
     pub(crate) open_questions: usize,
     pub(crate) bad: Vec<Invalid>,
@@ -1164,8 +1164,9 @@ impl Repo {
                     if !ks.contains(&k) {
                         ks.push(k);
                     }
-                    // Decisions can supersede assumptions.
-                    if k == Kind::Assumption && !ks.contains(&Kind::Decision) {
+                    // Decisions can supersede assumptions and dropped intents.
+                    if matches!(k, Kind::Assumption | Kind::Intent) && !ks.contains(&Kind::Decision)
+                    {
                         ks.push(Kind::Decision);
                     }
                 }
@@ -1216,7 +1217,7 @@ impl Repo {
                             if !visited.contains(&tk) && !queue.contains(&tk) {
                                 queue.push(tk);
                             }
-                            if tk == Kind::Assumption
+                            if matches!(tk, Kind::Assumption | Kind::Intent)
                                 && !visited.contains(&Kind::Decision)
                                 && !queue.contains(&Kind::Decision)
                             {
@@ -1414,11 +1415,34 @@ impl Repo {
     /// active assumption/question ids and supersedes tables).
     pub(crate) fn load_for_status(&self) -> Result<StatusRecords> {
         use std::collections::HashSet;
-        let mut intents = Vec::new();
+        let stub = |kind: Kind, id: String, created: String, supersedes: Vec<String>| Record {
+            meta: Meta {
+                id,
+                kind,
+                title: String::new(),
+                created,
+                links: Vec::new(),
+                supersedes,
+                paths: Vec::new(),
+                tags: Vec::new(),
+                subject: String::new(),
+                source: String::new(),
+                tracker: String::new(),
+                check: String::new(),
+                severity: String::new(),
+                confidence: None,
+                leash: None,
+            },
+            body: String::new(),
+            path: String::new(),
+            newer: Vec::new(),
+        };
+        let mut records = Vec::new();
         let mut bad = Vec::new();
         let mut assumption_ids = Vec::new();
         let mut question_ids = Vec::new();
         let mut gone: HashSet<String> = HashSet::new();
+        let mut any_non_intent = false;
 
         let stamp_text = crate::stamp_text(&self.root);
         let base = fs::canonicalize(&self.root).ok();
@@ -1442,7 +1466,7 @@ impl Repo {
                     for s in &r.meta.supersedes {
                         gone.insert(s.clone());
                     }
-                    intents.push(r.clone());
+                    records.push(r.clone());
                 }
                 bad.extend(l.bad.iter().cloned());
                 continue;
@@ -1467,9 +1491,20 @@ impl Repo {
                     && l.stamp.as_deref() == Some(entries.as_slice())
                     && l.stamp_text == stamp_text
                 {
+                    if !l.ok.is_empty() {
+                        any_non_intent = true;
+                    }
                     for r in &l.ok {
-                        for s in &r.meta.supersedes {
-                            gone.insert(s.clone());
+                        if !r.meta.supersedes.is_empty() {
+                            for s in &r.meta.supersedes {
+                                gone.insert(s.clone());
+                            }
+                            records.push(stub(
+                                k,
+                                r.meta.id.clone(),
+                                r.meta.created.clone(),
+                                r.meta.supersedes.clone(),
+                            ));
                         }
                         if k == Kind::Assumption {
                             assumption_ids.push(r.meta.id.clone());
@@ -1496,10 +1531,14 @@ impl Repo {
                         && !e.racy_for_cache(dc.written_secs, dc.written_nanos)
                 })
             {
+                if !dc.entries.is_empty() {
+                    any_non_intent = true;
+                }
                 for s in dc.supersedes {
-                    for old in s.supersedes {
-                        gone.insert(old);
+                    for old in &s.supersedes {
+                        gone.insert(old.clone());
                     }
+                    records.push(stub(k, s.id, s.created, s.supersedes));
                 }
                 if k == Kind::Assumption {
                     for ce in &dc.entries {
@@ -1526,9 +1565,20 @@ impl Repo {
                 bypass,
                 now,
             )?;
+            if !l.ok.is_empty() {
+                any_non_intent = true;
+            }
             for r in &l.ok {
-                for s in &r.meta.supersedes {
-                    gone.insert(s.clone());
+                if !r.meta.supersedes.is_empty() {
+                    for s in &r.meta.supersedes {
+                        gone.insert(s.clone());
+                    }
+                    records.push(stub(
+                        k,
+                        r.meta.id.clone(),
+                        r.meta.created.clone(),
+                        r.meta.supersedes.clone(),
+                    ));
                 }
                 if k == Kind::Assumption {
                     assumption_ids.push(r.meta.id.clone());
@@ -1540,11 +1590,30 @@ impl Repo {
         }
 
         for r in self.foreign(base.as_deref(), &stamp_text) {
-            for s in &r.meta.supersedes {
-                gone.insert(s.clone());
+            any_non_intent = true;
+            if !r.meta.supersedes.is_empty() {
+                for s in &r.meta.supersedes {
+                    gone.insert(s.clone());
+                }
+                records.push(stub(
+                    r.meta.kind,
+                    r.meta.id,
+                    r.meta.created,
+                    r.meta.supersedes,
+                ));
             }
         }
-        intents.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
+        if records.is_empty() && any_non_intent {
+            // Preserve non-empty records signal for `import_source` when only
+            // non-intent records exist in the repo.
+            records.push(stub(
+                Kind::Decision,
+                String::new(),
+                String::new(),
+                Vec::new(),
+            ));
+        }
+        records.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
 
         let open_assumptions = assumption_ids
             .iter()
@@ -1555,7 +1624,7 @@ impl Repo {
             .filter(|id| !gone.contains(id.as_str()))
             .count();
         Ok(StatusRecords {
-            intents,
+            records,
             open_assumptions,
             open_questions,
             bad,

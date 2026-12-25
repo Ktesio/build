@@ -102,7 +102,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         assumptions: loaded.open_assumptions,
         questions: loaded.open_questions,
     };
-    let records = loaded.intents;
+    let records = loaded.records;
     let bad = loaded.bad;
     let tiers = match host.and_then(|h| cfg.tiers.get(h).map(|t| (h, t))) {
         Some((h, t)) => BTreeMap::from([(h.to_string(), t.clone())]),
@@ -114,7 +114,7 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
         .filter(|s| !s.is_empty());
     // The branch's slice comes from git, read while progress runs. A repo
     // with no intent has built nothing to review.
-    let intents = !records.is_empty();
+    let intents = records.iter().any(|r| r.meta.kind == Kind::Intent);
     let (mut p, review) = std::thread::scope(|s| {
         let review = intents.then(|| s.spawn(|| crate::branch::on_branch(&repo.root)));
         let p = progress(repo, &records, host, cfg, &a, &open, bad.len());
