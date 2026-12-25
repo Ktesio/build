@@ -1352,18 +1352,18 @@ impl Repo {
             }
         }
 
-        if unknown_prefix || ids.iter().any(|id| !found.contains_key(id)) {
-            for r in self.foreign(base.as_deref(), &stamp_text) {
-                if !r.meta.supersedes.is_empty() {
-                    sup_edges.push((
-                        r.meta.id.clone(),
-                        r.meta.created.clone(),
-                        r.meta.supersedes.clone(),
-                    ));
-                }
-                if wanted.contains(r.meta.id.as_str()) {
-                    found.insert(r.meta.id.clone(), r);
-                }
+        // Foreign-kind records (only checked when `.ktesio/installed` is newer)
+        // can also supersede known-kind records.
+        for r in self.foreign(base.as_deref(), &stamp_text) {
+            if !r.meta.supersedes.is_empty() {
+                sup_edges.push((
+                    r.meta.id.clone(),
+                    r.meta.created.clone(),
+                    r.meta.supersedes.clone(),
+                ));
+            }
+            if wanted.contains(r.meta.id.as_str()) {
+                found.insert(r.meta.id.clone(), r);
             }
         }
 
