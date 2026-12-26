@@ -222,11 +222,10 @@ fn command(root: &Path, cwd: &Path, words: &[&str]) -> Option<String> {
     if !scope.contains(r.threshold) || !enabled {
         return None;
     }
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
     Some(format!(
         "runs part of {}'s suite, and {} sets a coverage threshold: a partial run falls under it though its tests pass. Add {} to the check",
-        r.commands[0],
-        rel.display(),
-        r.off
+        r.commands[0], rel_str, r.off
     ))
 }
 

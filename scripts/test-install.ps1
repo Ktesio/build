@@ -91,6 +91,12 @@ function Test-Managed($bin, $hint, [switch]$DestinationOnly) {
 }
 
 $savedData = $env:MISE_DATA_DIR
+$savedEnvPath = $env:Path
+# Strip any preinstalled GitHub CLI directory from PATH so default tests run without gh.
+$noGhPath = (($env:Path -split ';') | Where-Object {
+  $_ -and -not (Test-Path (Join-Path $_ 'gh.exe'))
+}) -join ';'
+$env:Path = $noGhPath
 try {
   $env:KTB_DOWNLOAD_URL = "http://127.0.0.1:$port"
   $env:KTB_VERSION = $v
@@ -137,12 +143,48 @@ try {
   $env:KTB_INSTALL_METHOD = 'binary'
   $env:KTB_VERSION = 'v0.0.0'
   Run 'missing release with --method binary fails' $false
+
+  # int-tgaz61#ac2: optional gh attestation verify and KTB_REQUIRE_PROVENANCE=1.
+  Set-Content -NoNewline -Path (Join-Path $rel 'SHA256SUMS') -Value "$hash  $name.zip`n"
+  Set-Content -NoNewline -Path (Join-Path $rel 'provenance.jsonl') -Value "{`"bundle`":true}`n"
+  $env:KTB_VERSION = $v
+  $env:KTB_INSTALL_METHOD = 'binary'
+  Remove-Item -Recurse -Force (Join-Path $work 'bin') -ErrorAction SilentlyContinue
+
+  $env:KTB_REQUIRE_PROVENANCE = '1'
+  Run 'KTB_REQUIRE_PROVENANCE=1 without gh fails closed' $false
+  Expect 'missing gh diagnostic' ($script:failure -match 'gh CLI is required')
+  Expect 'nothing installed without gh' (-not (Test-Path (Join-Path $work 'bin\ktb.exe')))
+
+  $ghOkDir = Join-Path $work 'gh-ok'
+  $ghFailDir = Join-Path $work 'gh-fail'
+  $ghLog = Join-Path $work 'gh-calls.txt'
+  New-Item -ItemType Directory -Force -Path $ghOkDir, $ghFailDir | Out-Null
+  Set-Content -Path (Join-Path $ghOkDir 'gh.cmd') -Value "@echo off`r`necho gh %*>>`"$ghLog`"`r`nexit /b 0`r`n"
+  Set-Content -Path (Join-Path $ghFailDir 'gh.cmd') -Value "@echo off`r`necho gh %*>>`"$ghLog`"`r`nexit /b 1`r`n"
+
+  $env:Path = "$ghOkDir;$noGhPath"
+  Run 'gh present and attestation valid installs' $true
+  $ghCalls = Get-Content -Raw $ghLog
+  Expect 'gh verify invoked with repo/workflow/bundle' ($ghCalls -match 'attestation verify .* --repo Ktesio/build --signer-workflow Ktesio/build/.github/workflows/release\.yml --source-ref refs/heads/main --bundle ')
+  Expect 'ktb.exe installed after gh verify' (Test-Path (Join-Path $work 'bin\ktb.exe'))
+
+  Remove-Item -Recurse -Force (Join-Path $work 'bin') -ErrorAction SilentlyContinue
+  Remove-Item -Force $ghLog -ErrorAction SilentlyContinue
+  $env:KTB_REQUIRE_PROVENANCE = '0'
+  $env:Path = "$ghFailDir;$noGhPath"
+  Run 'gh present and attestation invalid fails closed' $false
+  Expect 'provenance failure diagnostic' ($script:failure -match 'release provenance verification failed')
+  $ghFailCalls = Get-Content -Raw $ghLog
+  Expect 'fallback to tag ref attempted' ($ghFailCalls -match "--source-ref refs/tags/$v")
+  Expect 'nothing installed on failed provenance' (-not (Test-Path (Join-Path $work 'bin\ktb.exe')))
 } finally {
+  $env:Path = $savedEnvPath
   $env:MISE_DATA_DIR = $savedData
   [Environment]::SetEnvironmentVariable('Path', $savedPath, 'User')
   Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-  foreach ($k in 'KTB_DOWNLOAD_URL', 'KTB_VERSION', 'KTB_INSTALL_DIR', 'KTB_INSTALL_METHOD') { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+  foreach ($k in 'KTB_DOWNLOAD_URL', 'KTB_VERSION', 'KTB_INSTALL_DIR', 'KTB_INSTALL_METHOD', 'KTB_REQUIRE_PROVENANCE') { Remove-Item "env:$k" -ErrorAction SilentlyContinue }
 }
 if ($fails) { Write-Host "$fails failed"; exit 1 }
 Write-Host "all install tests passed (PowerShell $($PSVersionTable.PSVersion))"

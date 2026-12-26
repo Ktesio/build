@@ -3245,6 +3245,7 @@ mod tests {
         )
         .unwrap();
         git_in(&main, &["init", "-q"]);
+        git_in(&main, &["config", "core.autocrlf", "false"]);
         git_in(&main, &["config", "user.email", "t@example.com"]);
         git_in(&main, &["config", "user.name", "T"]);
         git_in(&main, &["add", "src", "ktesio.toml", ".ktesio/decisions"]);

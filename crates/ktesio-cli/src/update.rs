@@ -60,22 +60,27 @@ fn set(k: &str) -> bool {
     std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// `$KTESIO_HOME/update` or `update` in the user cache folder, next to the
-/// embedding models.
-fn cache_file() -> Option<PathBuf> {
+/// User cache folder (`$KTESIO_HOME` or platform cache dir).
+pub(crate) fn cache_dir() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("KTESIO_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(h).join("update"));
+        return Some(PathBuf::from(h));
     }
     if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(x).join("ktesio/update"));
+        return Some(PathBuf::from(x).join("ktesio"));
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("LOCALAPPDATA"))?;
     let home = PathBuf::from(home);
     Some(if cfg!(target_os = "macos") {
-        home.join("Library/Caches/ktesio/update")
+        home.join("Library/Caches/ktesio")
     } else {
-        home.join(".cache/ktesio/update")
+        home.join(".cache/ktesio")
     })
+}
+
+/// `$KTESIO_HOME/update` or `update` in the user cache folder, next to the
+/// embedding models.
+fn cache_file() -> Option<PathBuf> {
+    cache_dir().map(|d| d.join("update"))
 }
 
 /// What the cache remembers: when the index was last asked, its answer,
@@ -430,6 +435,12 @@ fn attestations_url() -> Option<String> {
     Some("https://api.github.com/repos/Ktesio/build/attestations".into())
 }
 
+fn has_explicit_provenance_root() -> bool {
+    std::env::var("KTESIO_PROVENANCE_ROOT")
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+}
+
 fn load_trusted_roots() -> Result<crate::provenance::TrustedRoots> {
     if let Ok(path) = std::env::var("KTESIO_PROVENANCE_ROOT")
         && !path.is_empty()
@@ -447,7 +458,31 @@ fn load_trusted_roots() -> Result<crate::provenance::TrustedRoots> {
             ))
         });
     }
+    if let Some(cached) = crate::tuf::cached_trusted_root_path()
+        && fs::symlink_metadata(&cached).is_ok_and(|m| m.is_file())
+        && let Ok(text) = fs::read_to_string(&cached)
+        && let Ok(roots) = crate::provenance::parse_trusted_roots(&text)
+    {
+        return Ok(roots);
+    }
     crate::provenance::embedded_roots()
+}
+
+/// `ktb update --refresh-roots`: verify signed TUF root/targets chains and
+/// update cached Sigstore trusted roots.
+pub fn refresh_roots() -> Result<crate::tuf::RefreshOut> {
+    crate::tuf::refresh()
+}
+
+pub fn human_refresh(o: &crate::tuf::RefreshOut) -> String {
+    format!(
+        "refreshed Sigstore trusted roots from {} (root v{}, targets v{}, sha256 {})\nwritten to {}\n",
+        o.repo,
+        o.root_version,
+        o.targets_version,
+        &o.target_sha256[..12.min(o.target_sha256.len())],
+        o.path
+    )
 }
 
 fn fetch_provenance(base: &str, archive: &str, digest: &str) -> Result<Vec<u8>> {
@@ -992,17 +1027,18 @@ fn fetch_and_swap(exe: &Path, v: &str, target: &str, tmp: &Path) -> Result<()> {
         )));
     }
     let bundle = fetch_provenance(&base, &archive, &got)?;
-    let roots = load_trusted_roots()?;
     let policy = crate::provenance::Policy::for_release(v);
-    let _proof =
-        crate::provenance::verify_release(&bundle, &roots, &policy, &archive, &got, &sums)
-            .map_err(|e| {
-                Error::env(format!(
-                    "release provenance check failed for {archive}: {e}; installed nothing. \
-                     The installed ktb and repository were left unchanged. \
-                     Retry later, verify manually with `gh attestation verify`, or update through Homebrew, Cargo or mise"
-                ))
-            })?;
+    let _proof = verify_with_auto_refresh(
+        &bundle,
+        &policy,
+        &archive,
+        &got,
+        &sums,
+        !has_explicit_provenance_root(),
+        crate::tuf::now_unix(),
+        load_trusted_roots,
+        || crate::tuf::refresh().map(|_| ()),
+    )?;
     // Windows 10+ ships bsdtar, which reads zip; name it, since Git's GNU tar
     // may come first on PATH. Relative names keep `C:` out of tar's args.
     let tar = if cfg!(windows) {
@@ -1042,6 +1078,65 @@ fn fetch_and_swap(exe: &Path, v: &str, target: &str, tmp: &Path) -> Result<()> {
         )));
     }
     swap(&new, exe)
+}
+
+/// Verify release provenance, automatically refreshing TUF trusted roots once
+/// when cached/embedded roots are expired or verification fails with a root-trust error.
+#[allow(clippy::too_many_arguments)]
+fn verify_with_auto_refresh<L, R>(
+    bundle: &[u8],
+    policy: &crate::provenance::Policy,
+    archive: &str,
+    got: &str,
+    sums: &[u8],
+    auto_tuf: bool,
+    now_unix: i64,
+    mut load_roots: L,
+    mut refresh: R,
+) -> Result<crate::provenance::VerifiedProof>
+where
+    L: FnMut() -> Result<crate::provenance::TrustedRoots>,
+    R: FnMut() -> Result<()>,
+{
+    let mut roots = load_roots()?;
+    let mut refreshed = false;
+    if auto_tuf && roots.needs_refresh_at(now_unix) {
+        refresh().map_err(|e| {
+            Error::env(format!(
+                "embedded/cached Sigstore trusted roots expired and TUF refresh failed: {e}; installed nothing. \
+                 The installed ktb and repository were left unchanged"
+            ))
+        })?;
+        roots = load_roots()?;
+        refreshed = true;
+    }
+    match crate::provenance::verify_release(bundle, &roots, policy, archive, got, sums) {
+        Ok(proof) => Ok(proof),
+        Err(e) if auto_tuf && !refreshed && crate::provenance::is_root_trust_error(&e) => {
+            match refresh().and_then(|()| load_roots()) {
+                Ok(fresh) => crate::provenance::verify_release(
+                    bundle, &fresh, policy, archive, got, sums,
+                )
+                .map_err(|e2| {
+                    Error::env(format!(
+                        "release provenance check failed for {archive} even after TUF root refresh: {e2}; installed nothing. \
+                         The installed ktb and repository were left unchanged. \
+                         Retry later, verify manually with `gh attestation verify`, or update through Homebrew, Cargo or mise"
+                    ))
+                }),
+                Err(tuf_err) => Err(Error::env(format!(
+                    "release provenance check failed for {archive}: {e} (automatic TUF root refresh also failed: {tuf_err}); installed nothing. \
+                     The installed ktb and repository were left unchanged. \
+                     Retry later, verify manually with `gh attestation verify`, or update through Homebrew, Cargo or mise"
+                ))),
+            }
+        }
+        Err(e) => Err(Error::env(format!(
+            "release provenance check failed for {archive}: {e}; installed nothing. \
+             The installed ktb and repository were left unchanged. \
+             Retry later, verify manually with `gh attestation verify`, or update through Homebrew, Cargo or mise"
+        ))),
+    }
 }
 
 #[cfg(not(windows))]
@@ -1558,5 +1653,134 @@ not json
             ),
             Method::Mise
         );
+    }
+
+    /// int-tgaz61#ac1: expired roots or root-trust errors trigger one automatic
+    /// TUF refresh and retry; non-root errors or failed refreshes fail closed.
+    #[test]
+    fn verify_with_auto_refresh_handles_expiry_rotation_and_fail_closed() {
+        let fix = |name: &str| {
+            let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts/fixtures/provenance")
+                .join(name);
+            String::from_utf8(fs::read(p).unwrap())
+                .unwrap()
+                .replace("\r\n", "\n")
+                .into_bytes()
+        };
+        let sums = fix("SHA256SUMS");
+        let bundle = fix("bundle.jsonl");
+        let archive = "ktb-v0.0.36-aarch64-apple-darwin.tar.gz";
+        let digest = "6a8878f00be35dfaf8268ceb28be17c385430ef88155cce2b58c61fb20ddf016";
+        let policy = crate::provenance::Policy::for_release("0.0.36");
+        let good = crate::provenance::embedded_roots().unwrap();
+
+        let mut stale_json: serde_json::Value =
+            serde_json::from_str(crate::provenance::EMBEDDED_TRUSTED_ROOT).unwrap();
+        for tl in stale_json["tlogs"].as_array_mut().unwrap() {
+            tl["logId"]["keyId"] =
+                serde_json::Value::String("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into());
+        }
+        let stale = crate::provenance::parse_trusted_roots(&stale_json.to_string()).unwrap();
+
+        // 1. Root-trust failure triggers refresh once and succeeds with fresh roots.
+        let refreshed = std::cell::Cell::new(false);
+        let proof = verify_with_auto_refresh(
+            &bundle,
+            &policy,
+            archive,
+            digest,
+            &sums,
+            true,
+            1_798_000_000,
+            || {
+                Ok(if refreshed.get() {
+                    good.clone()
+                } else {
+                    stale.clone()
+                })
+            },
+            || {
+                refreshed.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(refreshed.get());
+        assert_eq!(proof.source_ref, "refs/heads/main");
+
+        // 2. Expired roots (year 2033) proactively refresh before verification.
+        let mut proactive = false;
+        let proof2 = verify_with_auto_refresh(
+            &bundle,
+            &policy,
+            archive,
+            digest,
+            &sums,
+            true,
+            2_000_000_000,
+            || Ok(good.clone()),
+            || {
+                proactive = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(proactive);
+        assert_eq!(proof2, proof);
+
+        // 3. Proactive refresh failure fails closed.
+        let err = verify_with_auto_refresh(
+            &bundle,
+            &policy,
+            archive,
+            digest,
+            &sums,
+            true,
+            2_000_000_000,
+            || Ok(good.clone()),
+            || Err(Error::env("tuf offline")),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("TUF refresh failed"), "{err}");
+
+        // 4. Reactive refresh failure fails closed.
+        let err = verify_with_auto_refresh(
+            &bundle,
+            &policy,
+            archive,
+            digest,
+            &sums,
+            true,
+            1_798_000_000,
+            || Ok(stale.clone()),
+            || Err(Error::env("tuf rollback")),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("automatic TUF root refresh also failed"),
+            "{err}"
+        );
+
+        // 5. Non-root failure (wrong archive digest) fails closed without refreshing.
+        let mut called = false;
+        let err = verify_with_auto_refresh(
+            &bundle,
+            &policy,
+            archive,
+            &"0".repeat(64),
+            &sums,
+            true,
+            1_798_000_000,
+            || Ok(good.clone()),
+            || {
+                called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(!called);
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
     }
 }

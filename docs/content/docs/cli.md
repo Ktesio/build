@@ -6,7 +6,7 @@ extra:
   group: "reference"
 ---
 
-`ktb` is one binary with twenty commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
+`ktb` is one binary with twenty-one commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
 
 Nine of the commands are also MCP tools with the same name: `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`. The command takes the same input and prints the same JSON as the tool. [For agents](@/docs/agents.md) describes the tools and their replies. The other commands exist only on the command line.
 
@@ -317,13 +317,14 @@ ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH
 ### update
 
 ```text
-ktb update [--dry-run] [--init]
+ktb update [--dry-run] [--init] [--refresh-roots]
 ```
 
 Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. When the running version was withdrawn, that may be an older one. Run inside a repo, it writes nothing there: when the repo's skills and agents are behind, it lists the files `ktb init` would change and says to run it (`repo.next`).
 
 - `--dry-run` previews an upgrade or rollback. It leaves the binary and repo unchanged and may refresh the version-check cache.
 - `--init` also runs the new `ktb`'s `init` in the repo, on whatever branch is checked out, and lists what it changed. It also replaces files that a withdrawn version installed, which `ktb init` alone refuses.
+- `--refresh-roots` verifies signed Sigstore TUF root/timestamp/snapshot/targets metadata chains (with multi-hop root rotation, rollback protection, expiry checks, and target SHA-256 verification) and updates the cached Sigstore trusted roots (`<cache>/tuf/trusted_root.json`). `ktb update` also runs this automatically if cached/embedded roots are expired or fail root trust verification.
 
 When an install is needed, `ktb update` exits 3 and prints the steps for mise, a build in a Cargo `target/` folder or a Homebrew rollback. A dry run only previews the steps. See [Updating](@/docs/getting-started.md#updating).
 
