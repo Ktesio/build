@@ -85,6 +85,7 @@ impl Repo {
         c.args(args)
             .current_dir(self.dir.join("repo"))
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", self.dir.join("home"))
             .env("PATH", path)
             .env("FAKE_TMP", self.dir.join("tmp"))
@@ -93,9 +94,6 @@ impl Repo {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Ok(v) = std::env::var("LLVM_PROFILE_FILE") {
-            c.env("LLVM_PROFILE_FILE", v);
-        }
         for (k, v) in env {
             c.env(k, v);
         }
