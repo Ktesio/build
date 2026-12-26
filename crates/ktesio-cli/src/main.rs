@@ -781,6 +781,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "run" => {
             let host = a.value("host")?;
             let dry_run = a.flag("dry-run");
+            let parallel = a.flag("parallel");
             let reset_spend = a.flag("reset-spend");
             let intent = a.value("intent")?;
             let max_usd = a
@@ -810,7 +811,12 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let target = a.rest()?.join(" ");
             let (repo, cfg, mut store) = open(&cwd)?;
             if let Some(answer) = answer {
-                if intent.is_some() || dry_run || host.is_some() || max_usd > 0.0 || max_tokens > 0
+                if intent.is_some()
+                    || dry_run
+                    || parallel
+                    || host.is_some()
+                    || max_usd > 0.0
+                    || max_tokens > 0
                 {
                     return Err(Error::usage(
                         "ktb run --answer WORD [RUN] takes no other options",
@@ -862,6 +868,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     target,
                     host,
                     dry_run,
+                    parallel,
                 },
             )?;
             emit(json, &out, || runner::human(&out))?;

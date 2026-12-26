@@ -125,6 +125,10 @@ pub struct Run {
     /// Seconds to wait for an answer when a session reaches the cap
     /// (keep, pause or kill); no answer pauses the session.
     pub cap_wait_s: u64,
+    /// Run independent tasks in the same dependency group concurrently in
+    /// ephemeral isolated git worktrees and merge passing commits in
+    /// deterministic order.
+    pub parallel: bool,
 }
 
 impl Default for Run {
@@ -139,6 +143,7 @@ impl Default for Run {
             goal_tier: "balanced".into(),
             session_s: 7200,
             cap_wait_s: 1800,
+            parallel: false,
         }
     }
 }
@@ -170,9 +175,16 @@ pub struct Verify {
     pub commit_timeout_s: u64,
     /// Per-path rules: required test levels and a coverage floor.
     pub rules: Vec<VerifyRule>,
+    /// Run independent verification commands concurrently while preserving
+    /// deterministic reporting, caching and cancellation.
+    pub parallel: bool,
+    /// Expand path-scoped `[verify] commands` through the code index's
+    /// transitive dependency graph (falling back to running all when the
+    /// index is missing or stale).
+    pub graph: bool,
 }
 
-/// One of `[verify] commands`: a string, or `{ run = "...", paths = [...] }`.
+/// One of `[verify] commands`: a string, or `{ run = "...", paths = [...], graph = true }`.
 /// An older ktb refuses the second form and runs nothing.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Lane {
@@ -180,6 +192,9 @@ pub struct Lane {
     /// Paths or globs the command covers. None: it covers everything.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Run when changed files transitively reach `paths` via the code index graph.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graph: bool,
 }
 
 impl Lane {
@@ -199,6 +214,8 @@ impl<'de> Deserialize<'de> for Lane {
         struct Scoped {
             run: String,
             paths: Vec<String>,
+            #[serde(default)]
+            graph: bool,
         }
         struct Form;
         impl<'de> serde::de::Visitor<'de> for Form {
@@ -210,6 +227,7 @@ impl<'de> Deserialize<'de> for Lane {
                 Ok(Lane {
                     run: run.into(),
                     paths: Vec::new(),
+                    graph: false,
                 })
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -238,6 +256,7 @@ impl<'de> Deserialize<'de> for Lane {
                 Ok(Lane {
                     run: s.run,
                     paths: s.paths,
+                    graph: s.graph,
                 })
             }
         }
@@ -297,6 +316,8 @@ impl Default for Verify {
             timeout_s: 900,
             commit_timeout_s: 300,
             rules: Vec::new(),
+            parallel: false,
+            graph: false,
         }
     }
 }
@@ -598,5 +619,26 @@ mod tests {
             assert!(!s.is_shared(p), "{p}");
         }
         assert!(!Check::default().is_shared("docs/deferred-work.md"));
+    }
+
+    /// int-29becm#ac1, int-29becm#ac2, int-29becm#ac3
+    #[test]
+    fn parallel_and_graph_config_options() {
+        let c = Config::parse(
+            "[run]\nparallel = true\n\
+             [verify]\nparallel = true\ngraph = true\n\
+             commands = [\"echo all\", { run = \"echo app\", paths = [\"src/app\"], graph = true }]\n",
+        )
+        .unwrap();
+        assert!(c.run.parallel);
+        assert!(c.verify.parallel);
+        assert!(c.verify.graph);
+        assert_eq!(c.verify.commands.len(), 2);
+        assert!(!c.verify.commands[0].graph);
+        assert!(c.verify.commands[1].graph);
+        assert!(
+            Config::parse("[verify]\ncommands = [{ run = \"x\", paths = [\"a\"], bogus = true }]")
+                .is_err()
+        );
     }
 }

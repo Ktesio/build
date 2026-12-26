@@ -101,7 +101,9 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0. An entry can also be `{ run = "npm test", paths = ["web"] }`, which runs only for a change under its paths: see [Commands with paths](#commands-with-paths) |
+| `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0. An entry can also be `{ run = "npm test", paths = ["web"], graph = true }`, which runs only for a change under its paths (or transitively reaching them when `graph = true`): see [Commands with paths](#commands-with-paths) |
+| `parallel` | `false` | run independent verification commands concurrently while preserving deterministic output order, check caching and signal/MCP cancellation |
+| `graph` | `false` | expand path-scoped `[verify] commands` through the code index's transitive dependency graph (falling back to running all when the index is missing or stale) |
 | `detect` | `true` | with no `commands`, run the test, type and lint commands detected from the repo. `false` runs none: only task checks, rules and controls |
 | `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
 | `detach` | `true` | run each command in its own process group with no stdin, so a timeout or Ctrl-C ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one. On Windows a timeout ends the command's whole process tree either way |
@@ -155,6 +157,7 @@ How `ktb run` drives tasks and goals headless. See [Headless and goal runs](@/do
 | --- | --- | --- |
 | `host` | `""` | the host to run on: a `[tiers]` key. Empty means the host `ktb` runs inside, else the first one in `ktesio.toml` |
 | `cmd` | `""` | a custom runner, in place of a host CLI (see below) |
+| `parallel` | `false` | run independent tasks in the same dependency group concurrently in ephemeral isolated git worktrees and merge passing commits in deterministic order |
 | `timeout_s` | `1800` | seconds one attempt may take |
 | `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off. The check is a read-only `git status` that takes no lock, every 10 s (or every `stall_s`, if that is shorter). One that takes longer than that is stopped and settles nothing, so a hook that hangs leaves the attempt to `timeout_s`, which the checks' own time counts toward |
 | `max_usd` | `0.0` | goal runs: the spend cap in USD. `0` means none |

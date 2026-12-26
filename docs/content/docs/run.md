@@ -34,7 +34,7 @@ Suppose B depends on A and C depends on B. After A stops, the preview shows A as
 
 `--host H` picks the host, in place of `[run] host` or the host in use. With no `--host`, no `[run] host` and no host session, the run uses the first host, alphabetically, among the hosts under `[tiers]` in `ktesio.toml` that can run headless, else the first of them. A repo with opencode and zcode tiers therefore runs on opencode. Set `[run] host` to choose another.
 
-Parallel groups don't apply here. A headless run starts one task at a time. Groups run together only when a host dispatches subagents in a live session.
+Pass `--parallel` (or set `[run] parallel = true`) to run independent tasks in the same dependency group concurrently in ephemeral isolated git worktrees under `.ktesio/cache/worktrees/`. Passing commits are merged onto the main checkout in deterministic task order, a failed or conflicting task stops without leaving partial state on the main checkout, and every ephemeral worktree is removed when the group finishes. Without `--parallel`, headless runs start one task at a time.
 
 One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/cache/run.lock` while it runs, so a second one in the same checkout exits at once with code 3 and names the pid of the run that holds it. The system lets go of the lock when that `ktb` exits, even when it crashes or is killed, so there is never a lock to remove by hand. A goal run takes no run lock itself: the `ktb run` its session starts does. `--dry-run` starts nothing and takes none. To run two slices side by side, use two worktrees.
 

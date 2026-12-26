@@ -88,6 +88,10 @@ pub struct VerifyArgs {
     /// A same-tier retry would likely loop again, so it escalates.
     #[serde(skip)]
     pub stuck: bool,
+    /// Internal: skip the post-commit index sync (used by ephemeral parallel
+    /// worktree runs, where the main checkout syncs once after merging).
+    #[serde(skip)]
+    pub skip_sync: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2027,11 +2031,98 @@ fn why_ran(cmd: &str, t: &Task, cfg: &Config, chosen: &[String]) -> String {
 
 /// Mark the check that just failed with what its output says: the tests
 /// that failed, and whether the machine rather than the code failed.
+fn apply_failure(r: &mut Ran, text: &str) {
+    r.infra = run::infra(text).is_some();
+    r.failed = run::failing_tests(text);
+}
+
 fn read_failure(ran: &mut [Ran], text: &str) {
     if let Some(r) = ran.last_mut() {
-        r.infra = run::infra(text).is_some();
-        r.failed = run::failing_tests(text);
+        apply_failure(r, text);
     }
+}
+
+/// Expand `touched` paths through the code index's reverse dependency edges
+/// (`edges(src, dst)` where `src` uses symbols from `dst`): editing `dst`
+/// transitively reaches dependent `src`. Returns `Ok(None)` when the index
+/// is missing, empty, stale (`meta.synced != head`), or missing a changed
+/// indexable code file, so the caller falls back to running all graph lanes.
+fn graph_expand(
+    store: &Store,
+    head: Option<&str>,
+    touched: &[&str],
+) -> Result<Option<Vec<String>>> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let Some(head) = head.filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    let synced: Option<String> = store
+        .conn
+        .query_row("SELECT v FROM meta WHERE k='synced'", [], |r| r.get(0))
+        .ok();
+    if synced.as_deref() != Some(head) {
+        return Ok(None);
+    }
+    let has_files: bool = store
+        .conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM files)", [], |r| r.get(0))
+        .map_err(st)?;
+    if !has_files {
+        return Ok(None);
+    }
+    let mut path_to_id: HashMap<String, i64> = HashMap::new();
+    let mut id_to_path: HashMap<i64, String> = HashMap::new();
+    {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT id, path FROM files")
+            .map_err(st)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(st)?;
+        for row in rows {
+            let (id, path) = row.map_err(st)?;
+            id_to_path.insert(id, path.clone());
+            path_to_id.insert(path, id);
+        }
+    }
+    let mut queue = VecDeque::new();
+    let mut visited = HashSet::new();
+    for &p in touched {
+        if let Some(&id) = path_to_id.get(p) {
+            if visited.insert(id) {
+                queue.push_back(id);
+            }
+        } else if ktesio_index::lang::Lang::for_path(p).is_some() {
+            // Newly added indexable code file not yet in the committed graph:
+            // fall back conservatively to running all graph-enabled lanes.
+            return Ok(None);
+        }
+    }
+    let mut edge_stmt = store
+        .conn
+        .prepare("SELECT src FROM edges WHERE dst = ?1")
+        .map_err(st)?;
+    while let Some(cur) = queue.pop_front() {
+        let deps = edge_stmt
+            .query_map([cur], |r| r.get::<_, i64>(0))
+            .map_err(st)?;
+        for dep in deps {
+            let src = dep.map_err(st)?;
+            if visited.insert(src) {
+                queue.push_back(src);
+            }
+        }
+    }
+    let mut expanded: Vec<String> = touched.iter().map(|s| (*s).to_string()).collect();
+    for id in visited {
+        if let Some(p) = id_to_path.remove(&id)
+            && !expanded.iter().any(|x| x == &p)
+        {
+            expanded.push(p);
+        }
+    }
+    Ok(Some(expanded))
 }
 
 /// Stage the task's change: every tracked change but tool droppings and
@@ -2900,10 +2991,36 @@ pub fn verify_attempt(
     let repo_cmds: Vec<String> = if records_only {
         Vec::new()
     } else if !cfg.verify.commands.is_empty() {
+        let uses_graph = !every
+            && cfg
+                .verify
+                .commands
+                .iter()
+                .any(|l| !l.paths.is_empty() && (l.graph || cfg.verify.graph));
+        let graph_paths = if uses_graph {
+            graph_expand(store, head.as_deref(), &touched)?
+        } else {
+            None
+        };
+        let graph_refs: Option<Vec<&str>> = graph_paths
+            .as_ref()
+            .map(|v| v.iter().map(String::as_str).collect());
         cfg.verify
             .commands
             .iter()
-            .filter(|l| l.paths.is_empty() || every || l.covers(&touched))
+            .filter(|l| {
+                if l.paths.is_empty() || every {
+                    return true;
+                }
+                if l.graph || cfg.verify.graph {
+                    match &graph_refs {
+                        Some(g) => l.covers(g),
+                        None => true,
+                    }
+                } else {
+                    l.covers(&touched)
+                }
+            })
             .map(|l| l.run.clone())
             .collect()
     } else if !cfg.verify.detect {
@@ -2980,31 +3097,81 @@ pub fn verify_attempt(
                 "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
             );
         }
-        for c in &cmds {
-            let key = check_key(key_base, c);
-            if cache_has(store, key)? {
-                out.ran.push(Ran {
-                    cmd: c.clone(),
-                    ok: true,
-                    ms: 0,
-                    cached: true,
-                    ..Default::default()
-                });
-                continue;
+        if settings.parallel && cmds.len() > 1 {
+            type CmdSlot = Option<(Ran, Option<String>, Option<i64>)>;
+            let mut results: Vec<CmdSlot> = (0..cmds.len()).map(|_| None).collect();
+            let mut to_run: Vec<(usize, &str)> = Vec::new();
+            let mut keys: Vec<Option<i64>> = Vec::with_capacity(cmds.len());
+            for (i, c) in cmds.iter().enumerate() {
+                let key = check_key(key_base, c);
+                keys.push(key);
+                if cache_has(store, key)? {
+                    results[i] = Some((
+                        Ran {
+                            cmd: c.clone(),
+                            ok: true,
+                            ms: 0,
+                            cached: true,
+                            ..Default::default()
+                        },
+                        None,
+                        None,
+                    ));
+                } else {
+                    to_run.push((i, c.as_str()));
+                }
             }
-            let (ran, text) = run_cmd(&repo.root, c, &settings)?;
-            let ok = ran.ok;
-            if ran.timeout {
-                stopped = Some(timed_out(&ran, settings.timeout_s));
+            for (idx, ran, text) in run::run_cmds_parallel(&repo.root, &to_run, &settings)? {
+                results[idx] = Some((ran, Some(text), keys[idx]));
             }
-            out.ran.push(ran);
-            if ok {
-                cache_put(store, key)?;
-            } else {
-                failure = log::report(&repo.root, log_name, c, &text);
-                hopeless = run::cannot_pass(c, &text);
-                read_failure(&mut out.ran, &text);
-                break;
+            for (i, slot) in results.into_iter().enumerate() {
+                let (mut ran, text, key) = slot.expect("every command produced a result");
+                let c = &cmds[i];
+                if ran.ok {
+                    if let Some(k) = key {
+                        cache_put(store, Some(k))?;
+                    }
+                    out.ran.push(ran);
+                } else {
+                    let text = text.unwrap_or_default();
+                    apply_failure(&mut ran, &text);
+                    if failure.is_empty() {
+                        if ran.timeout {
+                            stopped = Some(timed_out(&ran, settings.timeout_s));
+                        }
+                        failure = log::report(&repo.root, log_name, c, &text);
+                        hopeless = run::cannot_pass(c, &text);
+                    }
+                    out.ran.push(ran);
+                }
+            }
+        } else {
+            for c in &cmds {
+                let key = check_key(key_base, c);
+                if cache_has(store, key)? {
+                    out.ran.push(Ran {
+                        cmd: c.clone(),
+                        ok: true,
+                        ms: 0,
+                        cached: true,
+                        ..Default::default()
+                    });
+                    continue;
+                }
+                let (ran, text) = run_cmd(&repo.root, c, &settings)?;
+                let ok = ran.ok;
+                if ran.timeout {
+                    stopped = Some(timed_out(&ran, settings.timeout_s));
+                }
+                out.ran.push(ran);
+                if ok {
+                    cache_put(store, key)?;
+                } else {
+                    failure = log::report(&repo.root, log_name, c, &text);
+                    hopeless = run::cannot_pass(c, &text);
+                    read_failure(&mut out.ran, &text);
+                    break;
+                }
             }
         }
     }
@@ -3376,7 +3543,7 @@ pub fn verify_attempt(
         }
         None => failure,
     };
-    if let Some(r) = out.ran.last().filter(|r| !r.ok && !out.pass) {
+    if let Some(r) = out.ran.iter().find(|r| !r.ok).filter(|_| !out.pass) {
         if !r.failed.is_empty() {
             out.failure
                 .push_str(&format!("\nfailing tests: {}", r.failed.join(", ")));
@@ -3823,7 +3990,7 @@ pub fn verify_attempt(
     drop(_publication);
     let stored = stored.map(|row| out.outcome = row);
     after_commit(&mut out, stored)?;
-    if out.pass && !out.sha.is_empty() {
+    if out.pass && !out.sha.is_empty() && !a.skip_sync {
         let synced = ktesio_index::sync(repo, cfg, store, false);
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
     }
