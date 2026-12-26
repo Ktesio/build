@@ -1430,7 +1430,9 @@ mod tests {
         let nonempty = dir.join("full-wal");
         std::fs::write(&nonempty, b"x").unwrap();
         assert!(wal_logged(&nonempty));
-        // Stat under a regular file yields NotADirectory (not NotFound): must count as logged.
+        // Stat under a regular file yields NotADirectory (not NotFound) on Unix:
+        // must count as logged. Windows maps ERROR_PATH_NOT_FOUND to NotFound.
+        #[cfg(unix)]
         assert!(wal_logged(&empty.join("index.db-wal")));
     }
 

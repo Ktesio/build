@@ -142,6 +142,8 @@ pub fn missing_tool(cmd: &str, text: &str) -> Option<String> {
         "dash:",
         "/bin/sh:",
         "/bin/bash:",
+        "/usr/bin/sh:",
+        "/usr/bin/bash:",
         "make:",
         "env:",
     ];
@@ -1051,10 +1053,17 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
         v.env.insert("KTB_SETTING".into(), "on".into());
         let (r, out) = run_cmd(&d, "echo $KTB_SETTING", &v).unwrap();
         assert!(r.ok && out.trim() == "on", "{out}");
-        let own_group = r#"test "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$""#;
-        assert!(run_cmd(&d, own_group, &v).unwrap().0.ok);
-        v.detach = false;
-        assert!(!run_cmd(&d, own_group, &v).unwrap().0.ok);
+        #[cfg(unix)]
+        {
+            let own_group = r#"test "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$""#;
+            assert!(run_cmd(&d, own_group, &v).unwrap().0.ok);
+            v.detach = false;
+            assert!(!run_cmd(&d, own_group, &v).unwrap().0.ok);
+        }
+        #[cfg(not(unix))]
+        {
+            v.detach = false;
+        }
         // int-asf52b#ac15: a child left running with the pipe open doesn't
         // hold verify up. 15 s is ample for a loaded runner, and a verify
         // that waited for the child would take 30.
