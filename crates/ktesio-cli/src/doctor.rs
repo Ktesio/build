@@ -331,38 +331,47 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
             .expect("detect covers all hosts");
         let tiers = cfg.as_ref().and_then(|c| c.tiers.get(h.key()));
         let mut caps = Vec::new();
-        caps.push(match (&det.cli, &version) {
-            // int-14vtd1#ac2: ktb drives OpenCode as of version 2.
-            (Some(_), Some(v)) if h == Host::Opencode && major(v).is_some_and(|m| m < 2) => row(
-                "cli",
-                State::Partial,
-                format!("{v}: needs OpenCode 2 or newer"),
-                "update OpenCode",
-            ),
-            (Some(_), Some(v)) => row("cli", State::Yes, v.clone(), ""),
-            (Some(p), None) => row(
-                "cli",
-                State::Partial,
-                format!("{} gave no version", p.display()),
-                format!("check `{} --version`", h.bin()),
-            ),
-            (None, _) => row(
-                "cli",
-                State::No,
-                format!("`{}` not on PATH", h.bin()),
-                format!("install {} or put `{}` on PATH", h.label(), h.bin()),
-            ),
-        });
+        if h.has_cli() {
+            caps.push(match (&det.cli, &version) {
+                // int-14vtd1#ac2: ktb drives OpenCode as of version 2.
+                (Some(_), Some(v)) if h == Host::Opencode && major(v).is_some_and(|m| m < 2) => {
+                    row(
+                        "cli",
+                        State::Partial,
+                        format!("{v}: needs OpenCode 2 or newer"),
+                        "update OpenCode",
+                    )
+                }
+                (Some(_), Some(v)) => row("cli", State::Yes, v.clone(), ""),
+                (Some(p), None) => row(
+                    "cli",
+                    State::Partial,
+                    format!("{} gave no version", p.display()),
+                    format!("check `{} --version`", h.bin()),
+                ),
+                (None, _) => row(
+                    "cli",
+                    State::No,
+                    format!("`{}` not on PATH", h.bin()),
+                    format!("install {} or put `{}` on PATH", h.label(), h.bin()),
+                ),
+            });
+        }
         let mut static_caps = hosts::caps(h);
+        let expects_mcp = static_caps
+            .iter()
+            .find(|c| c.name == "mcp client")
+            .is_some_and(|c| c.state == State::Yes);
         check_install(h, &root, &env, tiers, &mut static_caps, &mut caps);
-        // Only these two built-in capabilities are checked on disk. A
-        // host's inherent limits (e.g. token estimates) survive any install.
+        // Only these built-in capabilities are checked on disk (when the host
+        // actually supports them). Inherent limits (e.g. token estimates, or
+        // Aider having no MCP client) survive any install.
         let ready = caps
             .iter()
             .chain(
                 static_caps
                     .iter()
-                    .filter(|c| matches!(c.name, "skills" | "mcp client")),
+                    .filter(|c| c.name == "skills" || (expects_mcp && c.name == "mcp client")),
             )
             .all(|c| c.state == State::Yes);
         caps.extend(static_caps);
@@ -420,7 +429,7 @@ fn check_install(
     let reinit = add.as_deref().unwrap_or(REINIT);
     let skill_dir = match h {
         Host::Claude => ".claude/skills",
-        Host::Codex | Host::Copilot | Host::Zcode | Host::Opencode => ".agents/skills",
+        _ => ".agents/skills",
     };
     let missing: Vec<&str> = SKILLS
         .iter()
@@ -572,6 +581,113 @@ fn check_install(
             check_codex_mcp(root, env, reinit, caps);
             extra.push(codex_profiles(env, tiers, reinit));
         }
+        Host::Cursor => {
+            check_rule_block(root, ".cursor/rules/ktesio.mdc", reinit, extra);
+            if let Err((why, fix)) = json_mcp(root, ".cursor/mcp.json", reinit) {
+                set(caps, "mcp client", State::No, why, fix);
+            }
+        }
+        Host::Gemini => {
+            match hosts::gemini_md_ok(root) {
+                Ok(true) => {}
+                Ok(false) => extra.push(row(
+                    "rules import",
+                    State::No,
+                    "GEMINI.md does not import AGENTS.md",
+                    reinit,
+                )),
+                Err(e) => extra.push(row(
+                    "rules import",
+                    State::No,
+                    format!("unreadable: {e}"),
+                    UNREADABLE,
+                )),
+            }
+            if let Err((why, fix)) = json_mcp(root, ".gemini/settings.json", reinit) {
+                set(caps, "mcp client", State::No, why, fix);
+            }
+        }
+        Host::Antigravity => {
+            check_rule_block(root, ".agent/rules/ktesio.md", reinit, extra);
+            let fix = "run `ktb init --host antigravity --yes`";
+            match hosts::user_mcp_path(h, env) {
+                Some((rel, abs)) => {
+                    if let Err((why, f)) = json_mcp_at(&abs, &rel, fix) {
+                        set(caps, "mcp client", State::No, why, f);
+                    }
+                }
+                None => set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    "no home folder for ~/.gemini/antigravity/mcp_config.json".into(),
+                    fix,
+                ),
+            }
+        }
+        Host::Windsurf => {
+            check_rule_block(root, ".windsurf/rules/ktesio.md", reinit, extra);
+            let fix = "run `ktb init --host windsurf --yes`";
+            match hosts::user_mcp_path(h, env) {
+                Some((rel, abs)) => {
+                    if let Err((why, f)) = json_mcp_at(&abs, &rel, fix) {
+                        set(caps, "mcp client", State::No, why, f);
+                    }
+                }
+                None => set(
+                    caps,
+                    "mcp client",
+                    State::No,
+                    "no home folder for ~/.codeium/windsurf/mcp_config.json".into(),
+                    fix,
+                ),
+            }
+        }
+        Host::Cline => {
+            check_rule_block(root, ".clinerules/ktesio.md", reinit, extra);
+            if let Err((why, fix)) = json_mcp(root, ".roo/mcp.json", reinit) {
+                set(caps, "mcp client", State::No, why, fix);
+            }
+        }
+        Host::Aider => match hosts::aider_conf_ok(root) {
+            Ok(true) => {}
+            Ok(false) => extra.push(row(
+                "rules import",
+                State::No,
+                ".aider.conf.yml does not list AGENTS.md under read:",
+                reinit,
+            )),
+            Err(e) => extra.push(row(
+                "rules import",
+                State::No,
+                format!("unreadable: {e}"),
+                UNREADABLE,
+            )),
+        },
+    }
+}
+
+fn check_rule_block(root: &Path, rel: &str, reinit: &str, extra: &mut Vec<Cap>) {
+    match hosts::block_current(root, rel, &hosts::rules_for(root)) {
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => extra.push(row(
+            "rules import",
+            State::Partial,
+            format!("{rel} block is out of date"),
+            reinit,
+        )),
+        Ok(None) => extra.push(row(
+            "rules import",
+            State::No,
+            format!("no Ktesio Build block in {rel}"),
+            reinit,
+        )),
+        Err(e) => extra.push(row(
+            "rules import",
+            State::No,
+            format!("unreadable: {e}"),
+            UNREADABLE,
+        )),
     }
 }
 
@@ -582,7 +698,15 @@ fn json_mcp<'a>(
     file: &str,
     reinit: &'a str,
 ) -> std::result::Result<(), (String, &'a str)> {
-    let doc: Value = match fs::read_to_string(root.join(file)) {
+    json_mcp_at(&root.join(file), file, reinit)
+}
+
+fn json_mcp_at<'a>(
+    abs: &Path,
+    file: &str,
+    reinit: &'a str,
+) -> std::result::Result<(), (String, &'a str)> {
+    let doc: Value = match fs::read_to_string(abs) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| (format!("{file}: {e}"), BLOCKED))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
         Err(e) => return Err((format!("unreadable: {file}: {e}"), UNREADABLE)),
@@ -1125,9 +1249,11 @@ fn human(o: &Out) -> String {
         }
     }
     if o.hosts.is_empty() {
-        s.push_str(
-            "\nno host found or configured; run `ktb init --host claude|codex|copilot|opencode|zcode`\n",
-        );
+        let keys: Vec<_> = Host::ALL.iter().map(|h| h.key()).collect();
+        s.push_str(&format!(
+            "\nno host found or configured; run `ktb init --host {}`\n",
+            keys.join("|")
+        ));
     }
     s.push_str(if o.ok {
         "\nok\n"

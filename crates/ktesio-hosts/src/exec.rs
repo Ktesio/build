@@ -256,6 +256,8 @@ pub enum Runner {
     /// The ZCode CLI command: `zcode`, or `node <app>/zcode.cjs`.
     Zcode(Vec<String>),
     Opencode,
+    Gemini,
+    Aider,
     Cmd(String),
 }
 
@@ -573,6 +575,35 @@ impl Runner {
                 v.extend([s("--"), s(PROMPT_ARG)]);
                 v
             }
+            Runner::Gemini => {
+                let mut v = vec![
+                    bin("gemini"),
+                    s("-p"),
+                    s(PROMPT_ARG),
+                    s("--output-format"),
+                    s("stream-json"),
+                    s("--approval-mode"),
+                    s("yolo"),
+                ];
+                if !t.model.is_empty() && t.model != "default" {
+                    v.extend([s("--model"), t.model.clone()]);
+                }
+                v
+            }
+            Runner::Aider => {
+                let mut v = vec![
+                    bin("aider"),
+                    s("--message"),
+                    s(PROMPT_ARG),
+                    s("--yes-always"),
+                    s("--no-auto-commits"),
+                    s("--no-stream"),
+                ];
+                if !t.model.is_empty() && t.model != "default" {
+                    v.extend([s("--model"), t.model.clone()]);
+                }
+                v
+            }
             Runner::Cmd(c) => vec![s("sh"), s("-c"), c.clone()],
         }
     }
@@ -604,6 +635,8 @@ impl Runner {
             Runner::Copilot => "copilot",
             Runner::Zcode(_) => "zcode",
             Runner::Opencode => "opencode",
+            Runner::Gemini => "gemini",
+            Runner::Aider => "aider",
             Runner::Cmd(_) => "cmd",
         }
     }
@@ -942,6 +975,133 @@ fn parse_loose(stdout: &str) -> (String, Usage) {
     }
     if reply.is_empty() {
         reply = stdout.trim().to_string();
+    }
+    (reply, usage)
+}
+
+/// Gemini CLI `stream-json` output: `message` events (assistant reply) and
+/// final `result` event with `status` + `stats` (`input_tokens`,
+/// `output_tokens`, `cached`).
+pub fn parse_gemini(stdout: &str) -> (bool, String, Usage) {
+    let mut ok = true;
+    let mut reply = String::new();
+    let mut usage = Usage::default();
+    for l in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if ty == "message"
+            && v.get("role").and_then(Value::as_str) == Some("assistant")
+            && let Some(c) = v.get("content").and_then(Value::as_str)
+        {
+            reply.push_str(c);
+        } else if ty == "init"
+            && let Some(m) = v.get("model").and_then(Value::as_str)
+        {
+            usage.model = m.to_string();
+        } else if ty == "result" {
+            ok = v.get("status").and_then(Value::as_str) == Some("success");
+            if let Some(r) = v.get("result").and_then(Value::as_str)
+                && reply.is_empty()
+            {
+                reply = r.to_string();
+            }
+            let st = if v["stats"].is_object() {
+                &v["stats"]
+            } else if v["usage"].is_object() {
+                &v["usage"]
+            } else {
+                &v
+            };
+            let pick = |a: &str, b: &str| u(st, a).max(u(st, b));
+            let found = Usage {
+                input: pick("input_tokens", "inputTokens"),
+                output: pick("output_tokens", "outputTokens"),
+                cache_read: pick("cached", "cached_tokens"),
+                cache_write: 0,
+                usd: st.get("cost_usd").and_then(Value::as_f64),
+                model: st
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| usage.model.clone()),
+            };
+            if found.total() > 0 || !found.model.is_empty() {
+                usage = found;
+            }
+        } else if ty == "error" {
+            ok = false;
+            if let Some(m) = v.get("message").and_then(Value::as_str) {
+                reply = m.to_string();
+            }
+        }
+    }
+    if reply.is_empty() {
+        reply = stdout
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .to_string();
+    }
+    (ok, reply, usage)
+}
+
+/// Parse an Aider token count like `1.2k`, `500`, `1,234`, `2.5M`.
+fn parse_aider_count(s: &str) -> Option<u64> {
+    let s = s.trim().replace(',', "");
+    if let Some(v) = s.strip_suffix('k').or_else(|| s.strip_suffix('K')) {
+        return v.parse::<f64>().ok().map(|n| (n * 1_000.0).round() as u64);
+    }
+    if let Some(v) = s.strip_suffix('m').or_else(|| s.strip_suffix('M')) {
+        return v
+            .parse::<f64>()
+            .ok()
+            .map(|n| (n * 1_000_000.0).round() as u64);
+    }
+    s.parse::<u64>().ok()
+}
+
+/// Aider headless output: parses `Tokens: <N> sent, <M> received. Cost: $<X> message, $<Y> session.`
+/// (plus any `ktesio-usage:` line) and returns the assistant output.
+pub fn parse_aider(stdout: &str) -> (String, Usage) {
+    let (reply, mut usage) = cmd_usage(stdout);
+    for l in stdout.lines() {
+        let t = l.trim();
+        if let Some(rest) = t.strip_prefix("Tokens:") {
+            let mut input = 0u64;
+            let mut output = 0u64;
+            for part in rest.split([',', '.']) {
+                let p = part.trim();
+                if let Some(n) = p.strip_suffix("sent") {
+                    if let Some(v) = parse_aider_count(n) {
+                        input = v;
+                    }
+                } else if let Some(n) = p.strip_suffix("received") {
+                    if let Some(v) = parse_aider_count(n) {
+                        output = v;
+                    }
+                }
+            }
+            if input > 0 || output > 0 {
+                usage.input = usage.input.saturating_add(input);
+                usage.output = usage.output.saturating_add(output);
+            }
+            if let Some((_, cost_part)) = rest.split_once("Cost:") {
+                if let Some((_, after_dollar)) = cost_part.split_once('$') {
+                    let num = after_dollar
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches([',', '.']);
+                    if let Ok(usd) = num.parse::<f64>() {
+                        usage.usd = Some(usage.usd.unwrap_or(0.0) + usd);
+                    }
+                }
+            }
+        }
     }
     (reply, usage)
 }
@@ -1465,6 +1625,14 @@ pub fn exec_watched(
             }
             (exited_ok && !errored, reply, u)
         }
+        Runner::Gemini => {
+            let (ok, reply, u) = parse_gemini(&stdout);
+            (ok && exited_ok, reply, u)
+        }
+        Runner::Aider => {
+            let (reply, u) = parse_aider(&stdout);
+            (exited_ok, reply, u)
+        }
         Runner::Cmd(_) => {
             let (reply, u) = cmd_usage(&stdout);
             (exited_ok, reply, u)
@@ -1720,7 +1888,22 @@ fn api_error(runner: &Runner, stdout: &str) -> Option<String> {
             }
             last
         }
-        Runner::Zcode(_) | Runner::Cmd(_) => None,
+        Runner::Gemini => stdout.lines().rev().find_map(|l| {
+            let v: Value = serde_json::from_str(l).ok()?;
+            if v["type"].as_str() == Some("error") {
+                let msg = v["message"].as_str()?;
+                if msg.contains("429")
+                    || msg.contains("500")
+                    || msg.contains("503")
+                    || msg.contains("quota")
+                    || msg.contains("rate limit")
+                {
+                    return Some(msg.to_string());
+                }
+            }
+            None
+        }),
+        Runner::Zcode(_) | Runner::Aider | Runner::Cmd(_) => None,
     }
 }
 

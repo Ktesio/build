@@ -143,8 +143,22 @@ fn ask_user_level(ops: &[Op]) -> bool {
     if n == 0 || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return false;
     }
-    let what = if n == 1 { "profile" } else { "profiles" };
-    print!("Write or remove {n} tier {what} in your Codex home folder (user-level)? [y/N] ");
+    let only_codex = ops.iter().all(|o| match o {
+        Op::File {
+            user: true, rel, ..
+        }
+        | Op::Remove {
+            user: true, rel, ..
+        } => rel.contains("codex"),
+        _ => true,
+    });
+    if only_codex {
+        let what = if n == 1 { "profile" } else { "profiles" };
+        print!("Write or remove {n} tier {what} in your Codex home folder (user-level)? [y/N] ");
+    } else {
+        let what = if n == 1 { "file" } else { "files" };
+        print!("Write or remove {n} user-level host config {what} under your home folder? [y/N] ");
+    }
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")

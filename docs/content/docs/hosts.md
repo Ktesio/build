@@ -1,6 +1,6 @@
 ---
 title: "Hosts"
-description: "The five supported hosts, the files ktb init writes for each, what ktb doctor shows, and what each host can and can't do."
+description: "The eleven supported hosts, the files ktb init writes for each, what ktb doctor shows, and what each host can and can't do."
 weight: 66
 extra:
   group: "reference"
@@ -17,10 +17,14 @@ Ktesio Build isn't an agent. It adds skills, tier agents and an MCP server to th
 | GitHub Copilot CLI | `copilot` | `copilot -p` |
 | ZCode | `zcode` | `zcode -p --json` |
 | OpenCode | `opencode` | `opencode run --standalone --archived --format json --auto` |
+| Cursor | `cursor` | custom `[run] cmd` |
+| Gemini CLI | `gemini` | `gemini -p --output-format stream-json --approval-mode yolo` |
+| Antigravity | `antigravity` | custom `[run] cmd` |
+| Windsurf | `windsurf` | custom `[run] cmd` |
+| Cline / Roo Code | `cline` | custom `[run] cmd` |
+| Aider | `aider` | `aider --message ... --yes-always --no-auto-commits --no-stream` |
 
 T3 Code drives Claude Code or Codex underneath, so a repo set up for either works in T3 Code as is. Use that host's key.
-
-Cursor and Gemini CLI aren't supported yet.
 
 ### How init picks hosts
 
@@ -33,7 +37,18 @@ Cursor and Gemini CLI aren't supported yet.
 | Config folder exists | `~/.claude` | `~/.codex` | `~/.copilot` | `~/.zcode` | `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` |
 | Files in the repo | `CLAUDE.md`, `.claude` or `.mcp.json` | `.codex` or `AGENTS.md` | `.github/copilot-instructions.md` or `.github/agents` | `.zcode` | `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json(c)` or `.opencode/agents` |
 
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `ZCODE_HOME` move a host's config folder, and `init` follows them. `XDG_CONFIG_HOME` does the same for OpenCode when it is an absolute path.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `ZCODE_HOME`, `CURSOR_HOME`, `GEMINI_HOME`, `ANTIGRAVITY_HOME`, `WINDSURF_HOME`, `CLINE_HOME` and `AIDER_HOME` move a host's config folder, and `init` follows them. `XDG_CONFIG_HOME` does the same for OpenCode when it is an absolute path.
+
+Additional hosts detected by repo markers or config folders (no GUI binary is ever spawned by `detect` or `doctor`):
+
+| Host | Env marker | CLI on PATH | Config folder | Repo markers |
+| --- | --- | --- | --- | --- |
+| Cursor | `CURSOR_AGENT` | — | `~/.cursor` | `.cursor/rules`, `.cursor/mcp.json`, `.cursorrules` |
+| Gemini CLI | `GEMINI_CLI` | `gemini` | `~/.gemini` | `.gemini/settings.json`, `GEMINI.md` |
+| Antigravity | `ANTIGRAVITY_AGENT` | — | `~/.gemini/antigravity` | `.agent/rules`, `.antigravity` |
+| Windsurf | — | — | `~/.codeium/windsurf` | `.windsurf/rules`, `.windsurfrules` |
+| Cline / Roo Code | — | — | `~/.cline` | `.clinerules`, `.roo/mcp.json`, `.roo/rules` |
+| Aider | — | `aider` | `~/.aider` | `.aider.conf.yml` |
 
 When nothing is found, `init` exits 3 with `no supported host found`. Name the hosts yourself: `ktb init --host claude,codex`.
 
@@ -60,6 +75,12 @@ For each host:
 | GitHub Copilot CLI | `.agents/skills/<name>` | `.github/agents/ktb-*.agent.md`; headless `copilot -p --model M --effort E` | `.mcp.json` |
 | ZCode | `.agents/skills/<name>` | `.zcode/agents/ktb-*.md`, with `model` and `effort` | `.agents/mcp.json` |
 | OpenCode | `.agents/skills/<name>`, read in place and not copied | `.opencode/agents/ktb-{fast,balanced,deep,triage,review}.md`, with `model` only when the tier sets one | `.opencode/opencode.json`, or `.opencode/opencode.jsonc` in place |
+| Cursor | `.agents/skills/<name>` + `.cursor/rules/ktesio.mdc` | inline in Cursor UI; custom `[run] cmd` headless | `.cursor/mcp.json` |
+| Gemini CLI | `.agents/skills/<name>` + `GEMINI.md` (`@AGENTS.md`) | headless `gemini -p --model M` per tier | `.gemini/settings.json` |
+| Antigravity | `.agents/skills/<name>` + `.agent/rules/ktesio.md` | inline in Antigravity; custom `[run] cmd` headless | `~/.gemini/antigravity/mcp_config.json` (user-level, gated behind `--yes`) |
+| Windsurf | `.agents/skills/<name>` + `.windsurf/rules/ktesio.md` | inline in Windsurf; custom `[run] cmd` headless | `~/.codeium/windsurf/mcp_config.json` (user-level, gated behind `--yes`) |
+| Cline / Roo Code | `.agents/skills/<name>` + `.clinerules/ktesio.md` | inline in Cline / Roo Code; custom `[run] cmd` headless | `.roo/mcp.json` |
+| Aider | `.agents/skills/<name>` + `.aider.conf.yml` (`read: AGENTS.md`) | headless `aider --model M` per tier | none (CLI twins: `ktb status`, `pack`, `verify`, ...) |
 
 Details that matter when you read the diff:
 

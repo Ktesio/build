@@ -407,7 +407,13 @@ fn check_stdio<'a>(
 }
 
 fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
-    let abs = root.join(rel);
+    mcp_json_at(root.join(rel), rel, false)
+}
+
+/// Update or create a JSON file with `mcpServers.ktesio = {command, args}`,
+/// preserving all other keys and servers. Used for repo-local MCP configs and
+/// user-level configs (`user = true`, gated behind `--yes`).
+fn mcp_json_at(abs: PathBuf, rel: &str, user: bool) -> Result<Op> {
     let (text, mut doc): (String, serde_json::Value) = match fs::read_to_string(&abs) {
         Ok(t) => {
             let doc = serde_json::from_str(&t).map_err(|e| Error::env(format!("{rel}: {e}")))?;
@@ -448,14 +454,39 @@ fn mcp_json(root: &Path, rel: &str) -> Result<Op> {
             rel: rel.into(),
             abs,
             content: None,
-            user: false,
+            user,
         });
     }
     server.insert("command".into(), MCP_CMD.into());
     server.insert("args".into(), args);
     let mut s = serde_json::to_string_pretty(&doc).expect("json");
     s.push('\n');
-    Ok(file(root, rel, in_eol(&text, s)))
+    Ok(Op::File {
+        rel: rel.into(),
+        abs,
+        content: Some(in_eol(&text, s)),
+        user,
+    })
+}
+
+/// User-level MCP config path `(display_rel, abs)` for hosts that store MCP
+/// config under the user's home directory (Antigravity and Windsurf).
+pub fn user_mcp_path(h: Host, env: &Env) -> Option<(String, PathBuf)> {
+    match h {
+        Host::Antigravity => env.host_home(h).map(|home| {
+            (
+                "~/.gemini/antigravity/mcp_config.json".into(),
+                home.join("mcp_config.json"),
+            )
+        }),
+        Host::Windsurf => env.host_home(h).map(|home| {
+            (
+                "~/.codeium/windsurf/mcp_config.json".into(),
+                home.join("mcp_config.json"),
+            )
+        }),
+        _ => None,
+    }
 }
 
 /// OpenCode's project config: init updates `.opencode/opencode.jsonc` in
@@ -1280,10 +1311,9 @@ fn block_op(root: &Path, rel: &str, body: &str) -> Result<Op> {
     })
 }
 
-/// CLAUDE.md imports AGENTS.md, unless it already does or is AGENTS.md
-/// itself (a symlink), so the rules live in one place.
-fn claude_md_op(root: &Path) -> Result<Op> {
-    let rel = "CLAUDE.md";
+/// `rel` (CLAUDE.md or GEMINI.md) imports AGENTS.md, unless it already does or
+/// is AGENTS.md itself (a symlink), so the rules live in one place.
+fn import_agents_op(root: &Path, rel: &str) -> Result<Op> {
     let abs = root.join(rel);
     let same = fs::canonicalize(&abs)
         .ok()
@@ -1302,6 +1332,10 @@ fn claude_md_op(root: &Path) -> Result<Op> {
     block_op(root, rel, &format!("{CLAUDE_IMPORT}\n"))
 }
 
+fn claude_md_op(root: &Path) -> Result<Op> {
+    import_agents_op(root, "CLAUDE.md")
+}
+
 /// Whether Claude Code reaches the rules: CLAUDE.md imports AGENTS.md, or
 /// is it. An error when CLAUDE.md cannot be read.
 pub fn claude_md_ok(root: &Path) -> Result<bool> {
@@ -1309,6 +1343,174 @@ pub fn claude_md_ok(root: &Path) -> Result<bool> {
         claude_md_op(root)?,
         Op::File { content: None, .. }
     ))
+}
+
+/// Whether Gemini CLI reaches the rules: GEMINI.md imports AGENTS.md, or is it.
+pub fn gemini_md_ok(root: &Path) -> Result<bool> {
+    Ok(matches!(
+        import_agents_op(root, "GEMINI.md")?,
+        Op::File { content: None, .. }
+    ))
+}
+
+/// Cursor project rule (`.cursor/rules/ktesio.mdc`): YAML frontmatter with
+/// `alwaysApply: true` plus the managed Ktesio Build rules block. Existing
+/// user content outside the markers is preserved.
+fn cursor_rule_op(root: &Path) -> Result<Op> {
+    let rel = ".cursor/rules/ktesio.mdc";
+    let abs = root.join(rel);
+    let text = read_or_empty(&abs, rel)?;
+    let body = rules_for(root);
+    let want = if text.trim().is_empty() {
+        format!(
+            "---\ndescription: Ktesio Build workflow rules\nalwaysApply: true\n---\n\n{RULES_BEGIN}\n{body}{RULES_END}\n"
+        )
+    } else {
+        with_block(&text, &body)
+    };
+    Ok(Op::File {
+        rel: rel.into(),
+        abs,
+        content: (want != text).then_some(want),
+        user: false,
+    })
+}
+
+/// Whether `.aider.conf.yml` already includes `AGENTS.md` in its `read:` list.
+fn aider_has_agents_read(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, raw) in lines.iter().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim_end();
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("read:") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            if let Some(inner) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                if inner
+                    .split(',')
+                    .any(|item| item.trim().trim_matches(['"', '\'']) == "AGENTS.md")
+                {
+                    return true;
+                }
+            } else if rest.trim_matches(['"', '\'']) == "AGENTS.md" {
+                return true;
+            }
+            continue;
+        }
+        for next in &lines[i + 1..] {
+            let trimmed = next.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if !next.starts_with(' ') && !next.starts_with('\t') && !trimmed.starts_with('-') {
+                break;
+            }
+            if let Some(item) = trimmed.strip_prefix('-') {
+                let item = item.split('#').next().unwrap_or("").trim();
+                if item.trim_matches(['"', '\'']) == "AGENTS.md" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Ensure `.aider.conf.yml` includes `AGENTS.md` in `read:` while preserving
+/// all existing keys, comments, and other `read:` entries.
+fn aider_conf_op(root: &Path) -> Result<Op> {
+    let rel = ".aider.conf.yml";
+    let abs = root.join(rel);
+    let text = read_or_empty(&abs, rel)?;
+    if aider_has_agents_read(&text) {
+        return Ok(Op::File {
+            rel: rel.into(),
+            abs,
+            content: None,
+            user: false,
+        });
+    }
+    let eol = eol_of(&text);
+    if text.trim().is_empty() {
+        return Ok(file(root, rel, "read:\n  - AGENTS.md\n".into()));
+    }
+    // Try to extend an existing top-level `read:` entry in place.
+    let mut out: Vec<String> = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut updated = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let raw = lines[i];
+        let code = raw.split('#').next().unwrap_or("").trim_end();
+        if !updated
+            && !raw.starts_with(' ')
+            && !raw.starts_with('\t')
+            && let Some(rest) = code.strip_prefix("read:")
+        {
+            let rest_t = rest.trim();
+            if rest_t.is_empty() {
+                out.push(raw.to_string());
+                i += 1;
+                while i < lines.len() {
+                    let nxt = lines[i];
+                    let nt = nxt.trim();
+                    if nt.is_empty()
+                        || nt.starts_with('#')
+                        || nxt.starts_with(' ')
+                        || nxt.starts_with('\t')
+                        || nt.starts_with('-')
+                    {
+                        out.push(nxt.to_string());
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                out.push("  - AGENTS.md".to_string());
+                updated = true;
+                continue;
+            } else if let Some(inner) = rest_t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let inner = inner.trim();
+                let list = if inner.is_empty() {
+                    "AGENTS.md".to_string()
+                } else {
+                    format!("{inner}, AGENTS.md")
+                };
+                out.push(format!("read: [{list}]"));
+                updated = true;
+                i += 1;
+                continue;
+            } else {
+                // Scalar `read: foo.md` -> convert to YAML list preserving existing value.
+                out.push("read:".to_string());
+                out.push(format!("  - {rest_t}"));
+                out.push("  - AGENTS.md".to_string());
+                updated = true;
+                i += 1;
+                continue;
+            }
+        }
+        out.push(raw.to_string());
+        i += 1;
+    }
+    if !updated {
+        out.push("read:".to_string());
+        out.push("  - AGENTS.md".to_string());
+    }
+    let mut joined = out.join(eol);
+    joined.push_str(eol);
+    Ok(file(root, rel, joined))
+}
+
+/// Whether `.aider.conf.yml` reads `AGENTS.md`.
+pub fn aider_conf_ok(root: &Path) -> Result<bool> {
+    let rel = ".aider.conf.yml";
+    let text = read_or_empty(&root.join(rel), rel)?;
+    Ok(aider_has_agents_read(&text))
 }
 
 /// Whether `text` is a skill or agent init wrote as `old`: its front
@@ -1545,6 +1747,37 @@ fn plan_in(
                         });
                     }
                 }
+            }
+            Host::Cursor => {
+                ops.push(cursor_rule_op(root)?);
+                ops.push(mcp_json(root, ".cursor/mcp.json")?);
+            }
+            Host::Gemini => {
+                ops.push(import_agents_op(root, "GEMINI.md")?);
+                ops.push(mcp_json(root, ".gemini/settings.json")?);
+            }
+            Host::Antigravity => {
+                ops.push(block_op(root, ".agent/rules/ktesio.md", &rules_for(root))?);
+                if let Some((rel, abs)) = user_mcp_path(*h, env) {
+                    ops.push(mcp_json_at(abs, &rel, true)?);
+                }
+            }
+            Host::Windsurf => {
+                ops.push(block_op(
+                    root,
+                    ".windsurf/rules/ktesio.md",
+                    &rules_for(root),
+                )?);
+                if let Some((rel, abs)) = user_mcp_path(*h, env) {
+                    ops.push(mcp_json_at(abs, &rel, true)?);
+                }
+            }
+            Host::Cline => {
+                ops.push(block_op(root, ".clinerules/ktesio.md", &rules_for(root))?);
+                ops.push(mcp_json(root, ".roo/mcp.json")?);
+            }
+            Host::Aider => {
+                ops.push(aider_conf_op(root)?);
             }
         }
     }
