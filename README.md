@@ -62,7 +62,7 @@ irm https://build.ktesio.dev/install.ps1 | iex         # Windows PowerShell
 
 If `ktb` on your PATH is a shim or a mise pin, the scripts stop before downloading anything. Update it with your version manager. For mise, change the pin in `mise.toml` and run `mise install`.
 
-Otherwise the script reuses the existing install method. For a fresh install it tries Homebrew if you have `brew`, then the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo. Where no binary fits, it builds from crates.io with cargo. [Getting started](https://build.ktesio.dev/docs/getting-started/#install) has the options.
+Otherwise the script reuses the existing install method. For a fresh install it tries Homebrew if you have `brew`, then the prebuilt binary from GitHub Releases, checked against the release's `SHA256SUMS` and installed without sudo. With `gh` on your PATH, the script also verifies the archive’s build provenance. Set `KTB_REQUIRE_PROVENANCE=1` to require that check. Where no binary fits, it builds from crates.io with cargo. [Getting started](https://build.ktesio.dev/docs/getting-started/#install) has the options.
 
 Or tell your coding agent:
 
@@ -91,7 +91,7 @@ ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entr
 ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
-`init` writes inside the repo. Review the files and commit them, then restart your agent session so it loads the skills and the MCP server. Running `init` again rewrites only files whose content changed. Both `ktb init` and `ktb update --init` keep your MCP permissions when they repair the server command. `init` also fetches the embedding model once per machine; if it can't, `ktb sync` does later. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
+Review and commit the files `init` writes in the repo. Codex tier profiles and the Antigravity and Windsurf MCP settings live in your home directory. Preview changes with `ktb init --dry-run` before using `--yes` for user-level files. Restart your agent session to pick up the changes. Running `init` again rewrites only files whose content changed. Both `ktb init` and `ktb update --init` keep your MCP permissions when they repair the server command. `init` also fetches the embedding model once per machine; if it can't, `ktb sync` does later. [Hosts](https://build.ktesio.dev/docs/hosts/#what-init-writes) lists every file.
 
 **Codex approvals.** In a trusted project, a new `ktesio` MCP entry automatically approves every Ktesio Build tool in both interactive sessions and `codex exec`. Without another prompt, `verify` can run check commands and commit changes, and `digest` can revert commits. To block both tools, add `disabled_tools = ["verify", "digest"]` under `[mcp_servers.ktesio]` in `.codex/config.toml`. [Codex tool approvals](https://build.ktesio.dev/docs/hosts/#codex-tool-approvals) covers the other tools and what a refresh keeps.
 
@@ -122,8 +122,8 @@ One setup in the repo serves all eleven hosts. They differ in what they let Ktes
 | GitHub Copilot CLI | In headless runs, per tier. A live session keeps one model, so routing is advice there | Tokens. Copilot bills premium requests, not USD |
 | ZCode | Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model | Tokens, when ZCode reports them |
 | OpenCode | Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task when a tier sets one | Tokens and USD, from headless runs |
-| Gemini CLI | In headless runs (`gemini -p --model`). A live session keeps one model | Tokens, from `stream-json` headless runs |
-| Aider | In headless runs (`aider --model`). Uses CLI twins (no MCP client) | Tokens and USD, from headless output |
+| Gemini CLI | In headless runs (`gemini -p --model`). A live session keeps one model | Tokens and cost when reported in `stream-json` |
+| Aider | In headless runs (`aider --model`). Uses CLI commands directly | Tokens and USD, from headless output |
 | Cursor, Antigravity, Windsurf, Cline / Roo Code | Live session chooses model in the editor; headless via `[run] cmd` | Estimated from packs live, or `ktesio-usage:` from `[run] cmd` |
 
 `ktb doctor` can exit 0 even when a host needs setup. Check `ready` and the rows for the host you use. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is. [Hosts](https://build.ktesio.dev/docs/hosts/) has the files each host reads and the fallback for each gap.
@@ -134,7 +134,7 @@ When many decisions cover the same change, run [`ktb check --all --review`](http
 
 ## Commands
 
-`ktb` is one binary: a CLI with nineteen commands and an MCP server. Nine of the commands are also MCP tools with the same name and the same JSON.
+`ktb` is one binary: a CLI with twenty-one commands and an MCP server. Nine of the commands are also MCP tools with the same name and the same JSON.
 
 | To | Commands |
 | --- | --- |
@@ -143,6 +143,8 @@ When many decisions cover the same change, run [`ktb check --all --review`](http
 | build context | `sync`, `pack` |
 | build a change | `plan`, `verify`, `run` |
 | settle and report | `digest`, `accept`, `reject`, `report` |
+| explore progress in the terminal or export an HTML dashboard | [`ui`](https://build.ktesio.dev/docs/cli/#ui) |
+| sync intent status with GitHub Issues | [`tracker`](https://build.ktesio.dev/docs/cli/#tracker) |
 | share what routing learned with teammates | `share` |
 | move over from BMAD or SpecKit | `import` |
 | serve the tools to a host | `mcp` |
@@ -159,7 +161,7 @@ If Git can't confirm a stash for a stopped task or session, [`ktb run`](https://
 
 `ktb help` prints every command, and `ktb <command> --help` prints that command's lines. Output is one short screen on a terminal, and JSON when stdout isn't a terminal or with `--json`. Exit codes: 0 ok, 1 a check failed, 2 usage error, 3 environment problem (run `ktb doctor`), 128 plus the signal when Ctrl-C, SIGTERM or SIGHUP stopped a running check or `ktb run`. [CLI](https://build.ktesio.dev/docs/cli/) lists every flag.
 
-`ktb run SLICE --dry-run` previews a slice without changing its run state or your working tree. Run `ktb run SLICE` to retry a stopped task. If it passes, its dependents can run in the same invocation.
+`ktb run SLICE --dry-run` previews a slice without changing its run state or your working tree. Use [`ktb run SLICE --parallel`](https://build.ktesio.dev/docs/run/) to run independent tasks in separate Git worktrees. Run `ktb run SLICE` to retry a stopped task. If it passes, its dependents can run in the same invocation.
 
 ## Its own cost
 
@@ -242,7 +244,7 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 | [CLI](https://build.ktesio.dev/docs/cli/) | every command, flag and exit code |
 | [Configuration](https://build.ktesio.dev/docs/configuration/) | every `ktesio.toml` table and key, and the environment variables |
 | [For agents](https://build.ktesio.dev/docs/agents/) | the MCP tools, their JSON, and the plan input |
-| [Hosts](https://build.ktesio.dev/docs/hosts/) | the five hosts, what `init` writes, and what each host can and can't do |
+| [Hosts](https://build.ktesio.dev/docs/hosts/) | the eleven hosts, what `init` writes, and what each host can and can't do |
 | **Internals** | |
 | [Storage and search](https://build.ktesio.dev/docs/search/) | the SQLite index, the search pipeline and the measurements |
 | [Record recall across four releases](https://build.ktesio.dev/docs/recall-results/) | paired model results, missed answers and how to repeat the checks |

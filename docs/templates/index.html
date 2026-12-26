@@ -37,7 +37,7 @@
       <p class="label">Open source · Apache-2.0 · v{{ config.extra.version }}</p>
       <h1>The second feature should cost less than the first.</h1>
       <p class="lead">Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done.</p>
-      <p class="hero-sub">It isn't another agent. Claude Code, Codex, GitHub Copilot CLI, ZCode or OpenCode still does the work. <code>ktb</code> decides what each task needs to know, which model runs it, and when it's finished.</p>
+      <p class="hero-sub">Keep working in your coding agent or editor. <code>ktb</code> decides what each task needs to know, which model runs it, and when it's finished.</p>
       <div class="cta">
         <a class="btn btn-primary" href="#start">Install it</a>
         <a class="btn" href="#run">See a run <span class="arr" aria-hidden="true">→</span></a>
@@ -237,7 +237,7 @@ page budget and the "Kiln" brand are dropped …</pre>
       <article class="entry">
         <h3>Cost per merged change</h3>
         <p><code>ktb report</code> lists what each merged change cost in this clone, release over release, and whether that is falling, flat or rising. Failed attempts count. It finds a task by its commit, so squash-merged work is listed as unmerged.</p>
-        <p class="note">Headless runs report real usage: USD on Claude Code and OpenCode, tokens on every host. A live session doesn't report usage to its tools, so those counts are estimates and are labelled as estimates.</p>
+        <p class="note">Headless runs count the tokens and cost the host reports. A live session doesn't report usage to its tools, so those counts are estimates and are labelled as estimates.</p>
       </article>
     </div>
     <p class="sec-foot"><a class="link" href="{{ get_url(path='@/docs/budgets.md') | replace(from=config.base_url, to="") }}">Budgets and cost</a> · <a class="link" href="{{ get_url(path='@/docs/routing.md') | replace(from=config.base_url, to="") }}">Routing and learning</a></p>
@@ -288,7 +288,7 @@ page budget and the "Kiln" brand are dropped …</pre>
   <div class="wrap">
     <div class="sec-head">
       <div><p class="label"><b>06</b> Teams and hosts</p><h2 id="h-teams">One setup, in the repo, for every engineer and every host.</h2></div>
-      <p>A host is the agent CLI you run: Claude Code, Codex, GitHub Copilot CLI, ZCode or OpenCode. <code>ktb init</code> writes the skills, tier agents and MCP entry each host needs from one committed <code>ktesio.toml</code>. A clone gets the same tiers, the same budgets and the same rules.</p>
+      <p>Your host is the coding agent or editor you use. <code>ktb init</code> reads the shared <code>ktesio.toml</code> and sets up the skills, rules and connections each host supports. A clone gets the same tiers, the same budgets and the same rules.</p>
     </div>
     <div class="split">
       <figure>
@@ -309,7 +309,7 @@ fast = { model = <span class="s">"default"</span>, effort = <span class="s">"low
 balanced = { model = <span class="s">"default"</span>, effort = <span class="s">"medium"</span> }
 deep = { model = <span class="s">"default"</span>, effort = <span class="s">"high"</span> }</pre>
         </div>
-        <figcaption class="note">This project's own file, shortened. Change a tier's model here and <code>ktb init</code> rewrites every host's agent files to match.</figcaption>
+        <figcaption class="note">Example configuration for two hosts. Run <code>ktb init</code> after changing a tier to refresh the affected files.</figcaption>
       </figure>
       <div class="hosts-side">
         <div class="tbl">
@@ -355,7 +355,7 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
       <div class="over-side">
         <p class="note">{{ facts.measured.note }} The limits are what CI enforces on every change. A figure measured only fails nothing.</p>
         <h3>One binary, nine tools</h3>
-        <p><code>ktb</code> is an MCP server and a CLI in one file. Each of the nine MCP tools has a command of the same name that returns the same JSON. Ten more commands, such as <code>init</code>, <code>run</code> and <code>report</code>, are CLI only.</p>
+        <p><code>ktb</code> is an MCP server and a CLI in one file. Each of the nine MCP tools has a command of the same name that returns the same JSON. Use the CLI to run tasks, open the <code>ktb ui</code> dashboard or sync GitHub Issues with <code>ktb tracker</code>.</p>
         <p class="chips" aria-label="The nine tools">{% for t in facts.surface.tools %}<span class="chip">{{ t }}</span>{% endfor %}</p>
         <h3>What it leaves out</h3>
         <p>No async runtime. No vector database. Search makes no network call: embeddings are computed inside the binary, and the one model download happens on the first sync. With the model off it falls back to full-text search.</p>
@@ -419,7 +419,7 @@ deep = { model = <span class="s">"default"</span>, effort = <span class="s">"hig
         <pre data-copy="irm https://build.ktesio.dev/install.ps1 | iex">irm https://build.ktesio.dev/install.ps1 | iex</pre>
         <p class="label">Or tell your agent</p>
         <pre data-copy="Install Ktesio Build from https://build.ktesio.dev/install.md">Install Ktesio Build from https://build.ktesio.dev/install.md</pre>
-        <p class="note">The script installs the prebuilt binary for your platform, checked against the release's <code>SHA256SUMS</code>, without sudo. Where no binary fits it builds from crates.io with cargo. <a href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Other ways to install</a>.</p>
+        <p class="note">For a fresh install the script tries Homebrew first. For a prebuilt binary it checks <code>SHA256SUMS</code> and verifies provenance when <code>gh</code> is available. Where no binary fits it builds from crates.io with cargo. <a href="{{ get_url(path='@/docs/getting-started.md') | replace(from=config.base_url, to="") }}">Other ways to install</a>.</p>
       </li>
       <li>
         <h3>Set up your repo</h3>

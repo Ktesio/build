@@ -13,7 +13,7 @@ Nine of the commands are also MCP tools with the same name: `status`, `recall`, 
 ## How commands behave
 
 - **Finding the repo.** A command walks up from the current folder to the nearest `ktesio.toml`, and never past the root of the enclosing git repo. A clone inside another Ktesio Build repo is its own repo.
-- **Output.** On a terminal, a command prints one short screen. When stdout isn't a terminal, or with `--json`, it prints JSON on one line.
+- **Output.** On a terminal, a command prints one short screen. When piped, commands normally print JSON on one line. Explicit formats such as `--format markdown` and `ui --html` keep their format.
 - **Help.** `ktb help` prints every command. `ktb <command> --help` (or `-h`) prints that command's lines. `ktb --version` (or `-V`) prints the version.
 - **Options.** A valued option takes `--key value` or `--key=value`. An option marked "repeat" can be given several times. An unknown option is a usage error.
 - **Input.** `record` reads the record body on stdin. `plan` reads its JSON on stdin, or from `--file`.
@@ -46,12 +46,12 @@ Nine of the commands are also MCP tools with the same name: `status`, `recall`, 
 ### init
 
 ```text
-ktb init [--host auto|claude|codex|copilot|zcode|opencode[,..]] [--yes] [--dry-run]
+ktb init [--host auto|HOST[,HOST...]] [--yes] [--dry-run]
 ```
 
-Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, each host's agents and MCP entry, and the `AGENTS.md` block. [Hosts](@/docs/hosts.md#what-init-writes) lists the files.
+Sets up the repo: `ktesio.toml`, `.ktesio/`, the skills, host-specific rules, agents and MCP entries where supported, and the `AGENTS.md` block. [Hosts](@/docs/hosts.md#what-init-writes) lists the files.
 
-- `--host` takes `auto` (the default) or a comma-separated list of `claude`, `codex`, `copilot`, `zcode` and `opencode`. `auto` covers the hosts in `ktesio.toml` (its `[tiers.<host>]` tables); in a repo with none yet, it covers the ones detected. A host detected in a repo already set up is named in a `hint`, and in `not_added` with `--json`, but not added: list it with `--host`.
+- `--host` takes `auto` (the default) or a comma-separated list of [host keys](@/docs/hosts.md), for example `--host codex,cursor,gemini`. `auto` covers the hosts in `ktesio.toml` (its `[tiers.<host>]` tables); in a repo with none yet, it covers the ones detected. A host detected in a repo already set up is named in a `hint`, and in `not_added` with `--json`, but not added: list it with `--host`.
 - `--yes` also writes user-level files, such as the Codex tier profiles, without asking.
 - `--dry-run` lists what a run would change and writes nothing.
 
@@ -185,7 +185,7 @@ See [Verification and review](@/docs/verification.md).
 ### run
 
 ```text
-ktb run [SLICE|TASK] [--host claude|codex|copilot|zcode|opencode] [--dry-run]
+ktb run [SLICE|TASK] [--host H] [--parallel] [--dry-run]
 ktb run --intent ID (--max-usd N | --max-tokens N) [--host H] [--dry-run] [--reset-spend]
 ktb run --answer keep|pause|kill|continue|redo [RUN]
 ```
@@ -193,6 +193,7 @@ ktb run --answer keep|pause|kill|continue|redo [RUN]
 The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass. A host failure (an outage or a spent quota) stops the run with no outcome recorded, the slice still open and `stopped` naming the error. So does an unfinished rebase, cherry-pick or merge in the checkout. SIGHUP leaves the slice open too; Ctrl-C and SIGTERM mark it stopped.
 
 - `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host, alphabetically, among the tiers in `ktesio.toml` that can run headless. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
+- `--parallel` runs independent tasks in separate Git worktrees and applies passing commits in task order. See [Run](@/docs/run.md).
 - `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
 
 The second form builds a goal: one headless session for each unfinished intent under it.
@@ -285,12 +286,13 @@ Prints cost per merged change, release over release. No flags. See [Budgets and 
 ### ui
 
 ```text
-ktb ui [--html [--file PATH]] [--all | --scope touched|all] [--json]
+ktb ui [--html [--file PATH] | --json] [--all | --scope touched|all]
 ```
 
 `ktb ui` opens an interactive terminal dashboard (or writes a self-contained single-file HTML dashboard with `--html`, optionally to `--file PATH`) showing `[[status]]` kanban columns, decision lineage, open assumptions, drift findings and cost trends.
 
-- `--html` emits a single self-contained HTML file with zero external URLs or CDN assets.
+- `ktb ui --html --file report.html` saves a standalone report that works offline. Review it before sharing because it contains project records.
+- `ktb ui --json` writes the snapshot for scripts. Piping `ktb ui` also produces JSON. Choose either HTML or JSON.
 - `--file PATH` writes the HTML output atomically to `PATH`.
 - `--all` or `--scope touched|all` controls the drift check scope included in the snapshot.
 
@@ -312,6 +314,7 @@ ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH
 
 - `pull` reads remote issue state and status labels and restates local intents whose status changed (preserving intent prose verbatim).
 - `push` updates remote issue state and managed status labels while preserving all unrelated GitHub labels and omitting `body`. With `--create`, opens issues for active intents without a `ref` and links them.
+- Start with `ktb tracker pull --dry-run` or `ktb tracker push --dry-run` to preview changes. Use `--repo owner/repo` to select the GitHub repository explicitly.
 - `--fixture PATH` (or `KTESIO_TRACKER_FIXTURE`) runs against a local JSON fixture instead of calling `gh api`.
 
 ### update
@@ -321,6 +324,8 @@ ktb update [--dry-run] [--init] [--refresh-roots]
 ```
 
 Installs the latest `ktb` the way this one was installed: brew, cargo or the release binary. When the running version was withdrawn, that may be an older one. Run inside a repo, it writes nothing there: when the repo's skills and agents are behind, it lists the files `ktb init` would change and says to run it (`repo.next`).
+
+For binary updates, `ktb` checks the archive against `SHA256SUMS` and verifies the build provenance of both files before extraction. It needs no GitHub CLI. See [Updating](@/docs/getting-started.md#updating) for recovery steps.
 
 - `--dry-run` previews an upgrade or rollback. It leaves the binary and repo unchanged and may refresh the version-check cache.
 - `--init` also runs the new `ktb`'s `init` in the repo, on whatever branch is checked out, and lists what it changed. It also replaces files that a withdrawn version installed, which `ktb init` alone refuses.

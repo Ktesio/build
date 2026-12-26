@@ -63,7 +63,7 @@ Token budgets. [Budgets and cost](@/docs/budgets.md#token-budgets) explains how 
 
 ## `[tiers.<host>]`
 
-One table per host: `[tiers.claude]`, `[tiers.codex]`, `[tiers.copilot]`, `[tiers.zcode]` and `[tiers.opencode]`. The tables present are the hosts the repo is set up for. Each maps Ktesio Build's three tiers to that host's model and effort.
+Use one table per [host key](@/docs/hosts.md), such as `[tiers.claude]` or `[tiers.gemini]`. The tables present are the hosts the repo is set up for. Each maps Ktesio Build's three tiers to that host's model and effort.
 
 | Key | What it does |
 | --- | --- |
@@ -79,7 +79,7 @@ One table per host: `[tiers.claude]`, `[tiers.codex]`, `[tiers.copilot]`, `[tier
 | `codex` | `default`, `low` | `default`, `medium` | `default`, `high` |
 | `copilot` | `default`, `low` | `default`, `medium` | `default`, `high` |
 | `zcode` | `default`, `low` | `default`, `medium` | `default`, `high` |
-| `opencode` | `default`, `low` | `default`, `medium` | `default`, `high` |
+| `opencode`, `cursor`, `gemini`, `antigravity`, `windsurf`, `cline`, `aider` | `default`, `low` | `default`, `medium` | `default`, `high` |
 
 Claude Code resolves `haiku`, `sonnet` and `opus` to the newest model of each family. The other hosts default to `default` so that no machine-specific model name is committed. Set a model per tier to pin one.
 
@@ -101,7 +101,7 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `commands` | `[]` | commands run in order, in place of the detected ones. Each must exit 0. An entry can also be `{ run = "npm test", paths = ["web"], graph = true }`, which runs only for a change under its paths (or transitively reaching them when `graph = true`): see [Commands with paths](#commands-with-paths) |
+| `commands` | `[]` | commands replace the detected ones and run in order by default. Each must exit 0. An entry can also be `{ run = "npm test", paths = ["web"], graph = true }`, which runs only for a change under its paths (or transitively reaching them when `graph = true`): see [Commands with paths](#commands-with-paths) |
 | `parallel` | `false` | run independent verification commands concurrently while preserving deterministic output order, check caching and signal/MCP cancellation |
 | `graph` | `false` | expand path-scoped `[verify] commands` through the code index's transitive dependency graph (falling back to running all when the index is missing or stale) |
 | `detect` | `true` | with no `commands`, run the test, type and lint commands detected from the repo. `false` runs none: only task checks, rules and controls |
@@ -121,9 +121,9 @@ commands = [
 ]
 ```
 
-A command with `paths` runs when a changed file is under one of them, and is left out otherwise. A command written as a string has no path filter. If every change is under `.ktesio/`, verification skips the repo commands. Each path is a file, a folder or a glob from the repo root. `*` stands for any part of one name and `**` for any number of folders, so `*.ts` covers only the top folder and `**/*.ts` every folder. `[` is an ordinary character, as in `app/[id]`. The list must name everything the command reads: a test that checks a runbook in `docs/` needs that file in its paths. [What a command's paths leave out](@/docs/verification.md#what-a-command-s-paths-leave-out) says when all commands run anyway.
+By default a command with `paths` runs when a changed file is under one of them. Set `graph = true` to include dependent files as well. A command written as a string has no path filter. If every change is under `.ktesio/`, verification skips the repo commands. Each path is a file, a folder or a glob from the repo root. `*` stands for any part of one name and `**` for any number of folders, so `*.ts` covers only the top folder and `**/*.ts` every folder. `[` is an ordinary character, as in `app/[id]`. The list must name everything the command reads: a test that checks a runbook in `docs/` needs that file in its paths. [What a command's paths leave out](@/docs/verification.md#what-a-command-s-paths-leave-out) says when all commands run anyway.
 
-Both keys are needed. An unknown key, an empty list, or a path no file can match (a leading `/` or `./`, `..`, `//`, `!`, `?`, `{a,b}`, a backslash, `**` inside a name as in `web/**.js`, or `[jt]` next to a `*`) is an error with exit 3.
+`run` and `paths` are required. `graph` is optional. An unknown key, an empty list, or a path no file can match (a leading `/` or `./`, `..`, `//`, `!`, `?`, `{a,b}`, a backslash, `**` inside a name as in `web/**.js`, or `[jt]` next to a `*`) is an error with exit 3.
 
 `ktb` 0.0.35 and older don't know this form. They refuse the whole file (`invalid type: map, expected a string`) with exit 3 in every command that reads it, so nothing is skipped in silence. Move everyone to a newer `ktb` before you use it.
 
@@ -178,7 +178,7 @@ A goal run stops after a call that reports no usage, because the cap can't be en
 
 ## `[trackers]`
 
-Commit trailers and bidirectional issue tracker sync. Everything is off until set.
+Configure commit trailers and [GitHub Issues sync](@/docs/cli.md#tracker). Only `ktb tracker` syncs issues.
 
 | Key | Default | What it does |
 | --- | --- | --- |

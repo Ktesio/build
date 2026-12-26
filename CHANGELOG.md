@@ -2,6 +2,31 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.40] - 2026-12-26
+
+**Upgrading from 0.0.39** — Run `ktb update`. With mise, change the pin to `0.0.40` and run `mise install` instead. In each repo, run `ktb init`, review and commit the refreshed files, then run `ktb sync`. The new index stores imports and keeps your run history. Restart agent sessions so their MCP servers can read the new index. Check the setup with `ktb doctor --json`.
+
+### Hosts and teams
+
+- `ktb init` now supports Cursor, Gemini CLI, Antigravity, Windsurf, Cline / Roo Code and Aider. Gemini CLI and Aider can run headless tasks directly. For the editors, set a custom `[run] cmd`. (#429)
+- `ktb ui` shows work by status, decision history, assumptions, drift and costs. Use `ktb ui --html --file report.html` for a standalone report. Teams can read shared decisions, contracts and lessons from local folders with `[memory] shared` and opt into sharing routing outcomes with `[team] auto_share`. (#430)
+
+### Running and checking changes
+
+- `ktb run --parallel` runs independent tasks in separate Git worktrees and brings passing commits back in task order. In `[verify]`, enable `parallel` for independent commands or `graph` to include checks for code that depends on a changed file. (#426)
+- Preview stale record references with `ktb check --fix-citations --dry-run`. Both `check` and `digest` can write Markdown, and the new GitHub Action posts check results. Use `ktb tracker pull` or `push` to sync intent status with GitHub Issues. (#427)
+
+### Indexing and search
+
+- The index extracts symbols from 17 more languages and formats, including C++, Swift, SQL and Terraform. It uses resolved imports before matching names when linking files. (#428)
+- Search can read the vocabulary and cached vectors directly from memory-mapped files. Older KTE1 models still work. Looking up one record by ID and checking project status do less work on a warm cache. (#424)
+- Common commands read Git metadata and the Git index directly to start fewer subprocesses. They fall back to Git for unsupported layouts and environment overrides. (#425)
+
+### Installation and updates
+
+- Starting with this version, binary updates verify signed build provenance for the archive and checksum file before extraction. A missing or invalid proof stops the update. The verifier runs without GitHub CLI. (#423)
+- `ktb update --refresh-roots` refreshes trusted Sigstore roots using signed metadata. The binary install scripts verify provenance when `gh` is available. Set `KTB_REQUIRE_PROVENANCE=1` to require it. Windows CI now runs workspace library and binary unit tests. (#431)
+
 ## [0.0.39] - 2026-12-23
 
 **Upgrading from 0.0.38** — Run `ktb update`. If you use mise, set the pin to `0.0.39` and run `mise install` instead. Run `ktb init` in each repo, review and commit the refreshed files, then restart your agent sessions. Check each configured host with `ktb doctor --json`.
@@ -727,6 +752,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.40]: https://github.com/Ktesio/build/releases/tag/v0.0.40
 [0.0.39]: https://github.com/Ktesio/build/releases/tag/v0.0.39
 [0.0.38]: https://github.com/Ktesio/build/releases/tag/v0.0.38
 [0.0.37]: https://github.com/Ktesio/build/releases/tag/v0.0.37

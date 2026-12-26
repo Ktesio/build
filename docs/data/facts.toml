@@ -240,3 +240,15 @@ usage = "Tokens, when ZCode reports them"
 name = "OpenCode"
 model = "Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task when a tier sets one"
 usage = "Tokens and USD, from headless runs"
+[[hosts]]
+name = "Gemini CLI"
+model = "Headless runs pass the tier’s model. A live session keeps its own model"
+usage = "Tokens and USD when Gemini CLI reports them"
+[[hosts]]
+name = "Aider"
+model = "Headless runs pass the tier’s model. Aider uses the CLI commands directly"
+usage = "Tokens and USD when Aider reports them"
+[[hosts]]
+name = "Cursor, Antigravity, Windsurf, Cline / Roo Code"
+model = "Pick the model in the editor. Set [run] cmd for headless runs"
+usage = "Estimates in the editor, or usage reported by the custom command"

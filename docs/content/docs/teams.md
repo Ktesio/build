@@ -17,8 +17,11 @@ Ktesio Build has no server and no accounts. A team shares it through git: the re
 | `.ktesio/installed` | yes | which `ktb` wrote the skills and agents |
 | `.ktesio/learned/` | yes, once you share routing | routing outcomes, one file per checkout |
 | `.agents/skills/`, `.claude/skills/`, `.claude/agents/`, `.github/agents/`, `.zcode/agents/` | yes | the skills and tier agents |
-| `.mcp.json`, `.codex/config.toml`, `.agents/mcp.json` | yes | the MCP entry of each host |
+| `.mcp.json`, `.codex/config.toml`, `.agents/mcp.json` | yes | MCP settings for Claude Code, Codex and compatible hosts |
 | `.opencode/` (`opencode.json` or `opencode.jsonc`, `agents/`) | yes | OpenCode's MCP entry and tier agents |
+| `.cursor/`, `.agent/rules/`, `.windsurf/rules/`, `.clinerules/`, `.roo/mcp.json` | review the files `init` writes | editor rules and repo MCP settings |
+| `GEMINI.md`, `.gemini/settings.json`, `.aider.conf.yml` | review the files `init` writes | Gemini CLI and Aider setup |
+| `~/.gemini/antigravity/mcp_config.json`, `~/.codeium/windsurf/mcp_config.json` | no, user-level | Antigravity and Windsurf MCP settings |
 | `AGENTS.md`, `CLAUDE.md` | yes | the managed rules block and its import |
 | `.ktesio/cache/` | no, git-ignored | the index and the run state: slices, tasks, attempts, outcomes, logs |
 | `~/.codex/ktb-*.config.toml` | no, user-level | the Codex tier profiles |
@@ -27,7 +30,7 @@ Ktesio Build has no server and no accounts. A team shares it through git: the re
 
 Two things follow from the split:
 
-- **A clone is ready to use.** The skills, the agents, the MCP entry and the rules come with the repo. A teammate whose host is already in `ktesio.toml` doesn't run `ktb init`.
+- **A clone includes the shared setup.** Only user-level files need setup on each machine when the host is already configured.
 - **Run state stays local.** A slice planned in one clone can't be resumed in another. What travels is what was committed: the code, the records and the commit trailers. From those, `ktb status` names a branch's slice and its review lenses in any clone or worktree (see [Review lenses](@/docs/verification.md#the-slice-s-lenses-from-any-checkout)).
 
 ## Add an engineer
@@ -36,9 +39,9 @@ Two things follow from the split:
 2. Clone the repo and run `ktb doctor` in it. Exit 0 means `ktb` is on PATH, the config parses, git can read the checkout, this `ktb` can use the index and the MCP server answers.
 3. Restart the host session. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
-On Codex, also run `ktb init --yes` once per machine: it writes the three tier profiles to `~/.codex/`, which a clone can't carry.
+For Codex, Antigravity or Windsurf, preview user-level changes with `ktb init --dry-run`. Run `ktb init --yes` once per machine to apply them.
 
-An engineer on a host the repo doesn't have yet runs `ktb init --host copilot` (or `claude`, `codex`, `zcode`, `opencode`) and commits the result: a `[tiers.copilot]` table appended to `ktesio.toml`, and that host's agent files and MCP entry.
+An engineer on a host the repo doesn't have yet runs `ktb init --host copilot` (substitute the [host key](@/docs/hosts.md)) and commits the result: a `[tiers.copilot]` table appended to `ktesio.toml`, and that host's agent files and MCP entry.
 
 ## Review records in pull requests
 
@@ -73,7 +76,7 @@ What can still clash is the meaning. If two branches each record a decision with
 | `[guard]` | which tags always ask a person, and how far an assumption may run |
 | `[run]` | the spend cap of a goal run |
 
-The default tiers for Codex, Copilot CLI, ZCode and OpenCode use `model = "default"`, the host's own model, so no machine-specific model name is committed. Pin a model per tier when the team wants the same one everywhere.
+The default tiers for hosts other than Claude Code use `model = "default"`, the host's own model, so no machine-specific model name is committed. Pin a model per tier when the team wants the same one everywhere.
 
 An unknown key in `ktesio.toml` is an error. A key that a newer `ktb` understands stops an older one, which is one more reason to pin the version. Records are read more loosely: once `.ktesio/installed` names the newer `ktb`, an older one reads its records without the parts it does not know, and does not restate them (see [Records a newer ktb wrote](@/docs/records.md#records-a-newer-ktb-wrote)).
 
@@ -104,6 +107,13 @@ Records your teammates merged need nothing more. The next pack includes the ones
 Clean clones at the same commit share acceptance checks, test citations, commit trailers and status tags. Local edits and unfinished plans can change the answer. An uncommitted citation on an open or stopped plan cannot finish a goal. A running verification, a stopped slice or a cap question belongs to this checkout. See [What's left and what's next](@/docs/status.md#what-s-left-and-what-s-next).
 
 A record has no owner. `next` can name the same intent for two engineers, so agree who builds what in your tracker. An intent's `ref` holds the tracker reference.
+
+For GitHub Issues, link an intent with a `ref` such as `#42`. Check the repository first. The [tracker command](@/docs/cli.md#tracker) uses the issue number in the selected repo. With an authenticated GitHub CLI, preview the direction you need and review the changes before removing `--dry-run`.
+
+```sh
+ktb tracker pull --repo owner/repo --dry-run  # issue status to local intents
+ktb tracker push --repo owner/repo --dry-run  # local status to GitHub
+```
 
 ## Share what routing learned
 

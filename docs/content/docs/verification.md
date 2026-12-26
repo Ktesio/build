@@ -53,6 +53,8 @@ After the checks pass, a commit held over changes it would leave out also answer
 
 A `[verify]` command written as `{ run = "…", paths = […] }` ([Commands with paths](@/docs/configuration.md#commands-with-paths)) runs when a file that differs from HEAD is under one of its paths. Every change in the tree counts, not only the task's own: new and deleted files, the old place of a renamed one, and another session's edits.
 
+Set `graph = true` on a command or under `[verify]` to include files that depend on a changed file, even through intermediate imports. For example, a change to a shared parser can trigger a check scoped to its callers in `web/`. Run `ktb sync` to keep the graph current. If the graph is missing or stale, all commands that use it run.
+
 All commands run, whatever their paths, when:
 
 - the task has no changes, such as a `check` task after a merge;
@@ -65,11 +67,26 @@ Verify looks at the change on top of HEAD. A commit made by hand without its che
 
 ## How commands run
 
+By default commands run in sequence. Set `parallel = true` under `[verify]` when checks can run independently. Results still appear in command order. Keep the default if one command uses another’s output or both write to the same directory. This setting is separate from [running tasks in parallel](@/docs/run.md).
+
 Each command runs through `sh` in the repo root, with `[verify] env` added to its environment, no stdin and its own process group, so a timeout (`[verify] timeout_s`) ends everything it started.
 
 That group never sees the terminal's Ctrl-C, so `ktb` passes it on. Ctrl-C, SIGTERM or SIGHUP while a check runs kills the check's whole group, and `ktb` exits with 128 plus the signal (130 for Ctrl-C). Under `ktb run`, the run records no outcome for that attempt and settles its own state before it exits (see [Run](@/docs/run.md#when-an-attempt-goes-wrong)). Over MCP, a client that closes stdin while a check runs has the same effect: the server kills the group and exits 129. A client that sends `notifications/cancelled` for a running `verify` gets its check's group killed too, and the verify replies with a cancelled error instead of an outcome and commits nothing (see [Hosts](@/docs/hosts.md)). A check that passed keeps what it left running in the background. With `[verify] detach = false` only the check's shell is killed, so what it started may run on. Windows has no process groups: there a timeout, a cancel, or a client that closes stdin, ends the check's whole process tree with `taskkill /T /F`, whatever `detach` says. A signal `ktb` was started ignoring, as under `nohup`, stays ignored.
 
 If a check passes in your shell and fails here, set `[verify] detach = false`. The command then runs in `ktb`'s process group, with the terminal as stdin when `ktb` has one.
+
+## Report drift in GitHub Actions
+
+After checkout, add this step to a job with `ktb` on its path. It writes the [check report](@/docs/cli.md#check) to the job summary without posting a comment.
+
+```yaml
+- uses: Ktesio/build/.github/actions/ktb-check@v0.0.40
+  with:
+    comment-pr: "false"
+    scope: all
+```
+
+Use `scope: touched` for the default scope. To update a pull request comment, enable `comment-pr` and give the job a token with permission to comment. For a local preview, run `ktb check --scope all --format markdown`.
 
 ## Commit rules
 

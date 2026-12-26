@@ -15,7 +15,7 @@ ktb run --intent int-… --max-usd 20      # a whole goal, with a spend cap
 
 ## Run a slice
 
-`ktb run SLICE` drives a planned slice with no model chosen by hand. It also takes a task id, to run that one task, or nothing, to run the newest open slice. For each task, in group order and one at a time, it does the following:
+`ktb run SLICE` drives a planned slice with no model chosen by hand. It also takes a task id, to run that one task, or nothing, to run the newest open slice. By default, it runs tasks one at a time in group order. For each task, it does the following:
 
 1. It builds the prompt from the task and its context pack. This happens in code, with no model call.
 2. It runs the task on its tier through the host's CLI.
@@ -34,7 +34,9 @@ Suppose B depends on A and C depends on B. After A stops, the preview shows A as
 
 `--host H` picks the host, in place of `[run] host` or the host in use. With no `--host`, no `[run] host` and no host session, the run uses the first host, alphabetically, among the hosts under `[tiers]` in `ktesio.toml` that can run headless, else the first of them. A repo with opencode and zcode tiers therefore runs on opencode. Set `[run] host` to choose another.
 
-Pass `--parallel` (or set `[run] parallel = true`) to run independent tasks in the same dependency group concurrently in ephemeral isolated git worktrees under `.ktesio/cache/worktrees/`. Passing commits are merged onto the main checkout in deterministic task order, a failed or conflicting task stops without leaving partial state on the main checkout, and every ephemeral worktree is removed when the group finishes. Without `--parallel`, headless runs start one task at a time.
+Use `ktb run SLICE --parallel` or set `parallel = true` under `[run]` to run independent tasks in the same group at once. Start with a commit and a clean tracked tree. If tracked files have pending changes or fewer than two tasks are ready, the group runs sequentially.
+
+Each parallel task gets its own Git worktree under `.ktesio/cache/worktrees/`. Ktesio Build applies passing commits to your checkout in task order and removes the temporary worktrees when the group finishes. To run checks within one task concurrently, see [Verification](@/docs/verification.md#how-commands-run).
 
 One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/cache/run.lock` while it runs, so a second one in the same checkout exits at once with code 3 and names the pid of the run that holds it. The system lets go of the lock when that `ktb` exits, even when it crashes or is killed, so there is never a lock to remove by hand. A goal run takes no run lock itself: the `ktb run` its session starts does. `--dry-run` starts nothing and takes none. To run two slices side by side, use two worktrees.
 
@@ -59,7 +61,7 @@ A relative `CODEX_HOME` resolves from the directory where you invoke `ktb`. If y
 
 A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_TIER`, `KTESIO_MODEL`, `KTESIO_EFFORT` and `KTESIO_TASK` set. It reports usage with a stdout line `ktesio-usage: TOKENS [USD]`.
 
-Claude Code and Codex get the prompt on stdin, Copilot, ZCode and OpenCode as an argument. A prompt over 96 KiB (16 KiB on Windows) is too long for that on some systems, so Copilot and OpenCode then get it on stdin too, and ZCode is told to read it from `.ktesio/cache/prompt-<pid>.md`, which is removed when the call ends.
+Claude Code and Codex get the prompt on stdin, while Copilot, ZCode, OpenCode, Gemini CLI and Aider get it as an argument. A prompt over 96 KiB (16 KiB on Windows) is too long for that on some systems, so Copilot and OpenCode then get it on stdin too, and ZCode, Gemini CLI and Aider read it from `.ktesio/cache/prompt-<pid>.md`, which is removed when the call ends.
 
 The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN`, `KTESIO_OPENCODE_BIN`, `KTESIO_GEMINI_BIN` and `KTESIO_AIDER_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
 
@@ -111,12 +113,12 @@ A headless session may not change the machine outside the repo.
 - **Claude Code** runs with a `--disallowedTools` rule, and **Copilot** with a `--deny-tool` rule, for each of these: `sudo`, system package managers (`brew`, `port`, `apt`, `dnf`, `yum`, `pacman`, `snap`), global `npm`, `pnpm`, `yarn`, `pip`, `pipx`, `uv tool`, `cargo`, `go` and `gem` installs, and `rustup`, `mise` or `asdf` global changes.
 - **Codex** runs in its `workspace-write` sandbox.
 - **OpenCode** gets the same denied commands as a bash deny rule, in the `OPENCODE_CONFIG_CONTENT` of each run. Its own config and the repo's `.opencode/` stay as they are.
-- **Every host** gets a prompt rule: stop and name a missing tool instead of installing it. A custom `[run] cmd` and ZCode get only this rule.
+- **Every host** gets a prompt rule: stop and name a missing tool instead of installing it. ZCode, Gemini CLI, Aider and a custom `[run] cmd` get only this rule.
 
 The prompt also tells the session not to commit and not to touch `.ktesio/`. `verify` makes the commit.
 
 > [!WARNING]
-> The deny rules exist because a prompt rule alone was not enough: a goal session once ran `brew install` on the machine it ran on. With a custom `[run] cmd`, or on ZCode, the prompt rule is the only guard.
+> The deny rules exist because a prompt rule alone was not enough: a goal session once ran `brew install` on the machine it ran on. Gemini CLI uses `--approval-mode yolo` and Aider uses `--yes-always`. Use a trusted checkout and isolate the environment if the host must stay inside the repo.
 
 ## Run a goal
 
