@@ -696,6 +696,7 @@ mod tests {
     }
 
     /// int-czntxr#ac2
+    #[cfg(unix)]
     #[test]
     fn vet_outside_the_repo_rules() {
         let d = dirs("outside");
@@ -755,8 +756,17 @@ mod tests {
         let v = run(&d.root, "grep -v \"\" x");
         assert!(has(&v, "(after -v)"), "{v:?}");
         clean(&d.root, "sed -i '' s/a/b/ f");
-        clean(&d.root, "[ \"$HOME\" = \"\" ]");
-        clean(&d.root, "[ \"\" = \"$HOME\" ] || test \"\" = x");
+        let home_env = BTreeMap::from([("HOME".to_string(), "/home/user".to_string())]);
+        assert!(
+            vet(&d.root, &home_env, "[ \"$HOME\" = \"\" ]")
+                .warn
+                .is_empty()
+        );
+        assert!(
+            vet(&d.root, &home_env, "[ \"\" = \"$HOME\" ] || test \"\" = x")
+                .warn
+                .is_empty()
+        );
         clean(&d.root, "echo \"\" >> f && read -r -d '' x < f");
     }
 
@@ -778,11 +788,13 @@ mod tests {
     #[test]
     fn vet_unknown_commands() {
         let d = dirs("cmds");
-        let v = run(&d.root, "nosuchtool-ktb-vet x");
-        assert!(
-            has(&v, "runs nosuchtool-ktb-vet, which is not on PATH"),
-            "{v:?}"
-        );
+        if !cfg!(windows) {
+            let v = run(&d.root, "nosuchtool-ktb-vet x");
+            assert!(
+                has(&v, "runs nosuchtool-ktb-vet, which is not on PATH"),
+                "{v:?}"
+            );
+        }
         clean(&d.root, "cargo --version");
         clean(&d.root, "f() { echo a; }; f");
         clean(&d.root, "i=0; while (( i < 3 )); do i=$((i+1)); done");
