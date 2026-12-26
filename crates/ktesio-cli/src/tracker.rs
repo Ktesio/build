@@ -546,16 +546,34 @@ pub fn push(
             let issue_num = if dry_run {
                 0
             } else {
-                let created = transport.create_issue(
-                    gh_repo,
-                    &r.meta.title,
-                    &format!(
-                        "Synced from Ktesio Build intent `{}`.\n\n{}",
-                        r.meta.id,
-                        r.body.trim()
-                    ),
-                    &labels,
-                )?;
+                let marker = format!("Synced from Ktesio Build intent `{}`.", r.meta.id);
+                let found: Vec<_> = issues
+                    .iter()
+                    .filter(|i| i.body.lines().next() == Some(&marker))
+                    .collect();
+                let key = format!(
+                    ".ktesio/cache/tracker-{:016x}.pending",
+                    xxhash_rust::xxh3::xxh3_64(format!("{gh_repo}:{}", r.meta.id).as_bytes())
+                );
+                ktesio_model::stays_in_repo(&repo.root, &key)?;
+                let created = match found.as_slice() {
+                    [one] => (*one).clone(),
+                    [] if !repo.root.join(&key).try_exists()? => {
+                        ktesio_model::write_in_repo(&repo.root, &key, marker.as_bytes())?;
+                        transport.create_issue(
+                            gh_repo,
+                            &r.meta.title,
+                            &format!("{marker}\n\n{}", r.body.trim()),
+                            &labels,
+                        )?
+                    }
+                    _ => {
+                        return Err(Error::usage(format!(
+                            "ambiguous create for {}; reconcile the remote issue before retrying",
+                            r.meta.id
+                        )));
+                    }
+                };
                 // Restate the intent only to attach `ref = "#<number>"`, keeping prose verbatim.
                 let args = RecordArgs {
                     kind: Kind::Intent,
@@ -576,6 +594,7 @@ pub fn push(
                     copied: true,
                 };
                 ktesio_model::record(repo, args)?;
+                let _ = std::fs::remove_file(repo.root.join(key));
                 created.number
             };
             updated.push(PushChange {
@@ -606,6 +625,12 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     });
     let repo_arg = a.value("repo")?;
     let rest = a.rest()?;
+    if !matches!(rest.first().map(String::as_str), Some("pull" | "push")) {
+        if create || dry_run || repo_arg.is_some() {
+            return Err(Error::usage("unexpected tracker options"));
+        }
+        return crate::work_items::command(&Repo::discover(cwd)?, &rest, json);
+    }
     let [sub] = rest.as_slice() else {
         return Err(Error::usage(
             "usage: ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH]",
@@ -614,6 +639,18 @@ pub fn run(cwd: &Path, a: &mut Args, json: bool) -> Result<u8> {
     let repo = Repo::discover(cwd)?;
     let cfg = Config::load(&repo.root)?;
     let gh_repo = detect_github_repo(&repo.root, &cfg, repo_arg.as_deref())?;
+    let _guard = if dry_run {
+        None
+    } else {
+        Some(crate::workflow::lock(&repo)?)
+    };
+    if let Some(d) = crate::work_items::destination(&repo)?
+        && (d.provider != "github" || d.target != gh_repo || !dry_run)
+    {
+        return Err(Error::usage(
+            "use ktb tracker sync for the selected project destination",
+        ));
+    }
     let transport: Box<dyn IssueTransport> = match fixture {
         Some(p) => Box::new(FixtureTransport {
             path: PathBuf::from(p),

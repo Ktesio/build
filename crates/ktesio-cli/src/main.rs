@@ -19,6 +19,8 @@ mod tuf;
 mod ui;
 mod update;
 mod upstream;
+mod work_items;
+mod workflow;
 mod worktrees;
 
 use std::io::{IsTerminal, Read, Write};
@@ -831,6 +833,11 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let answer = a.value("answer")?;
             let target = a.rest()?.join(" ");
             let (repo, cfg, mut store) = open(&cwd)?;
+            if !dry_run && answer.is_none() && model::managed(&repo)? {
+                return Err(Error::usage(
+                    "planning and review only here; dispatch scoped actions with ktb workflow execute",
+                ));
+            }
             if let Some(answer) = answer {
                 if intent.is_some()
                     || dry_run
@@ -959,6 +966,24 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 .map_err(|e| after(&format!("closing {slice}"), e))?;
             out.reverted = reverted;
             emit(json, &out, || human_plan(&out))?;
+            0
+        }
+        "verify" if a.has("status") || a.has("acknowledge") => {
+            let repo = Repo::discover(&cwd)?;
+            let ack = a.value("acknowledge")?;
+            if a.flag("status") && ack.is_some() {
+                return Err(Error::usage("choose --status or --acknowledge"));
+            }
+            let rest = a.rest()?;
+            let [task] = rest.as_slice() else {
+                return Err(Error::usage("expected one task"));
+            };
+            let out = if let Some(id) = ack {
+                ktesio_verify::acknowledge(&repo, task, &id)?
+            } else {
+                ktesio_verify::verification_status(&repo, task)?
+            };
+            emit(json, &out, || format!("{out:#}\n"))?;
             0
         }
         "verify" => {
@@ -1214,6 +1239,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             })?;
             0
         }
+        "workflow" => workflow::command(&cwd, &a.rest()?, json)?,
         "tracker" => tracker::run(&cwd, &mut a, json)?,
         other => {
             return Err(Error::usage(format!(
@@ -1465,6 +1491,9 @@ fn tiers_line(t: &model::Tiers) -> String {
 
 fn human_status(s: &model::StatusOut) -> String {
     let mut o = String::new();
+    if let Some(q) = &s.work_items {
+        o.push_str(&format!("tracker   {q}\n"));
+    }
     for (h, t) in &s.tiers {
         let here = if s.host.as_deref() == Some(h) {
             " (here)"

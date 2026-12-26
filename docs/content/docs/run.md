@@ -6,6 +6,8 @@ extra:
   group: "guides"
 ---
 
+Once a project chooses a tracker or none, use [controlled execution](@/docs/workflow.md). Direct headless runs remain available for previews and existing projects without this setup.
+
 `ktb run` builds without a person in the session. Use `ktb run SLICE` to finish a planned slice headless, and `ktb run --intent GOAL` to build every unfinished intent under a goal. Read this page before you leave a run unattended.
 
 ```sh
@@ -127,7 +129,7 @@ The prompt also tells the session not to commit and not to touch `.ktesio/`. `ve
 The run works through every unfinished intent under the goal, in the order `status` would pick them. Each intent gets one fresh headless host session on `[run] goal_tier` (`balanced` by default), so context never piles up across intents. That session follows the unattended path of `ktb-build`:
 
 1. `ktb pack`;
-2. `ktb plan`, taking each recommended answer and recording it as a decision tagged `unattended`;
+2. `ktb plan`, leaving unresolved choices open and stopping affected tasks;
 3. `ktb run <slice>`, which runs, verifies and commits each task.
 
 Progress is worked out again from records and git after each session. Running the same command again resumes at the first unfinished intent.

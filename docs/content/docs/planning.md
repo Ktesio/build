@@ -162,13 +162,13 @@ The cost and the call's `confidence` set the policy. A confidence of 0.7 or more
 | --- | --- | --- |
 | `assume` | confident | plan records an assumption with a leash, and the tasks build on it |
 | `probe` | unsure and cheap | the model reads the code, the graph and past decisions first |
-| `ask` | unsure and costly, user-facing copy, or a tag in `[guard] always_ask` | the call goes on the card |
+| `ask` | explicit direction or risk, unsure and costly, user-facing copy, or a tag in `[guard] always_ask` | the call goes on the card |
 | `settled` | an active decision or contract already answers it | plan cites that record, and nothing is asked |
 
 Two details:
 
 - A confident, costly call that more tasks in this slice build on than its leash allows is asked instead of assumed. The run would pause on it anyway, and asking with the other questions is cheaper.
-- A call is `settled` when an active record's `subject` is named in the call's text, or when the record covers the call's files and shares at least half of its words.
+- For explicit directions, risks and calls with a subject, settlement requires an active matching subject in scope. For other calls, a call is `settled` when an active record's `subject` is named in the call's text, or when the record covers the call's files and shares at least half of its words.
 
 ### The leash
 
@@ -187,15 +187,19 @@ When the leash is spent, `verify` pauses only the tasks that build on that assum
 
 Asks reach you as one card with lettered options, so you answer once per slice. `plan` renders the card. The host shows it exactly as given.
 
-The card holds every ask that copy or `always_ask` requires, then the costliest of the others, up to 3 in all. It passes 3 only when the required ones alone do. The rest wait as `question` records, listed in the reply's `ledger`, and the card names them.
+All open choices appear together, grouped by topic with remaining counts. Give each call a clear `context`, `recommend` and `why_now`. The same question can gate several tasks. Missing answers pause those tasks across restarts. Re-plan the same slice after recording answers. An explicit direction change or risk requires an answer even at high confidence.
+
+Send a triage verdict with the original task ID and any nested calls, for example `{"slice":"slc-4k2m9p","triage":[{"task":"tsk-aaaaaa","tier":"balanced","effort":"medium","kind":"fix","calls":[{"text":"Keep guest checkout?","direction":true,"risk":false,"recommend":"Keep guest checkout"}]}]}`. Empty calls work too. Calls default to that task.
 
 An example card:
 
 ```text
 Before I build (slc-4k2m9p), 1 question:
+[Plan] 1 of 1 · 0 left after this
 1. Who pays the fee: sender or receiver?
    a) sender (recommended)
    b) receiver
+   The next dependent task needs this answer.
    why it matters: hard to undo (money); a direction call (scope or user-facing behaviour)
 Reply with letters ("1a 2b"), or "ok" for every recommended answer.
 ```
@@ -204,4 +208,4 @@ A call's `recommend` must be one of its `options`, word for word, when it gives 
 
 Each ask returns a `subject`. Record the answer as a decision with that subject, then plan again with the same `slice`. The next plan counts the call as `settled`. A second feature reuses the first one's choices this way, without being told.
 
-With nobody there to answer, as in a goal run, the session takes each recommended option and records it as a decision tagged `unattended`.
+With nobody there to answer, keep the choices open. Recommendations and unattended records cannot grant approval.

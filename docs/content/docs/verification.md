@@ -335,3 +335,7 @@ git log --grep "Ktesio-Assumption: asm-…"
 ```
 
 `ktb accept` and the rest of settling are in [Status, digest and settling](@/docs/status.md#accept-or-reject-an-assumption).
+
+## Lost replies
+
+Use [verification receipts](@/docs/verification-recovery.md) before starting a second attempt.

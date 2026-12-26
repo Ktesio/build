@@ -810,6 +810,17 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     }
     let (runner, host) = runner(cfg, a.host.as_deref())?;
     let only: Option<&str> = a.target.starts_with("tsk-").then_some(a.target.as_str());
+    if !a.dry_run {
+        for row in all.iter().filter(|row| only.is_none_or(|id| id == row.id)) {
+            let receipt = ktesio_verify::verification_status(repo, &row.id)?;
+            if matches!(receipt["state"].as_str(), Some("running" | "unknown")) {
+                return Err(Error::usage(format!(
+                    "unresolved verification for {}. Inspect ktb verify {} --status before starting a worker",
+                    row.id, row.id
+                )));
+            }
+        }
+    }
     let mut out = RunOut {
         slice: slice.clone(),
         runner: runner.key().into(),
@@ -898,6 +909,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     pre_done.push((row.idx, tr));
                     continue;
                 };
+                if !a.dry_run {
+                    ktesio_guard::check_questions(store, &t)?;
+                }
                 if let Some(why) = ktesio_verify::leash_block(store, &records, &t)? {
                     tr.status = "paused".into();
                     tr.attempts.push(Attempt {

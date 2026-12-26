@@ -5,6 +5,8 @@ description: "Update the Ktesio Build index after edits, a pull or a branch swit
 
 # ktb-sync
 
+Follow `ktb-workflow` for current scope, grouped questions, controlled writes and tracker reconciliation.
+
 1. Call the ktesio `sync` tool, or run `ktb sync --json` if the tool is missing. It costs no model tokens: only changed files are parsed.
 2. Read the reply:
    - `affected`: records whose `paths` cover code that just changed. List their ids in one line and offer `ktb recall <ids> --full` to review them. If one no longer matches the code, supersede it with `record` (never edit the old file).

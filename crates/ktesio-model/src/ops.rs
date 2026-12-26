@@ -11,10 +11,81 @@ use crate::config::{Config, Tiers};
 use crate::error::{Error, Result};
 use crate::record::{KTESIO_DIR, Kind, Meta, Record, Repo, heads};
 
+pub const TRACKER_CHOICE: &str = ".ktesio/work-items.json";
+pub const TRACKER_QUEUE: &str = ".ktesio/cache/work-items.json";
+
+fn work_item_status(root: &std::path::Path) -> Result<Option<serde_json::Value>> {
+    let read = |path: &str| -> Result<Option<serde_json::Value>> {
+        crate::stays_in_repo(root, path)?;
+        match fs::read(root.join(path)) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map(Some)
+                .map_err(|e| Error::env(format!("{path}: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let Some(choice) = read(TRACKER_CHOICE)? else {
+        return Ok(None);
+    };
+    let queue = read(TRACKER_QUEUE)?.unwrap_or_default();
+    let pending = queue["pending"].as_array().map_or(0, Vec::len);
+    Ok(Some(
+        serde_json::json!({"provider":choice["provider"],"target":choice["target"],"pending":pending,"last_confirmed":queue["last_confirmed"],"next":if choice["provider"]=="none"{"no external tracker"}else if pending>0{"ktb tracker sync"}else{"check the linked item on resume"}}),
+    ))
+}
+
+pub fn managed(repo: &Repo) -> Result<bool> {
+    crate::stays_in_repo(&repo.root, TRACKER_CHOICE)?;
+    Ok(repo.root.join(TRACKER_CHOICE).try_exists()?
+        || std::env::var_os("KTESIO_CONTROL_DIR").is_some())
+}
+
+/// In managed projects only the runner holding the matching single-use
+/// action can launch checks. The host must isolate its account and environment.
+pub fn controlled_verify(repo: &Repo, task: &str) -> Result<()> {
+    if !managed(repo)? {
+        return Ok(());
+    }
+    let denied = || {
+        Error::usage(
+            "verification needs a controlled runner; use ktb workflow inspect then execute the approved verify action",
+        )
+    };
+    let dir = std::env::var_os("KTESIO_CONTROL_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(denied)?
+        .canonicalize()?;
+    let id = std::env::var("KTESIO_ACTIVE_ACTION").map_err(|_| denied())?;
+    if dir.starts_with(repo.root.canonicalize()?)
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !crate::lock_held(&dir.join("lock"))
+    {
+        return Err(denied());
+    }
+    let info: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(format!("action-{id}.json")))?)
+            .map_err(|_| denied())?;
+    let r = &info["request"];
+    if info["state"] != "pending"
+        || r["action"] != "verify"
+        || r["snapshot"]["task"]["id"] != task
+        || r["snapshot"]["root"] != serde_json::json!(repo.root.canonicalize()?)
+        || r["snapshot"]["head"] != crate::resolve_head(&repo.root)?.unwrap_or_default()
+    {
+        return Err(denied());
+    }
+    fs::File::create_new(dir.join(format!("verify-{id}.used"))).map_err(|_| denied())?;
+    Ok(())
+}
+
 const LINE_MAX: usize = 120;
 
 #[derive(Debug, Serialize)]
 pub struct StatusOut {
+    /// The project choice and the last confirmed state, never queued evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_items: Option<serde_json::Value>,
     /// The host making the call, when known.
     pub host: Option<String>,
     /// Tier map for `host`, or for every configured host when unknown.
@@ -100,7 +171,8 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
     let loaded = repo.load_for_status()?;
     let open = Open {
         assumptions: loaded.open_assumptions,
-        questions: loaded.open_questions,
+        questions: loaded.open_questions
+            + a.slices.iter().map(|s| s.questions.len()).sum::<usize>(),
     };
     let records = loaded.records;
     let bad = loaded.bad;
@@ -132,7 +204,39 @@ pub fn status(repo: &Repo, cfg: &Config, host: Option<&str>, a: StatusArgs) -> R
             .why
             .push_str("; an open slice may be missing, as the run state could not be read");
     }
+    if a.ask.is_none()
+        && a.run_state.is_none()
+        && let Some(s) = a
+            .slices
+            .iter()
+            .find(|s| !s.questions.is_empty() && !s.stranded)
+    {
+        p.next.action = "resolve outstanding decisions".into();
+        p.next.cmd = format!("printf '%s' '{{\"slice\":\"{}\"}}' | ktb plan --json", s.id);
+        p.next.why = format!(
+            "{} questions on {}. Ask the user before dependent work.",
+            s.questions.len(),
+            s.id
+        );
+    }
+    // Status stays usable for diagnosis, even when a link leaves the checkout.
+    let work_items = work_item_status(&repo.root)
+        .unwrap_or_else(|e| Some(serde_json::json!({"state":"unavailable","next":e.to_string()})));
+    if let Some(items) = &work_items
+        && p.next.cmd.starts_with("ktb run ")
+    {
+        if items["pending"].as_u64().unwrap_or_default() > 0 {
+            p.next.action = "reconcile queued work before dependent actions".into();
+            p.next.cmd = "ktb tracker sync".into();
+        } else {
+            p.next.action = "inspect the plan in the controlled runner".into();
+            p.next.cmd = "ktb tracker status".into();
+        }
+        p.next.why =
+            "Check the destination, then use ktb workflow inspect TASK for the active task.".into();
+    }
     Ok(StatusOut {
+        work_items,
         run_state: a.run_state,
         host: host.map(str::to_string),
         tiers,

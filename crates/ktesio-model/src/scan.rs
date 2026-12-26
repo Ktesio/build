@@ -1455,10 +1455,11 @@ mod tests {
             // Old blobs are not kept: only those the index holds.
             assert!(!cache_ids(&root).contains(&blob_id(&root, "HEAD~2:src/f1.rs")));
             assert!(cache_ids(&root).contains(&blob_id(&root, "HEAD:src/f5.rs")));
+            // Only the shared-cache probe above recreated the file.
+            std::fs::remove_file(root.join(CACHE)).unwrap();
         }
 
         // Warm from the work tree: revisions grep only what changed.
-        std::fs::remove_file(root.join(CACHE)).unwrap();
         tracked(&root, PATS, SKIP).unwrap();
         if counted {
             // Nothing changed; git reads no symlink.

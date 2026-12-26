@@ -91,7 +91,7 @@ impl From<usize> for TaskRef {
     }
 }
 
-/// At most this many questions reach the person per slice.
+/// Suggested maximum per topic. All unresolved topics reach the same card.
 pub const MAX_ASKS: usize = 3;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -130,6 +130,12 @@ pub struct TaskIn {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallIn {
+    #[serde(default)]
+    pub risk: bool,
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub why_now: String,
     pub text: String,
     /// How sure the planner is of its answer, 0..1.
     #[serde(default)]
@@ -178,6 +184,8 @@ fn direction<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TriageIn {
+    #[serde(default)]
+    pub calls: Vec<CallIn>,
     pub task: TaskRef,
     pub tier: String,
     #[serde(default)]
@@ -708,6 +716,51 @@ pub fn plan(
         position(&a.tasks, &keep, &old, r, a.tasks.len())
             .ok_or_else(|| Error::usage(format!("{what}: {} is not a task of this plan", show(r))))
     };
+    // Bind nested calls before scoring, including a verdict on a slice-only replan.
+    for verdict in &a.triage {
+        for mut call in verdict.calls.clone() {
+            if call.depends.is_empty() {
+                call.depends.push(verdict.task.clone());
+            }
+            a.calls.push(call);
+        }
+    }
+    let previous = batch(store, &slice)?;
+    for mut c in previous.open.iter().chain(&previous.answered).cloned() {
+        let all = c.depends.is_empty();
+        c.depends.retain(|r| at(r, "pending").is_ok());
+        if all || !c.depends.is_empty() {
+            a.calls.push(c);
+        }
+    }
+    let mut unique: Vec<CallIn> = Vec::new();
+    for c in std::mem::take(&mut a.calls) {
+        if let Some(old) = unique
+            .iter_mut()
+            .find(|x| x.text.trim() == c.text.trim() && x.subject.trim() == c.subject.trim())
+        {
+            if old.depends.is_empty() || c.depends.is_empty() {
+                old.depends.clear();
+            } else {
+                for d in c.depends {
+                    if !old.depends.contains(&d) {
+                        old.depends.push(d);
+                    }
+                }
+            }
+            old.risk |= c.risk;
+            old.direction |= c.direction;
+            for tag in c.tags {
+                if !old.tags.contains(&tag) {
+                    old.tags.push(tag);
+                }
+            }
+            old.confidence = old.confidence.min(c.confidence);
+        } else {
+            unique.push(c);
+        }
+    }
+    a.calls = unique;
     let call_deps: Vec<Vec<usize>> = a
         .calls
         .iter()
@@ -846,12 +899,13 @@ pub fn plan(
     let mut calls = Vec::new();
     let mut asks: Vec<(usize, &CallIn, CallScore)> = Vec::new();
     let mut task_asms: HashMap<usize, Vec<String>> = HashMap::new();
-    let mut ledger = Vec::new();
+    let ledger = Vec::new();
     let settled_by: Vec<&Record> = records
         .iter()
         .filter(|r| {
             matches!(r.meta.kind, Kind::Decision | Kind::Contract)
                 && !gone.contains(r.meta.id.as_str())
+                && !r.meta.tags.iter().any(|t| t == "unattended")
         })
         .collect();
     for (ci, c) in a.calls.iter().enumerate() {
@@ -868,7 +922,24 @@ pub fn plan(
         let mut tags: BTreeSet<String> = tags_for(cfg, &rec_tags, &files);
         tags.extend(c.tags.iter().cloned());
         let mut sc = score_call(cfg, c, gated.len(), &tags);
-        if let Some(d) = settled(&settled_by, &c.text, &files) {
+        let answer = if !c.subject.trim().is_empty() || c.direction || c.risk {
+            let key = if c.subject.trim().is_empty() {
+                subject_of(&c.text)
+            } else {
+                c.subject.trim().to_owned()
+            };
+            settled_by.iter().copied().find(|d| {
+                !key.is_empty()
+                    && d.meta.subject == key
+                    && (d.meta.paths.is_empty()
+                        || files
+                            .iter()
+                            .any(|f| d.meta.paths.iter().any(|p| path_matches(p, f))))
+            })
+        } else {
+            settled(&settled_by, &c.text, &files)
+        };
+        if let Some(d) = answer {
             sc.policy = Policy::Settled;
             sc.why
                 .push(format!("settled by {} ({})", d.meta.id, d.meta.title));
@@ -955,35 +1026,26 @@ pub fn plan(
         }
         calls.push(out);
     }
-    // Asks the repo or the copy rule requires always reach the card. The
-    // costliest of the rest fill it up to MAX_ASKS; the others wait in the
-    // ledger, and the card names them.
-    asks.sort_by(|x, y| y.2.weight.cmp(&x.2.weight).then(x.0.cmp(&y.0)));
-    let mut room = MAX_ASKS.saturating_sub(asks.iter().filter(|x| x.2.must).count());
-    let mut card_items = Vec::new();
-    let mut later = Vec::new();
-    for (ci, c, sc) in &asks {
-        if sc.must || room > 0 {
-            room -= usize::from(!sc.must);
-            card_items.push((*c, sc.clone()));
-        } else {
-            let r = ktesio_model::record(
-                repo,
-                RecordArgs {
-                    kind: Kind::Question,
-                    title: clip_title(&c.text),
-                    body: format!("{}\n\nRecommended: {}", c.text, c.recommend),
-                    links: link_intent(&a.intent),
-                    tags: c.tags.clone(),
-                    ..Default::default()
-                },
-            )?;
-            calls[*ci].id = r.id.clone();
-            later.push((r.id.clone(), clip_title(&c.text)));
-            ledger.push(r.id);
-        }
+    // Keep every unresolved choice in the same batch, ordered by topic and impact.
+    asks.sort_by_key(|(i, c, sc)| {
+        (
+            std::cmp::Reverse(sc.must),
+            c.tags.first().cloned(),
+            std::cmp::Reverse(sc.weight),
+            *i,
+        )
+    });
+    let card_items: Vec<_> = asks.iter().map(|(_, c, sc)| (*c, sc.clone())).collect();
+    let mut card = render_card(&slice, &card_items, &[]);
+    let answered = calls.iter().filter(|c| c.policy == Policy::Settled).count();
+    if !card.is_empty() {
+        let header = format!(
+            "{} total · {answered} answered · {} remaining\n",
+            asks.len() + answered,
+            asks.len()
+        );
+        card.insert_str(card.find('\n').map_or(0, |i| i + 1), &header);
     }
-    let card = render_card(&slice, &card_items, &later);
 
     // --- Tasks: route, then how each tier runs on this host.
     let grp = groups(&a.tasks, &deps);
@@ -1330,8 +1392,8 @@ pub fn plan(
                         o.status.clone()
                     },
                     if fresh { 0 } else { o.attempts },
-                    // Without calls there is nothing new to build on.
-                    if a.calls.is_empty() {
+                    // Replaying questions alone must not release an existing leash.
+                    if a.calls.is_empty() || (!changed && planned_asms.is_empty()) {
                         o.asms.clone()
                     } else {
                         planned_asms
@@ -1405,6 +1467,40 @@ pub fn plan(
             tags: tags.into_iter().collect(),
             why: r.why,
         });
+    }
+    if json(&batch(store, &slice)?) != json(&previous) {
+        return Err(Error::usage(
+            "the questions changed during planning; re-plan the slice",
+        ));
+    }
+    let mut outstanding = QuestionBatch::default();
+    for (i, call) in calls.iter().enumerate() {
+        if !matches!(call.policy, Policy::Ask | Policy::Settled) {
+            continue;
+        }
+        let mut item = a.calls[i].clone();
+        let mut ids = Vec::new();
+        for &idx in &call_deps[i] {
+            let id = TaskRef::Id(tasks[idx].id.clone());
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        item.depends = ids;
+        if call.policy == Policy::Ask {
+            outstanding.open.push(item);
+        } else {
+            outstanding.answered.push(item);
+        }
+    }
+    tx.execute("DELETE FROM pending_calls WHERE slice=?1", [&slice])
+        .map_err(st)?;
+    if !outstanding.open.is_empty() {
+        tx.execute(
+            "INSERT INTO pending_calls(slice,body) VALUES(?1,?2)",
+            params![slice, json(&outstanding)],
+        )
+        .map_err(st)?;
     }
     // A re-plan that adds work opens the slice again; one that leaves
     // nothing to do leaves it finished.
@@ -1845,12 +1941,22 @@ fn same_plan(store: &Store, intent: &str, tasks: &[TaskIn]) -> Result<Option<Str
 /// A subject for a call: its first content words, in order. `settled` then
 /// finds every one of them in the call's text.
 fn subject_of(text: &str) -> String {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
+    let words = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .map(|w| w.to_ascii_lowercase())
         .filter(|w| w.len() >= 3 && !ktesio_store::STOP.contains(&w.as_str()))
         .take(6)
         .collect::<Vec<_>>()
-        .join("-")
+        .join("-");
+    if words.is_empty() {
+        // Keep the key portable for non-Latin questions and short labels.
+        let key = text.trim().bytes().fold(0xcbf29ce484222325u64, |n, b| {
+            (n ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        format!("choice-{key:016x}")
+    } else {
+        words
+    }
 }
 
 fn words(s: &str) -> BTreeSet<String> {
@@ -1952,6 +2058,18 @@ pub fn render_card(
         if items.len() == 1 { "" } else { "s" }
     );
     for (n, (c, sc)) in items.iter().enumerate() {
+        let topic = c.tags.first().map_or("Plan", String::as_str);
+        s.push_str(&format!(
+            "[{topic}] {} of {} · {} left after this\n",
+            n + 1,
+            items.len(),
+            items.len() - n - 1
+        ));
+        if !c.context.trim().is_empty() {
+            s.push_str(&format!("   {}\n", c.context));
+        } else {
+            s.push_str(&format!("   This choice blocks work on {slice}.\n"));
+        }
         s.push_str(&format!("{}. {}\n", n + 1, c.text.trim()));
         // With options, `plan` has checked the recommendation is one of them.
         // The recommended answer is listed first as a), the rest in order.
@@ -1973,6 +2091,14 @@ pub fn render_card(
             };
             s.push_str(&format!("   {letter}) {o}{rec}\n"));
         }
+        if rec_t.is_empty() {
+            s.push_str("   Recommended: keep the current scope and pause affected work until you decide.\n");
+        }
+        if !c.why_now.is_empty() {
+            s.push_str(&format!("   Why now: {}\n", c.why_now));
+        } else {
+            s.push_str("   The next dependent task needs this answer.\n");
+        }
         let mut why: Vec<&str> = Vec::with_capacity(sc.why.len());
         for w in &sc.why {
             if !why.contains(&w.as_str()) {
@@ -1983,7 +2109,11 @@ pub fn render_card(
             s.push_str(&format!("   why it matters: {}\n", why.join("; ")));
         }
     }
-    s.push_str("Reply with letters (\"1a 2b\"), or \"ok\" for every recommended answer.\n");
+    if items.iter().all(|(c, _)| !c.recommend.trim().is_empty()) {
+        s.push_str("Reply with letters (\"1a 2b\"), or \"ok\" for every recommended answer.\n");
+    } else {
+        s.push_str("Reply by number. Unanswered questions stay open.\n");
+    }
     if !later.is_empty() {
         s.push_str("Not asked now, kept as open questions:\n");
         for (id, text) in later {
@@ -2071,6 +2201,72 @@ pub struct Task {
     pub verdict: Option<(String, String)>,
 }
 
+// Retain the settled calls until the batch closes. On a partial reply the
+// next session can still show the full counts and recheck superseded answers.
+#[derive(Default, Deserialize, Serialize)]
+struct QuestionBatch {
+    open: Vec<CallIn>,
+    answered: Vec<CallIn>,
+}
+
+pub fn pending(store: &Store, slice: &str) -> Result<Vec<CallIn>> {
+    Ok(batch(store, slice)?.open)
+}
+
+fn batch(store: &Store, slice: &str) -> Result<QuestionBatch> {
+    let raw: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT body FROM pending_calls WHERE slice=?1",
+            [slice],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(st)?;
+    raw.map(|v| serde_json::from_str(&v))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|e| Error::env(format!("cannot read questions for {slice}: {e}")))
+}
+
+pub fn check_questions(store: &Store, task: &Task) -> Result<()> {
+    let calls = pending(store, &task.slice)?;
+    if calls.is_empty() {
+        return Ok(());
+    }
+    // A worker can be addressed directly, bypassing normal group order.
+    let mut query = store
+        .conn
+        .prepare_cached(
+            "WITH RECURSIVE needed(id,depends) AS (
+           SELECT id,depends FROM tasks WHERE id=?1
+           UNION
+           SELECT t.id,t.depends FROM needed n,json_each(n.depends) d
+           JOIN tasks t ON t.slice=?2 AND t.idx=d.value
+         ) SELECT id FROM needed",
+        )
+        .map_err(st)?;
+    let needed = query
+        .query_map(params![task.id, task.slice], |r| r.get::<_, String>(0))
+        .map_err(st)?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()
+        .map_err(st)?;
+    for call in calls {
+        if call.depends.is_empty()
+            || call
+                .depends
+                .iter()
+                .any(|d| matches!(d,TaskRef::Id(id) if needed.contains(id)))
+        {
+            return Err(Error::usage(format!(
+                "{} needs an answer before work: {}. Ask the user, record the decision and re-plan {}",
+                task.id, call.text, task.slice
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn task(store: &Store, id: &str) -> Result<Option<Task>> {
     load_task(store, id, false)
 }
@@ -2114,6 +2310,9 @@ fn load_task(store: &Store, id: &str, execute: bool) -> Result<Option<Task>> {
     let Some(task) = row else {
         return Ok(None);
     };
+    if execute {
+        check_questions(store, &task)?;
+    }
     if execute && task.risk && task.verdict.is_none() && task.status != "done" {
         return Err(Error::usage(format!(
             "{} needs triage before run or verify: submit a verdict for this task with plan on slice {}",
@@ -2164,6 +2363,8 @@ fn slices_conn(
          GROUP BY s.id HAVING sum(t.status!='done') > 0
          ORDER BY s.at DESC"
     ))?;
+    // A read-only status call can still see the previous version's store.
+    let has_calls = conn.table_exists(None, "pending_calls")?;
     q.query_map(args, |r| {
         Ok(ktesio_model::OpenSlice {
             id: r.get(0)?,
@@ -2175,6 +2376,25 @@ fn slices_conn(
             failed: r.get::<_, i64>(6)? as u32,
             refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             paused: r.get(9)?,
+            questions: if has_calls {
+                let body: Option<String> = conn
+                    .query_row(
+                        "SELECT body FROM pending_calls WHERE slice=?1",
+                        [r.get::<_, String>(0)?],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                body.map(|v| serde_json::from_str::<QuestionBatch>(&v))
+                    .transpose()
+                    .map_err(|_| ktesio_store::rusqlite::Error::InvalidQuery)?
+                    .unwrap_or_default()
+                    .open
+                    .into_iter()
+                    .map(|c| c.text)
+                    .collect()
+            } else {
+                Vec::new()
+            },
             verifying: r
                 .get::<_, String>(8)?
                 .split(',')

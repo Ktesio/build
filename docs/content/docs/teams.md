@@ -51,7 +51,7 @@ A record is a Markdown file with TOML front matter, so a pull request shows ever
 - **Check `paths`.** They decide which context packs include the record, and when `ktb check` flags it as stale.
 - **Expect new files, not edits.** A record is never edited once something depends on it. A change of mind is a new record that `supersedes` the old one. Push back on a diff that rewrites an existing record.
 - **Look at the assumptions.** A file under `.ktesio/assumptions/` is a call the agent made without asking. `ktb accept` or `ktb reject` turns it into a decision.
-- **Look for the `unattended` tag.** A goal run takes the recommended answer to each question and records it as a decision tagged `unattended`. Nobody chose those.
+- **Review historical unattended records.** Automated recommendations cannot settle a new choice. Ask for the missing decision.
 - **Treat status tags as claims.** An intent tagged `status-done` counts as done in every clone that pulls it, and a goal run passes over it without building it.
 
 Each planned task's commit carries trailers that name its task, slice, intent and assumptions. See [Commit trailers](@/docs/verification.md#commit-trailers).

@@ -6,8 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use ktesio_guard::{
-    CallIn, CallScore, Cost, MAX_ASKS, PlanArgs, PlanOut, Policy, Signals, TaskIn, TaskRef,
-    kind_of, plan, render_card, route, run_for, signals, tags_for,
+    CallIn, CallScore, Cost, PlanArgs, PlanOut, Policy, Signals, TaskIn, TaskRef, kind_of, plan,
+    render_card, route, run_for, signals, tags_for,
 };
 use ktesio_model::{Config, Kind, RecordArgs, Repo, record};
 use ktesio_store::Store;
@@ -759,7 +759,7 @@ fn a_linked_team_folder_is_skipped_unread() {
 }
 
 #[test]
-fn card_holds_at_most_max_asks_and_ledgers_the_rest() {
+fn card_includes_every_ask_in_one_batch() {
     let t = Tmp::new("card");
     let s = mem();
     let mut cfg = Config::default();
@@ -780,23 +780,11 @@ fn card_holds_at_most_max_asks_and_ledgers_the_rest() {
     );
     let asks = out.calls.iter().filter(|c| c.policy == Policy::Ask).count();
     assert_eq!(asks, 6);
-    // The always-ask call is on the card, plus the costliest of the rest.
-    assert_eq!(out.ledger.len(), 6 - MAX_ASKS);
-    assert!(
-        out.card.starts_with(&format!(
-            "Before I build ({}), {MAX_ASKS} questions:",
-            out.slice
-        )),
-        "{}",
-        out.card
-    );
+    assert!(out.ledger.is_empty());
+    assert!(out.card.contains("6 of 6 · 0 left"));
     assert!(out.card.contains("Charge the card now or later?"));
-    assert!(out.card.contains("Not asked now, kept as open questions:"));
-    for id in &out.ledger {
-        assert!(out.card.contains(id.as_str()));
-        let q = t.repo.get(id).unwrap().unwrap();
-        assert_eq!(q.meta.kind, Kind::Question);
-        assert!(q.body.contains("Recommended: v2"));
+    for i in 0..5 {
+        assert!(out.card.contains(&format!("Which schema version {i}")));
     }
     assert_eq!(out.calls[5].subject, "charge-timing");
     assert!(
@@ -912,15 +900,11 @@ fn render_card_lists_options_and_reasons_once() {
         &[(&c, sc), (&plain, bare)],
         &[("qst-aaaaaa".into(), "Later one".into())],
     );
-    assert_eq!(
-        card,
-        "Before I build (slc-abc), 2 questions:\n\
-         1. Which currency?\n   a) EUR (recommended)\n   b) USD\n   c) GBP\n\
-         \x20  why it matters: hard to undo (currency)\n\
-         2. Name it?\n\
-         Reply with letters (\"1a 2b\"), or \"ok\" for every recommended answer.\n\
-         Not asked now, kept as open questions:\n   qst-aaaaaa Later one\n"
-    );
+    assert!(card.contains("a) EUR (recommended)\n   b) USD\n   c) GBP"));
+    assert_eq!(card.matches("hard to undo").count(), 1);
+    assert!(card.contains("2 of 2 · 0 left"));
+    assert!(card.contains("qst-aaaaaa Later one"));
+    assert!(!card.contains("\"ok\""));
     let one = render_card(
         "slc-1",
         &[(

@@ -1,0 +1,487 @@
+//! Boundary between the unprivileged planner and an operator-owned runner.
+//! The operator controls the environment, approval directory, tool access and
+//! process isolation. No command, credential or executable comes from the plan.
+use crate::work_items::Queue;
+use ktesio_model::{Error, FileLock, Kind, Repo, Result, lock_file, stays_in_repo};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::fs::{self, File};
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub fn lock(repo: &Repo) -> Result<FileLock> {
+    let p = ".ktesio/cache/workflow.lock";
+    stays_in_repo(&repo.root, p)?;
+    lock_file(&repo.root.join(p), Duration::ZERO)?
+        .ok_or_else(|| Error::usage("another workflow action is in progress; wait for its receipt"))
+}
+fn control(repo: &Repo) -> Result<PathBuf> {
+    let path = std::env::var_os("KTESIO_CONTROL_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Error::usage(
+                "planning and review only; hand off to a controlled runner with KTESIO_CONTROL_DIR",
+            )
+        })?;
+    if !path.is_absolute() || path.canonicalize()?.starts_with(repo.root.canonicalize()?) {
+        return Err(Error::usage(
+            "control directory must be absolute and outside the checkout",
+        ));
+    }
+    Ok(path.canonicalize()?)
+}
+
+struct Exchange(PathBuf);
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn exchange(dir: &Path) -> Result<(Exchange, File)> {
+    let p = dir.join(ktesio_model::new_id("io"));
+    let file = File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&p)?;
+    Ok((Exchange(p), file))
+}
+
+/// Bound both waiting and the reply. A dropped reply is never success.
+pub fn invoke(repo: &Repo, verb: &str, input: &Value, seconds: u64) -> Result<Value> {
+    let dir = control(repo)?;
+    let runner = dir.join(if cfg!(windows) {
+        "runner.exe"
+    } else {
+        "runner"
+    });
+    if !runner.canonicalize()?.starts_with(&dir) {
+        return Err(Error::usage(
+            "runner must live inside the control directory",
+        ));
+    }
+    let (_in, mut request) = exchange(&dir)?;
+    let (_out, mut reply) = exchange(&dir)?;
+    request.write_all(input.to_string().as_bytes())?;
+    request.rewind()?;
+    let mut cmd = Command::new(runner);
+    cmd.arg(verb)
+        .current_dir(&dir)
+        .stdin(request)
+        .stdout(reply.try_clone()?)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                return Err(Error::env(
+                    "runner failed; inspect the operation before retrying",
+                ));
+            }
+            break;
+        }
+        if start.elapsed() >= Duration::from_secs(seconds) || reply.metadata()?.len() > 65536 {
+            #[cfg(unix)]
+            ktesio_model::signal::kill(-(child.id() as i32), 9);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::env(
+                "runner exceeded its time or response limit; reconcile before retrying",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if reply.metadata()?.len() > 65536 {
+        return Err(Error::env("oversize runner response"));
+    }
+    reply.rewind()?;
+    serde_json::from_reader(reply.take(65536))
+        .map_err(|_| Error::env("invalid runner response; reconcile before retrying"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    id: String,
+    snapshot: Value,
+    action: String,
+    target: String,
+    reason: String,
+    expires: u64,
+    seconds: u64,
+    tokens: u64,
+    limit: u64,
+    reserve: u64,
+    #[serde(default)]
+    independent: bool,
+    #[serde(default)]
+    deployment: Option<Deployment>,
+    #[serde(default)]
+    research: Option<Research>,
+}
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Deployment {
+    environment: String,
+    method: String,
+    effect: String,
+    rollback: String,
+    approval: String,
+}
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Research {
+    decision: String,
+    check: String,
+    stop: String,
+}
+
+fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Result<Value> {
+    let task = ktesio_guard::task(store, id)?
+        .ok_or_else(|| Error::usage("unknown task; re-plan in the active checkout"))?;
+    let (records, invalid) = repo.load(&Kind::ALL)?;
+    if !invalid.is_empty() {
+        return Err(Error::usage("invalid project records; run ktb check --all"));
+    }
+    let superseded: std::collections::BTreeSet<_> =
+        records.iter().flat_map(|r| &r.meta.supersedes).collect();
+    if task.intent.is_empty()
+        || superseded.contains(&task.intent)
+        || !records
+            .iter()
+            .any(|r| r.meta.id == task.intent && r.meta.kind == Kind::Intent)
+    {
+        return Err(Error::usage(
+            "missing or superseded goal; sync and re-plan before acting",
+        ));
+    }
+    let mut inputs = Vec::new();
+    let mut blockers = Vec::new();
+    for r in &records {
+        if superseded.contains(&r.meta.id) {
+            continue;
+        }
+        if r.meta.kind == Kind::Question
+            && (r.meta.links.is_empty() || r.meta.links.iter().any(|l| l.ends_with(&task.intent)))
+        {
+            blockers.push(r.meta.id.clone());
+        }
+        inputs.push(r.meta.id.as_str());
+    }
+    inputs.sort();
+    let changes = ktesio_verify::changed_files(repo)?;
+    let mut changed = Vec::new();
+    for name in &changes {
+        stays_in_repo(&repo.root, name)?;
+        let p = repo.root.join(name);
+        let object = if p.try_exists()? {
+            if !p.is_file() || p.is_symlink() {
+                return Err(Error::usage(
+                    "review changed links or submodules before execution",
+                ));
+            }
+            ktesio_model::git(&repo.root, &["hash-object", "--no-filters", "--", name])?
+        } else {
+            "deleted".into()
+        };
+        changed.push((name, object.trim().to_owned()));
+    }
+    let head = ktesio_model::resolve_head(&repo.root)?.unwrap_or_default();
+    // A staged blob can change independently of the working copy.
+    let staged = ktesio_model::git(
+        &repo.root,
+        &["diff", "--cached", "--raw", "--no-abbrev", "--no-ext-diff"],
+    )?;
+    let branch = ktesio_model::read_branch_native(&repo.root);
+    let questions = ktesio_guard::pending(store, &task.slice)?;
+    let receipt = ktesio_verify::verification_status(repo, id)?;
+    Ok(
+        json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"staged":staged,"questions":questions,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
+    )
+}
+
+fn required(values: &[&str]) -> Result<()> {
+    if values.iter().any(|v| v.trim().is_empty()) {
+        return Err(Error::usage("approval details cannot be empty"));
+    }
+    Ok(())
+}
+
+fn receipt(repo: &Repo, id: &str) -> Result<Value> {
+    required(&[id])?;
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(Error::usage("expected an action ID"));
+    }
+    let file = control(repo)?.join(format!("action-{id}.json"));
+    let v: Value = serde_json::from_slice(&fs::read(file)?)
+        .map_err(|_| Error::env("incomplete action receipt; inspect with the operator"))?;
+    if v["request"]["snapshot"]["root"] != json!(repo.root.canonicalize()?)
+        || v["request"]["id"] != id
+    {
+        return Err(Error::usage(
+            "receipt belongs to another action or checkout",
+        ));
+    }
+    Ok(v)
+}
+
+fn execute(
+    repo: &Repo,
+    store: &ktesio_store::Store,
+    q: &mut Queue,
+    snapshot: Value,
+    action: &str,
+    target: &str,
+) -> Result<Value> {
+    let dir = control(repo)?;
+    let _runner_lock =
+        lock_file(&dir.join("lock"), Duration::ZERO)?.ok_or_else(|| Error::usage("runner busy"))?;
+    // A replacement grant alone cannot resolve a dropped reply. Keep the
+    // operator's marker across crashes, even if a different task is next.
+    let pending = dir.join("pending-action");
+    if pending.try_exists()? {
+        return Err(Error::usage(format!(
+            "outcome unresolved. Inspect ktb workflow status {} and reconcile with the operator",
+            fs::read_to_string(&pending)?
+        )));
+    }
+    let g: Grant = serde_json::from_slice(&fs::read(dir.join("approval.json"))?)
+        .map_err(|e| Error::usage(format!("invalid approval: {e}")))?;
+    let task = snapshot["task"]["id"].as_str().unwrap();
+    let t = ktesio_guard::runnable_task(store, task)?
+        .ok_or_else(|| Error::usage("task no longer active"))?;
+    required(&[&g.reason, &g.id, target])?;
+    if !g.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || g.snapshot != snapshot
+        || g.action != action
+        || g.target != target
+        || g.expires <= now()
+        || g.seconds == 0
+        || g.tokens == 0
+    {
+        return Err(Error::usage(
+            "stale, expired or out-of-scope approval; inspect the task again",
+        ));
+    }
+    if snapshot["blockers"] != json!([])
+        || matches!(
+            snapshot["verification"]["state"].as_str(),
+            Some("running" | "unknown")
+        )
+    {
+        return Err(Error::usage(
+            "resolve open questions or interrupted verification before execution",
+        ));
+    }
+    let local = matches!(action, "edit" | "research" | "verify");
+    let release = matches!(
+        action,
+        "merge" | "publish" | "deploy" | "deploy-local" | "rollback" | "confirm" | "complete"
+    );
+    if !local && !release && !matches!(action, "exception" | "plan") {
+        return Err(Error::usage("unknown workflow action"));
+    }
+    if !q.pending.is_empty() && !(local && g.independent) {
+        return Err(Error::usage(
+            "tracker pending; sync first or obtain approval for independent reversible work",
+        ));
+    }
+    if !local || !g.independent {
+        if action != "plan" && !q.linked(&t.intent) {
+            return Err(Error::usage(
+                "sync or bind the approved plan before dependent work",
+            ));
+        }
+        q.check_link(repo, &t.intent)?;
+    }
+    if release
+        && (t.status != "done"
+            || snapshot["verification"]["pass"] != true
+            || snapshot["verification"]["sha"] != snapshot["head"]
+            || snapshot["head"] == ""
+            || snapshot["changed"] != json!([]))
+    {
+        return Err(Error::usage(
+            "release needs a clean checkout at the verified commit",
+        ));
+    }
+    if matches!(
+        action,
+        "merge" | "publish" | "deploy" | "deploy-local" | "rollback"
+    ) {
+        let d = g.deployment.as_ref().ok_or_else(|| {
+            Error::usage("explicit deployment assessment required, including merges and releases")
+        })?;
+        required(&[&d.environment, &d.effect, &d.rollback, &d.approval])?;
+        if d.environment != target {
+            return Err(Error::usage(
+                "deployment environment must match the approved target",
+            ));
+        }
+        let valid = match action {
+            "deploy-local" => d.method == "explicit-local-request",
+            "merge" | "publish" => matches!(d.method.as_str(), "pipeline" | "no-deployment"),
+            _ => d.method == "pipeline",
+        };
+        if !valid {
+            return Err(Error::usage(
+                "use an approved infrastructure pipeline; local deployment needs an explicit request",
+            ));
+        }
+    }
+    if action == "research" {
+        let r = g.research.as_ref().ok_or_else(|| {
+            Error::usage("research requires a decision, cheapest check and stop condition")
+        })?;
+        required(&[&r.decision, &r.check, &r.stop])?;
+    }
+    if release
+        && !q.confirmed(
+            &t.intent,
+            &["verified", "merged", "published", "confirmed", "changed"],
+        )
+    {
+        return Err(Error::usage(
+            "sync the verified work item before publication",
+        ));
+    }
+    let budget = dir.join(format!("spent-{}", t.intent));
+    let spent = match fs::read_to_string(&budget) {
+        Ok(v) => v
+            .parse::<u64>()
+            .map_err(|_| Error::env("invalid spend ledger"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let next = spent
+        .checked_add(g.tokens)
+        .ok_or_else(|| Error::usage("budget overflow"))?;
+    if next > g.limit || (!release && action != "verify" && g.limit - next < g.reserve) {
+        return Err(Error::usage(
+            "budget exhausted; preserve verification reserve and request a specific extension",
+        ));
+    }
+    let receipt = dir.join(format!("action-{}.json", g.id));
+    let mut file = File::options()
+        .create_new(true)
+        .write(true)
+        .open(&receipt)
+        .map_err(|_| {
+            Error::usage("approval consumed or unavailable; inspect the previous operation")
+        })?;
+    let input = json!({"id":g.id,"snapshot":snapshot,"action":action,"target":target,"reason":g.reason,"seconds":g.seconds,"tokens":g.tokens,"deployment":g.deployment,"research":g.research});
+    file.write_all(
+        json!({"state":"pending","request":input})
+            .to_string()
+            .as_bytes(),
+    )?;
+    file.sync_all()?;
+    ktesio_model::write_atomic(&pending, g.id.as_bytes())?;
+    ktesio_model::write_atomic(&budget, next.to_string().as_bytes())?;
+    let timeout = g.seconds.min(g.expires.saturating_sub(now()));
+    if timeout == 0 {
+        return Err(Error::usage("approval expired before dispatch"));
+    }
+    let result = invoke(repo, "execute", &input, timeout)?;
+    if result["id"] != g.id
+        || result["action"] != action
+        || result["target"] != target
+        || result["ok"] != true
+        || result["evidence"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(Error::usage(
+            "missing runner evidence; inspect the pending operation",
+        ));
+    }
+    if action == "verify" {
+        let evidence = ktesio_verify::verification_status(repo, task)?;
+        if evidence["pass"] != true
+            || evidence["sha"] == ""
+            || evidence["id"] == snapshot["verification"]["id"]
+            || evidence["sha"] != ktesio_model::resolve_head(&repo.root)?.unwrap_or_default()
+        {
+            return Err(Error::usage(
+                "runner did not produce a new successful verification for this revision",
+            ));
+        }
+    }
+    let event = match action {
+        "plan" => "planned",
+        "edit" => "started",
+        "verify" => "verified",
+        "merge" => "merged",
+        "publish" => "published",
+        "confirm" => "confirmed",
+        "complete" => "closed",
+        _ => "changed",
+    };
+    q.enqueue(repo, &t.intent, event, result["evidence"].as_str().unwrap())?;
+    let sync_error = if q.pending.is_empty() {
+        None
+    } else {
+        q.sync(repo).err().map(|e| e.to_string())
+    };
+    let state = if event == "closed" && !q.pending.is_empty() {
+        "completion-pending"
+    } else {
+        event
+    };
+    let out = json!({"state":state,"receipt":result,"spent":next,"remaining":g.limit-next,"tracker":q.summary(),"sync_error":sync_error});
+    ktesio_model::write_atomic(
+        &receipt,
+        json!({"request":input,"outcome":out})
+            .to_string()
+            .as_bytes(),
+    )?;
+    fs::remove_file(pending)?;
+    Ok(out)
+}
+
+pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
+    let (repo, cfg, mut store) = crate::open(cwd)?;
+    if let [verb, id] = args
+        && verb == "status"
+    {
+        let v = receipt(&repo, id)?;
+        crate::emit(json, &v, || format!("{v:#}\n"))?;
+        return Ok(0);
+    }
+    let _lock = if args.first().is_some_and(|s| s == "inspect") {
+        None
+    } else {
+        Some(lock(&repo)?)
+    };
+    let mut q = Queue::load(&repo)?;
+    let Some(task) = args.get(1) else {
+        return Err(Error::usage("see ktb workflow --help"));
+    };
+    ktesio_index::sync(&repo, &cfg, &mut store, false).map_err(|e| Error::env(e.to_string()))?;
+    let current = snapshot(&repo, &store, task, &q)?;
+    let out = match args {
+        [verb, _] if verb == "inspect" => current,
+        [verb, _, action, target] if verb == "execute" => {
+            if crate::work_items::destination(&repo)?.is_none() {
+                return Err(Error::usage(
+                    "ask where to track work first; ktb tracker choose",
+                ));
+            }
+            execute(&repo, &store, &mut q, current, action, target)?
+        }
+        _ => return Err(Error::usage("see ktb workflow --help")),
+    };
+    crate::emit(json, &out, || format!("{out:#}\n"))?;
+    Ok(0)
+}

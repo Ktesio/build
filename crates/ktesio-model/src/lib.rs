@@ -53,8 +53,9 @@ pub use moves::{
 };
 pub use newer::foreign_id;
 pub use ops::{
-    RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
-    recall_with_shared, record, search_window, status,
+    RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut,
+    TRACKER_CHOICE, TRACKER_QUEUE, controlled_verify, managed, recall, recall_with_shared, record,
+    search_window, status,
 };
 pub use progress::{
     CapAsk, Facts, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount,

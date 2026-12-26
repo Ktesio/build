@@ -90,12 +90,13 @@ Running `init` again is safe: it rewrites only files whose content changed, and 
 
 Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
-## The nine skills
+## The ten skills
 
 You drive Ktesio Build from your agent, through skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
 | Skill | Use it to |
 | --- | --- |
+| `ktb-workflow` | choose work items, scope, evidence, budget and permissions |
 | `ktb-build` | build any unit of work: plan it into tasks, run each on its tier, verify and commit |
 | `ktb-shape` | turn a new product or big feature into intents with acceptance checks |
 | `ktb-digest` | see what was built, which assumptions to settle, and cost by tier |
@@ -195,3 +196,7 @@ On a terminal, `ktb` also tells you once a day when a newer version is out, or w
 - [Hosts](@/docs/hosts.md): what `init` writes and what each host can do.
 - [CLI](@/docs/cli.md): every command, flag and exit code.
 - [Work as a team](@/docs/teams.md): what to commit and how to keep every clone on the same `ktb`.
+
+## Controlled work
+
+Use [the workflow guide](@/docs/workflow.md) before writes. Choose a [work item destination](@/docs/work-items.md), including none. After a timeout, [inspect verification](@/docs/verification-recovery.md) before retrying.

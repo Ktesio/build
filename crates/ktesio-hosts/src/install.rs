@@ -29,6 +29,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         include_str!("../packages/skills/ktb-sync/SKILL.md"),
     ),
     (
+        "ktb-workflow",
+        include_str!("../packages/skills/ktb-workflow/SKILL.md"),
+    ),
+    (
         "ktb-shape",
         include_str!("../packages/skills/ktb-shape/SKILL.md"),
     ),

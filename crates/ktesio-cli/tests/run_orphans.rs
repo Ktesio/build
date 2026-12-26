@@ -181,6 +181,35 @@ impl Repo {
         let t = std::fs::read_to_string(self.tmp("saw")).unwrap();
         t.trim().to_string()
     }
+    // A restart reaps stale children before deciding whether a new worker
+    // may start. The operator checks Git and the child before acknowledging.
+    fn recover_interrupted(&self, slice: &str, pid: i32) {
+        let before = self.git(&["diff", "HEAD"]);
+        let stopped = self.cmd(&["run", slice]).output().unwrap();
+        assert!(!stopped.status.success());
+        assert!(!runs(pid));
+        assert_eq!(before, self.git(&["diff", "HEAD"]));
+        assert_eq!(self.commits(), 1);
+        let msg = err(&stopped);
+        let task = msg
+            .split("ktb verify ")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let receipt = self.send(&["verify", task, "--status"], "");
+        assert_eq!(receipt["state"], "unknown");
+        self.send(
+            &[
+                "verify",
+                task,
+                "--acknowledge",
+                receipt["id"].as_str().unwrap(),
+            ],
+            "",
+        );
+    }
     fn commits(&self) -> usize {
         self.git(&["rev-list", "HEAD"]).lines().count()
     }
@@ -276,6 +305,7 @@ fn the_next_run_ends_the_check_a_killed_one_left() {
         "if mkdir ../tmp/checked 2>/dev/null; then echo $$ > ../tmp/check.pid; sleep 300; fi; true",
     );
     let check = r.killed_at(&["run", &slice], "check.pid");
+    r.recover_interrupted(&slice, check);
     r.passes(&slice);
     assert!(!runs(check), "the check {check} lives on");
 }
@@ -321,6 +351,7 @@ fn the_next_run_ends_the_commit_a_killed_one_left() {
     let slice = r.slice("test -f f0.txt && echo more > late.txt && git add late.txt");
     let hook = r.killed_at(&["run", &slice], "hook.pid");
     assert!(r.root().join(".git/index.lock").exists());
+    r.recover_interrupted(&slice, hook);
     r.passes(&slice);
     assert!(!runs(hook), "the hook {hook} lives on");
     assert_eq!(r.commits(), 2, "{}", r.git(&["log", "--oneline"]));

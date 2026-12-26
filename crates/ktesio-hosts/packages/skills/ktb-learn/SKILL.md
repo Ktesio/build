@@ -5,6 +5,8 @@ description: "Turn what went wrong, and what keeps repeating, into Ktesio Build 
 
 # ktb-learn
 
+Follow `ktb-workflow` for current scope, grouped questions, controlled writes and tracker reconciliation.
+
 Routing already learns from outcomes on its own. This skill captures what routing cannot: why work failed and how to avoid it next time.
 
 1. Call `digest` with `peek: true` (CLI: `ktb digest --peek --json`). Read `learn`: failures grouped by task kind, tier and the first failing line, with task ids.

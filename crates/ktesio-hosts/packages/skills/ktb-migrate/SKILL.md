@@ -5,6 +5,8 @@ description: "Switch from BMAD or SpecKit to Ktesio Build or import existing spe
 
 # ktb-migrate
 
+Follow `ktb-workflow` for current scope, grouped questions, controlled writes and tracker reconciliation.
+
 Rust imports without model calls or deleting documents. Preview even after an earlier migration. Newer ktb may read more.
 
 1. Run `ktb import --dry-run --json`. For `behind`, ask the user to pull from upstream first. For `newer`, the repo used a newer ktb. Ask them to update first (`ktb update` or the mise pin). In either case use `--force` only with user approval. If exit 2 names both frameworks, ask which is live and pass `--from bmad` or `--from speckit`. Repeat `--only PATH` to select documents.

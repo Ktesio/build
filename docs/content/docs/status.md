@@ -254,3 +254,7 @@ ok · 212 records · 1 finding(s) · 41 ms
 ```
 
 A finding is an `error` or a `warn`. `ktb check` exits 1 when any finding is an error. [Drift](@/docs/records.md#drift) lists every finding kind and what to do about it, and the `ktb-check` skill works through them with you.
+
+## Pending work
+
+`open.questions` counts outstanding plan choices as well as question records. Re-plan the named slice to recover the batch. When configured, `work_items` shows the destination, pending count and last confirmed sync. Use [the queue](@/docs/work-items.md) to inspect outstanding events.

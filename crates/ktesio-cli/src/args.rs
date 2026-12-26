@@ -55,6 +55,7 @@ const VALUED: &[&str] = &[
 /// Options that take a value for one command only: `reject --revert` is a
 /// flag.
 const VALUED_FOR: &[(&str, &str)] = &[
+    ("verify", "acknowledge"),
     ("plan", "revert"),
     ("check", "expect"),
     ("check", "note"),

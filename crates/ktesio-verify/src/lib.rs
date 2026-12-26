@@ -5,6 +5,8 @@
 //! screen a person reads. `accept` / `reject` settle assumptions, and a
 //! reject lists exactly the commits built on it.
 
+mod attempt;
+pub use attempt::{acknowledge, verification_status};
 mod bounded;
 mod check;
 mod citations;
@@ -2629,8 +2631,31 @@ pub fn verify_attempt(
     cfg: &Config,
     store: &mut Store,
     host: Option<&str>,
+    a: VerifyArgs,
+    dispatched: Option<&Task>,
+) -> Result<VerifyOut> {
+    ktesio_model::controlled_verify(repo, &a.task)?;
+    let mut receipt = None;
+    let mut result = run_attempt(repo, cfg, store, host, a, dispatched, &mut receipt);
+    if let Some(r) = receipt
+        && let Err(e) = r.finish(&result)
+        && let Ok(out) = &mut result
+    {
+        out.flags.push(format!(
+            "Could not save final verification receipt: {e}. Inspect Git before retrying."
+        ));
+    }
+    result
+}
+
+fn run_attempt<'a>(
+    repo: &'a Repo,
+    cfg: &Config,
+    store: &mut Store,
+    host: Option<&str>,
     mut a: VerifyArgs,
     dispatched: Option<&Task>,
+    receipt: &mut Option<attempt::Receipt<'a>>,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
@@ -2794,6 +2819,13 @@ pub fn verify_attempt(
         .filter(|f| !out.left_out.contains(f))
         .cloned()
         .collect();
+    *receipt = Some(attempt::Receipt::start(
+        repo,
+        &a.task,
+        a.commit,
+        head.as_deref(),
+        &files,
+    )?);
     let noted: Vec<String> = noted
         .into_iter()
         .filter(|p| files.binary_search(p).is_ok())
@@ -3773,7 +3805,12 @@ pub fn verify_attempt(
             }
             match ok {
                 Commit::Made(flag) => out.flags.extend(flag),
-                Commit::Unsure(e) => return Err(e),
+                Commit::Unsure(e) => {
+                    // Drop the lock without publishing a terminal outcome.
+                    // Recovery must inspect Git before another worker starts.
+                    receipt.take();
+                    return Err(e);
+                }
                 Commit::Failed(e) => {
                     // The moves were for this commit.
                     for m in out.moved.drain(..) {
@@ -4032,6 +4069,7 @@ fn uses(store: &Store, t: &Task) -> Result<()> {
 }
 
 fn still_current(store: &Store, t: &Task) -> Result<()> {
+    ktesio_guard::check_questions(store, t)?;
     let current = ktesio_guard::task(store, &t.id)?;
     if current.is_some_and(|mut now| {
         // Verification itself may have carried the intent to its new id.

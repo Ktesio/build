@@ -263,6 +263,9 @@ pub fn revert_slice(
     slice: &str,
     shas: &[String],
 ) -> Result<Vec<String>> {
+    if ktesio_model::managed(repo)? {
+        return Err(Error::usage("revert needs explicit controlled execution"));
+    }
     let known = store
         .conn
         .prepare_cached("SELECT 1 FROM slices WHERE id=?1")

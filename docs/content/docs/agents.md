@@ -40,6 +40,10 @@ A reply that holds only part of what matched is a page. It has `total`, `more` (
 
 ## The loop
 
+Start with [controlled workflows](@/docs/workflow.md). In a managed project, inspect each task, obtain the scoped grant, then dispatch edits, verification and merges through the operator. Read verification receipts before retrying. Queue and reconcile milestones using the selected tracker. Hosts without enforcement can only plan and review.
+
+### Legacy CLI loop
+
 1. `pack` for the work, then `plan`.
 2. If `card` is not empty: ask its questions with the host's question tool, else show it exactly as given and wait for the answers. Record each answer as a decision whose `subject` is that call's `subject`, then `plan` again with the same `slice`.
 3. For a task with `needs_triage`, get a verdict and pass it back as `triage` with the same `slice`.
@@ -94,7 +98,7 @@ Unknown fields are rejected, and the error names the rule that was broken.
 - **`tasks[]`:** each with `id`, `goal`, `kind`, `tier`, `model`, `effort`, `run` (`subagent`, `exec` or `inline`), `with` (the agent name or command), `group`, `status` (on a re-plan, when the task isn't waiting to run: `done` or `failed`), `needs_triage`, `assumptions`, `decisions`, `tags` and `why`.
 - **`calls[]`:** each with `text`, `policy` (`assume`, `probe`, `ask` or `settled`), `cost`, `leash`, `id` (the record written for it, or the decision that settles it), `subject` (on asks) and `why`.
 - **`card`:** the questions for the person, rendered so the model never formats them. It's absent when there's nothing to ask.
-- **`ledger`:** the question records for asks that didn't fit on the card. The card names them. An ask that copy or `always_ask` requires is never one of them.
+- **Open questions** stay attached to the slice and block dependent tasks. Supply context, a recommendation and why the choice matters now. See [the card](@/docs/planning.md#the-card).
 - **`warn`:** checks that look broken, each as `task N: check …`. Fix them with `amend` before running. It's absent when there is nothing to warn about. One doubt is a check that runs part of a vitest, jest or pytest suite whose config sets a coverage threshold with coverage on: the part run falls under the threshold though its tests pass, so the warning names the config and the flag that turns coverage off for one run (`--coverage.enabled=false`, `--coverage=false`, `--no-cov`). The config is looked for where the runner starts: the repo root, a `cd` dir, or `--dir`, `--root`, `--rootDir`, `-C` or `--prefix`; `--config` or `-c` names it outright. A test folder counts as the whole suite, and a workspace filter such as `pnpm --filter web` isn't followed. `warn` also carries lines about the slice itself. It names each teammate learned file plan skipped, as `team file <path> skipped: <why>` (or `team folder … skipped` for the folder): fix or delete that file, not a check. See [Teams](@/docs/routing.md#teams). The reply to `close` on a slice stranded by an intent rewrite says that no `slice-closed` move was written: see [Close a slice](@/docs/planning.md#close-a-slice). Any plan or close says when a status move could not be written, or when the slice could not be carried to its intent's new id.
 - **`dropped`:** the ids of unfinished tasks this call removed: the ones a re-plan left out, or all of them after `close`. It's absent when there are none.
 - **`status`:** `closed` in the reply to `close`. It's absent otherwise.
@@ -125,3 +129,7 @@ Pass `tokens` with what the host reported for the task, or 0 when the task neede
 ## Exit codes
 
 A command exits 0 when it worked, 1 when a check failed, 2 on a usage error (the message says what to change) and 3 on an environment problem (run `ktb doctor`). [CLI](@/docs/cli.md#exit-codes) has the table.
+
+## Controlled work
+
+Use [the workflow guide](@/docs/workflow.md) before writes. Choose a [work item destination](@/docs/work-items.md), including none. After a timeout, [inspect verification](@/docs/verification-recovery.md) before retrying.

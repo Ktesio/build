@@ -37,7 +37,7 @@ Each call is scored on three things: whether it is hard to undo, whether it chan
 | --- | --- |
 | `assume` | the call is recorded as an assumption with a leash: the number of tasks that may build on it before you settle it |
 | `probe` | the model reads the code first |
-| `ask` | the call goes on one card for you, with up to 3 questions |
+| `ask` | the call goes on one card for you, grouped by topic with remaining counts |
 | `settled` | an active decision already answers it, and plan cites that decision |
 
 Record each answer as a decision, and the next plan counts the call as `settled`. A second feature reuses the first one's choices this way. See [The guard](@/docs/planning.md#the-guard-the-cost-of-being-wrong).
@@ -68,7 +68,7 @@ A failed attempt retries once on the same tier, then escalates one tier, then st
 
 ### Run a goal
 
-`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. Each unfinished intent under the goal gets one fresh headless session, so context never piles up across intents. That session packs, plans with the recommended answers and runs the slice.
+`ktb run --intent GOAL --max-usd N` (or `--max-tokens N`) builds a goal unattended. Each unfinished intent under the goal gets one fresh headless session, so context never piles up across intents. That session packs, plans the work and pauses tasks that need an answer.
 
 The run stops when the goal is done, when nothing left can be built, or at the cap. It will not start without a cap, and the cap counts the spend of every run of that goal. See [Run a goal](@/docs/run.md#run-a-goal) for the run and [Spend caps](@/docs/budgets.md#spend-caps) for how spend is counted.
 

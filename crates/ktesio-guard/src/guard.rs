@@ -179,10 +179,13 @@ pub fn score_call(cfg: &Config, c: &CallIn, fan_out: usize, tags: &BTreeSet<Stri
                 .join(", ")
         ));
     }
-    let costly = hard || direction || fan_out >= 3;
+    if c.risk {
+        why.push("risk raised in triage".into());
+    }
+    let costly = c.risk || hard || direction || fan_out >= 3;
     let high = c.confidence >= 0.7;
     let cost = if costly { Cost::Costly } else { Cost::Cheap };
-    let policy = if !always.is_empty() || copy {
+    let policy = if !always.is_empty() || copy || c.risk || c.direction {
         if copy && always.is_empty() {
             why.push("user-facing copy is always asked".into());
         }
