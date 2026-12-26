@@ -6,7 +6,7 @@ extra:
   group: "start"
 ---
 
-This page takes you from a machine without `ktb` to a first verified commit: install, set up a repo, build one change, then keep `ktb` current. You need one of the five supported hosts: Claude Code, Codex, GitHub Copilot CLI, ZCode or OpenCode. [Hosts](@/docs/hosts.md) says what each one can do.
+This page takes you from a machine without `ktb` to a first verified commit: install, set up a repo, build one change, then keep `ktb` current. Choose one of the [supported hosts](@/docs/hosts.md) to see which files it needs and whether it can run tasks headlessly.
 
 ## Install
 
@@ -62,7 +62,7 @@ You can also download the archive for your platform from [Releases](https://gith
 Each release archive carries a build provenance attestation: a Sigstore signature naming the repository, workflow, branch and commit that built it. Releases after v0.0.22 attest `SHA256SUMS` too; v0.0.22 and earlier attest only the archives. With the [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify ktb-v0.0.39-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build \
+gh attestation verify ktb-v0.0.40-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build \
   --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
@@ -80,9 +80,11 @@ ktb init      # detects your hosts; writes ktesio.toml, skills, agents, MCP entr
 ktb doctor    # what each host can do here, and the fallback when it can't
 ```
 
-`ktb init` writes inside the repo: `ktesio.toml`, `.ktesio/`, the skills in `.agents/skills/`, each host's agent files and MCP entry, and a marked block in `AGENTS.md`. Review the files and commit them. The one exception is Codex: its tier profiles go in `~/.codex/`, and `init` writes them only after you confirm, or with `--yes`. Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. After writing its files, `init` fetches the embedding model once per machine (about 30 MB); when it can't, it says so in an `embeddings` note and still succeeds, and `ktb sync` fetches it later. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
+`ktb init` writes `ktesio.toml`, `.ktesio/`, skills, host-specific files and a marked block in `AGENTS.md`. Review and commit the repo changes. Codex tier profiles and the MCP settings for Antigravity and Windsurf live in your home directory. Preview them with `ktb init --dry-run` before allowing user-level changes with `--yes`. Aider uses the CLI directly.
 
-`ktb doctor` exits 0 when the repo is ready. Exit 3 means the `config`, `on PATH`, `mcp server`, `git` or `records in git` row is `no`, or the `index` row says the cache is damaged or a newer `ktb` made it: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
+Running `init` again is safe: it rewrites only files whose content changed, and it keeps your edits to `ktesio.toml`. After writing its files, `init` fetches the embedding model once per machine (about 30 MB); when it can't, it says so in an `embeddings` note and still succeeds, and `ktb sync` fetches it later. [Hosts](@/docs/hosts.md#what-init-writes) lists every file for each host.
+
+`ktb doctor` exits 0 when the global checks pass. Check `ready` for your host in `ktb doctor --json` too. Exit 3 means the `config`, `on PATH`, `mcp server`, `git` or `records in git` row is `no`, or the `index` row says the cache is damaged or a newer `ktb` made it: fix that row and run it again. A row that says `partial` is fine. Its `fallback` says what Ktesio Build does instead.
 
 Then restart your host session, so it loads the skills and the MCP server. Claude Code asks once to approve the `ktesio` server. Codex loads `.codex/config.toml` only in a project you trust.
 
@@ -141,6 +143,8 @@ In your other repos, `ktb` says when the installed files are behind. `status` ca
 
 `init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. The stamp means every host in `ktesio.toml` has this `ktb`'s files: an `init` with `--host` that leaves some of them out writes it only when those hosts have nothing to change (a `.codex/config.toml` deleted in a commit counts as nothing), and otherwise its `.ktesio/installed` step names the hosts behind and the `ktb init --host` that brings them up. An `init` that covers them, or the refresh `ktb update --init` runs, still writes its own version over an older one, without calling the files stale, so the stamp names the newest `ktb` that wrote or checked them; a newer version with the same hash stays. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
 
+When upgrading from 0.0.39, run `ktb sync` to rebuild the index with import information. Your run history stays in place. Use the same version in every session sharing a checkout. See [Two versions on one cache](@/docs/search.md#two-versions-on-one-cache).
+
 After `ktb update`, restart your agent sessions: a session keeps the `ktb mcp` server it started, and the instructions that server sent, until it ends. Once the server sees that a newer `ktb` was installed or wrote the repo's index, every tool reply names both versions and says to restart, and the tools that write are refused until you do (see [Hosts](@/docs/hosts.md#what-init-writes)). When only the repo's committed files are from a newer `ktb`, the note says to run `ktb update` first, and nothing is refused. A `ktesio.toml` field the session's older `ktb` does not know fails with toml's `unknown field` error plus a hint to run `ktb update` and restart; `ktb` releases before this one print the bare error.
 
 When an install is needed, `ktb update` chooses the method from the location of the running binary.
@@ -153,7 +157,7 @@ When an install is needed, `ktb update` chooses the method from the location of 
 | a cargo `target/` folder | source | nothing; it exits 3 with the command to rebuild |
 | anywhere else, such as `~/.local/bin` | binary | replaces `ktb` in place |
 
-For a binary install, `ktb update` downloads the release archive and `SHA256SUMS` over HTTPS, checks the archive's SHA-256 against `SHA256SUMS`, and verifies the release's Sigstore build provenance attestation in-process before extracting or executing the new binary. It checks the Fulcio certificate chain and Rekor transparency log proof against a curated Sigstore Public Good trusted root compiled into `ktb`, and requires the attestation to match `Ktesio/build`, `.github/workflows/release.yml`, and `refs/heads/main` (or `refs/tags/vX.Y.Z` for a hand-pushed tag) for both the archive and `SHA256SUMS`. No GitHub CLI or login is required; `ktb update` fetches `provenance.jsonl` beside the release assets and falls back to GitHub's public Attestations API for earlier releases. Only `curl` and HTTPS access are needed.
+Starting with 0.0.40, the binary updater downloads the release archive and `SHA256SUMS` over HTTPS, checks the archive's SHA-256 against `SHA256SUMS`, and verifies the release's Sigstore build provenance attestation in-process before extracting or executing the new binary. It checks the Fulcio certificate chain and Rekor transparency log proof against a curated Sigstore Public Good trusted root compiled into `ktb`, and requires the attestation to match `Ktesio/build`, `.github/workflows/release.yml`, and `refs/heads/main` (or `refs/tags/vX.Y.Z` for a hand-pushed tag) for both the archive and `SHA256SUMS`. No GitHub CLI or login is required; `ktb update` fetches `provenance.jsonl` beside the release assets and falls back to GitHub's public Attestations API for earlier releases. Only `curl` and HTTPS access are needed.
 
 If provenance proof is missing, invalid, unavailable, or for another file, repository, workflow, or ref, `ktb update` installs nothing, exits 3, explains why, and leaves the installed binary and repository intact. To recover from a failed check:
 
@@ -178,7 +182,7 @@ On a terminal, `ktb` also tells you once a day when a newer version is out, or w
 
 ```toml
 [tools]
-"github:Ktesio/build" = "0.0.39"
+"github:Ktesio/build" = "0.0.40"
 ```
 
 `mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet (the one about a withdrawn version does not).

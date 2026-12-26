@@ -28,6 +28,8 @@ What a host reports decides what you get:
 | GitHub Copilot CLI | reported through `copilot -p --usage-output-file` | no. Copilot bills in premium requests |
 | ZCode | read from `zcode -p --json` when it reports usage | no |
 | OpenCode | read from the `step_finish` events of `opencode run --format json` | yes, from their `cost` |
+| Gemini CLI | read from the JSON stream | when it includes `cost_usd` |
+| Aider | read from the `Tokens:` line | when it includes a message cost |
 | a custom `[run] cmd` | the stdout line `ktesio-usage: TOKENS [USD]` | when the line carries it |
 
 A token count is every token the call moved: input, output, cache reads and cache writes.
@@ -98,7 +100,7 @@ ktb run --intent int-… --max-tokens 4000000
 
 | Cap | Flag | Config | Works on |
 | --- | --- | --- | --- |
-| USD | `--max-usd N` | `[run] max_usd` | hosts that report a price: Claude Code, OpenCode, or a custom command that prints one |
+| USD | `--max-usd N` | `[run] max_usd` | only when every call reports a price |
 | tokens | `--max-tokens N` | `[run] max_tokens` | every host that reports usage |
 
 A flag overrides the config value. With both caps set, the run stops at whichever is reached first.

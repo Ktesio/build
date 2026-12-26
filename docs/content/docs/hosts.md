@@ -6,7 +6,7 @@ extra:
   group: "reference"
 ---
 
-Ktesio Build isn't an agent. It adds skills, tier agents and an MCP server to the host you already run. This page lists the hosts it supports, the files `ktb init` writes for each one, and the limits of each host. Read it when you add a host to a repo, or when `ktb doctor` shows a row that isn't `yes`.
+Ktesio Build sets up skills, rules, tier agents and MCP connections according to what your host supports. This page lists the hosts it supports, the files `ktb init` writes for each one, and the limits of each host. Read it when you add a host to a repo, or when `ktb doctor` shows a row that isn't `yes`.
 
 ## Supported hosts
 
@@ -95,7 +95,7 @@ Details that matter when you read the diff:
 - **A newer ktb.** A host keeps the `ktb mcp` it started for the whole session. On each tool call the server compares its version with the `ktb` that last wrote the index, with `.ktesio/installed`, and with the `ktb` a restart would start: its own binary or the first `ktb` on PATH, or the shim for a server a mise shim started. It runs that one's `--version` when its file changed, and a shim's also when the index or the stamp first names a newer version, since a shim's file stays the same when an update or a moved pin changes what it runs. One that gives no answer in 5 s is asked on the next two calls too. Only a newer version counts. Then every tool reply has a note as its last content item, after the tool's JSON, with both versions and what to do. If a restart would start the newer `ktb`, or it wrote the index, `record`, `plan`, `verify`, `sync` and `digest` (unless it has `peek` and settles nothing) return an error until the session restarts; a verify already running finishes. A full sync by the older `ktb` takes the index back and ends that too ([Two versions on one cache](@/docs/search.md#two-versions-on-one-cache)). If only the committed `.ktesio/installed` names a newer one, nothing is refused: run `ktb update`, then restart. A newer `ktb` later on PATH, behind a pinned one, changes nothing.
 - **Tier agents.** The model and effort in each agent file come from `[tiers.<host>]`. `ktb-triage` runs on the fast tier's model at medium effort, and `ktb-review` on the balanced tier. A tier whose model is `default` gets no `model` line on Copilot CLI and ZCode, and no `model` in a Codex profile: the host picks.
 - **Claude Code.** `CLAUDE.md` gets an `@AGENTS.md` import, unless it already has one or is a symlink to `AGENTS.md`. Where symlinks fail, the skill folders are copied.
-- **Codex profiles are user-level.** Codex reads profiles only from its home folder, so they are the one thing `init` writes outside the repo. It writes them only after you confirm, or with `--yes`. Until then the step shows as `skipped`.
+- **Codex profiles are user-level.** Codex reads profiles only from its home folder. `ktb init` writes them only after you confirm, or with `--yes`. Until then the step shows as `skipped`.
 
 ### Rules init follows
 
@@ -193,11 +193,11 @@ When `ktb update` checks or refreshes a repo, `repo.skipped` counts skipped step
 An example, shortened:
 
 ```text
-Ktesio Build 0.0.39  /home/you/your-repo
+Ktesio Build 0.0.40  /home/you/your-repo
   yes     config              ktesio.toml, hosts: claude, codex
   yes     rules               AGENTS.md block is current
-  yes     installed files     what ktb 0.0.39 installs
-  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.39
+  yes     installed files     what ktb 0.0.40 installs
+  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.40
 
 Codex
   ready   no
@@ -255,6 +255,19 @@ Claude Code is the only host where per-task model and effort are a plain `yes`. 
 | Headless runs | yes | yes | yes | yes | yes |
 | Token usage | partial | partial | partial | partial | yes |
 
+| Capability | Gemini CLI | Aider | Antigravity | Cursor, Windsurf, Cline / Roo Code |
+| --- | --- | --- | --- | --- |
+| Per-task model | partial | partial | partial | partial |
+| Per-task effort | no | no | partial | no |
+| Subagents | partial | no | partial | no |
+| Parallel subagents | partial | partial | no | no |
+| Skills | yes | yes | yes | yes |
+| MCP client | yes | no | yes | yes |
+| Headless runs | yes | yes | no | no |
+| Token usage | partial | partial | partial | partial |
+
+Gemini CLI and Aider use the tier’s model in headless runs. Use `ktb run --parallel` for concurrent tasks in separate worktrees. Aider reads `AGENTS.md` and uses the CLI commands directly. In the editors, pick the model in the UI and set `[run] cmd` for headless work.
+
 What `partial` means on each host, and what Ktesio Build does instead:
 
 | Host | Capability | How it works there | Fallback |
@@ -287,12 +300,14 @@ What `partial` means on each host, and what Ktesio Build does instead:
 | Copilot CLI | `--model` and `--effort` | tokens, from `--usage-output-file` | no: Copilot bills premium requests | a `--deny-tool` rule per denied command |
 | ZCode | none: one model per run | tokens, when `zcode -p --json` reports them | no | the prompt only |
 | OpenCode | `--model provider/model#effort` when the tier sets a model; none on `default` | tokens, summed from the `step_finish` events | yes, summed from their `cost` | a bash deny rule per denied command, in `OPENCODE_CONFIG_CONTENT` for the run |
+| Gemini CLI | `--model` when set, default effort | tokens from the JSON stream | when `cost_usd` is present | the prompt only |
+| Aider | `--model` when set, provider’s effort | tokens from the usage line | when reported | the prompt only |
 | a custom `[run] cmd` | `KTESIO_MODEL` and `KTESIO_EFFORT` in its environment | a `ktesio-usage:` line it prints | when the line carries one | the prompt only |
 
 What follows from that:
 
-- **Cost.** `ktb report` shows USD for Claude Code and OpenCode runs. For the other hosts it counts tokens and marks a release's USD figure with `*`: some attempts ran on a host that reports no price. The digest shows tokens by tier on every host.
-- **Spend caps.** A goal run with only `--max-usd` stops after a call that reports no cost. On Codex, Copilot CLI and ZCode, cap with `--max-tokens`. See [Budgets and cost](@/docs/budgets.md#spend-caps).
+- **Cost.** `ktb report` shows USD when Claude Code, OpenCode, Gemini CLI, Aider or a custom runner reports a price. A `*` marks a release total that lacks prices for some attempts. The digest shows tokens by tier on every host.
+- **Spend caps.** A goal run with only `--max-usd` stops after a call that reports no cost. Use `--max-tokens` if a host may omit prices. See [Budgets and cost](@/docs/budgets.md#spend-caps).
 - **Deny rules.** The denied commands are the ones that change the machine: `sudo`, system package managers, global installs and toolchain changes. The prompt tells every host to stop and name a missing tool instead of installing it. On ZCode and a custom runner, that prompt is the only guard. [Headless and goal runs](@/docs/run.md) has the list.
 
 `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and `KTESIO_OPENCODE_BIN` name the binary `ktb run` starts. The custom runner is described under [`[run]`](@/docs/configuration.md#run).

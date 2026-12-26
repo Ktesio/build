@@ -6,7 +6,7 @@ extra:
   group: "internals"
 ---
 
-Ktesio Build keeps records in git and everything else in one SQLite file. Search is full text plus a vector scan over that file, with no server and no vector database. This page says how each part works and what was measured before choosing it. Read it when you change indexing, search or the model. To use packs and search, [Context packs](@/docs/context.md) is enough.
+Ktesio Build keeps records in Git and indexes them locally. Search combines SQLite full-text results with a vector scan. It needs no server. This page says how each part works and what was measured before choosing it. Read it when you change indexing, search or the model. To use packs and search, [Context packs](@/docs/context.md) is enough.
 
 ## Where data lives
 
@@ -73,7 +73,9 @@ The index only moves forward (`dec-63s3da`). When a newer `ktb` made the index w
 | File | one summary: path words, doc, up to 24 exported names |
 | Active record | title twice, then the first 600 characters of the body without its `acN` checks |
 
-A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. The id hashes the model file's first MiB, so a replaced file is also checked by a hash of all of it, and a model that shares the id gets no vector from the cache. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync below 50,000 files, and amortized from 50,000 files up (swept when churn reaches 10% of `emb`, on `sync --full`, or on a model change; `dec-y33nsy`).
+A vector has 256 dimensions, stored as `i8` with a 4-byte scale: 260 bytes each. Its key is a hash of the embedded text, salted with the model id. Unchanged text is never embedded again. A different model (another `model` setting, or a new `model.kte2`) gets different keys, and the next sync embeds every symbol, file and record again, because the old model's vectors can't be compared with the new one's. The id hashes the model file's first MiB, so a replaced file is also checked by a hash of all of it, and a model that shares the id gets no vector from the cache. With embeddings off nothing is reset, so the same model turned back on reuses its vectors. Vectors that nothing refers to are dropped at the end of each sync below 50,000 files, and amortized from 50,000 files up (swept when churn reaches 10% of `emb`, on `sync --full`, or on a model change; `dec-y33nsy`).
+
+After sync, `.ktesio/cache/vectors.slab` holds a memory-mapped copy of the vectors sorted by hash. Search can scan it directly. If the file is absent, corrupt or from another index generation, search reads the vectors from SQLite instead.
 
 Sync does the embedding. At query time only the query itself is embedded.
 
@@ -85,9 +87,11 @@ Ktesio Build computes static [model2vec](https://github.com/MinishLab/model2vec)
 - camelCase and snake_case identifiers split into words;
 - mean pooling, then L2 normalisation.
 
+New conversions write the KTE2 format. The loader searches a sorted vocabulary in the memory-mapped model file without copying every word into a hash table. If `model.kte2` is absent, the loader can still read a KTE1 model from `model.kte`.
+
 One sentence takes a few microseconds. There is no ONNX runtime.
 
-The default model is `minishlab/potion-base-8M`. After the one fetch per machine, it is converted to `model.kte`, which stores `i8` rows and is about a quarter of the original size. A failed fetch is retried at most once an hour by the sync other commands run first, with short limits; `ktb sync` tries every time. A sync loads the model only when it has something to embed, and the MCP server keeps it loaded between calls while the model file stays the same.
+The default model is `minishlab/potion-base-8M`. After the one fetch per machine, it is converted to `model.kte2`, which stores `i8` rows and is about a quarter of the original size. A failed fetch is retried at most once an hour by the sync other commands run first, with short limits; `ktb sync` tries every time. A sync loads the model only when it has something to embed, and the MCP server keeps it loaded between calls while the model file stays the same.
 
 [Context packs](@/docs/context.md#embeddings) says where the model is kept, how to pick another one and how to turn embeddings off.
 
