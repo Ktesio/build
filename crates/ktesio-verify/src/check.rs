@@ -959,11 +959,13 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         }
     }
 
-    // Paths: gone and stale.
+    // Paths: gone and stale. Structured docs/configs (`markdown`, `yaml`,
+    // `toml`) still check tracked-file presence via git so untracked docs or
+    // symlinked folders never mask a missing glob target (int-a5z24j#ac1).
     let indexed: Vec<String> = {
         let mut q = store
             .conn
-            .prepare_cached("SELECT path FROM files")
+            .prepare_cached("SELECT path FROM files WHERE lang NOT IN ('markdown', 'yaml', 'toml')")
             .map_err(st)?;
         q.query_map([], |r| r.get(0))
             .map_err(st)?
@@ -1005,7 +1007,10 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             continue;
         }
         for p in &r.meta.paths {
-            if indexed.iter().any(|x| path_matches(p, x)) {
+            if indexed
+                .iter()
+                .any(|x| path_matches(p, x) && tracked_file_exists(&repo.root, x))
+            {
                 continue;
             }
             let live = if !p.contains('*') {
