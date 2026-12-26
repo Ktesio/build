@@ -36,6 +36,8 @@ jobs:
       - name: Smoke test, as release.yml runs on each target
         run: sh scripts/smoke.sh target/release/ktb
       # Each bench script below appends its figures to this file.
+      - name: Replay controlled handoffs across installed hosts
+        run: python3 scripts/test_workflow_hosts.py target/release/ktb
       - name: Keep the figures
         run: echo "BENCH_OUT=$RUNNER_TEMP/bench.jsonl" >> "$GITHUB_ENV"
       - name: Cold start budget (< 20 ms) and status CPU on 400 records (< 30 ms) and binary size (< 28 MB), plus recall CPU (measured only)

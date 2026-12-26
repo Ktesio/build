@@ -61,3 +61,16 @@ The protected `pending-action` file stops a second dispatch, including one with 
 The runner spends the full token allocation up front per intent across agents and retries. Keep the same overall limit unless the user approves an extension. Reserve time and tokens for verification. The time limit is the shorter of the grant's seconds and remaining lifetime. Meter actual usage in the isolated host and label estimates. For research add a `research` object with `decision`, cheapest `check` and `stop` condition. Reuse valid evidence and stop as soon as the choice is settled.
 
 For merges, publication, deployment and rollback include `deployment` with `environment`, `method`, `effect`, `rollback` and the user's `approval` reference. The target must equal the environment and select a fixed command in operator policy. Check whether a merge or release triggers deployment. Choose `pipeline` for approved infrastructure as code, `no-deployment` only for a merge or publication known to have no deployment, and `explicit-local-request` only when the user requested that exact local action. A changed revision or failed rollout needs a fresh review before retry or rollback.
+
+## Check a host before enabling writes
+
+Use `ktb init --host HOST` in a disposable checkout. Review the [generated entry and permissions](@/docs/hosts.md#what-init-writes) and start the host with a read-only project account. Allow read and review tools. Keep direct command execution, file writes, tracker mutations, deployment credentials and unrestricted delegates disabled. Use a separate trusted checkout for approved actions. Test a denied write from both the main session and a delegate before enabling a runner. Remove access if either succeeds.
+
+| Host | Setup and recovery |
+| --- | --- |
+| Claude Code, Codex, Copilot CLI, ZCode and OpenCode | Inspect the project MCP entry and each delegated profile. Reconnect to the same checkout and read the verification receipt. |
+| Cursor, Gemini CLI and Cline / Roo Code | Verify the project rules and MCP root. Disable automatic tool approval and use an isolated runner for writes. |
+| Antigravity and Windsurf | Review the user-level MCP entry and confirm the project root on every reconnect. Use the CLI in the trusted job when registration is unavailable. |
+| Aider | Load the managed instructions. Give the planning session read-only access. Use CLI status and receipt commands in the trusted checkout. |
+
+Run `python3 scripts/test_workflow_hosts.py target/release/ktb` to exercise each installed configuration in an isolated home. The harness checks five planning scenarios, preserved edits, resumed questions and denied writes. It exercises MCP over stdio where supported and the CLI for every host. The Rust integration tests exercise real local Git commits, an interrupted check, simulated tracker failures and a simulated rollout and rollback. These tests do not establish the permissions of a particular live editor, provider account or pipeline. Verify those in a test project before production use.
