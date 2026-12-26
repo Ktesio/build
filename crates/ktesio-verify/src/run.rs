@@ -539,16 +539,125 @@ fn lossy(v: Vec<u8>) -> String {
 /// outcome recorded: the running check is killed with its group, and a
 /// later one never starts.
 pub fn run_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
-    run_output(root, cmd, v, false)
+    let trap = signal::Trap::set();
+    let nested = signal::nested();
+    match run_output_inner(root, cmd, v, false) {
+        Ok(res) => {
+            drop(trap);
+            Ok(res)
+        }
+        Err(RunErr::Interrupted(sig, err)) => {
+            drop(trap);
+            if !nested {
+                std::process::exit(signal::exit_code(sig));
+            }
+            Err(err)
+        }
+        Err(RunErr::Other(e)) => {
+            drop(trap);
+            Err(e)
+        }
+    }
 }
 
 /// A successful coverage command must report a complete final measurement.
 /// The start of a capped log may contain a passing value from an earlier file.
 pub(crate) fn coverage_cmd(root: &Path, cmd: &str, v: &Verify) -> Result<(Ran, String)> {
-    run_output(root, cmd, v, true)
+    let trap = signal::Trap::set();
+    let nested = signal::nested();
+    match run_output_inner(root, cmd, v, true) {
+        Ok(res) => {
+            drop(trap);
+            Ok(res)
+        }
+        Err(RunErr::Interrupted(sig, err)) => {
+            drop(trap);
+            if !nested {
+                std::process::exit(signal::exit_code(sig));
+            }
+            Err(err)
+        }
+        Err(RunErr::Other(e)) => {
+            drop(trap);
+            Err(e)
+        }
+    }
 }
 
-fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran, String)> {
+/// Run multiple independent verification commands concurrently, holding a
+/// single [`signal::Trap`] for the batch and returning results in the exact
+/// input order. On SIGINT/SIGTERM/SIGHUP or MCP cancel, every running child
+/// process group is killed and reaped before returning or exiting.
+pub(crate) fn run_cmds_parallel(
+    root: &Path,
+    cmds: &[(usize, &str)],
+    v: &Verify,
+) -> Result<Vec<(usize, Ran, String)>> {
+    if cmds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let trap = signal::Trap::set();
+    let nested = signal::nested();
+    type Slot = Mutex<Option<std::result::Result<(Ran, String), RunErr>>>;
+    let slots: Vec<Slot> = (0..cmds.len()).map(|_| Mutex::new(None)).collect();
+
+    std::thread::scope(|s| {
+        for (pos, &(_, cmd)) in cmds.iter().enumerate() {
+            let slot = &slots[pos];
+            s.spawn(move || {
+                let res = run_output_inner(root, cmd, v, false);
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+            });
+        }
+    });
+
+    drop(trap);
+    let mut out = Vec::with_capacity(cmds.len());
+    let mut first_interrupted: Option<(i32, Error)> = None;
+    let mut first_err: Option<Error> = None;
+    for (pos, &(idx, _)) in cmds.iter().enumerate() {
+        let res = slots[pos]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .expect("worker produced a result");
+        match res {
+            Ok((ran, text)) => out.push((idx, ran, text)),
+            Err(RunErr::Interrupted(sig, err)) => {
+                if first_interrupted.is_none() {
+                    first_interrupted = Some((sig, err));
+                }
+            }
+            Err(RunErr::Other(e)) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if let Some((sig, err)) = first_interrupted {
+        if !nested {
+            std::process::exit(signal::exit_code(sig));
+        }
+        return Err(err);
+    }
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    Ok(out)
+}
+
+enum RunErr {
+    Interrupted(i32, Error),
+    Other(Error),
+}
+
+fn run_output_inner(
+    root: &Path,
+    cmd: &str,
+    v: &Verify,
+    coverage: bool,
+) -> std::result::Result<(Ran, String), RunErr> {
     let t0 = Instant::now();
     let cancelled = || {
         // Without its own group only the shell is killed: what it started
@@ -558,7 +667,7 @@ fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran
         } else {
             " (detach is off: what it started may still be running)"
         };
-        Error::env(format!("{cmd}: cancelled{note}"))
+        RunErr::Other(Error::env(format!("{cmd}: cancelled{note}")))
     };
     if signal::cancelled() {
         return Err(cancelled());
@@ -583,9 +692,9 @@ fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran
             c.stdin(tty);
         }
     }
-    let trap = signal::Trap::set();
-    let nested = signal::nested();
-    let mut child = c.spawn().map_err(|e| Error::env(format!("{cmd}: {e}")))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| RunErr::Other(Error::env(format!("{cmd}: {e}"))))?;
     let group = cfg!(unix) && v.detach;
     // Taken off the list before the child is reaped, so a kill from
     // another thread never reaches a group id that may be reused.
@@ -619,11 +728,11 @@ fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran
         let _ = child.kill();
         let _ = child.wait();
     };
-    let interrupted = |sig: i32| -> Error {
-        if !nested {
-            std::process::exit(signal::exit_code(sig));
-        }
-        Error::env(format!("{cmd}: interrupted by {}", signal::name(sig)))
+    let interrupted = |sig: i32| -> RunErr {
+        RunErr::Interrupted(
+            sig,
+            Error::env(format!("{cmd}: interrupted by {}", signal::name(sig))),
+        )
     };
     let status = loop {
         if let Some(sig) = signal::caught() {
@@ -636,7 +745,7 @@ fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran
             end(&mut child);
             return Err(cancelled());
         }
-        if let Some(s) = child.try_wait()? {
+        if let Some(s) = child.try_wait().map_err(|e| RunErr::Other(e.into()))? {
             break Some(s);
         }
         if t0.elapsed() >= limit {
@@ -647,11 +756,10 @@ fn run_output(root: &Path, cmd: &str, v: &Verify, coverage: bool) -> Result<(Ran
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_millis(50));
     };
-    // Nothing runs from here, so a client gone sets nothing more, and the
-    // signals go back to their own handlers. One caught as the check ended
-    // still ends ktb, and what the check left in its group goes too.
+    // Nothing runs from here, so a client gone sets nothing more. One caught
+    // as the check ended still ends ktb, and what the check left in its group
+    // goes too.
     drop(running);
-    drop(trap);
     if let Some(sig) = signal::caught() {
         end(&mut child);
         return Err(interrupted(sig));

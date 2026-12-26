@@ -27,9 +27,10 @@ pub const SIGTERM: i32 = 15;
 /// Sends nothing: [`kill`] with it only says whether the target exists.
 pub const PROBE: i32 = 0;
 
-/// What a running check is killed through, as `kill(2)` takes it: minus
-/// its process group, or its pid when it shares ktb's group; 0 when none.
-static RUNNING: AtomicI32 = AtomicI32::new(0);
+/// What running checks are killed through, as `kill(2)` takes them: minus
+/// each process group, or pid when sharing ktb's group. Supports concurrent
+/// parallel checks cleanly.
+static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
 /// The signal caught while a [`Trap`] was set, or one [`hang_up`] set; 0
 /// when none.
@@ -150,7 +151,10 @@ impl Running {
     pub fn new(pid: u32, group: bool) -> Running {
         let pid = pid.min(i32::MAX as u32) as i32;
         let target = if group { -pid } else { pid };
-        RUNNING.store(target, Ordering::SeqCst);
+        RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(target);
         Running {
             target,
             _listed: Listed::new(pid as u32, group),
@@ -160,7 +164,10 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = RUNNING.compare_exchange(self.target, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let mut r = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = r.iter().rposition(|&t| t == self.target) {
+            r.swap_remove(pos);
+        }
     }
 }
 
@@ -315,11 +322,17 @@ pub fn started(pid: u32) -> Option<u64> {
     ok.then_some(((high as u64) << 32) | low as u64)
 }
 
-/// SIGKILL what [`Running`] lists, its whole group when it has one. False
-/// when nothing runs.
+/// SIGKILL every target [`Running`] currently tracks, its whole group when
+/// it has one. False when nothing runs.
 pub fn kill_running() -> bool {
-    let target = RUNNING.load(Ordering::SeqCst);
-    target != 0 && kill(target, SIGKILL)
+    let targets: Vec<i32> = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut killed = false;
+    for target in targets {
+        if target != 0 && kill(target, SIGKILL) {
+            killed = true;
+        }
+    }
+    killed
 }
 
 /// The MCP client cancelled the verify in progress: SIGKILL its running
@@ -346,7 +359,8 @@ pub fn uncancel() {
 /// the running check, if any, and have its wait end ktb as on SIGHUP.
 /// Nothing happens when no check runs.
 pub fn hang_up() {
-    if RUNNING.load(Ordering::SeqCst) != 0 {
+    let any = !RUNNING.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+    if any {
         let _ = CAUGHT.compare_exchange(0, SIGHUP, Ordering::SeqCst, Ordering::SeqCst);
         kill_running();
     }
@@ -490,8 +504,7 @@ fn raw_kill(_target: i32, _sig: i32) -> bool {
 /// check; a trap set inside another keeps it and changes no handler. Off
 /// Linux and macOS it only counts.
 pub struct Trap {
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    old: [Option<sys::SigAction>; 3],
+    _private: (),
 }
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
@@ -501,15 +514,19 @@ const TRAPPED: [i32; 3] = [SIGINT, SIGTERM, SIGHUP];
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 const SIG_IGN: usize = 1;
 
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+static TRAP_OLD: Mutex<[Option<sys::SigAction>; 3]> = Mutex::new([None; 3]);
+
 impl Trap {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub fn set() -> Trap {
-        let mut old = [None; 3];
+        let mut old_guard = TRAP_OLD.lock().unwrap_or_else(|e| e.into_inner());
         if DEPTH.fetch_add(1, Ordering::SeqCst) > 0 {
-            return Trap { old };
+            return Trap { _private: () };
         }
         CAUGHT.store(0, Ordering::SeqCst);
         let new = sys::SigAction::handler(on_signal as extern "C" fn(i32) as usize);
+        let mut old = [None; 3];
         for (sig, o) in TRAPPED.iter().zip(old.iter_mut()) {
             let mut was = sys::SigAction::default();
             // SAFETY: both pointers are to live values of the platform's
@@ -524,25 +541,35 @@ impl Trap {
                 }
             }
         }
-        Trap { old }
+        *old_guard = old;
+        Trap { _private: () }
     }
 
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     pub fn set() -> Trap {
         DEPTH.fetch_add(1, Ordering::SeqCst);
-        Trap {}
+        Trap { _private: () }
     }
 }
 
 impl Drop for Trap {
     fn drop(&mut self) {
-        DEPTH.fetch_sub(1, Ordering::SeqCst);
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-        for (sig, o) in TRAPPED.iter().zip(self.old.iter()) {
-            if let Some(o) = o {
-                // SAFETY: as in `set`; the old action is put back as it was.
-                unsafe { sys::sigaction(*sig, o, std::ptr::null_mut()) };
+        {
+            let mut old_guard = TRAP_OLD.lock().unwrap_or_else(|e| e.into_inner());
+            if DEPTH.fetch_sub(1, Ordering::SeqCst) == 1 {
+                let old = std::mem::take(&mut *old_guard);
+                for (sig, o) in TRAPPED.iter().zip(old.iter()) {
+                    if let Some(o) = o {
+                        // SAFETY: as in `set`; the old action is put back as it was.
+                        unsafe { sys::sigaction(*sig, o, std::ptr::null_mut()) };
+                    }
+                }
             }
+        }
+        #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+        {
+            DEPTH.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }

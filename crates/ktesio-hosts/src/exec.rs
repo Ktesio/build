@@ -1143,9 +1143,12 @@ pub fn exec_watched(
     let (mut argv, codex_home) = runner.launch_argv(tier_name, tier, env)?;
     let (on_stdin, _prompt_file) = place_prompt(runner, &mut argv, root, prompt)?;
     let usage_file = argv.iter().any(|a| a == USAGE_ARG).then(|| {
+        static USAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = USAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "ktesio-usage-{}-{}.json",
+            "ktesio-usage-{}-{}-{}.json",
             std::process::id(),
+            seq,
             t0.elapsed().as_nanos() ^ (prompt.len() as u128)
         ))
     });
