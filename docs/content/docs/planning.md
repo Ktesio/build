@@ -191,15 +191,19 @@ All open choices appear together, grouped by topic with remaining counts. Give e
 
 Send a triage verdict with the original task ID and any nested calls, for example `{"slice":"slc-4k2m9p","triage":[{"task":"tsk-aaaaaa","tier":"balanced","effort":"medium","kind":"fix","calls":[{"text":"Keep guest checkout?","direction":true,"risk":false,"recommend":"Keep guest checkout"}]}]}`. Empty calls work too. Calls default to that task.
 
-An example card:
+For a partial reply, record only the subjects the user answered. Run `ktb status` and re-plan that same slice. If one of two decisions was answered, the card shows `2 total · 1 answered · 1 remaining` and displays the open question. The settled answer still counts after reconnecting. An unanswered recommendation cannot approve a change.
+
+An example card follows.
 
 ```text
 Before I build (slc-4k2m9p), 1 question:
+1 total · 0 answered · 1 remaining
 [Plan] 1 of 1 · 0 left after this
+   The checkout flow is waiting on the fee policy.
 1. Who pays the fee: sender or receiver?
    a) sender (recommended)
    b) receiver
-   The next dependent task needs this answer.
+   Why now: The payment API needs the payer before implementation.
    why it matters: hard to undo (money); a direction call (scope or user-facing behaviour)
 Reply with letters ("1a 2b"), or "ok" for every recommended answer.
 ```
