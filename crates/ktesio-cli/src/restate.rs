@@ -113,7 +113,7 @@ pub fn run(cwd: &Path, a: &mut Args) -> Result<Restated> {
 /// the moves lock: no move written meanwhile can leave `old` with a second
 /// live successor. A move written before the lock is taken is followed
 /// (`resolved_from`). `wait` overrides the lock's 30 s wait.
-fn restate_live(
+pub(crate) fn restate_live(
     repo: &Repo,
     statuses: &Statuses,
     state: &str,

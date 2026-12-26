@@ -344,7 +344,7 @@ impl Default for Guard {
     }
 }
 
-/// `[trackers]`: commit trailers and PRs. Every behaviour is off until set.
+/// `[trackers]`: commit trailers, PRs, and issue tracker sync. Every behaviour is off until set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Trackers {
@@ -353,6 +353,12 @@ pub struct Trackers {
     pub trailer: String,
     /// Open the slice's PR at slice end (never merges).
     pub pr: bool,
+    /// GitHub repository (`owner/repo`) for `ktb tracker pull|push`.
+    pub github: String,
+    /// Prefix for status labels on GitHub Issues (default `"status:"` when empty).
+    pub label_prefix: String,
+    /// Optional map from ktb `[[status]]` name to GitHub label name.
+    pub status_labels: BTreeMap<String, String>,
 }
 
 /// `[index]`: what the code indexer reads and how it embeds.

@@ -6,7 +6,7 @@ extra:
   group: "reference"
 ---
 
-`ktb` is one binary with nineteen commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
+`ktb` is one binary with twenty commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
 
 Nine of the commands are also MCP tools with the same name: `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`. The command takes the same input and prints the same JSON as the tool. [For agents](@/docs/agents.md) describes the tools and their replies. The other commands exist only on the command line.
 
@@ -38,6 +38,7 @@ Nine of the commands are also MCP tools with the same name: `status`, `recall`, 
 | [`import`](#import) | imports BMAD or SpecKit documents | no |
 | [`report`](#report) | cost per merged change | no |
 | [`share`](#share) | writes this clone's routing outcomes for teammates | no |
+| [`tracker`](#tracker) | syncs intents with GitHub Issues | no |
 | [`update`](#update) | installs the latest `ktb` | no |
 | [`mcp`](#mcp) | serves the nine tools over stdio | no |
 
@@ -210,7 +211,8 @@ See [Headless and goal runs](@/docs/run.md).
 ### check
 
 ```text
-ktb check [--all | --scope touched|all]
+ktb check [--all | --scope touched|all] [--format markdown]
+ktb check --fix-citations [--all | --scope touched|all] [--dry-run]
 ktb check --all --review
 ktb check --confirm ID [--confirm ID ...] --expect DIGEST --note TEXT
 ktb check --confirm ID [--note T]
@@ -220,6 +222,8 @@ Finds drift between records and code: invalid files, broken links, contradiction
 
 - `--all` checks every record against git history. Without it, `check` looks at the records that cover changed files, plus the cheap whole-repo checks.
 - `--scope` takes `touched` (the default) or `all`. `--scope all` is the same as `--all`, and it is the name the MCP `check` tool uses.
+- `--format markdown` writes a concise GitHub-Flavored Markdown PR summary covering intents, AC status, drift findings and open assumptions, even when stdout is piped (used by `.github/actions/ktb-check/action.yml`).
+- `--fix-citations` atomically updates stale superseded record IDs in eligible tracked files, respecting `[check] keep_citations`, dated documents/changelogs, imported source/ref documents and `.ktesio/`. Add `--dry-run` to preview without editing files.
 - `--all --review` groups stale decisions by their full set of changed files. JSON puts those decisions in `groups` and keeps other findings in `findings`. See [Review shared changes](@/docs/records.md#review-shared-changes).
 - Repeat `--confirm ID` to select decisions in one group. Include its `--expect` digest and a shared `--note`. The JSON reply lists the confirmations. Both review and confirmation are CLI commands.
 - `--confirm ID` says a `stale` record still holds for the code as it is. It writes `.ktesio/confirmed/<ID>.toml` with each file under the record that `check` names (changed in the working tree, or committed after the record's `created` day) and its git blob id, and `check` leaves those files out until they change again. Records added after it are never listed: a new record is no change to a record over its folder. Commit the file. `--note` says why. The MCP tool does not take it. See [Drift](@/docs/records.md#drift).
@@ -227,13 +231,14 @@ Finds drift between records and code: invalid files, broken links, contradiction
 ### digest
 
 ```text
-ktb digest [--since D] [--peek]
+ktb digest [--since D] [--peek] [--format markdown]
 ```
 
 Prints one screen: the commits built, the assumptions to settle, drift, open questions, tokens by tier, and suggested actions. It is Markdown with padded tables, the same text as the reply's `text` field. See [Digest](@/docs/status.md#digest).
 
 - `--since` takes a date as `YYYY-MM-DD`, or unix seconds. The default is the last digest, or a week when there is none.
 - `--peek` shows the digest without moving the "last digest" mark.
+- `--format markdown` writes a concise GitHub-Flavored Markdown PR summary covering built commits, intents and ACs, unsettled assumptions, drift and cost by tier.
 
 ### accept and reject
 
@@ -283,6 +288,18 @@ ktb share
 ```
 
 Writes this clone's routing outcomes to `.ktesio/learned/<member>.toml`. Commit the file to share it. No flags. See [Work as a team](@/docs/teams.md#share-what-routing-learned).
+
+### tracker
+
+```text
+ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH]
+```
+
+`ktb tracker` syncs active intents (`.ktesio/intents/` `ref` and `[[status]]`) with GitHub Issues without overwriting human prose in either direction.
+
+- `pull` reads remote issue state and status labels and restates local intents whose status changed (preserving intent prose verbatim).
+- `push` updates remote issue state and managed status labels while preserving all unrelated GitHub labels and omitting `body`. With `--create`, opens issues for active intents without a `ref` and links them.
+- `--fixture PATH` (or `KTESIO_TRACKER_FIXTURE`) runs against a local JSON fixture instead of calling `gh api`.
 
 ### update
 

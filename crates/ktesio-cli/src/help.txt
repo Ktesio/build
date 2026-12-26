@@ -53,15 +53,17 @@ Commands
                            unfinished intent under it, stop at the cap
   ktb run --answer keep|pause|kill|continue|redo [RUN]
                            answer a goal run's cap question
-  ktb check [--all | --scope touched|all]
+  ktb check [--all | --scope touched|all] [--format markdown]
                            drift between records and code
+  ktb check --fix-citations [--all | --scope touched|all] [--dry-run]
+                           rewrite stale superseded record IDs in eligible files
   ktb check --all --review
                            show shared changes and stale decision IDs
   ktb check --confirm ID [--confirm ID ...] --expect DIGEST --note TEXT
                            confirm selected decisions from one review
   ktb check --confirm ID [--note T]
                            a stale record still holds as the code is
-  ktb digest [--since D] [--peek]
+  ktb digest [--since D] [--peek] [--format markdown]
   ktb accept ASM [--note T]
   ktb reject ASM [--note T] [--revert]
                            settle an assumption; reject lists or reverts
@@ -70,6 +72,8 @@ Commands
              [--source-ref REV]...
   ktb report               cost per merged change, release over release
   ktb share                write this clone's routing outcomes for teammates
+  ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH]
+                           sync .ktesio/intents/ (ref and [[status]]) with GitHub Issues
   ktb update [--dry-run] [--init]
                            install the latest ktb the way it was installed
                            (brew, cargo or release binary), or an older one

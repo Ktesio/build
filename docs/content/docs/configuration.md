@@ -178,13 +178,16 @@ A goal run stops after a call that reports no usage, because the cap can't be en
 
 ## `[trackers]`
 
-Commit trailers for issue trackers. Everything is off until set.
+Commit trailers and bidirectional issue tracker sync. Everything is off until set.
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `trailers` | `false` | add the intent's `ref` to each task commit as a trailer |
 | `trailer` | `""` | the trailer's format, with `{ref}` for the reference. Empty means `Refs {ref}` |
 | `pr` | `false` | parsed, and nothing reads it yet. Setting it changes nothing |
+| `github` | `""` | GitHub repository (`owner/repo`) for `ktb tracker pull|push` (defaults to `origin` remote when unset) |
+| `label_prefix` | `""` | prefix for managed GitHub status labels (`status:` when empty) |
+| `status_labels` | `{}` | optional map from `[[status]]` name to exact GitHub label name |
 
 ## `[team]`
 

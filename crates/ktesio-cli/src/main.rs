@@ -14,6 +14,7 @@ mod provenance;
 mod report;
 mod restate;
 mod runner;
+mod tracker;
 mod update;
 mod upstream;
 mod worktrees;
@@ -59,7 +60,8 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             None => print_help(),
         };
     }
-    let json = a.flag("json") || !std::io::stdout().is_terminal();
+    let explicit_json = a.flag("json");
+    let json = explicit_json || !std::io::stdout().is_terminal();
     let cwd = std::env::current_dir()?;
     // `check`, as a command or a tool call, asks the importer which source
     // documents changed.
@@ -1007,9 +1009,61 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let review = a.flag("review");
             let expected = a.value("expect")?;
             let note = a.value("note")?.unwrap_or_default();
+            let fix_citations = a.flag("fix-citations");
+            let dry_run = a.flag("dry-run");
+            let format = a.value("format")?;
             a.done()?;
+            let markdown = parse_format(format.as_deref(), explicit_json)?;
+            if dry_run && !fix_citations {
+                return Err(Error::usage("--dry-run goes with --fix-citations"));
+            }
+            if fix_citations {
+                if review
+                    || !confirm.is_empty()
+                    || expected.is_some()
+                    || !note.is_empty()
+                    || markdown
+                {
+                    return Err(Error::usage(
+                        "use --fix-citations [--all | --scope touched|all] [--dry-run] alone",
+                    ));
+                }
+                let repo = Repo::discover(&cwd)?;
+                let cfg = Config::load(&repo.root)?;
+                let out = ktesio_verify::fix_citations(&repo, &cfg, &scope, dry_run)?;
+                emit(json, &out, || {
+                    if out.files.is_empty() {
+                        return "no stale citations to fix\n".into();
+                    }
+                    let verb = if out.dry_run {
+                        "would update"
+                    } else {
+                        "updated"
+                    };
+                    let mut s = format!(
+                        "{verb} {} citation(s) across {} file(s)\n",
+                        out.replacements,
+                        out.files.len()
+                    );
+                    for f in &out.files {
+                        for e in &f.edits {
+                            s.push_str(&format!(
+                                "  {}:{}  {} -> {}\n",
+                                f.path, e.line, e.from, e.to
+                            ));
+                        }
+                    }
+                    s
+                })?;
+                return Ok(0);
+            }
             if review {
-                if scope != "all" || !confirm.is_empty() || expected.is_some() || !note.is_empty() {
+                if scope != "all"
+                    || !confirm.is_empty()
+                    || expected.is_some()
+                    || !note.is_empty()
+                    || markdown
+                {
                     return Err(Error::usage(
                         "use ktb check --all --review without confirmation options",
                     ));
@@ -1020,7 +1074,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 return Ok(u8::from(!out.check.ok));
             }
             if expected.is_some() || confirm.len() > 1 {
-                if all || scope != "touched" || expected.is_none() {
+                if all || scope != "touched" || expected.is_none() || markdown {
                     return Err(Error::usage(
                         "use --confirm ID [--confirm ID ...] --expect DIGEST --note TEXT without --all or --scope",
                     ));
@@ -1044,7 +1098,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 return Ok(0);
             }
             if let Some(id) = confirm.pop() {
-                if all || scope != "touched" {
+                if all || scope != "touched" || markdown {
                     return Err(Error::usage("--confirm takes no --all or --scope"));
                 }
                 let repo = Repo::discover(&cwd)?;
@@ -1065,7 +1119,11 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let (repo, cfg, mut store) = open_to_read(&cwd)?;
             let out =
                 ktesio_verify::check(&repo, &cfg, &mut store, ktesio_verify::CheckArgs { scope })?;
-            emit(json, &out, || human_check(&out))?;
+            if markdown {
+                print!("{}", ktesio_verify::check_markdown(&repo, &cfg, &out));
+            } else {
+                emit(json, &out, || human_check(&out))?;
+            }
             u8::from(!out.ok)
         }
         "digest" | "accept" | "reject" => {
@@ -1073,7 +1131,13 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             let peek = a.flag("peek");
             let note = a.value("note")?.unwrap_or_default();
             let revert = a.flag("revert");
+            let format = if cmd == "digest" {
+                a.value("format")?
+            } else {
+                None
+            };
             let rest = a.rest()?;
+            let markdown = parse_format(format.as_deref(), explicit_json)?;
             let id = match (cmd, rest.as_slice()) {
                 ("digest", []) => None,
                 ("accept" | "reject", [id]) => Some(id.clone()),
@@ -1081,7 +1145,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     return Err(Error::usage(format!(
                         "usage: ktb {cmd}{}",
                         if cmd == "digest" {
-                            " [--since D] [--peek]"
+                            " [--since D] [--peek] [--format markdown]"
                         } else {
                             " <asm-id> [--note T]"
                         }
@@ -1093,6 +1157,16 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             } else {
                 open(&cwd)?
             };
+            if markdown {
+                let d = ktesio_verify::digest(
+                    &repo,
+                    &cfg,
+                    &mut store,
+                    ktesio_verify::DigestArgs { since, peek },
+                )?;
+                print!("{}", ktesio_verify::digest_markdown(&repo, &cfg, &d));
+                return Ok(0);
+            }
             let din = ktesio_mcp::DigestIn {
                 since,
                 peek,
@@ -1121,6 +1195,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             })?;
             0
         }
+        "tracker" => tracker::run(&cwd, &mut a, json)?,
         other => {
             return Err(Error::usage(format!(
                 "unknown command {other:?}; see `ktb help`"
@@ -1135,6 +1210,24 @@ fn open(cwd: &std::path::Path) -> Result<(Repo, Config, ktesio_store::Store)> {
     let cfg = Config::load(&repo.root)?;
     let store = ktesio_store::Store::open(&repo.root)?;
     Ok((repo, cfg, store))
+}
+
+fn parse_format(format: Option<&str>, explicit_json: bool) -> Result<bool> {
+    match format {
+        None | Some("text") => Ok(false),
+        Some("json") => Ok(false),
+        Some("markdown" | "md") => {
+            if explicit_json {
+                return Err(Error::usage(
+                    "--format markdown cannot be combined with --json",
+                ));
+            }
+            Ok(true)
+        }
+        Some(other) => Err(Error::usage(format!(
+            "unknown --format {other:?}; use markdown, text or json"
+        ))),
+    }
 }
 
 /// [`open`] for a command that only reads the cache, so one that can't be

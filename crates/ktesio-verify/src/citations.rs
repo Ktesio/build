@@ -2,11 +2,36 @@
 //! record id (`Story: int-xxxxxx`, `per dec-xxxxxx`), with the live head
 //! to cite instead. One pass over each file's bytes; no index, no thread.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ktesio_model::{Config, Record, Repo, changelog, git, path_matches};
+use ktesio_model::{Config, Error, Kind, Record, Repo, Result, changelog, git, path_matches};
+use serde::Serialize;
 
 use crate::check::{Finding, f, ref_doc};
+
+/// One superseded record ID replacement made (or previewed) in a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CitationEdit {
+    pub line: usize,
+    pub from: String,
+    pub to: String,
+}
+
+/// One file updated (or previewed) by `ktb check --fix-citations`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FixedFile {
+    pub path: String,
+    pub edits: Vec<CitationEdit>,
+}
+
+/// Output of `ktb check --fix-citations`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct FixCitationsOut {
+    pub dry_run: bool,
+    pub scope: String,
+    pub files: Vec<FixedFile>,
+    pub replacements: usize,
+}
 
 /// How many ids one finding's message names before "and N more".
 const SHOWN: usize = 5;
@@ -107,27 +132,25 @@ fn cited<'a>(text: &'a [u8], want: &dyn Fn(&str) -> bool) -> Vec<(&'a str, usize
     out
 }
 
-/// `stale-citation` findings: one per file that cites a superseded record,
-/// naming each id with its first line and its live head. `--all` reads
-/// every tracked file; by default, the files changed since `HEAD`, and
-/// every tracked file for ids whose head is a record changed since `HEAD`
-/// (a re-import or a restatement not yet committed). An intent restated
-/// only in status is not superseded here ([`Record::stale_citation_heads`]).
-/// Left out: `.ktesio/`, documents a record was imported from or names in `ref` (editing them
-/// would make that record `source-changed` or `ref-changed`), dated
-/// documents and changelogs, `[check] keep_citations`, symlinks, binary
-/// files and files over `[index] max_file_kb`.
-pub(crate) fn stale_citations(
+struct EligibleFile {
+    path: String,
+    text: Vec<u8>,
+    every: bool,
+}
+
+/// Collect all files eligible for citation scanning or autofixing, paired with
+/// their raw UTF-8/byte contents and whether every superseded ID (not only
+/// `fresh` ones) applies to the file. Respects `.ktesio/`, `BINARY`, `sources`,
+/// `[check] keep_citations`, symlinks, `max_file_kb`, binary NUL sniff, and
+/// dated/changelog documents.
+fn eligible_files<'a>(
     repo: &Repo,
     cfg: &Config,
-    records: &[Record],
+    records: &'a [Record],
+    heads: &HashMap<&'a str, &'a Record>,
     changed: &[String],
     all: bool,
-) -> ktesio_model::Result<Vec<Finding>> {
-    let heads = Record::stale_citation_heads(records);
-    if heads.is_empty() {
-        return Ok(Vec::new());
-    }
+) -> Result<(Vec<EligibleFile>, BTreeSet<&'a str>)> {
     let changed_set: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
     // Ids whose head is a record changed since `HEAD`.
     let fresh: BTreeSet<&str> = heads
@@ -152,7 +175,7 @@ pub(crate) fn stale_citations(
         }
     }
     if files.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), fresh));
     }
     let sources: BTreeSet<String> = records
         .iter()
@@ -167,20 +190,20 @@ pub(crate) fn stale_citations(
         .collect();
     let max = u64::from(cfg.index.max_file_kb) * 1024;
     let mut out = Vec::new();
-    for path in &files {
+    for path in files {
         let ext = path.rsplit_once('.').map_or("", |x| x.1);
         if path.starts_with(".ktesio/")
             || BINARY.iter().any(|b| ext.eq_ignore_ascii_case(b))
-            || sources.contains(path)
+            || sources.contains(&path)
             || cfg
                 .check
                 .keep_citations
                 .iter()
-                .any(|k| !k.trim().is_empty() && path_matches(k, path))
+                .any(|k| !k.trim().is_empty() && path_matches(k, &path))
         {
             continue;
         }
-        let p = repo.root.join(path);
+        let p = repo.root.join(&path);
         let Ok(meta) = std::fs::symlink_metadata(&p) else {
             continue;
         };
@@ -190,10 +213,81 @@ pub(crate) fn stale_citations(
         let Some(text) = text_of(&p, meta.len()) else {
             continue;
         };
+        if dated(&path, &text) {
+            continue;
+        }
         let every = all || changed_set.contains(path.as_str());
+        out.push(EligibleFile { path, text, every });
+    }
+    Ok((out, fresh))
+}
+
+/// Replace all boundary-delimited superseded record IDs in `text` that `allow`
+/// accepts, preserving surrounding bytes and line endings verbatim.
+fn replace_ids(
+    text: &[u8],
+    heads: &HashMap<&str, &Record>,
+    allow: &dyn Fn(&str) -> bool,
+) -> (Vec<u8>, Vec<CitationEdit>) {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut out = Vec::with_capacity(text.len());
+    let mut edits = Vec::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    while i < text.len() {
+        if text[i] == b'\n' {
+            line += 1;
+            out.push(b'\n');
+            i += 1;
+            continue;
+        }
+        if i + 10 <= text.len()
+            && text[i + 3] == b'-'
+            && (i == 0 || !word(text[i - 1]))
+            && text[i..i + 3].iter().all(u8::is_ascii_lowercase)
+            && text[i + 4..i + 10]
+                .iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && !text.get(i + 10).is_some_and(|&c| word(c))
+            && let Ok(id) = std::str::from_utf8(&text[i..i + 10])
+            && allow(id)
+            && let Some(head) = heads.get(id)
+        {
+            let to = head.meta.id.as_str();
+            out.extend_from_slice(to.as_bytes());
+            edits.push(CitationEdit {
+                line,
+                from: id.to_string(),
+                to: to.to_string(),
+            });
+            i += 10;
+            continue;
+        }
+        out.push(text[i]);
+        i += 1;
+    }
+    (out, edits)
+}
+
+/// `stale-citation` findings: one per file that cites a superseded record,
+/// naming each id with its first line and its live head.
+pub(crate) fn stale_citations(
+    repo: &Repo,
+    cfg: &Config,
+    records: &[Record],
+    changed: &[String],
+    all: bool,
+) -> ktesio_model::Result<Vec<Finding>> {
+    let heads = Record::stale_citation_heads(records);
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (eligible, fresh) = eligible_files(repo, cfg, records, &heads, changed, all)?;
+    let mut out = Vec::new();
+    for EligibleFile { path, text, every } in eligible {
         let want = |id: &str| heads.contains_key(id) && (every || fresh.contains(id));
         let hits = cited(&text, &want);
-        if hits.is_empty() || dated(path, &text) {
+        if hits.is_empty() {
             continue;
         }
         // As the digest cuts it: the file, its first line and that id.
@@ -224,8 +318,55 @@ pub(crate) fn stale_citations(
             ),
         )
         .of(live.into_values());
-        hit.files = vec![path.clone()];
+        hit.files = vec![path];
         out.push(hit);
+    }
+    Ok(out)
+}
+
+/// Atomically rewrite stale superseded record IDs in eligible files
+/// (`ktb check --fix-citations [--all] [--dry-run]`, int-76wdsa#ac1).
+/// Respects `[check] keep_citations`, dated documents/changelogs, imported
+/// source/ref docs, `.ktesio/`, symlinks, and binary files.
+pub fn fix_citations(
+    repo: &Repo,
+    cfg: &Config,
+    scope: &str,
+    dry_run: bool,
+) -> Result<FixCitationsOut> {
+    let all = match scope {
+        "" | "touched" => false,
+        "all" => true,
+        other => {
+            return Err(Error::usage(format!(
+                "unknown scope {other:?}; use touched or all"
+            )));
+        }
+    };
+    let (records, _) = repo.load(&Kind::ALL)?;
+    let heads = Record::stale_citation_heads(&records);
+    let mut out = FixCitationsOut {
+        dry_run,
+        scope: if all { "all" } else { "touched" }.into(),
+        files: Vec::new(),
+        replacements: 0,
+    };
+    if heads.is_empty() {
+        return Ok(out);
+    }
+    let changed = crate::changed_files(repo)?;
+    let (eligible, fresh) = eligible_files(repo, cfg, &records, &heads, &changed, all)?;
+    for EligibleFile { path, text, every } in eligible {
+        let allow = |id: &str| heads.contains_key(id) && (every || fresh.contains(id));
+        let (updated, edits) = replace_ids(&text, &heads, &allow);
+        if edits.is_empty() {
+            continue;
+        }
+        if !dry_run {
+            ktesio_model::write_in_repo(&repo.root, &path, &updated)?;
+        }
+        out.replacements += edits.len();
+        out.files.push(FixedFile { path, edits });
     }
     Ok(out)
 }
