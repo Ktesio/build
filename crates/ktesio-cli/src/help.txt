@@ -3,6 +3,7 @@ ktb: memory, context, routing and verification for AI coding hosts.
 Skills (Claude Code: /name, Codex: $name)
   ktb-help     what to run next, or when stuck
   ktb-sync     update the graph after edits or pull
+  ktb-workflow  establish scope, permissions, tracker and evidence
   ktb-shape    new product or big feature -> intents
   ktb-build    any unit of work: plan, run, verify
   ktb-check    find stale or contradictory records
@@ -41,6 +42,8 @@ Commands
   ktb plan --close SLICE [--revert SHA]...
                            drop a slice's unfinished tasks and close it; list its
                            commits, back out the ones named
+  ktb verify TASK --status  last attempt, selected files and result, without running it
+  ktb verify TASK --acknowledge ID  after inspecting an interrupted attempt
   ktb verify TASK [--commit [--tracked] [--message TEXT]] [--tokens N] [--timeout S]
                            tests, checks, controls; commit with trailers
                            (--message, -m: your commit message; - = stdin;
@@ -74,6 +77,18 @@ Commands
   ktb ui [--html [--file PATH]] [--all | --scope touched|all] [--json]
                            interactive terminal or single-file HTML dashboard
   ktb share                write this clone's routing outcomes for teammates
+  ktb workflow status ID     read a protected execution receipt by action ID
+  ktb workflow inspect TASK  show the current approval snapshot and blockers
+  ktb workflow execute TASK ACTION TARGET  run a scoped, approved action
+  ktb tracker choose github|linear|fibery|azdo TARGET
+  ktb tracker choose none  remember no external work items
+  ktb tracker guide        show instructions for the chosen provider
+  ktb tracker retire OP    archive an obsolete unsent change with operator approval
+  ktb tracker review OP    revalidate a reviewed, unsent change at HEAD
+  ktb tracker status       show links and queued updates
+  ktb tracker queue KEY EVENT EVIDENCE
+  ktb tracker bind KEY ID VERSION
+  ktb tracker sync         reconcile through the controlled provider tools
   ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH]
                            sync .ktesio/intents/ (ref and [[status]]) with GitHub Issues
   ktb update [--dry-run] [--init] [--refresh-roots]

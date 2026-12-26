@@ -51,9 +51,9 @@ When you change embeddings, ranking or the model, compare with `--model <spec>` 
 <!-- ktesio-build:begin (managed by `ktb init`) -->
 ## Ktesio Build
 
-This repo runs on Ktesio Build. Use its skills and tools for all work here:
+Use `ktb-workflow` first for all work. Controlled writes only.
 
-- Code changes (features, fixes, refactors): the `ktb-build` skill. Edit outside it only when the user asks for a one-off edit.
+- Code changes: the `ktb-build` skill. Exceptions need a reason and explicit approval.
 - Context: start from the ktesio `status` (its `next` says what to do) and `pack` tools, not broad repo reads (no MCP: `ktb <tool> --json`).
 - Decisions: `recall` before deciding again, `record` what you decide.
 - `ktb-shape` for a new product, big feature or broad goal (a release), `ktb-sync` after a pull or branch switch, `ktb-help` when unsure.

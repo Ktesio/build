@@ -146,7 +146,7 @@ impl NoWrite {
     /// only says it can't open one. `-shm`, the first it needs, is 32 KB.
     fn probe() -> Option<NoWrite> {
         use std::io::Write;
-        let at = AT.lock().ok()?.clone()?;
+        let at = AT.with_borrow(Clone::clone)?;
         let p = at
             .join(".ktesio/cache")
             .join(format!("probe.tmp{}", std::process::id()));
@@ -177,19 +177,19 @@ impl NoWrite {
     }
 }
 
-/// The repo whose cache this process opened last, for [`free`].
-static AT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+// A worker can report errors while another opens a different checkout.
+thread_local! {
+    static AT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
 
 fn opening(root: &Path) {
-    if let Ok(mut at) = AT.lock() {
-        *at = Some(root.to_path_buf());
-    }
+    AT.set(Some(root.to_path_buf()));
 }
 
 /// `, 12 MB free` where the cache is; empty when unknown. Runs `df`, so only
 /// for an error.
 fn free() -> String {
-    let at = AT.lock().ok().and_then(|at| at.clone());
+    let at = AT.with_borrow(Clone::clone);
     match at.and_then(|root| ktesio_model::free_kb(&root)) {
         Some(kb) if kb < 10 * 1024 => format!(", {kb} KB free"),
         Some(kb) => format!(", {} MB free", kb / 1024),
@@ -313,6 +313,7 @@ CREATE TABLE IF NOT EXISTS outcomes(
   retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL,
   wasted INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
   usd REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', lang TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS pending_calls(slice TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS slices(
   id TEXT PRIMARY KEY, intent TEXT NOT NULL, at INTEGER NOT NULL, base TEXT NOT NULL,
   status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0,
@@ -693,6 +694,7 @@ const SEED_CLEAR_TABLES: &[&str] = &[
     "spend",
     "triage",
     "triaged",
+    "pending_calls",
     "team",
 ];
 
@@ -1337,6 +1339,9 @@ mod tests {
             assert_eq!(sql_error("state", &sq(c)), format!("state: {}", sq(c)));
         }
         opening(Path::new(env!("CARGO_MANIFEST_DIR")));
+        std::thread::spawn(|| opening(Path::new("missing-other-checkout")))
+            .join()
+            .unwrap();
         for (c, why, fix) in [
             (
                 rusqlite::ffi::SQLITE_FULL,

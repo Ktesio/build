@@ -36,10 +36,12 @@ When [replacing a record](https://build.ktesio.dev/docs/records/#superseding), e
 
 Tests can keep citing the original intent ID through any number of status changes. If you rewrite the intent's body, [cite its new ID](https://build.ktesio.dev/docs/records/#body) in the tests that cover it.
 
+Start with [controlled workflows](https://build.ktesio.dev/docs/workflow/) for a new project, an existing checkout, a pivot, engineering, design or copy. Choose GitHub Issues, Linear, Fibery, Azure DevOps or none with `ktb tracker choose`. This puts execution behind an operator-provided runner. Configure it before switching an existing project. Read [work item recovery](https://build.ktesio.dev/docs/work-items/) for the queue and provider guides. After a lost verification reply use `ktb verify TASK --status` before retrying.
+
 You start a change from your agent with the `ktb-build` skill and say what you want. The skill walks four steps: plan, guard, run, settle.
 
 1. **Plan.** It asks `ktb pack` for the context the change needs, splits the change into small tasks with a check each, and sends them to `ktb plan`, which picks a model tier per task.
-2. **Guard.** A choice that is costly to get wrong goes on one card, with up to 3 questions, asked with the host's question tool or shown as text. Your answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
+2. **Guard.** A choice that is costly to get wrong goes on one card, grouped by topic with remaining counts, asked with the host's question tool or shown as text. Your answer is recorded as a decision, so the next change doesn't ask again. Cheap choices are recorded as assumptions.
 3. **Run.** Each task runs on its tier. `ktb verify` runs the task's check and the repo's tests. If a coverage floor applies, the command must succeed and its last percentage must be valid and meet the floor. Once the checks pass, `ktb verify` makes one commit per task with trailers such as `Ktesio-Task:` and `Ktesio-Intent:`.
 4. **Settle.** You get a digest: the commits made, the assumptions waiting for you and the tokens spent by tier. `ktb accept` turns an assumption into a decision; `ktb reject` lists the commits built on it.
 
@@ -95,10 +97,11 @@ Review and commit the files `init` writes in the repo. Codex tier profiles and t
 
 **Codex approvals.** In a trusted project, a new `ktesio` MCP entry automatically approves every Ktesio Build tool in both interactive sessions and `codex exec`. Without another prompt, `verify` can run check commands and commit changes, and `digest` can revert commits. To block both tools, add `disabled_tools = ["verify", "digest"]` under `[mcp_servers.ktesio]` in `.codex/config.toml`. [Codex tool approvals](https://build.ktesio.dev/docs/hosts/#codex-tool-approvals) covers the other tools and what a refresh keeps.
 
-You then drive Ktesio Build from your agent, through nine skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
+You then drive Ktesio Build from your agent, through ten skills. In Claude Code a skill is `/name`. In Codex it is `$name`.
 
 | Skill | Use it to |
 | --- | --- |
+| `ktb-workflow` | choose work items, scope, evidence, budget and permissions |
 | `ktb-build` | build any unit of work: plan it into tasks, run each on its tier, verify and commit |
 | `ktb-shape` | turn a new product or big feature into intents with acceptance checks |
 | `ktb-digest` | see what was built, which assumptions to settle, and cost by tier |
@@ -232,6 +235,9 @@ The docs live at [build.ktesio.dev](https://build.ktesio.dev); their source is i
 | [Context packs](https://build.ktesio.dev/docs/context/) | what `sync` indexes, what a pack contains and how it is cut to a budget |
 | [Routing and learning](https://build.ktesio.dev/docs/routing/) | how a task gets its tier and how routing learns from outcomes |
 | [Planning and the guard](https://build.ktesio.dev/docs/planning/) | what `plan` takes and returns, re-planning, and which calls ask you |
+| [Controlled workflows](https://build.ktesio.dev/docs/workflow/) | choose evidence, scope, approvals and budget |
+| [Work item synchronization](https://build.ktesio.dev/docs/work-items/) | connect a tracker and recover from an outage |
+| [Recover verification](https://build.ktesio.dev/docs/verification-recovery/) | inspect an interrupted attempt before retrying |
 | [Verification and review](https://build.ktesio.dev/docs/verification/) | what `verify` runs, what a commit holds, merges and review lenses |
 | **Guides** | |
 | [Headless and goal runs](https://build.ktesio.dev/docs/run/) | `ktb run` for a slice or a whole goal, and what happens at the cap |

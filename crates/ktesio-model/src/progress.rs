@@ -33,6 +33,8 @@ pub struct Next {
 /// newest open one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct OpenSlice {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<String>,
     pub id: String,
     pub intent: String,
     /// Planned tasks currently inside verify in this checkout.

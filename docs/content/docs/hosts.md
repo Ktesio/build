@@ -62,7 +62,7 @@ For every host:
 | --- | --- |
 | `ktesio.toml` | the config: `[budgets]` and one `[tiers.<host>]` table per host. An existing file keeps your edits. `init` only appends the table of a host that has none. See [Configuration](@/docs/configuration.md) |
 | `.ktesio/cache/` | the local index and run state, git-ignored through `.ktesio/.gitignore` |
-| `.agents/skills/<name>/SKILL.md` | the nine skills, one source for every host |
+| `.agents/skills/<name>/SKILL.md` | the ten skills, one source for every host |
 | `AGENTS.md` | the managed rules block (see below) |
 | `.ktesio/installed` | the `ktb` version and a hash of the packaged skills, agents and rules. Written by a run that covers every host in `ktesio.toml`, or one whose left-out hosts have nothing to change. See [Updating](@/docs/getting-started.md#updating) |
 
@@ -116,9 +116,9 @@ Details that matter when you read the diff:
 <!-- ktesio-build:begin (managed by `ktb init`) -->
 ## Ktesio Build
 
-This repo runs on Ktesio Build. Use its skills and tools for all work here:
+Use `ktb-workflow` first for all work. Controlled writes only.
 
-- Code changes (features, fixes, refactors): the `ktb-build` skill. Edit outside it only when the user asks for a one-off edit.
+- Code changes: the `ktb-build` skill. Exceptions need a reason and explicit approval.
 - Context: start from the ktesio `status` (its `next` says what to do) and `pack` tools, not broad repo reads (no MCP: `ktb <tool> --json`).
 - Decisions: `recall` before deciding again, `record` what you decide.
 - `ktb-shape` for a new product, big feature or broad goal (a release), `ktb-sync` after a pull or branch switch, `ktb-help` when unsure.

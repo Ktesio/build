@@ -523,17 +523,10 @@ fn card_keeps_required_asks_and_names_the_rest() {
     ]}));
     let card = p["card"].as_str().unwrap();
     assert!(card.starts_with("Before I build ("), "{card}");
-    assert!(card.contains(", 3 questions:\n"), "{card}");
+    assert!(card.contains(", 5 questions:"), "{card}");
     assert!(card.contains("Button label says Export"), "{card}");
-    let ledger = p["ledger"].as_array().unwrap();
-    assert_eq!(ledger.len(), 2, "{p}");
-    assert!(
-        card.contains("Not asked now, kept as open questions:\n"),
-        "{card}"
-    );
-    for id in ledger {
-        assert!(card.contains(id.as_str().unwrap()), "{card}");
-    }
+    assert!(p["ledger"].is_null());
+    assert!(card.contains("5 of 5 · 0 left"));
     assert!(p["calls"][4]["id"].is_null(), "no question record: {p}");
 
     // Required asks alone may pass the cap: none of them is dropped.

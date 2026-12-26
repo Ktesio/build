@@ -627,6 +627,9 @@ pub fn reject(
     note: &str,
     revert: bool,
 ) -> Result<SettleOut> {
+    if revert && ktesio_model::managed(repo)? {
+        return Err(Error::usage("revert needs explicit controlled execution"));
+    }
     let title = repo
         .get(asm)?
         .map(|r| format!("Rejected: {}", r.meta.title))
