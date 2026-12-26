@@ -71,6 +71,8 @@ Commands
   ktb import [--from bmad|speckit] [--dry-run] [--cleanup] [--no-statuses] [--force] [--only PATH]...
              [--source-ref REV]...
   ktb report               cost per merged change, release over release
+  ktb ui [--html [--file PATH]] [--all | --scope touched|all] [--json]
+                           interactive terminal or single-file HTML dashboard
   ktb share                write this clone's routing outcomes for teammates
   ktb tracker pull|push [--dry-run] [--create] [--repo owner/repo] [--fixture PATH]
                            sync .ktesio/intents/ (ref and [[status]]) with GitHub Issues

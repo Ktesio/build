@@ -424,7 +424,7 @@ impl Server {
                     let m = self.models.get(store, cfg);
                     let found = ktesio_context::recall_text(store, m, &t, fetch)?;
                     a.ids.extend(found);
-                    if a.ids.is_empty() {
+                    if a.ids.is_empty() && cfg.memory.shared.is_empty() {
                         let mut v = json!({ "records": [] });
                         for (k, why) in [("warning", said.warning), ("stale", said.stale)] {
                             if let Some(why) = why {
@@ -433,8 +433,11 @@ impl Server {
                         }
                         return Ok(v);
                     }
+                    if !cfg.memory.shared.is_empty() {
+                        a.text = Some(t);
+                    }
                 }
-                let mut out = model::recall(repo, a, cfg.budgets.reply)?;
+                let mut out = model::recall_with_shared(repo, cfg, a, cfg.budgets.reply)?;
                 (out.warning, out.stale) = (said.warning, said.stale);
                 serde_json::to_value(out)
             }

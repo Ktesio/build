@@ -15,6 +15,7 @@ mod report;
 mod restate;
 mod runner;
 mod tracker;
+mod ui;
 mod update;
 mod upstream;
 mod worktrees;
@@ -156,7 +157,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                 let m = models.get(&store, &cfg);
                 ids.extend(ktesio_context::recall_text(&store, m, t, fetch)?);
             }
-            let mut out = if text.is_some() && ids.is_empty() {
+            let mut out = if text.is_some() && ids.is_empty() && cfg.memory.shared.is_empty() {
                 model::RecallOut {
                     records: vec![],
                     missing: vec![],
@@ -167,15 +168,20 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
                     stale: None,
                 }
             } else {
-                model::recall(
+                model::recall_with_shared(
                     &repo,
+                    &cfg,
                     RecallArgs {
                         ids,
                         kind,
                         full,
                         limit,
                         skip,
-                        text: None,
+                        text: if cfg.memory.shared.is_empty() {
+                            None
+                        } else {
+                            text
+                        },
                         searched,
                         from,
                         edge,
@@ -436,6 +442,7 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
             emit(json, &out, || report::human(&out))?;
             0
         }
+        "ui" => ui::run(&cwd, &mut a, explicit_json)?,
         "import" => {
             let from = a.value("from")?;
             let dry = a.flag("dry-run");

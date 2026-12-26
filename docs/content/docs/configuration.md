@@ -194,6 +194,13 @@ Commit trailers and bidirectional issue tracker sync. Everything is off until se
 | Key | Default | What it does |
 | --- | --- | --- |
 | `share` | `false` | refresh `.ktesio/learned/<member>.toml` on each task commit. See [Work as a team](@/docs/teams.md#share-what-routing-learned) |
+| `auto_share` | `false` | automatically export sanitized per-member routing outcomes (with language) on verify and apply cross-language/tier team priors to cold-start tasks |
+
+## `[memory]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `shared` | `[]` | read-only local directories supplying shared org decisions, contracts and lessons with explicit `shared:<label>` provenance across `recall`, `pack` and `check` |
 
 ## `[check]`
 

@@ -66,6 +66,52 @@ pub struct Signals {
     /// Files under listed folders or globs that nothing narrows: how many
     /// of them the task changes is unknown.
     pub loose: usize,
+    /// Dominant programming language inferred from touched files (empty when none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+}
+
+/// Infer the dominant programming language of a task from its file paths.
+pub fn task_lang(files: &[String]) -> &'static str {
+    let mut counts: std::collections::BTreeMap<&'static str, usize> =
+        std::collections::BTreeMap::new();
+    for f in files {
+        let ext = f
+            .rsplit('/')
+            .next()
+            .unwrap_or(f)
+            .rsplit_once('.')
+            .map_or("", |(_, e)| e);
+        let lang = match ext.to_ascii_lowercase().as_str() {
+            "rs" => "rust",
+            "ts" | "tsx" | "mts" | "cts" => "typescript",
+            "js" | "jsx" | "mjs" | "cjs" => "javascript",
+            "py" | "pyi" => "python",
+            "go" => "go",
+            "java" => "java",
+            "cs" => "csharp",
+            "kt" | "kts" => "kotlin",
+            "c" | "h" => "c",
+            "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => "cpp",
+            "swift" => "swift",
+            "rb" => "ruby",
+            "php" => "php",
+            "dart" => "dart",
+            "sql" => "sql",
+            "sh" | "bash" | "zsh" => "shell",
+            "tf" | "hcl" => "hcl",
+            "ex" | "exs" => "elixir",
+            "zig" => "zig",
+            "proto" => "protobuf",
+            "graphql" | "gql" => "graphql",
+            _ => continue,
+        };
+        *counts.entry(lang).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)))
+        .map_or("", |(l, _)| l)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -329,6 +375,7 @@ pub(crate) fn signals_in(
         s.coverage = covered.max(code.iter().filter(|(_, p, _)| p.ends_with(".rs")).count()) as f64
             / code.len() as f64;
     }
+    s.lang = task_lang(&t.files).to_string();
     s.history = store
         .conn
         .query_row(
@@ -372,6 +419,85 @@ fn history(store: &Store, kind: &str) -> Result<Vec<(String, i64, i64)>> {
         })
         .map_err(st)?;
     rows.collect::<std::result::Result<_, _>>().map_err(st)
+}
+
+/// Exact `(kind, lang)` first-try pass rate per tier when the task targets a
+/// known language.
+fn history_kind_lang(store: &Store, kind: &str, lang: &str) -> Result<Vec<(String, i64, i64)>> {
+    if lang.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut q = store
+        .conn
+        .prepare_cached(
+            "SELECT tier, sum(n), sum(p) FROM (
+               SELECT tier, count(*) AS n, sum(first_try) AS p FROM (
+                 SELECT tier, first_try,
+                        row_number() OVER (PARTITION BY tier ORDER BY id DESC) AS rn
+                 FROM outcomes WHERE kind=?1 AND lang=?2)
+               WHERE rn <= ?3 GROUP BY tier
+               UNION ALL
+               SELECT tier, sum(n), sum(first) FROM team WHERE kind=?1 AND lang=?2 GROUP BY tier)
+             GROUP BY tier",
+        )
+        .map_err(st)?;
+    let rows = q
+        .query_map(ktesio_store::rusqlite::params![kind, lang, WINDOW], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        })
+        .map_err(st)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(st)
+}
+
+/// Cross-language / tier team prior used on cold-start task kinds (when no
+/// tier has `MIN_SAMPLES` for `kind` yet): aggregates across all task kinds
+/// for `lang` (when non-empty), or across all kinds and languages when `lang`
+/// is empty.
+fn team_prior(store: &Store, lang: &str) -> Result<Vec<(String, i64, i64)>> {
+    let sql = if lang.is_empty() {
+        "SELECT tier, sum(n), sum(p) FROM (
+           SELECT tier, count(*) AS n, sum(first_try) AS p FROM outcomes
+             WHERE task LIKE 'tsk-%' GROUP BY tier
+           UNION ALL
+           SELECT tier, sum(n), sum(first) FROM team GROUP BY tier)
+         GROUP BY tier"
+    } else {
+        "SELECT tier, sum(n), sum(p) FROM (
+           SELECT tier, count(*) AS n, sum(first_try) AS p FROM outcomes
+             WHERE task LIKE 'tsk-%' AND lang=?1 GROUP BY tier
+           UNION ALL
+           SELECT tier, sum(n), sum(first) FROM team WHERE lang=?1 GROUP BY tier)
+         GROUP BY tier"
+    };
+    let mut q = store.conn.prepare_cached(sql).map_err(st)?;
+    let rows = if lang.is_empty() {
+        q.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        })
+        .map_err(st)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(st)?
+    } else {
+        q.query_map([lang], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        })
+        .map_err(st)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(st)?
+    };
+    Ok(rows)
 }
 
 /// A docs task (docs or comments only) is large from this many files.
@@ -502,8 +628,16 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
     } else {
         "fast"
     };
-    // Outcomes beat heuristics: the cheapest tier this kind reliably passes.
-    let hist = history(store, kind)?;
+    // Outcomes beat heuristics: hierarchical lookup:
+    // 1. Exact (kind, lang) when enough samples exist.
+    // 2. Cross-language (kind, *) history.
+    // 3. Cross-language/tier team prior (*, lang) -> (*, *) to prevent cold-start retries.
+    let lang_hist = history_kind_lang(store, kind, &s.lang)?;
+    let hist = if lang_hist.iter().any(|h| h.1 >= MIN_SAMPLES) {
+        lang_hist
+    } else {
+        history(store, kind)?
+    };
     let reliable: Vec<&str> = TIERS
         .iter()
         .copied()
@@ -539,6 +673,41 @@ pub fn route(cfg: &Config, s: &Signals, store: &Store, kind: &str) -> Result<Rou
             tier = up.to_string();
         }
         learned = true;
+    } else if cfg.team.auto_share && !hist.iter().any(|h| h.1 >= MIN_SAMPLES) {
+        // Cold-start team prior: check same-language tier rates first, then repo-wide tier rates.
+        let (prior, label) = {
+            let p_lang = if s.lang.is_empty() {
+                Vec::new()
+            } else {
+                team_prior(store, &s.lang)?
+            };
+            if p_lang.iter().any(|h| h.1 >= MIN_SAMPLES) {
+                (p_lang, s.lang.as_str())
+            } else {
+                (team_prior(store, "")?, "all")
+            }
+        };
+        let failing_here = prior
+            .iter()
+            .find(|h| h.0 == tier && h.1 >= MIN_SAMPLES && (h.2 as f64 / h.1 as f64) < 0.5);
+        if failing_here.is_some() {
+            if let Some(best) = TIERS.iter().copied().skip(rank(&tier) + 1).find(|t| {
+                prior
+                    .iter()
+                    .find(|h| h.0 == *t)
+                    .is_some_and(|h| h.1 >= MIN_SAMPLES && h.2 as f64 / h.1 as f64 >= RELIABLE)
+            }) {
+                why.push(format!(
+                    "team prior ({label}): {tier} often fails, {best} passes first try"
+                ));
+                tier = best.to_string();
+                learned = true;
+            } else if let Some(up) = tier_up(&tier) {
+                why.push(format!("team prior ({label}): {tier} often fails"));
+                tier = up.to_string();
+                learned = true;
+            }
+        }
     }
     if rank(&tier) < rank(floor) {
         tier = floor.to_string();

@@ -17,6 +17,9 @@ pub const DIR: &str = ".ktesio/learned";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub kind: String,
+    /// Dominant programming language of the tasks (empty for legacy or non-code rows).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang: String,
     pub tier: String,
     pub n: i64,
     /// Outcomes that passed on the first try.
@@ -130,19 +133,20 @@ fn own_rows(store: &Store) -> Result<Vec<Row>> {
     let mut q = store
         .conn
         .prepare_cached(
-            "SELECT kind, tier, count(*), sum(first_try), sum(tokens), sum(usd)
-             FROM outcomes WHERE task LIKE 'tsk-%' GROUP BY kind, tier ORDER BY kind, tier",
+            "SELECT kind, lang, tier, count(*), sum(first_try), sum(tokens), sum(usd)
+             FROM outcomes WHERE task LIKE 'tsk-%' GROUP BY kind, lang, tier ORDER BY kind, lang, tier",
         )
         .map_err(st)?;
     let rows = q
         .query_map([], |r| {
             Ok(Row {
                 kind: r.get(0)?,
-                tier: r.get(1)?,
-                n: r.get(2)?,
-                first: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                tokens: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                usd: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                lang: r.get(1)?,
+                tier: r.get(2)?,
+                n: r.get(3)?,
+                first: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                tokens: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                usd: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
             })
         })
         .map_err(st)?;
@@ -156,7 +160,7 @@ pub fn share(root: &Path, store: &Store) -> Result<ShareOut> {
     for b in before(store) {
         match rows
             .iter_mut()
-            .find(|r| (&r.kind, &r.tier) == (&b.kind, &b.tier))
+            .find(|r| (&r.kind, &r.lang, &r.tier) == (&b.kind, &b.lang, &b.tier))
         {
             Some(r) => {
                 r.n += b.n;
@@ -167,7 +171,7 @@ pub fn share(root: &Path, store: &Store) -> Result<ShareOut> {
             None => rows.push(b),
         }
     }
-    rows.sort_by(|a, b| (&a.kind, &a.tier).cmp(&(&b.kind, &b.tier)));
+    rows.sort_by(|a, b| (&a.kind, &a.lang, &a.tier).cmp(&(&b.kind, &b.lang, &b.tier)));
     let rel = format!("{DIR}/{m}.toml");
     let path = root.join(&rel);
     let mut text = String::from(
@@ -310,9 +314,11 @@ fn insert(store: &Store, member: &str, rows: Vec<Row>) -> Result<()> {
         store
             .conn
             .execute(
-                "INSERT OR REPLACE INTO team(member, kind, tier, n, first, tokens, usd)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![member, r.kind, r.tier, r.n, r.first, r.tokens, r.usd],
+                "INSERT OR REPLACE INTO team(member, kind, lang, tier, n, first, tokens, usd)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    member, r.kind, r.lang, r.tier, r.n, r.first, r.tokens, r.usd
+                ],
             )
             .map_err(st)?;
     }

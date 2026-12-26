@@ -29,6 +29,8 @@ pub struct Config {
     pub run: Run,
     #[serde(default)]
     pub team: Team,
+    #[serde(default, skip_serializing_if = "Memory::is_default")]
+    pub memory: Memory,
     #[serde(default, skip_serializing_if = "Check::is_default")]
     pub check: Check,
     /// `[[status]]`: the repo's intent statuses, in column order. None: the
@@ -98,6 +100,31 @@ pub struct Team {
     /// Each task commit refreshes `.ktesio/learned/<member>.toml` (counts per
     /// task kind and tier), so teammates' routers learn from this clone.
     pub share: bool,
+    /// Automatically export sanitized outcomes on verify (commits and retries)
+    /// and apply cross-language/tier team priors to reduce cold-start retries.
+    pub auto_share: bool,
+}
+
+impl Team {
+    pub fn shares(&self) -> bool {
+        self.share || self.auto_share
+    }
+}
+
+/// `[memory]`: read-only cross-repo shared organizational memory.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Memory {
+    /// Local directories (either a repo root containing `.ktesio/` or a
+    /// `.ktesio` folder directly) read read-only for org decisions, contracts,
+    /// and lessons. Never written to.
+    pub shared: Vec<String>,
+}
+
+impl Memory {
+    fn is_default(&self) -> bool {
+        self.shared.is_empty()
+    }
 }
 
 /// `[run]`: how `ktb run` drives tasks headless.

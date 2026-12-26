@@ -673,6 +673,16 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         );
     }
     let ids: BTreeSet<&str> = records.iter().map(|r| r.meta.id.as_str()).collect();
+    let shared = ktesio_model::load_shared(&repo.root, cfg);
+    for issue in &shared.issues {
+        out.findings
+            .push(f(issue.kind, "warn", &issue.path, issue.msg.clone()));
+    }
+    let shared_ids: HashSet<&str> = shared
+        .records
+        .iter()
+        .map(|sr| sr.record.meta.id.as_str())
+        .collect();
     for r in &records {
         let refs = r
             .meta
@@ -683,7 +693,7 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
         for id in refs {
             // A record of a newer ktb's kind may be where this one does not
             // look, or not read here: the warning above names the link.
-            if !ids.contains(id) && !ktesio_model::foreign_id(id) {
+            if !ids.contains(id) && !shared_ids.contains(id) && !ktesio_model::foreign_id(id) {
                 out.findings.push(f(
                     "broken-link",
                     "error",
@@ -733,6 +743,35 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
                 v.join(", ")
             ),
         ));
+    }
+    // Cross-repo contradiction check against read-only `[memory] shared` decisions/contracts.
+    if !shared.records.is_empty() {
+        for r in act.iter().filter(|r| {
+            matches!(r.meta.kind, Kind::Decision | Kind::Contract) && !r.meta.subject.is_empty()
+        }) {
+            let subj = r.meta.subject.to_ascii_lowercase();
+            for sr in
+                shared.records.iter().filter(|sr| {
+                    matches!(sr.record.meta.kind, Kind::Decision | Kind::Contract)
+                        && sr.record.meta.subject.eq_ignore_ascii_case(&subj)
+                        && sr.record.meta.id != r.meta.id
+                        && !r.meta.supersedes.contains(&sr.record.meta.id)
+                        && !r.meta.links.iter().any(|l| {
+                            l.strip_prefix("depends_on:") == Some(sr.record.meta.id.as_str())
+                        })
+                })
+            {
+                out.findings.push(f(
+                    "contradiction",
+                    "warn",
+                    &r.meta.id,
+                    format!(
+                        "{} and {} ({}) both settle {:?}; supersede or link with depends_on",
+                        r.meta.id, sr.record.meta.id, sr.provenance, subj
+                    ),
+                ));
+            }
+        }
     }
     out.findings.extend(forked_chains(&records));
     // Marked superseded, rejected or dropped where it came from, yet active
