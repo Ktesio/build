@@ -225,14 +225,10 @@ fn stamp_or_version_change_invalidates_and_rebuilds_cache() {
         .position(|w| w == ver)
         .expect("cache header contains ktb::VERSION");
     bytes[pos] = if bytes[pos] == b'9' { b'8' } else { b'9' };
-    // Recompute trailing 8-byte FNV-1a checksum so only the version differs.
+    // Recompute trailing 8-byte xxh3 checksum so only the version differs.
     if bytes.len() > 8 {
-        let payload = &bytes[..bytes.len() - 8];
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in payload {
-            h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
         let end = bytes.len() - 8;
+        let h = xxhash_rust::xxh3::xxh3_64(&bytes[..end]);
         bytes[end..].copy_from_slice(&h.to_le_bytes());
     }
     fs::write(&dec_cache, &bytes).unwrap();
@@ -400,4 +396,76 @@ fn recall_by_id_fast_path_matches_full_load() {
     assert!(out.records[1].superseded);
     assert!(out.records[1].followed.is_empty());
     assert_eq!(out.missing, vec!["dec-missing", "dec-000000"]);
+}
+
+/// int-fx8wvh#ac3: `recall <id>` uses O(1) direct directory-stamp lookup when
+/// warm, still detects an in-place edit to the requested record, and `status`
+/// computes open assumption/question counts without decoding decision bodies.
+#[test]
+fn recall_direct_fast_path_and_lightweight_status() {
+    let s = Scratch::new("o1-recall");
+    s.seed_records(3, 20);
+    s.put_old(
+        ".ktesio/assumptions/asm-000001.md",
+        "+++\nid = \"asm-000001\"\nkind = \"assumption\"\ntitle = \"Open asm\"\n\
+         created = \"2026-12-01\"\nconfidence = 0.9\nleash = 10\n+++\n\nAssume it.\n",
+    );
+    s.put_old(
+        ".ktesio/assumptions/asm-000002.md",
+        "+++\nid = \"asm-000002\"\nkind = \"assumption\"\ntitle = \"Settled asm\"\n\
+         created = \"2026-12-01\"\nconfidence = 0.9\nleash = 10\n+++\n\nSettled.\n",
+    );
+    s.put_old(
+        ".ktesio/decisions/dec-999999.md",
+        "+++\nid = \"dec-999999\"\nkind = \"decision\"\ntitle = \"Accept asm-000002\"\n\
+         created = \"2026-12-02\"\nsupersedes = [\"asm-000002\"]\n+++\n\nAccepted.\n",
+    );
+
+    let warm = Repo::new(s.root());
+    let st1 = status(&warm, &s.cfg(), None, StatusArgs::default()).unwrap();
+    assert_eq!(st1.open.assumptions, 1);
+    assert_eq!(st1.open.questions, 0);
+
+    // Fresh Repo: lightweight status hits cache with 0 parses and same open counts.
+    let fresh = Repo::new(s.root());
+    let st2 = status(&fresh, &s.cfg(), None, StatusArgs::default()).unwrap();
+    assert_eq!(fresh.parsed(), 0);
+    assert_eq!(st2.open.assumptions, 1);
+
+    // Direct O(1) recall of a settled assumption still sees supersession by decision.
+    let fresh2 = Repo::new(s.root());
+    let out = recall(
+        &fresh2,
+        RecallArgs {
+            ids: vec!["asm-000002".into(), "dec-000005".into()],
+            full: true,
+            ..RecallArgs::default()
+        },
+        4000,
+    )
+    .unwrap();
+    assert_eq!(fresh2.parsed(), 0);
+    assert_eq!(out.records.len(), 2);
+    assert!(out.records[0].superseded);
+    assert!(!out.records[1].superseded);
+
+    // In-place edit to the requested decision is immediately detected even without dir mtime change.
+    s.put_old(
+        ".ktesio/decisions/dec-000005.md",
+        "+++\nid = \"dec-000005\"\nkind = \"decision\"\ntitle = \"Decision 5 edited\"\n\
+         created = \"2026-12-01\"\nlinks = [\"implements:int-000002\"]\n+++\n\nEdited body.\n",
+    );
+    let fresh3 = Repo::new(s.root());
+    let out3 = recall(
+        &fresh3,
+        RecallArgs {
+            ids: vec!["dec-000005".into()],
+            full: true,
+            ..RecallArgs::default()
+        },
+        4000,
+    )
+    .unwrap();
+    assert_eq!(fresh3.parsed(), 1);
+    assert_eq!(out3.records[0].title, "Decision 5 edited");
 }

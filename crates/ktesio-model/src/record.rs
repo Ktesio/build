@@ -558,6 +558,13 @@ pub(crate) struct Recalled {
     pub(crate) heads: HashMap<String, String>,
 }
 
+pub(crate) struct StatusRecords {
+    pub(crate) records: Vec<Record>,
+    pub(crate) open_assumptions: usize,
+    pub(crate) open_questions: usize,
+    pub(crate) bad: Vec<Invalid>,
+}
+
 /// A file whose whole-second time is this close to its listing may still
 /// change within that second unseen, as git's racy-index rule has it.
 const RACY: Duration = Duration::from_secs(2);
@@ -581,6 +588,10 @@ pub(crate) struct Entry {
 type Stamp = Option<Vec<Entry>>;
 
 impl Entry {
+    pub(crate) fn from_meta(name: String, m: &fs::Metadata) -> Entry {
+        Self::of(name, m)
+    }
+
     fn of(name: String, m: &fs::Metadata) -> Entry {
         #[cfg(unix)]
         let (ino, changed, dev) = {
@@ -1128,10 +1139,11 @@ impl Repo {
         out
     }
 
-    /// Fast path for `recall <id>`: reads only the supersedes table and the
-    /// requested record payloads from warm caches without deserializing or
-    /// cloning unrelated records, falling back to `load_kind` for cold or
-    /// changed kinds.
+    /// Fast path for `recall <id>`: uses O(1) direct directory-stamp +
+    /// single-file lookup on warm caches without `read_dir` or per-record
+    /// `lstat`, and inspects only the kinds needed for the requested ids and
+    /// their linked targets. Falls back cleanly on cold, changed, or unknown-
+    /// prefix lookups.
     pub(crate) fn recall_ids(&self, ids: &[String]) -> Result<Recalled> {
         use std::collections::HashSet;
         let stamp_text = crate::stamp_text(&self.root);
@@ -1140,19 +1152,88 @@ impl Repo {
         let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let mut found: HashMap<String, Record> = HashMap::new();
         let mut sup_edges: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut visited: HashSet<Kind> = HashSet::new();
 
-        for k in Kind::ALL {
+        let unknown_prefix = ids.iter().any(|id| Kind::from_id(id).is_none());
+        let mut queue: Vec<Kind> = if unknown_prefix {
+            Kind::ALL.to_vec()
+        } else {
+            let mut ks = Vec::new();
+            for id in ids {
+                if let Some(k) = Kind::from_id(id) {
+                    if !ks.contains(&k) {
+                        ks.push(k);
+                    }
+                    // Decisions can supersede assumptions and dropped intents.
+                    if matches!(k, Kind::Assumption | Kind::Intent) && !ks.contains(&Kind::Decision)
+                    {
+                        ks.push(Kind::Decision);
+                    }
+                }
+            }
+            ks
+        };
+
+        let mut qi = 0;
+        while qi < queue.len() {
+            let k = queue[qi];
+            qi += 1;
+            if !visited.insert(k) {
+                continue;
+            }
             let dir = self.kind_dir(k);
             if linked_out(&dir, base.as_deref()) {
                 continue;
             }
             let folder_linked = ktesio_linked || is_symlink(&dir);
             let now = SystemTime::now();
+            let bypass = self.take_bypass(k);
+            let kind_wanted: Vec<&str> = ids
+                .iter()
+                .map(String::as_str)
+                .filter(|id| unknown_prefix || Kind::from_id(id) == Some(k))
+                .collect();
+
+            // Fast path 0: O(1)-syscall direct cache lookup (dir stat + single-file stat).
+            if !bypass
+                && !folder_linked
+                && let Some((picked, sups)) = crate::rec_cache::lookup_direct(
+                    &self.root,
+                    k,
+                    &stamp_text,
+                    &dir,
+                    &kind_wanted,
+                    now,
+                )
+            {
+                for s in sups {
+                    sup_edges.push((s.id, s.created, s.supersedes));
+                }
+                for rec in picked {
+                    for l in &rec.meta.links {
+                        if let Some((_, tid)) = l.split_once(':')
+                            && let Some(tk) = Kind::from_id(tid)
+                        {
+                            if !visited.contains(&tk) && !queue.contains(&tk) {
+                                queue.push(tk);
+                            }
+                            if matches!(tk, Kind::Assumption | Kind::Intent)
+                                && !visited.contains(&Kind::Decision)
+                                && !queue.contains(&Kind::Decision)
+                            {
+                                queue.push(Kind::Decision);
+                            }
+                        }
+                    }
+                    found.insert(rec.meta.id.clone(), rec);
+                }
+                continue;
+            }
+
             let stamp = self.stamp(&dir)?;
             let Some(entries) = stamp else {
                 continue;
             };
-            let bypass = self.take_bypass(k);
 
             // Fast path A: warm in-memory kind cache (no cloning of other records).
             if !bypass && !folder_linked {
@@ -1176,6 +1257,15 @@ impl Repo {
                             ));
                         }
                         if wanted.contains(r.meta.id.as_str()) {
+                            for l in &r.meta.links {
+                                if let Some((_, tid)) = l.split_once(':')
+                                    && let Some(tk) = Kind::from_id(tid)
+                                    && !visited.contains(&tk)
+                                    && !queue.contains(&tk)
+                                {
+                                    queue.push(tk);
+                                }
+                            }
                             found.insert(r.meta.id.clone(), r.clone());
                         }
                     }
@@ -1215,6 +1305,15 @@ impl Repo {
                         sup_edges.push((s.id, s.created, s.supersedes));
                     }
                     for rec in picked {
+                        for l in &rec.meta.links {
+                            if let Some((_, tid)) = l.split_once(':')
+                                && let Some(tk) = Kind::from_id(tid)
+                                && !visited.contains(&tk)
+                                && !queue.contains(&tk)
+                            {
+                                queue.push(tk);
+                            }
+                        }
                         found.insert(rec.meta.id.clone(), rec);
                     }
                     continue;
@@ -1239,11 +1338,22 @@ impl Repo {
                     ));
                 }
                 if wanted.contains(r.meta.id.as_str()) {
+                    for l in &r.meta.links {
+                        if let Some((_, tid)) = l.split_once(':')
+                            && let Some(tk) = Kind::from_id(tid)
+                            && !visited.contains(&tk)
+                            && !queue.contains(&tk)
+                        {
+                            queue.push(tk);
+                        }
+                    }
                     found.insert(r.meta.id.clone(), r.clone());
                 }
             }
         }
 
+        // Foreign-kind records (only checked when `.ktesio/installed` is newer)
+        // can also supersede known-kind records.
         for r in self.foreign(base.as_deref(), &stamp_text) {
             if !r.meta.supersedes.is_empty() {
                 sup_edges.push((
@@ -1297,6 +1407,228 @@ impl Repo {
             )));
         }
         Ok(())
+    }
+
+    /// Lightweight loader for `ops::status`: loads `Kind::Intent` records fully
+    /// (needed for acceptance checks and progress), while skipping payload
+    /// deserialization and cloning for warm non-intent kinds (reading only
+    /// active assumption/question ids and supersedes tables).
+    pub(crate) fn load_for_status(&self) -> Result<StatusRecords> {
+        use std::collections::HashSet;
+        let stub = |kind: Kind, id: String, created: String, supersedes: Vec<String>| Record {
+            meta: Meta {
+                id,
+                kind,
+                title: String::new(),
+                created,
+                links: Vec::new(),
+                supersedes,
+                paths: Vec::new(),
+                tags: Vec::new(),
+                subject: String::new(),
+                source: String::new(),
+                tracker: String::new(),
+                check: String::new(),
+                severity: String::new(),
+                confidence: None,
+                leash: None,
+            },
+            body: String::new(),
+            path: String::new(),
+            newer: Vec::new(),
+        };
+        let mut records = Vec::new();
+        let mut bad = Vec::new();
+        let mut assumption_ids = Vec::new();
+        let mut question_ids = Vec::new();
+        let mut gone: HashSet<String> = HashSet::new();
+        let mut any_non_intent = false;
+
+        let stamp_text = crate::stamp_text(&self.root);
+        let base = fs::canonicalize(&self.root).ok();
+        let ktesio_linked = is_symlink(&self.root.join(KTESIO_DIR));
+        let now = SystemTime::now();
+
+        for &k in &Kind::ALL {
+            let dir = self.kind_dir(k);
+            if linked_out(&dir, base.as_deref()) {
+                bad.push((
+                    format!("{KTESIO_DIR}/{}", k.dir()),
+                    "a link out of the repo".to_string(),
+                ));
+                continue;
+            }
+            let folder_linked = ktesio_linked || is_symlink(&dir);
+
+            if k == Kind::Intent {
+                let l = self.load_kind(k, &stamp_text, folder_linked)?;
+                for r in l.ok.iter() {
+                    for s in &r.meta.supersedes {
+                        gone.insert(s.clone());
+                    }
+                    records.push(r.clone());
+                }
+                bad.extend(l.bad.iter().cloned());
+                continue;
+            }
+
+            let bypass = self.take_bypass(k);
+            let stamp = self.stamp(&dir)?;
+            let Some(entries) = stamp else {
+                continue;
+            };
+
+            // Fast path A: warm in-memory kind cache (no cloning of non-intent records).
+            if !bypass && !folder_linked {
+                let mem = self
+                    .cache
+                    .kinds
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&k).cloned());
+                if let Some(l) = mem
+                    && l.trusted
+                    && l.stamp.as_deref() == Some(entries.as_slice())
+                    && l.stamp_text == stamp_text
+                {
+                    if !l.ok.is_empty() {
+                        any_non_intent = true;
+                    }
+                    for r in &l.ok {
+                        if !r.meta.supersedes.is_empty() {
+                            for s in &r.meta.supersedes {
+                                gone.insert(s.clone());
+                            }
+                            records.push(stub(
+                                k,
+                                r.meta.id.clone(),
+                                r.meta.created.clone(),
+                                r.meta.supersedes.clone(),
+                            ));
+                        }
+                        if k == Kind::Assumption {
+                            assumption_ids.push(r.meta.id.clone());
+                        } else if k == Kind::Question {
+                            question_ids.push(r.meta.id.clone());
+                        }
+                    }
+                    bad.extend(l.bad.iter().cloned());
+                    continue;
+                }
+            }
+
+            // Fast path B: warm disk cache matching every entry in the folder.
+            // Skips decoding all non-intent record payloads completely.
+            if !bypass
+                && !folder_linked
+                && let Some(dc) = crate::rec_cache::read(&self.root, k, &stamp_text)
+                && dc.entries.len() == entries.len()
+                && entries.iter().zip(&dc.entries).all(|(e, ce)| {
+                    !e.link
+                        && e.is_file
+                        && !e.racy(now)
+                        && ce.matches(e)
+                        && !e.racy_for_cache(dc.written_secs, dc.written_nanos)
+                })
+            {
+                if !dc.entries.is_empty() {
+                    any_non_intent = true;
+                }
+                for s in dc.supersedes {
+                    for old in &s.supersedes {
+                        gone.insert(old.clone());
+                    }
+                    records.push(stub(k, s.id, s.created, s.supersedes));
+                }
+                if k == Kind::Assumption {
+                    for ce in &dc.entries {
+                        if let Some(id) = ce.name.strip_suffix(".md") {
+                            assumption_ids.push(id.to_string());
+                        }
+                    }
+                } else if k == Kind::Question {
+                    for ce in &dc.entries {
+                        if let Some(id) = ce.name.strip_suffix(".md") {
+                            question_ids.push(id.to_string());
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Fallback: cold/edited/racy kind — full load warms the cache for next time.
+            let l = self.load_kind_with_stamp(
+                k,
+                Some(entries),
+                &stamp_text,
+                folder_linked,
+                bypass,
+                now,
+            )?;
+            if !l.ok.is_empty() {
+                any_non_intent = true;
+            }
+            for r in &l.ok {
+                if !r.meta.supersedes.is_empty() {
+                    for s in &r.meta.supersedes {
+                        gone.insert(s.clone());
+                    }
+                    records.push(stub(
+                        k,
+                        r.meta.id.clone(),
+                        r.meta.created.clone(),
+                        r.meta.supersedes.clone(),
+                    ));
+                }
+                if k == Kind::Assumption {
+                    assumption_ids.push(r.meta.id.clone());
+                } else if k == Kind::Question {
+                    question_ids.push(r.meta.id.clone());
+                }
+            }
+            bad.extend(l.bad.iter().cloned());
+        }
+
+        for r in self.foreign(base.as_deref(), &stamp_text) {
+            any_non_intent = true;
+            if !r.meta.supersedes.is_empty() {
+                for s in &r.meta.supersedes {
+                    gone.insert(s.clone());
+                }
+                records.push(stub(
+                    r.meta.kind,
+                    r.meta.id,
+                    r.meta.created,
+                    r.meta.supersedes,
+                ));
+            }
+        }
+        if records.is_empty() && any_non_intent {
+            // Preserve non-empty records signal for `import_source` when only
+            // non-intent records exist in the repo.
+            records.push(stub(
+                Kind::Decision,
+                String::new(),
+                String::new(),
+                Vec::new(),
+            ));
+        }
+        records.sort_unstable_by(|a, b| a.meta.id.cmp(&b.meta.id));
+
+        let open_assumptions = assumption_ids
+            .iter()
+            .filter(|id| !gone.contains(id.as_str()))
+            .count();
+        let open_questions = question_ids
+            .iter()
+            .filter(|id| !gone.contains(id.as_str()))
+            .count();
+        Ok(StatusRecords {
+            records,
+            open_assumptions,
+            open_questions,
+            bad,
+        })
     }
 
     /// All records of the given kinds, sorted by id. Files that fail to

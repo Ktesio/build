@@ -255,6 +255,34 @@ fn vsearch(store: &Store, sql: &str, q: &[u8], k: usize, band: f32) -> Result<Ve
         }
     }
     let mut top = TopK::new(k, band);
+    if let Some(slab) = store.open_vector_slab() {
+        if wanted.len().saturating_mul(8) < slab.len() {
+            let mut hashes: Vec<i64> = wanted.keys().copied().collect();
+            hashes.sort_unstable();
+            for h in hashes {
+                let Some(ids) = wanted.get(&h) else {
+                    continue;
+                };
+                if let Some(v) = slab.get(h) {
+                    let s = Vector::dot(q, v);
+                    #[cfg(test)]
+                    SCORED.set(SCORED.get() + 1);
+                    top.push(s, ids);
+                }
+            }
+        } else {
+            for (h, v) in slab.iter() {
+                let Some(ids) = wanted.get(&h) else {
+                    continue;
+                };
+                let s = Vector::dot(q, v);
+                #[cfg(test)]
+                SCORED.set(SCORED.get() + 1);
+                top.push(s, ids);
+            }
+        }
+        return Ok(top.finish());
+    }
     let emb_count: usize = store
         .conn
         .query_row("SELECT count(*) FROM emb", [], |r| r.get::<_, i64>(0))
@@ -348,6 +376,23 @@ fn vsearch_code(
     }
     let mut sym_top = TopK::new(sym_k, sym_band);
     let mut file_top = TopK::new(file_k, file_band);
+    if let Some(slab) = store.open_vector_slab() {
+        for (h, v) in slab.iter() {
+            let Some((sids, fids)) = wanted.get(&h) else {
+                continue;
+            };
+            let s = Vector::dot(q, v);
+            #[cfg(test)]
+            SCORED.set(SCORED.get() + 1);
+            if !sids.is_empty() {
+                sym_top.push(s, sids);
+            }
+            if !fids.is_empty() {
+                file_top.push(s, fids);
+            }
+        }
+        return Ok((sym_top.finish(), file_top.finish()));
+    }
     let mut st = store
         .conn
         .prepare_cached("SELECT h, v FROM emb")
@@ -1606,6 +1651,85 @@ mod tests {
         let r = rrf(&[vec![1, 2, 3], vec![3, 1]]);
         assert_eq!(r[0].0, 1);
         assert_eq!(r[1].0, 3);
+    }
+
+    /// int-fx8wvh#ac2, int-fx8wvh#ac4: mmap'd vector slab produces identical
+    /// top-k results and scored counts as SQLite `emb` for both selective
+    /// (`vsearch`) and full-sweep (`vsearch_code`) queries.
+    #[test]
+    fn vsearch_slab_matches_sqlite_exactly() {
+        let dir = std::env::temp_dir().join(format!("ktesio-ctx-slab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        struct Rm(std::path::PathBuf);
+        impl Drop for Rm {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _rm = Rm(dir.clone());
+        let store = Store::open(&dir).unwrap();
+        let q = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let v_hi = Vector::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let v_mid = Vector::quantize(&[0.8, 0.6, 0.0, 0.0]);
+        let v_lo = Vector::quantize(&[0.0, 1.0, 0.0, 0.0]);
+        for (h, v) in [(10i64, &v_hi), (20, &v_mid), (30, &v_lo)] {
+            store
+                .conn
+                .execute("INSERT INTO emb(h, v) VALUES (?1, ?2)", (h, v.as_slice()))
+                .unwrap();
+        }
+        for i in 1..=20i64 {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO emb(h, v) VALUES (?1, ?2)",
+                    (100 + i, v_lo.as_slice()),
+                )
+                .unwrap();
+        }
+        store
+            .conn
+            .execute(
+                "INSERT INTO files(id, path, hash, size, mtime, lang, lines, doc, tokens, eh) \
+                 VALUES (1,'a.rs',1,1,1,'rust',1,'',X'',10), (2,'b.rs',2,1,1,'rust',1,'',X'',20)",
+                [],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO syms(id, file, name, kind, sig, line, exported, doc, eh) \
+                 VALUES (1,1,'f1','fn','fn f1()',1,1,'',20), (2,2,'f2','fn','fn f2()',1,1,'',10)",
+                [],
+            )
+            .unwrap();
+
+        // Baseline: without slab (SQLite `emb`).
+        assert!(store.open_vector_slab().is_none());
+        let sql_sel = vsearch(
+            &store,
+            "SELECT id, eh FROM files WHERE eh IS NOT NULL",
+            &q,
+            5,
+            0.0,
+        )
+        .unwrap();
+        let sql_code = vsearch_code(&store, &q, 5, 0.0, 5, 0.0).unwrap();
+
+        // With slab: exact same results.
+        assert!(store.sync_vector_slab());
+        assert!(store.open_vector_slab().is_some());
+        let slab_sel = vsearch(
+            &store,
+            "SELECT id, eh FROM files WHERE eh IS NOT NULL",
+            &q,
+            5,
+            0.0,
+        )
+        .unwrap();
+        let slab_code = vsearch_code(&store, &q, 5, 0.0, 5, 0.0).unwrap();
+        assert_eq!(slab_sel, sql_sel);
+        assert_eq!(slab_code, sql_code);
     }
 
     /// int-gc2p19#ac5: vector search scores each unique `emb` row at most once

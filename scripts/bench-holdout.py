@@ -33,7 +33,9 @@ def cached_model(spec):
     else:
         cache = "Library/Caches" if sys.platform == "darwin" else ".cache"
         base = Path.home() / cache / "ktesio"
-    return base / "models" / spec.replace("/", "--") / "model.kte"
+    folder = base / "models" / spec.replace("/", "--")
+    v2 = folder / "model.kte2"
+    return v2 if v2.is_file() else folder / "model.kte"
 
 
 def environment(home, model):

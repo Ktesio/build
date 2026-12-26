@@ -64,7 +64,7 @@ fn piece(word: &str, m: &Model, out: &mut Vec<u32>) {
                 (Scheme::Unigram, _) => {}
             }
             buf.push_str(&word[start..end]);
-            if let Some(&id) = m.vocab.get(buf.as_str()) {
+            if let Some(id) = m.lookup(buf.as_str()) {
                 found = Some(id);
                 break;
             }
