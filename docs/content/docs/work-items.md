@@ -42,3 +42,23 @@ The runner gets `tracker-read` or `tracker-write` and a JSON request on stdin wi
 Use `matches: 0` only for confirmed absence. An error, missing permission or incomplete search must fail. On writes, compare the linked version again, preserve human fields and store the operation marker. Return `{}` after success. The next read must confirm the marker and all mapped fields.
 
 The checkout stores the queue atomically in `.ktesio/cache/work-items.json`. Retry sync on reconnect. A lost write reply triggers readback only. If uncertain, have the operator reconcile the original operation at the provider before another attempt. Review newer human edits before rebinding. When HEAD changed before dispatch, review the first unsent operation and use `ktb tracker review OP` only if still valid. Keep obsolete changes blocked. During an outage, continue only independent reversible local work, within budget. Publication and completion wait for confirmation.
+
+## Resume an approved plan
+
+For an existing GitHub issue, read its current version with the authorized account. Review the plan and the fields people changed before binding. For example, replace the sample intent, issue number, version and evidence with the observed values.
+
+```sh
+gh issue view 42 --repo owner/repo --json number,updatedAt,state,body
+ktb tracker bind int-aaaaaa 42 2026-01-01T12:00:00Z
+ktb tracker queue int-aaaaaa planned "Approved scope in PR 8"
+ktb tracker sync
+ktb tracker status
+```
+
+With an empty queue, sync reads back existing links. A changed version pauses dependent actions even when the previous sync succeeded. Read the updated item, resolve any conflicting instructions with the user, bind the reviewed revision and inspect the task again. A new approval must cover that version.
+
+A controlled action saves its progress and tries to sync immediately. Check both `tracker.pending` and `sync_error`. If the operation succeeded while delivery of its progress update failed, retry the sync alone. A stale local status cannot confirm remote completion.
+
+A changed work item version clears its earlier confirmation. Reconcile human edits and queue the still-valid verification evidence again. Each queued intent update carries a local plan fingerprint. A superseded intent or an amended task list stops replay even when Git HEAD has not moved.
+
+If the provider can prove a write had no effect, a trusted adapter may report `confirmed_absent` with that exact operation ID. A failed search or a missing marker alone cannot prove absence. A pending final update returns `completion-pending`. Confirm the linked item's `closed` event after sync before reporting completion.
