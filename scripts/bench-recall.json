@@ -34,7 +34,7 @@
     ["how is the model size chosen for each task", ["dec-aevv0x"]],
     ["is waiting for a human counted as a retry", ["dec-vtg0gp"]],
     ["how do we estimate token counts", ["dec-w6ypy2"]],
-    ["how are dependencies between source files detected", ["dec-zrky64", "dec-j96xej", "dec-83jc3z"]],
+    ["how are dependencies between source files detected", ["dec-zrky64", "dec-j96xej"]],
     ["why does the server speak the protocol without an async runtime", ["dec-06c2yb", "dec-10ynjm", "dec-azbncm"]],
     ["is a second database needed for semantic search", ["dec-0ncvrj", "dec-y33nsy"]],
     ["is the context bundle reused when nothing changed", ["dec-0rka11"]],
@@ -63,7 +63,7 @@
     ["when do we run the triage agent", ["dec-aevv0x"]],
     ["what happens when an assumption would be used up by a slice", ["dec-vtg0gp"]],
     ["why divide bytes by three and a half", ["dec-w6ypy2"]],
-    ["how do we know which module uses which", ["dec-zrky64", "dec-j96xej", "dec-83jc3z"]]
+    ["how do we know which module uses which", ["dec-zrky64", "dec-j96xej"]]
   ],
   "pack": [
     ["split camelCase identifiers into words", "crates/ktesio-embed/src/lib.rs"],
