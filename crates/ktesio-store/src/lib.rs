@@ -48,7 +48,7 @@ fn wal(conn: &Connection) -> rusqlite::Result<()> {
 /// Bump when the schema changes: the index of a cache with an older one is
 /// dropped and rebuilt, one with a newer is left alone (see
 /// [`Store::rebuild_stale`] and [`refuse_newer`]).
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -276,7 +276,8 @@ const INDEX_DDL: &str = r#"
 CREATE TABLE files(
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, hash INTEGER NOT NULL,
   size INTEGER NOT NULL, mtime INTEGER NOT NULL, lang TEXT NOT NULL,
-  lines INTEGER NOT NULL, doc TEXT NOT NULL, tokens BLOB NOT NULL, eh INTEGER);
+  lines INTEGER NOT NULL, doc TEXT NOT NULL, tokens BLOB NOT NULL, eh INTEGER,
+  imports TEXT NOT NULL DEFAULT '');
 CREATE TABLE syms(
   id INTEGER PRIMARY KEY, file INTEGER NOT NULL, name TEXT NOT NULL,
   kind TEXT NOT NULL, sig TEXT NOT NULL, line INTEGER NOT NULL,

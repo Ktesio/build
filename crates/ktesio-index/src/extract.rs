@@ -9,10 +9,10 @@ use std::ops::ControlFlow;
 use tree_sitter::{Node, ParseOptions, ParseState, Parser, QueryCursor, StreamingIterator};
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::lang::Lang;
+use crate::lang::{Lang, ScanLang};
 
-const SIG_MAX: usize = 160;
-const DOC_MAX: usize = 160;
+pub(crate) const SIG_MAX: usize = 160;
+pub(crate) const DOC_MAX: usize = 160;
 /// First 8 KiB are sniffed for a NUL byte to detect binary files.
 pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// Deterministic tree-sitter work budget, counted from progress callbacks
@@ -49,6 +49,8 @@ pub struct FileInfo {
     pub syms: Vec<Sym>,
     /// Sorted, deduplicated hashes of identifiers (3+ chars) in the file.
     pub tokens: Vec<u32>,
+    /// Sorted, deduplicated explicit import/include/module specifiers.
+    pub imports: Vec<String>,
 }
 
 /// Hash used for identifier matching across files.
@@ -192,11 +194,11 @@ pub fn extract(path: &str, src: &str) -> Option<FileInfo> {
 
 fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64, bool)> {
     let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    let css = matches!(ext, "css" | "scss" | "less");
-    let lang = if css {
-        None
+    let ts_lang = Lang::for_path(path);
+    let scan_lang = if ts_lang.is_none() {
+        Some(ScanLang::for_path(path)?)
     } else {
-        Some(Lang::for_path(path)?)
+        None
     };
     if is_binary(src.as_bytes()) {
         return Some((
@@ -209,20 +211,13 @@ fn extract_bounded(path: &str, src: &str, budget: u64) -> Option<(FileInfo, u64,
         ));
     }
     let lines = src.lines().count() as u32;
-    if css {
-        return Some((
-            FileInfo {
-                lang: "css",
-                lines,
-                doc: String::new(),
-                syms: css_tokens(src),
-                tokens: tokens(src),
-            },
-            0,
-            false,
-        ));
+    if let Some(sl) = scan_lang {
+        let mut info = crate::scan::scan(sl, src);
+        info.lines = lines;
+        info.tokens = tokens(src);
+        return Some((info, 0, false));
     }
-    let lang = lang.expect("non-css language checked");
+    let lang = ts_lang.expect("tree-sitter language checked");
     let component = matches!(ext, "vue" | "svelte");
     let script;
     let code = if component {
@@ -300,46 +295,11 @@ fn script_block(src: &str) -> String {
     out
 }
 
-/// CSS custom properties and SCSS variables are design tokens.
-fn css_tokens(src: &str) -> Vec<Sym> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (i, line) in src.lines().enumerate() {
-        let t = line.trim_start();
-        let name_end = |s: &str| {
-            s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                .unwrap_or(s.len())
-        };
-        let found = if let Some(r) = t.strip_prefix("--") {
-            let e = name_end(r);
-            (r[e..].trim_start().starts_with(':') && e > 0).then(|| format!("--{}", &r[..e]))
-        } else if let Some(r) = t.strip_prefix('$') {
-            let e = name_end(r);
-            (r[e..].trim_start().starts_with(':') && e > 0).then(|| format!("${}", &r[..e]))
-        } else {
-            None
-        };
-        if let Some(name) = found {
-            if seen.insert(name.clone()) {
-                out.push(Sym {
-                    sig: clip(t.trim_end_matches(';'), SIG_MAX),
-                    name,
-                    kind: "token".into(),
-                    line: i as u32 + 1,
-                    exported: true,
-                    doc: String::new(),
-                });
-            }
-        }
-    }
-    out
-}
-
 fn text<'a>(n: Node, src: &'a str) -> &'a str {
     &src[n.byte_range()]
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let mut out = String::with_capacity(s.len().min(max + 3));
     let mut sp = false;
     for c in s.chars() {
@@ -400,13 +360,217 @@ fn walk(lang: Lang, src: &str, root: Node) -> FileInfo {
     }
     syms.sort_by_key(|s| s.line);
     syms.dedup_by(|a, b| a.line == b.line && a.name == b.name);
+    let imports = extract_imports(lang, src, root);
     FileInfo {
         lang: lang.name(),
         lines: 0,
         doc: file_doc(lang, src, root),
         syms,
         tokens: Vec::new(),
+        imports,
     }
+}
+
+fn unquote(s: &str) -> &str {
+    s.trim().trim_matches(['"', '\'', '`'])
+}
+
+fn expand_rust_use(node: Node, src: &str, prefix: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "scoped_use_list" => {
+            let base = node
+                .child_by_field_name("path")
+                .map(|p| text(p, src).trim())
+                .unwrap_or("");
+            let next_prefix = if prefix.is_empty() {
+                base.to_string()
+            } else if base.is_empty() {
+                prefix.to_string()
+            } else {
+                format!("{prefix}::{base}")
+            };
+            if let Some(list) = node.child_by_field_name("list") {
+                let mut c = list.walk();
+                for ch in list.named_children(&mut c) {
+                    expand_rust_use(ch, src, &next_prefix, out);
+                }
+            }
+        }
+        "use_list" => {
+            let mut c = node.walk();
+            for ch in node.named_children(&mut c) {
+                expand_rust_use(ch, src, prefix, out);
+            }
+        }
+        "use_as_clause" => {
+            if let Some(p) = node.child_by_field_name("path") {
+                expand_rust_use(p, src, prefix, out);
+            }
+        }
+        "use_wildcard" => {
+            if let Some(p) = node.named_child(0) {
+                let t = text(p, src).trim();
+                let full = if prefix.is_empty() {
+                    t.to_string()
+                } else {
+                    format!("{prefix}::{t}")
+                };
+                out.push(full);
+            } else if !prefix.is_empty() {
+                out.push(prefix.to_string());
+            }
+        }
+        _ => {
+            let t = text(node, src).trim();
+            if t == "self" {
+                if !prefix.is_empty() {
+                    out.push(prefix.to_string());
+                }
+            } else if !t.is_empty() {
+                let full = if prefix.is_empty() {
+                    t.to_string()
+                } else {
+                    format!("{prefix}::{t}")
+                };
+                out.push(full);
+            }
+        }
+    }
+}
+
+fn extract_imports(lang: Lang, src: &str, root: Node) -> Vec<String> {
+    let q = lang.import_query();
+    let names = q.capture_names();
+    let mut cur = QueryCursor::new();
+    let mut matches = cur.matches(q, root, src.as_bytes());
+    let mut out = Vec::new();
+    while let Some(m) = matches.next() {
+        match lang {
+            Lang::Rust => {
+                for c in m.captures() {
+                    match names[c.index as usize] {
+                        "use" => {
+                            if let Some(arg) = c.node.child_by_field_name("argument") {
+                                expand_rust_use(arg, src, "", &mut out);
+                            }
+                        }
+                        "mod_item" => {
+                            // External module declaration `mod foo;` (no body block).
+                            if c.node.child_by_field_name("body").is_none()
+                                && let Some(nm) = c.node.child_by_field_name("name")
+                            {
+                                out.push(format!("mod:{}", text(nm, src).trim()));
+                            }
+                        }
+                        "scoped" => {
+                            let t = text(c.node, src).trim();
+                            if (t.starts_with("crate::") || t.starts_with("super::"))
+                                && !c
+                                    .node
+                                    .parent()
+                                    .is_some_and(|p| p.kind() == "scoped_identifier")
+                            {
+                                out.push(t.to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                let mut fn_name: Option<&str> = None;
+                let mut imp: Option<&str> = None;
+                for c in m.captures() {
+                    match names[c.index as usize] {
+                        "fn" => fn_name = Some(text(c.node, src).trim()),
+                        "imp" => imp = Some(unquote(text(c.node, src))),
+                        _ => {}
+                    }
+                }
+                if let Some(s) = imp
+                    && !s.is_empty()
+                    && fn_name.is_none_or(|f| f == "require" || f == "import")
+                {
+                    out.push(s.to_string());
+                }
+            }
+            Lang::Python => {
+                for c in m.captures() {
+                    match names[c.index as usize] {
+                        "imp" => {
+                            let t = text(c.node, src).trim();
+                            if !t.is_empty() {
+                                out.push(t.to_string());
+                            }
+                        }
+                        "from_imp" => {
+                            let module = c
+                                .node
+                                .child_by_field_name("module_name")
+                                .map(|n| text(n, src).trim())
+                                .unwrap_or("");
+                            if !module.is_empty() {
+                                // Check if `from . import a, b` (module is only dots).
+                                if module.bytes().all(|b| b == b'.') {
+                                    let mut wc = c.node.walk();
+                                    let mut pushed = false;
+                                    for ch in c.node.children_by_field_name("name", &mut wc) {
+                                        let item =
+                                            text(ch, src).split(" as ").next().unwrap_or("").trim();
+                                        if !item.is_empty() {
+                                            out.push(format!("{module}{item}"));
+                                            pushed = true;
+                                        }
+                                    }
+                                    if !pushed {
+                                        out.push(module.to_string());
+                                    }
+                                } else {
+                                    out.push(module.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Lang::Go => {
+                for c in m.captures() {
+                    let s = unquote(text(c.node, src));
+                    if !s.is_empty() {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+            Lang::Java | Lang::CSharp | Lang::Kotlin => {
+                for c in m.captures() {
+                    let raw = text(c.node, src)
+                        .trim()
+                        .trim_end_matches(';')
+                        .trim_start_matches("import ")
+                        .trim_start_matches("using ")
+                        .trim_start_matches("static ")
+                        .trim_start_matches("global ")
+                        .trim();
+                    let cleaned = raw
+                        .split(" as ")
+                        .next()
+                        .unwrap_or(raw)
+                        .split('=')
+                        .next_back()
+                        .unwrap_or(raw)
+                        .trim()
+                        .trim_end_matches(".*");
+                    if !cleaned.is_empty() {
+                        out.push(cleaned.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn container_name<'a>(lang: Lang, n: Node, src: &'a str) -> Option<&'a str> {
@@ -635,12 +799,12 @@ fn clean_comment(t: &str) -> String {
             break;
         }
     }
-    first_sentence(&out)
+    first_sentence(&out, DOC_MAX)
 }
 
-fn first_sentence(s: &str) -> String {
+pub(crate) fn first_sentence(s: &str, max: usize) -> String {
     let cut = s.find(". ").map(|i| i + 1).unwrap_or(s.len()).min(s.len());
-    clip(&s[..cut], DOC_MAX)
+    clip(&s[..cut], max)
 }
 
 fn doc_for(lang: Lang, src: &str, def: Node) -> String {
@@ -794,6 +958,7 @@ mod tests {
     fn queries_compile() {
         for l in Lang::ALL {
             let _ = l.query();
+            let _ = l.import_query();
         }
     }
 
@@ -1072,5 +1237,431 @@ export type Id = string;
             "~1 MiB valid file with 1 typo hit budget at {typo_work} work"
         );
         assert!(typo_info.syms.len() >= j - 1);
+    }
+
+    /// int-3pwkc6#ac1: pure-Rust polyglot extractors cover C/C++, Swift, Ruby,
+    /// PHP, Dart, SQL, Shell/Bash, Terraform/HCL, Elixir, Zig, Protobuf,
+    /// GraphQL, and structured YAML/TOML/Markdown with symbols, signatures,
+    /// doc comments, and imports without adding C tree-sitter grammars.
+    #[test]
+    fn polyglot_extractors_cover_all_supported_languages() {
+        // C
+        let c = extract(
+            "src/net.c",
+            "/* Network helpers. */\n\n#include \"net.h\"\n#include <stdint.h>\n\n/// Open a socket.\nint open_socket(int port) {\n    return port;\n}\nstatic void helper(void) {}\ntypedef struct { int fd; } Socket;\n#define MAX_CONN 64\n",
+        )
+        .unwrap();
+        assert_eq!(c.lang, "c");
+        assert!(c.imports.contains(&"net.h".to_string()));
+        assert!(
+            c.syms
+                .iter()
+                .any(|s| s.name == "open_socket" && s.exported && s.doc.contains("Open a socket"))
+        );
+        assert!(c.syms.iter().any(|s| s.name == "helper" && !s.exported));
+        assert!(c.syms.iter().any(|s| s.name == "Socket"));
+        assert!(c.syms.iter().any(|s| s.name == "MAX_CONN"));
+
+        // C++
+        let cpp = extract(
+            "include/engine.hpp",
+            "#include \"core/types.hpp\"\nnamespace engine {\n/// Run the simulation.\nclass Runner {\npublic:\n    void start(int threads);\n};\n}\n",
+        )
+        .unwrap();
+        assert_eq!(cpp.lang, "cpp");
+        assert!(cpp.imports.contains(&"core/types.hpp".to_string()));
+        assert!(
+            cpp.syms
+                .iter()
+                .any(|s| s.name.contains("Runner") && s.doc.contains("Run the simulation"))
+        );
+
+        // Swift
+        let swift = extract(
+            "Sources/Billing/Invoice.swift",
+            "import Foundation\nimport CoreModels\n\n/// Invoice total calculator.\npublic struct Invoice {\n    public func total() -> Int { 0 }\n    private func scratch() {}\n}\npublic protocol Payable {}\n",
+        )
+        .unwrap();
+        assert_eq!(swift.lang, "swift");
+        assert!(swift.imports.contains(&"CoreModels".to_string()));
+        assert!(
+            swift
+                .syms
+                .iter()
+                .any(|s| s.name == "Invoice" && s.exported && s.doc.contains("Invoice total"))
+        );
+        assert!(
+            swift
+                .syms
+                .iter()
+                .any(|s| s.name == "Invoice.total" && s.exported)
+        );
+        assert!(
+            swift
+                .syms
+                .iter()
+                .any(|s| s.name == "Invoice.scratch" && !s.exported)
+        );
+        assert!(
+            swift
+                .syms
+                .iter()
+                .any(|s| s.name == "Payable" && s.kind == "interface")
+        );
+
+        // Ruby
+        let rb = extract(
+            "lib/ledger.rb",
+            "# Ledger operations.\n\nrequire_relative 'money'\nmodule Billing\n  # Post an entry.\n  class Ledger\n    def post(amount)\n    end\n    private\n    def audit\n    end\n  end\nend\n",
+        )
+        .unwrap();
+        assert_eq!(rb.lang, "ruby");
+        assert!(rb.imports.iter().any(|x| x.contains("money")));
+        assert!(
+            rb.syms
+                .iter()
+                .any(|s| s.name == "Billing::Ledger" && s.doc.contains("Post an entry"))
+        );
+        assert!(
+            rb.syms
+                .iter()
+                .any(|s| s.name == "Billing::Ledger.post" && s.exported)
+        );
+        assert!(
+            rb.syms
+                .iter()
+                .any(|s| s.name == "Billing::Ledger.audit" && !s.exported)
+        );
+
+        // PHP
+        let php = extract(
+            "src/Checkout.php",
+            "<?php\nuse App\\Money\\Currency;\n/** Handle checkout. */\nclass Checkout {\n    public function pay(int $cents): bool { return true; }\n    private function log(): void {}\n}\n",
+        )
+        .unwrap();
+        assert_eq!(php.lang, "php");
+        assert!(php.imports.iter().any(|x| x.contains("Currency")));
+        assert!(
+            php.syms
+                .iter()
+                .any(|s| s.name == "Checkout" && s.doc.contains("Handle checkout"))
+        );
+        assert!(
+            php.syms
+                .iter()
+                .any(|s| s.name == "Checkout.pay" && s.exported)
+        );
+        assert!(
+            php.syms
+                .iter()
+                .any(|s| s.name == "Checkout.log" && !s.exported)
+        );
+
+        // Dart
+        let dart = extract(
+            "lib/cart.dart",
+            "import 'package:shop/item.dart';\n/// Shopping cart.\nclass Cart {\n  int count() => 0;\n  void _reset() {}\n}\n",
+        )
+        .unwrap();
+        assert_eq!(dart.lang, "dart");
+        assert!(dart.imports.iter().any(|x| x.contains("item.dart")));
+        assert!(
+            dart.syms
+                .iter()
+                .any(|s| s.name == "Cart" && s.exported && s.doc.contains("Shopping cart"))
+        );
+        assert!(
+            dart.syms
+                .iter()
+                .any(|s| s.name == "Cart.count" && s.exported)
+        );
+        assert!(
+            dart.syms
+                .iter()
+                .any(|s| s.name == "Cart._reset" && !s.exported)
+        );
+
+        // SQL
+        let sql = extract(
+            "db/schema.sql",
+            "-- Orders table.\nCREATE TABLE public.orders (id BIGINT PRIMARY KEY);\nCREATE VIEW active_orders AS SELECT * FROM orders;\nCREATE FUNCTION calc_tax(x INT) RETURNS INT AS $$ SELECT x; $$ LANGUAGE sql;\n",
+        )
+        .unwrap();
+        assert_eq!(sql.lang, "sql");
+        assert!(sql.syms.iter().any(|s| s.name.ends_with("orders")
+            && s.kind == "table"
+            && s.doc.contains("Orders table")));
+        assert!(
+            sql.syms
+                .iter()
+                .any(|s| s.name == "active_orders" && s.kind == "view")
+        );
+        assert!(
+            sql.syms
+                .iter()
+                .any(|s| s.name == "calc_tax" && s.kind == "function")
+        );
+
+        // Shell/Bash
+        let sh = extract(
+            "scripts/deploy.sh",
+            "#!/usr/bin/env bash\nsource ./common.sh\n# Upload release artifacts.\nupload_release() {\n  echo ok\n}\nexport RELEASE_ENV=prod\n",
+        )
+        .unwrap();
+        assert_eq!(sh.lang, "shell");
+        assert!(sh.imports.contains(&"./common.sh".to_string()));
+        assert!(
+            sh.syms
+                .iter()
+                .any(|s| s.name == "upload_release" && s.doc.contains("Upload release"))
+        );
+        assert!(sh.syms.iter().any(|s| s.name == "RELEASE_ENV"));
+
+        // Terraform/HCL
+        let tf = extract(
+            "infra/main.tf",
+            "# Primary cluster.\nresource \"aws_eks_cluster\" \"prod\" {\n  name = \"prod\"\n}\nmodule \"vpc\" {\n  source = \"./modules/vpc\"\n}\nvariable \"region\" {}\noutput \"endpoint\" {}\n",
+        )
+        .unwrap();
+        assert_eq!(tf.lang, "hcl");
+        assert!(tf.imports.contains(&"./modules/vpc".to_string()));
+        assert!(
+            tf.syms
+                .iter()
+                .any(|s| s.name == "aws_eks_cluster.prod" && s.doc.contains("Primary cluster"))
+        );
+        assert!(
+            tf.syms
+                .iter()
+                .any(|s| s.name == "vpc" && s.kind == "module")
+        );
+        assert!(
+            tf.syms
+                .iter()
+                .any(|s| s.name == "region" && s.kind == "variable")
+        );
+        assert!(
+            tf.syms
+                .iter()
+                .any(|s| s.name == "endpoint" && s.kind == "output")
+        );
+
+        // Elixir
+        let ex = extract(
+            "lib/payments/ledger.ex",
+            "defmodule Payments.Ledger do\n  @moduledoc \"Ledger operations.\"\n  alias Payments.Money\n  @doc \"Post a transaction.\"\n  def post(amt), do: amt\n  defp validate(amt), do: amt\nend\n",
+        )
+        .unwrap();
+        assert_eq!(ex.lang, "elixir");
+        assert!(ex.imports.contains(&"Payments.Money".to_string()));
+        assert!(
+            ex.syms
+                .iter()
+                .any(|s| s.name == "Payments.Ledger" && s.kind == "module")
+        );
+        assert!(ex.syms.iter().any(|s| s.name == "Payments.Ledger.post"
+            && s.exported
+            && s.doc.contains("Post a transaction")));
+        assert!(
+            ex.syms
+                .iter()
+                .any(|s| s.name == "Payments.Ledger.validate" && !s.exported)
+        );
+
+        // Zig
+        let zig = extract(
+            "src/hash.zig",
+            "const std = @import(\"std\");\nconst util = @import(\"util.zig\");\n/// Compute a fast hash.\npub fn fastHash(input: []const u8) u64 { return input.len; }\nfn mix(x: u64) u64 { return x; }\npub const Hasher = struct {};\n",
+        )
+        .unwrap();
+        assert_eq!(zig.lang, "zig");
+        assert!(zig.imports.contains(&"util.zig".to_string()));
+        assert!(
+            zig.syms.iter().any(|s| s.name == "fastHash"
+                && s.exported
+                && s.doc.contains("Compute a fast hash"))
+        );
+        assert!(zig.syms.iter().any(|s| s.name == "mix" && !s.exported));
+        assert!(zig.syms.iter().any(|s| s.name == "Hasher" && s.exported));
+
+        // Protobuf
+        let proto = extract(
+            "proto/orders.proto",
+            "syntax = \"proto3\";\nimport \"proto/common.proto\";\n// Order service API.\nservice OrderService {\n  rpc CreateOrder(CreateReq) returns (CreateResp);\n}\nmessage CreateReq { string id = 1; }\nenum Status { UNKNOWN = 0; }\n",
+        )
+        .unwrap();
+        assert_eq!(proto.lang, "protobuf");
+        assert!(proto.imports.contains(&"proto/common.proto".to_string()));
+        assert!(
+            proto
+                .syms
+                .iter()
+                .any(|s| s.name == "OrderService" && s.doc.contains("Order service"))
+        );
+        assert!(
+            proto
+                .syms
+                .iter()
+                .any(|s| s.name == "OrderService.CreateOrder" && s.kind == "method")
+        );
+        assert!(
+            proto
+                .syms
+                .iter()
+                .any(|s| s.name == "CreateReq" && s.kind == "struct")
+        );
+        assert!(
+            proto
+                .syms
+                .iter()
+                .any(|s| s.name == "Status" && s.kind == "enum")
+        );
+
+        // GraphQL
+        let gql = extract(
+            "schema/api.graphql",
+            "\"\"\"An invoice record.\"\"\"\ntype Invoice {\n  id: ID!\n}\ninterface Node { id: ID! }\nenum Currency { USD EUR }\n",
+        )
+        .unwrap();
+        assert_eq!(gql.lang, "graphql");
+        assert!(
+            gql.syms
+                .iter()
+                .any(|s| s.name == "Invoice" && s.doc.contains("An invoice record"))
+        );
+        assert!(
+            gql.syms
+                .iter()
+                .any(|s| s.name == "Node" && s.kind == "interface")
+        );
+        assert!(
+            gql.syms
+                .iter()
+                .any(|s| s.name == "Currency" && s.kind == "enum")
+        );
+
+        // Structured YAML / OpenAPI
+        let yaml = extract(
+            "api/openapi.yaml",
+            "openapi: 3.1.0\npaths:\n  /v1/orders:\n    get:\n      operationId: listOrders\ncomponents:\n  schemas:\n    OrderPayload:\n      type: object\n",
+        )
+        .unwrap();
+        assert_eq!(yaml.lang, "yaml");
+        assert!(yaml.syms.iter().any(|s| s.name == "paths./v1/orders"));
+        assert!(yaml.syms.iter().any(|s| s.name == "schema.OrderPayload"));
+
+        // Structured TOML
+        let toml = extract(
+            "config/service.toml",
+            "# HTTP listener config.\n[server]\nport = 8080\n[server.tls]\nenabled = true\n",
+        )
+        .unwrap();
+        assert_eq!(toml.lang, "toml");
+        assert!(
+            toml.syms
+                .iter()
+                .any(|s| s.name == "server" && s.doc.contains("HTTP listener"))
+        );
+        assert!(toml.syms.iter().any(|s| s.name == "server.tls"));
+
+        // Structured Markdown
+        let md = extract(
+            "docs/architecture.md",
+            "# Architecture Overview\n\n## Storage Layer\n\n### WAL Mode\n",
+        )
+        .unwrap();
+        assert_eq!(md.lang, "markdown");
+        assert!(md.syms.iter().any(|s| s.name == "Architecture Overview"));
+        assert!(md.syms.iter().any(|s| s.name == "Storage Layer"));
+        assert!(md.syms.iter().any(|s| s.name == "WAL Mode"));
+    }
+
+    /// int-3pwkc6#ac2: AST import extraction across all tree-sitter languages.
+    #[test]
+    fn ast_import_extraction_across_languages() {
+        let rs = extract(
+            "src/app.rs",
+            "mod db;\nuse crate::auth::{login, logout};\npub fn run() { crate::metrics::bump(); }\n",
+        )
+        .unwrap();
+        assert!(
+            rs.imports.contains(&"mod:db".to_string()),
+            "{:?}",
+            rs.imports
+        );
+        assert!(
+            rs.imports.iter().any(|i| i.starts_with("crate::auth")),
+            "{:?}",
+            rs.imports
+        );
+        assert!(
+            rs.imports.iter().any(|i| i.starts_with("crate::metrics")),
+            "{:?}",
+            rs.imports
+        );
+
+        let ts = extract(
+            "src/web.ts",
+            "import { api } from './client';\nexport { helper } from '../shared/util';\nconst cfg = require('./cfg');\n",
+        )
+        .unwrap();
+        assert!(
+            ts.imports.contains(&"./client".to_string()),
+            "{:?}",
+            ts.imports
+        );
+        assert!(
+            ts.imports.contains(&"../shared/util".to_string()),
+            "{:?}",
+            ts.imports
+        );
+        assert!(
+            ts.imports.contains(&"./cfg".to_string()),
+            "{:?}",
+            ts.imports
+        );
+
+        let py = extract("pkg/app.py", "import pkg.db\nfrom .auth import verify\n").unwrap();
+        assert!(
+            py.imports.contains(&"pkg.db".to_string()),
+            "{:?}",
+            py.imports
+        );
+        assert!(
+            py.imports.contains(&".auth".to_string()),
+            "{:?}",
+            py.imports
+        );
+
+        let go = extract(
+            "cmd/main.go",
+            "package main\nimport \"example.com/repo/internal/store\"\nfunc main() {}\n",
+        )
+        .unwrap();
+        assert!(
+            go.imports
+                .contains(&"example.com/repo/internal/store".to_string()),
+            "{:?}",
+            go.imports
+        );
+
+        let java = extract(
+            "src/App.java",
+            "import com.acme.billing.Ledger;\npublic class App {}\n",
+        )
+        .unwrap();
+        assert!(
+            java.imports
+                .contains(&"com.acme.billing.Ledger".to_string()),
+            "{:?}",
+            java.imports
+        );
+
+        let kt = extract("src/App.kt", "import com.acme.billing.Ledger\nclass App\n").unwrap();
+        assert!(
+            kt.imports.contains(&"com.acme.billing.Ledger".to_string()),
+            "{:?}",
+            kt.imports
+        );
     }
 }

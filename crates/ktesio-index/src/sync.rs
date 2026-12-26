@@ -202,20 +202,21 @@ fn bare(store: &Store) -> Result<bool> {
     )?)
 }
 
+const SKIP_FILES: &[&str] = &["ktesio.toml", "CLAUDE.md", "AGENTS.md"];
+
 pub fn skipped(path: &str, extra: &[String]) -> bool {
-    path.split('/')
-        .rev()
-        .skip(1)
-        .any(|seg| SKIP_DIRS.contains(&seg) || (seg.starts_with('.') && seg.len() > 1))
+    SKIP_FILES.contains(&path)
+        || path
+            .split('/')
+            .rev()
+            .skip(1)
+            .any(|seg| SKIP_DIRS.contains(&seg) || (seg.starts_with('.') && seg.len() > 1))
         || SKIP_SUFFIX.iter().any(|s| path.ends_with(s))
         || extra.iter().any(|p| path_matches(p, path))
 }
 
 fn indexable(path: &str) -> bool {
-    crate::lang::Lang::for_path(path).is_some()
-        || path.ends_with(".css")
-        || path.ends_with(".scss")
-        || path.ends_with(".less")
+    crate::lang::is_supported(path)
 }
 
 /// Repo files to index: tracked plus untracked-not-ignored, as git lists
@@ -1018,6 +1019,7 @@ struct BatchState<'a> {
     known: &'a HashMap<String, (i64, i64, i64)>,
     track_exports: bool,
     changed_paths: Vec<String>,
+    added_paths: Vec<String>,
     changed_files: usize,
     deleted_rows: usize,
     changed_ids: HashSet<i64>,
@@ -1043,11 +1045,11 @@ fn write_parsed_batch(
         .prepare_cached("DELETE FROM sym_fts WHERE rowid IN (SELECT id FROM syms WHERE file=?1)")?;
     let mut del_syms = tx.prepare_cached("DELETE FROM syms WHERE file=?1")?;
     let mut up_file = tx.prepare_cached(
-        "INSERT INTO files(path, hash, size, mtime, lang, lines, doc, tokens, eh)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
+        "INSERT INTO files(path, hash, size, mtime, lang, lines, doc, tokens, eh, imports)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
          ON CONFLICT(path) DO UPDATE SET hash=excluded.hash, size=excluded.size,
            mtime=excluded.mtime, lang=excluded.lang, lines=excluded.lines,
-           doc=excluded.doc, tokens=excluded.tokens, eh=NULL
+           doc=excluded.doc, tokens=excluded.tokens, eh=NULL, imports=excluded.imports
          RETURNING id",
     )?;
     let mut ins_sym = tx.prepare_cached(
@@ -1059,6 +1061,10 @@ fn write_parsed_batch(
     for p in batch.iter().filter(|p| p.info.is_some()) {
         let info = p.info.as_ref().expect("changed");
         let existed = state.known.contains_key(&p.path);
+        if !existed {
+            state.added_paths.push(p.path.clone());
+        }
+        let imports_str = info.imports.join("\n");
         let fid: i64 = up_file.query_row(
             params![
                 p.path,
@@ -1068,7 +1074,8 @@ fn write_parsed_batch(
                 info.lang,
                 info.lines,
                 info.doc,
-                tokens_blob(&info.tokens)
+                tokens_blob(&info.tokens),
+                imports_str
             ],
             |r| r.get(0),
         )?;
@@ -1403,6 +1410,7 @@ fn sync_once(
         known: &known,
         track_exports,
         changed_paths: Vec::new(),
+        added_paths: Vec::new(),
         changed_files: 0,
         deleted_rows: 0,
         changed_ids: HashSet::new(),
@@ -1525,10 +1533,13 @@ fn sync_once(
             && total_files >= threshold
             && (batch_state.changed_ids.len() + removed_ids.len()) * 4 <= total_files;
         if use_incremental {
+            let removed_paths: Vec<String> = removed.iter().map(|s| (*s).to_string()).collect();
             update_edges_incremental(
                 &tx,
                 &removed_ids,
                 &batch_state.changed_ids,
+                &batch_state.added_paths,
+                &removed_paths,
                 &batch_state.old_exports,
                 &batch_state.new_exports,
             )?;
@@ -1847,11 +1858,16 @@ fn rec_text(title: &str, body: &str) -> String {
     format!("{title} {title} {cut}")
 }
 
-/// Load all exported non-module symbol definitions, before the `AMBIGUOUS` cut.
+/// Load all exported non-module code symbol definitions, before the `AMBIGUOUS` cut.
+/// Non-code languages (markdown/yaml/toml/css/binary/generated) are excluded so
+/// headings and config keys never pollute identifier-fallback edges.
 fn load_raw_defs(conn: &ktesio_store::rusqlite::Connection) -> Result<HashMap<u32, Vec<i64>>> {
     let mut defs: HashMap<u32, Vec<i64>> = HashMap::new();
-    let mut st =
-        conn.prepare("SELECT DISTINCT file, name FROM syms WHERE exported=1 AND kind != 'module'")?;
+    let mut st = conn.prepare(
+        "SELECT DISTINCT s.file, s.name FROM syms s JOIN files f ON f.id = s.file \
+         WHERE s.exported=1 AND s.kind != 'module' \
+         AND f.lang NOT IN ('markdown', 'yaml', 'toml', 'css', 'binary', 'generated')",
+    )?;
     let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (f, name) = row?;
@@ -1871,28 +1887,31 @@ fn rebuild_edges_full(tx: &ktesio_store::rusqlite::Connection) -> Result<()> {
     tx.execute("DELETE FROM edges", [])?;
     let mut defs = load_raw_defs(tx)?;
     defs.retain(|_, v| v.len() <= AMBIGUOUS);
-    let files: Vec<(i64, Vec<u32>)> = {
-        let mut st = tx.prepare("SELECT id, tokens FROM files")?;
+    let rows: Vec<(i64, String, String, String, Vec<u32>)> = {
+        let mut st = tx.prepare("SELECT id, path, lang, imports, tokens FROM files")?;
         st.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, blob_tokens(&r.get::<_, Vec<u8>>(1)?)))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                blob_tokens(&r.get::<_, Vec<u8>>(4)?),
+            ))
         })?
         .collect::<std::result::Result<_, _>>()?
     };
+    let path_list: Vec<(i64, String, String)> = rows
+        .iter()
+        .map(|(id, p, l, _, _)| (*id, p.clone(), l.clone()))
+        .collect();
+    let path_idx = crate::edges::PathIndex::build(&path_list);
     #[cfg(test)]
-    count(|o| o.edge_files += files.len());
-    let edges: Vec<(i64, i64, i64)> = files
+    count(|o| o.edge_files += rows.len());
+    let edges: Vec<(i64, i64, i64)> = rows
         .par_iter()
-        .flat_map_iter(|(f, toks)| {
-            let mut w: HashMap<i64, i64> = HashMap::new();
-            for t in toks {
-                if let Some(gs) = defs.get(t) {
-                    for g in gs {
-                        if g != f {
-                            *w.entry(*g).or_default() += 1;
-                        }
-                    }
-                }
-            }
+        .flat_map_iter(|(f, path, lang, imports, toks)| {
+            let w =
+                crate::edges::compute_file_edges(*f, path, lang, imports, toks, &path_idx, &defs);
             w.into_iter().map(move |(g, n)| (*f, g, n))
         })
         .collect();
@@ -1904,13 +1923,16 @@ fn rebuild_edges_full(tx: &ktesio_store::rusqlite::Connection) -> Result<()> {
 }
 
 /// Incremental module-edge update (from 50,000 files up): removes edges
-/// touching deleted files, recomputes outgoing edges of changed files, and
-/// applies exact weight deltas to untouched files only for exported hashes
-/// whose active definer set (post-`AMBIGUOUS`) changed.
+/// touching deleted files, recomputes outgoing edges of changed files and any
+/// untouched files whose resolved imports could be affected by added/removed
+/// paths, and applies exact weight deltas for identifier-matching changes.
+#[allow(clippy::too_many_arguments)]
 fn update_edges_incremental(
     tx: &ktesio_store::rusqlite::Connection,
     removed_ids: &HashSet<i64>,
     changed_ids: &HashSet<i64>,
+    added_paths: &[String],
+    removed_paths: &[String],
     old_exports: &HashMap<i64, HashSet<u32>>,
     new_exports: &HashMap<i64, HashSet<u32>>,
 ) -> Result<()> {
@@ -1918,16 +1940,55 @@ fn update_edges_incremental(
         removed_ids.is_disjoint(changed_ids),
         "removed_ids and changed_ids must be disjoint (inserts precede deletes)"
     );
-    // 1. Drop all edges touching deleted files.
+
+    let mut recompute_srcs: HashSet<i64> = changed_ids.clone();
+
+    // 1. Collect files that pointed to removed files (their explicit-vs-fallback
+    // mode may transition), then drop all edges touching deleted files.
     if !removed_ids.is_empty() {
+        let mut sel_in = tx.prepare_cached("SELECT DISTINCT src FROM edges WHERE dst=?1")?;
         let mut del_both = tx.prepare_cached("DELETE FROM edges WHERE src=?1 OR dst=?1")?;
         for &fid in removed_ids {
+            let rows = sel_in.query_map([fid], |r| r.get::<_, i64>(0))?;
+            for r in rows {
+                let src = r?;
+                if !removed_ids.contains(&src) {
+                    recompute_srcs.insert(src);
+                }
+            }
             del_both.execute([fid])?;
         }
     }
 
-    // Build current definitions (before AMBIGUOUS cut so we can reconstruct
-    // pre-edit active sets for dirty hashes).
+    // Build PathIndex and current definitions.
+    let path_list: Vec<(i64, String, String)> = {
+        let mut st = tx.prepare("SELECT id, path, lang FROM files")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?
+    };
+    let path_idx = crate::edges::PathIndex::build(&path_list);
+
+    // On added or removed paths, recompute untouched files whose raw `imports`
+    // reference any path segment of the mutated files. Zero work on pure edits.
+    if !added_paths.is_empty() || !removed_paths.is_empty() {
+        let mut mutated = Vec::with_capacity(added_paths.len() + removed_paths.len());
+        mutated.extend(added_paths.iter().cloned());
+        mutated.extend(removed_paths.iter().cloned());
+        let keys = crate::edges::mutated_path_keys(&mutated);
+        if !keys.is_empty() {
+            let mut st = tx.prepare("SELECT id, imports FROM files WHERE imports != ''")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, imports) = r?;
+                if !recompute_srcs.contains(&id)
+                    && crate::edges::imports_touch_keys(&imports, &keys)
+                {
+                    recompute_srcs.insert(id);
+                }
+            }
+        }
+    }
+
     let raw_defs = load_raw_defs(tx)?;
     let mut defs: HashMap<u32, Vec<i64>> = HashMap::with_capacity(raw_defs.len());
     for (&h, v) in &raw_defs {
@@ -1936,31 +1997,26 @@ fn update_edges_incremental(
         }
     }
 
-    // 2. Recompute outgoing edges for changed files.
-    if !changed_ids.is_empty() {
+    // 2. Recompute outgoing edges for changed / import-affected files.
+    if !recompute_srcs.is_empty() {
         let mut del_src = tx.prepare_cached("DELETE FROM edges WHERE src=?1")?;
-        let mut sel_tok = tx.prepare_cached("SELECT tokens FROM files WHERE id=?1")?;
+        let mut sel_file =
+            tx.prepare_cached("SELECT path, lang, imports, tokens FROM files WHERE id=?1")?;
         let mut ins = tx.prepare_cached("INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3)")?;
-        for &fid in changed_ids {
+        for &fid in &recompute_srcs {
             del_src.execute([fid])?;
-            let blob: Vec<u8> = sel_tok.query_row([fid], |r| r.get(0))?;
+            let (path, lang, imports, blob): (String, String, String, Vec<u8>) =
+                sel_file.query_row([fid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             let toks = blob_tokens(&blob);
-            let mut w: HashMap<i64, i64> = HashMap::new();
-            for t in &toks {
-                if let Some(gs) = defs.get(t) {
-                    for &g in gs {
-                        if g != fid {
-                            *w.entry(g).or_default() += 1;
-                        }
-                    }
-                }
-            }
+            let w = crate::edges::compute_file_edges(
+                fid, &path, &lang, &imports, &toks, &path_idx, &defs,
+            );
             for (g, n) in w {
                 ins.execute(params![fid, g, n])?;
             }
         }
         #[cfg(test)]
-        count(|o| o.edge_files += changed_ids.len());
+        count(|o| o.edge_files += recompute_srcs.len());
     }
 
     // 3. Determine exported hashes whose definer set changed.
@@ -1992,8 +2048,6 @@ fn update_edges_incremental(
         return Ok(());
     }
 
-    // Build inverted maps once in O(sum |exports|) so reconstructing pre-edit
-    // active sets for each dirty hash is linear rather than quadratic.
     let mut old_by_hash: HashMap<u32, Vec<i64>> = HashMap::new();
     for (&fid, old) in old_exports {
         for &h in old {
@@ -2007,9 +2061,6 @@ fn update_edges_incremental(
         }
     }
 
-    // For each dirty hash, compute exact (removed_dsts, added_dsts) taking
-    // AMBIGUOUS crossings in both directions into account.
-    // (hash, removed_dsts, added_dsts)
     let mut deltas: Vec<(u32, Vec<i64>, Vec<i64>)> = Vec::new();
     for h in dirty_hashes {
         let mut old_set: HashSet<i64> = raw_defs
@@ -2052,10 +2103,6 @@ fn update_edges_incremental(
         return Ok(());
     }
 
-    // Apply deltas only to untouched files that mention at least one delta hash.
-    // For small delta sets (<= 64), binary-search each delta in the sorted token
-    // blob; for larger delta sets, look up each file token once in a hash map so
-    // per-file work stays O(|tokens|) regardless of `deltas.len()`.
     type DeltaSlices<'a> = (&'a [i64], &'a [i64]);
     let delta_map: Option<HashMap<u32, DeltaSlices<'_>>> = (deltas.len() > 64).then(|| {
         deltas
@@ -2064,15 +2111,20 @@ fn update_edges_incremental(
             .collect()
     });
     let mut updates: Vec<(i64, Vec<(i64, i64)>)> = Vec::new();
+    let mut recompute_explicit: Vec<(i64, String, String, String, Vec<u8>)> = Vec::new();
     {
-        let mut st = tx.prepare("SELECT id, tokens FROM files")?;
+        let mut st = tx.prepare("SELECT id, path, lang, imports, tokens FROM files")?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let src: i64 = r.get(0)?;
-            if changed_ids.contains(&src) {
+            if recompute_srcs.contains(&src) {
                 continue;
             }
-            let blob = r.get_ref(1)?.as_blob().unwrap_or(&[]);
+            let lang: String = r.get(2)?;
+            if crate::edges::is_non_code_lang(&lang) {
+                continue;
+            }
+            let blob = r.get_ref(4)?.as_blob().unwrap_or(&[]);
             let mut dw: HashMap<i64, i64> = HashMap::new();
             if let Some(map) = &delta_map {
                 for c in blob.chunks_exact(4) {
@@ -2107,13 +2159,46 @@ fn update_edges_incremental(
                 }
             }
             dw.retain(|_, v| *v != 0);
-            if !dw.is_empty() {
-                updates.push((src, dw.into_iter().collect()));
+            if dw.is_empty() {
+                continue;
             }
+            // If this untouched file has resolved explicit imports, recompute its
+            // exact outgoing edges when any explicit target or same-dir peer's
+            // exported symbols changed (preserves the min-1 import floor).
+            let imports: String = r.get(3)?;
+            if !imports.is_empty() {
+                let path: String = r.get(1)?;
+                let explicit =
+                    crate::edges::resolve_imports(src, &path, &lang, &imports, &path_idx);
+                if !explicit.is_empty() {
+                    let same_dir_pkg = crate::edges::is_same_dir_pkg_lang(&lang);
+                    if dw.keys().any(|dst| {
+                        explicit.contains_key(dst) || (same_dir_pkg && path_idx.same_dir(src, *dst))
+                    }) {
+                        recompute_explicit.push((src, path, lang, imports, blob.to_vec()));
+                    }
+                    continue;
+                }
+            }
+            updates.push((src, dw.into_iter().collect()));
         }
     }
     #[cfg(test)]
-    count(|o| o.edge_files += updates.len());
+    count(|o| o.edge_files += updates.len() + recompute_explicit.len());
+    if !recompute_explicit.is_empty() {
+        let mut del_src = tx.prepare_cached("DELETE FROM edges WHERE src=?1")?;
+        let mut ins = tx.prepare_cached("INSERT INTO edges(src, dst, w) VALUES(?1, ?2, ?3)")?;
+        for (src, path, lang, imports, blob) in recompute_explicit {
+            del_src.execute([src])?;
+            let toks = blob_tokens(&blob);
+            let w = crate::edges::compute_file_edges(
+                src, &path, &lang, &imports, &toks, &path_idx, &defs,
+            );
+            for (g, n) in w {
+                ins.execute(params![src, g, n])?;
+            }
+        }
+    }
     let mut sel_w = tx.prepare_cached("SELECT w FROM edges WHERE src=?1 AND dst=?2")?;
     let mut del_e = tx.prepare_cached("DELETE FROM edges WHERE src=?1 AND dst=?2")?;
     let mut up_e = tx.prepare_cached(
@@ -4006,5 +4091,101 @@ mod tests {
             "chunked populated sync must not embed deleted files or replaced records"
         );
         assert_eq!(dump(&chunked), dump(&unchunked));
+    }
+
+    /// int-3pwkc6#ac2, int-3pwkc6#ac3: explicit imports suppress spurious
+    /// common-symbol edges in full sync AND incremental edge updates stay
+    /// bit-for-bit identical to full sync across target adds, edits, and
+    /// deletions.
+    #[test]
+    fn incremental_explicit_import_edges_match_full_sync() {
+        let t = Tmp::new("inc-explicit-edges");
+        fs::create_dir_all(t.0.join("src")).unwrap();
+        fs::write(t.0.join("ktesio.toml"), "[index]\nmodel = \"off\"\n").unwrap();
+        fs::write(
+            t.0.join("src/auth.ts"),
+            "export class Config {}\nexport function loginUser() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            t.0.join("src/unrelated.ts"),
+            "export class Config {}\nexport function unrelatedHelper() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            t.0.join("src/app.ts"),
+            "import { Config, loginUser } from './auth';\nexport function boot() { return new Config() && loginUser(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            t.0.join("src/late.ts"),
+            "import { lateFn } from './future';\nexport function runLate() { return lateFn(); }\n",
+        )
+        .unwrap();
+
+        let (repo, cfg) = (Repo::new(&t.0), Config::load(&t.0).unwrap());
+        let mut inc = Store::memory().unwrap();
+        let _g = ThresholdGuard::set(1);
+        sync(&repo, &cfg, &mut inc, false).unwrap();
+
+        let dump_edges = |s: &Store| -> Vec<(String, String, i64)> {
+            s.conn
+                .prepare(
+                    "SELECT a.path, b.path, e.w FROM edges e \
+                     JOIN files a ON a.id=e.src JOIN files b ON b.id=e.dst \
+                     ORDER BY a.path, b.path",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap()
+        };
+
+        // ac2: app.ts -> auth.ts exists (weight 2); spurious app.ts -> unrelated.ts is suppressed.
+        let e0 = dump_edges(&inc);
+        assert!(
+            e0.contains(&("src/app.ts".into(), "src/auth.ts".into(), 2)),
+            "{e0:?}"
+        );
+        assert!(
+            !e0.iter()
+                .any(|(s, d, _)| s == "src/app.ts" && d == "src/unrelated.ts"),
+            "spurious edge on common Config must be absent: {e0:?}"
+        );
+
+        // Step 1: add `src/future.ts` (previously unresolved import in untouched `src/late.ts`).
+        fs::write(t.0.join("src/future.ts"), "export function lateFn() {}\n").unwrap();
+        sync(&repo, &cfg, &mut inc, false).unwrap();
+        let mut full = Store::memory().unwrap();
+        sync(&repo, &cfg, &mut full, true).unwrap();
+        assert_eq!(dump_edges(&inc), dump_edges(&full));
+        assert!(dump_edges(&inc).contains(&("src/late.ts".into(), "src/future.ts".into(), 1)));
+
+        // Step 2: remove `loginUser` from `src/auth.ts` (untouched `src/app.ts` weight drops 2 -> 1).
+        fs::write(t.0.join("src/auth.ts"), "export class Config {}\n").unwrap();
+        sync(&repo, &cfg, &mut inc, false).unwrap();
+        let mut full = Store::memory().unwrap();
+        sync(&repo, &cfg, &mut full, true).unwrap();
+        assert_eq!(dump_edges(&inc), dump_edges(&full));
+
+        // Step 3: remove ALL matching exports from `src/auth.ts` (min-1 import floor holds!).
+        fs::write(
+            t.0.join("src/auth.ts"),
+            "export function somethingElse() {}\n",
+        )
+        .unwrap();
+        sync(&repo, &cfg, &mut inc, false).unwrap();
+        let mut full = Store::memory().unwrap();
+        sync(&repo, &cfg, &mut full, true).unwrap();
+        assert_eq!(dump_edges(&inc), dump_edges(&full));
+        assert!(dump_edges(&inc).contains(&("src/app.ts".into(), "src/auth.ts".into(), 1)));
+
+        // Step 4: delete `src/future.ts` (edge `late.ts -> future.ts` disappears cleanly).
+        fs::remove_file(t.0.join("src/future.ts")).unwrap();
+        sync(&repo, &cfg, &mut inc, false).unwrap();
+        let mut full = Store::memory().unwrap();
+        sync(&repo, &cfg, &mut full, true).unwrap();
+        assert_eq!(dump_edges(&inc), dump_edges(&full));
     }
 }

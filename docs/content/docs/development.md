@@ -15,7 +15,7 @@ crates/ktesio-model   record types, the .ktesio/ format, ktesio.toml, status / r
 crates/ktesio-hosts   host and model detection, installers, capability tables, headless runners;
                       packages/ holds the skills and agent definitions, one source for every host
 crates/ktesio-store   the SQLite cache: files, symbols, edges, records, FTS5, vectors, outcomes
-crates/ktesio-index   tree-sitter extraction and incremental sync
+crates/ktesio-index   tree-sitter and pure-Rust polyglot extraction, import-graph edges and incremental sync
 crates/ktesio-embed   local static embeddings, model fetch and conversion
 crates/ktesio-context context packs and hybrid search
 crates/ktesio-guard   plan: routing, cost of being wrong, ask / probe / assume, team learning

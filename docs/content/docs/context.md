@@ -13,12 +13,12 @@ A context pack is the part of the project one task needs: the records that apply
 `ktb sync` (MCP `sync`) keeps a local index in `.ktesio/cache/index.db`. Git ignores the file. `ktb sync --full` rebuilds the index from the repo. Keep the database, since deleting it also loses [local run state](@/docs/search.md). The index holds:
 
 - every file's symbols, with their signatures and doc lines;
-- the edges between modules: which file uses names from which;
+- the edges between modules: resolved explicit imports and module paths first, falling back to exported identifier matching when a file has no resolved imports;
 - a copy of the records;
 - a full-text index of symbols and records;
 - one embedding vector per exported symbol, per file and per active record.
 
-Symbols come from tree-sitter. Supported languages are Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C# and Kotlin, plus Vue and Svelte script blocks and CSS/SCSS design tokens.
+Core languages use tree-sitter (Rust, TypeScript/TSX, JavaScript, Python, Go, Java, C#, Kotlin, plus Vue and Svelte script blocks). Additional languages and structured formats use pure-Rust single-pass extractors with no C grammars: C, C++, Swift, Ruby, PHP, Dart, SQL, Shell/Bash, Terraform/HCL, Elixir, Zig, Protobuf, GraphQL, CSS/SCSS design tokens, YAML/OpenAPI, TOML and Markdown.
 
 Sync is incremental. Sync reuses cached vectors for unchanged text. When a command has just run `git status`, it can also reuse Git’s metadata for clean tracked files on Unix. A file whose modified time is in whole seconds and under 2 s old when synced is hashed again on the next sync, so a same-size edit within that second is not missed. A sync with nothing to do (no file, record or commit changed, the same model file, and every row embedded) takes no write lock, reads no record and loads no model: it compares the record folders' listing and HEAD with what the index last stored. When a record folder or file is a symlink, or a record's modified time is in whole seconds and under 2 s old, it reads and compares the records instead, still without the lock. These files are skipped:
 
