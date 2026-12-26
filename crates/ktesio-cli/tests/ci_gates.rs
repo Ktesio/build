@@ -230,6 +230,21 @@ fn required_checks_start_on_every_pull_request() {
     assert_eq!(seen, once);
 }
 
+/// int-tgaz61#ac3: CI's windows job runs core unit tests across all workspace
+/// crates, builds ktb.exe, and runs smoke.ps1.
+#[test]
+fn ci_tests_workspace_unit_tests_on_windows() {
+    let windows = job(&read(".github/workflows/ci.yml"), "windows");
+    for want in [
+        "runs-on: windows-2025\n",
+        "cargo test --locked --workspace --lib --bins",
+        "cargo build --locked",
+        "./scripts/smoke.ps1 target/debug/ktb.exe",
+    ] {
+        assert!(windows.contains(want), "the windows job lacks {want:?}");
+    }
+}
+
 /// int-asf52b#ac12: nothing is published before ci is green on the commit.
 #[test]
 fn a_release_waits_for_ci() {
