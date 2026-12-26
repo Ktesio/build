@@ -983,16 +983,30 @@ fn build(
     }
 
     // --- Seed files.
-    let all_files: Vec<(i64, String)> = {
+    let (all_files, non_code): (Vec<(i64, String)>, HashSet<i64>) = {
         let mut st = store
             .conn
-            .prepare_cached("SELECT id, path FROM files")
+            .prepare_cached("SELECT id, path, lang FROM files")
             .map_err(st_err)?;
         let rows = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
             .map_err(st_err)?;
-        rows.collect::<std::result::Result<_, _>>()
-            .map_err(st_err)?
+        let mut files = Vec::new();
+        let mut nc = HashSet::new();
+        for row in rows {
+            let (id, path, lang) = row.map_err(st_err)?;
+            if matches!(lang.as_str(), "markdown" | "yaml" | "toml") {
+                nc.insert(id);
+            }
+            files.push((id, path));
+        }
+        (files, nc)
     };
     let (names, file_words) = code_terms(&text);
     let mut seed: Vec<i64> = Vec::new();
@@ -1074,6 +1088,21 @@ fn build(
         if !hit_files.contains(f) {
             hit_files.push(*f);
         }
+    }
+    // Keep code files ahead of indexed docs/configs on unscoped task queries so
+    // markdown/yaml/toml headings never crowd out source files in context packs.
+    if seed.is_empty() && hit_files.iter().any(|id| !non_code.contains(id)) {
+        let mut code = Vec::with_capacity(hit_files.len());
+        let mut docs = Vec::new();
+        for id in hit_files {
+            if non_code.contains(&id) {
+                docs.push(id);
+            } else {
+                code.push(id);
+            }
+        }
+        code.extend(docs);
+        hit_files = code;
     }
     let record_hits = if text.is_empty() {
         Vec::new()

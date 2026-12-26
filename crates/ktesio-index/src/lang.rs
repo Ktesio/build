@@ -100,6 +100,112 @@ impl Lang {
                 .unwrap_or_else(|e| panic!("{} query: {e}", self.name()))
         })
     }
+
+    fn import_source(self) -> &'static str {
+        match self {
+            Lang::Rust => RUST_IMPORTS,
+            Lang::TypeScript | Lang::Tsx => TS_IMPORTS,
+            Lang::JavaScript => JS_IMPORTS,
+            Lang::Python => PY_IMPORTS,
+            Lang::Go => GO_IMPORTS,
+            Lang::Java => JAVA_IMPORTS,
+            Lang::CSharp => CSHARP_IMPORTS,
+            Lang::Kotlin => KOTLIN_IMPORTS,
+        }
+    }
+
+    pub fn import_query(self) -> &'static Query {
+        static Q: [OnceLock<Query>; 9] = [const { OnceLock::new() }; 9];
+        let i = Lang::ALL.iter().position(|l| *l == self).expect("listed");
+        Q[i].get_or_init(|| {
+            Query::new(&self.language(), self.import_source())
+                .unwrap_or_else(|e| panic!("{} import query: {e}", self.name()))
+        })
+    }
+}
+
+/// Languages handled by lightweight pure-Rust structural scanners (no C
+/// tree-sitter grammars, keeping the `ktb` binary strictly under 28 MB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScanLang {
+    C,
+    Cpp,
+    Swift,
+    Ruby,
+    Php,
+    Dart,
+    Sql,
+    Shell,
+    Hcl,
+    Elixir,
+    Zig,
+    Protobuf,
+    Graphql,
+    Yaml,
+    Toml,
+    Markdown,
+    Css,
+}
+
+impl ScanLang {
+    pub fn for_path(path: &str) -> Option<ScanLang> {
+        let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+        Some(match ext.as_str() {
+            "c" | "h" => ScanLang::C,
+            "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" | "ipp" | "tpp" => ScanLang::Cpp,
+            "swift" => ScanLang::Swift,
+            "rb" | "rake" | "gemspec" => ScanLang::Ruby,
+            "php" | "phtml" => ScanLang::Php,
+            "dart" => ScanLang::Dart,
+            "sql" => ScanLang::Sql,
+            "sh" | "bash" | "zsh" => ScanLang::Shell,
+            "tf" | "tfvars" | "hcl" => ScanLang::Hcl,
+            "ex" | "exs" => ScanLang::Elixir,
+            "zig" => ScanLang::Zig,
+            "proto" => ScanLang::Protobuf,
+            "graphql" | "gql" => ScanLang::Graphql,
+            "yaml" | "yml" => ScanLang::Yaml,
+            "toml" => ScanLang::Toml,
+            "md" | "mdx" => ScanLang::Markdown,
+            "css" | "scss" | "less" => ScanLang::Css,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ScanLang::C => "c",
+            ScanLang::Cpp => "cpp",
+            ScanLang::Swift => "swift",
+            ScanLang::Ruby => "ruby",
+            ScanLang::Php => "php",
+            ScanLang::Dart => "dart",
+            ScanLang::Sql => "sql",
+            ScanLang::Shell => "shell",
+            ScanLang::Hcl => "hcl",
+            ScanLang::Elixir => "elixir",
+            ScanLang::Zig => "zig",
+            ScanLang::Protobuf => "protobuf",
+            ScanLang::Graphql => "graphql",
+            ScanLang::Yaml => "yaml",
+            ScanLang::Toml => "toml",
+            ScanLang::Markdown => "markdown",
+            ScanLang::Css => "css",
+        }
+    }
+
+    pub fn is_doc_or_config(self) -> bool {
+        matches!(
+            self,
+            ScanLang::Css | ScanLang::Yaml | ScanLang::Toml | ScanLang::Markdown
+        )
+    }
+}
+
+/// True when `path` is supported by either a tree-sitter grammar or a
+/// pure-Rust structural scanner.
+pub fn is_supported(path: &str) -> bool {
+    Lang::for_path(path).is_some() || ScanLang::for_path(path).is_some()
 }
 
 const RUST: &str = r#"
@@ -176,4 +282,47 @@ const KOTLIN: &str = r#"
 (class_declaration name: (identifier) @name) @class
 (object_declaration name: (identifier) @name) @class
 (function_declaration name: (identifier) @name) @function
+"#;
+
+const RUST_IMPORTS: &str = r#"
+(use_declaration) @use
+(mod_item name: (identifier) @mod) @mod_item
+(scoped_identifier) @scoped
+"#;
+
+const JS_IMPORTS: &str = r#"
+(import_statement source: (string) @imp)
+(export_statement source: (string) @imp)
+(call_expression
+  function: [(identifier) (import)] @fn
+  arguments: (arguments (string) @imp))
+"#;
+
+const TS_IMPORTS: &str = r#"
+(import_statement source: (string) @imp)
+(export_statement source: (string) @imp)
+(call_expression
+  function: [(identifier) (import)] @fn
+  arguments: (arguments (string) @imp))
+"#;
+
+const PY_IMPORTS: &str = r#"
+(import_statement name: [(dotted_name) @imp (aliased_import name: (dotted_name) @imp)])
+(import_from_statement) @from_imp
+"#;
+
+const GO_IMPORTS: &str = r#"
+(import_spec path: (interpreted_string_literal) @imp)
+"#;
+
+const JAVA_IMPORTS: &str = r#"
+(import_declaration) @imp
+"#;
+
+const CSHARP_IMPORTS: &str = r#"
+(using_directive) @imp
+"#;
+
+const KOTLIN_IMPORTS: &str = r#"
+(import) @imp
 "#;

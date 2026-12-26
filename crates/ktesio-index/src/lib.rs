@@ -1,6 +1,9 @@
-//! The code indexer: tree-sitter symbol extraction and incremental sync.
+//! The code indexer: tree-sitter and pure-Rust structural extraction,
+//! import-graph edges, and incremental sync.
+pub mod edges;
 pub mod extract;
 pub mod lang;
+pub mod scan;
 pub mod sync;
 
 pub use ktesio_embed::Fetch;

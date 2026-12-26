@@ -18,7 +18,7 @@ Index tables are rebuilt from git, and dropped when the cache holds an older sch
 
 | Table | Holds |
 | --- | --- |
-| `files` | path, hash, language, doc summary |
+| `files` | path, hash, language, doc summary, imports |
 | `syms` | name, kind, signature, line, exported, doc |
 | `edges` | module edges |
 | `recs` | copies of the records |
