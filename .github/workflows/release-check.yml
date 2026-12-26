@@ -16,6 +16,7 @@ on:
     paths: [.github/workflows/release-check.yml, scripts/check-release.*]
 permissions:
   contents: read
+  attestations: read
 concurrency:
   group: release-check-${{ github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -111,6 +112,8 @@ jobs:
           VERSION: ${{ needs.which.outputs.version }}
           # mise pins a version, so `ktb update` leaves it alone.
           PREVIOUS: ${{ matrix.channel != 'mise' && needs.which.outputs.previous || '' }}
+          # gh needs API access for older binaries without provenance.jsonl.
+          GH_TOKEN: ${{ matrix.channel == 'binary' && needs.which.outputs.previous != '' && github.token || '' }}
           # mise reads the GitHub API, which limits callers without a token.
           GITHUB_TOKEN: ${{ matrix.channel == 'mise' && github.token || '' }}
         run: sh scripts/check-release.sh "$CHANNEL" "$VERSION" "$PREVIOUS"
@@ -138,4 +141,5 @@ jobs:
           CHECK_RELEASE_TREE: ${{ github.workspace }}/release
           VERSION: ${{ needs.which.outputs.version }}
           PREVIOUS: ${{ needs.which.outputs.previous }}
+          GH_TOKEN: ${{ needs.which.outputs.previous != '' && github.token || '' }}
         run: ./scripts/check-release.ps1 $env:VERSION $env:PREVIOUS

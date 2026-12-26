@@ -36,6 +36,8 @@ To choose yourself, pass an option:
 
 When `gh` is on your `PATH`, both `install.sh` and `install.ps1` verify the downloaded archive with `gh attestation verify` against `Ktesio/build`, `.github/workflows/release.yml`, and `refs/heads/main` (or `refs/tags/vX.Y.Z`) and fail closed on any mismatch. Without `gh`, they verify `SHA256SUMS` unless `--require-provenance` or `KTB_REQUIRE_PROVENANCE=1` is set.
 
+Starting with v0.0.40, the installers pass the release’s `provenance.jsonl` bundle to `gh`. If the bundle is missing, as on v0.0.39, `gh` needs to fetch the attestation from GitHub. Run `gh auth status` and sign in with `gh auth login` if needed before installing an older binary. An existing v0.0.39 installation can run `ktb update` directly.
+
 Flags go after `sh -s --`, as in `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`. On Windows, set the variables (`KTB_REQUIRE_PROVENANCE=1`, etc.) or pass `-RequireProvenance` when invoking the downloaded script directly. It copies the new binary beside `ktb.exe` before moving the old one aside. If the final rename fails, it restores the old binary.
 
 ### Let your agent install it
@@ -59,10 +61,10 @@ You can also download the archive for your platform from [Releases](https://gith
 
 ### Verify a download
 
-Each release archive carries a build provenance attestation: a Sigstore signature naming the repository, workflow, branch and commit that built it. Releases after v0.0.22 attest `SHA256SUMS` too; v0.0.22 and earlier attest only the archives. With the [GitHub CLI](https://cli.github.com):
+Each release archive carries a build provenance attestation: a Sigstore signature naming the repository, workflow, branch and commit that built it. Releases after v0.0.22 attest `SHA256SUMS` too; v0.0.22 and earlier attest only the archives. Download `provenance.jsonl` beside the archive from the same release and run the [GitHub CLI](https://cli.github.com).
 
 ```sh
-gh attestation verify ktb-v0.0.40-x86_64-unknown-linux-gnu.tar.gz --repo Ktesio/build \
+gh attestation verify ktb-v0.0.40-x86_64-unknown-linux-gnu.tar.gz --bundle provenance.jsonl --repo Ktesio/build \
   --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
