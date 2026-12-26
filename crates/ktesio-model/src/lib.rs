@@ -20,6 +20,7 @@ mod progress;
 mod rec_cache;
 mod record;
 mod scan;
+mod shared;
 pub mod signal;
 mod status;
 mod util;
@@ -32,8 +33,8 @@ pub use branch::{
 };
 pub use checkout::{linked_worktree, own_checkout, sibling_worktrees};
 pub use config::{
-    Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Run, Team, Tier,
-    Tiers, Trackers, Verify, VerifyRule, changelog,
+    Budgets, CONFIG_FILE, Check, Config, DEFAULT_MODEL, DOC_EXTS, Guard, Index, Memory, Run, Team,
+    Tier, Tiers, Trackers, Verify, VerifyRule, changelog,
 };
 pub use drift::{SourceDrift, SourceDriftFn, set_source_drift, source_drift};
 pub use error::{Error, Result};
@@ -53,7 +54,7 @@ pub use moves::{
 pub use newer::foreign_id;
 pub use ops::{
     RecallArgs, RecallItem, RecallOut, RecordArgs, RecordOut, StatusArgs, StatusOut, recall,
-    record, search_window, status,
+    recall_with_shared, record, search_window, status,
 };
 pub use progress::{
     CapAsk, Facts, GoalView, IntentLeft, Left, Next, OpenSlice, Part, Signal, StatusCount,
@@ -66,6 +67,9 @@ pub use record::{
     set_status, stays_in_repo, valid_id, validate, well_formed, write_atomic, write_in_repo,
 };
 pub use scan::{WorktreeChanges, clean_index_stats, tracked_files_native, worktree_changes_native};
+pub use shared::{
+    SHARED_KINDS, SharedIssue, SharedLoaded, SharedRecord, load_shared, search_shared,
+};
 pub use status::{Status, Statuses, status_word, validate as validate_statuses};
 pub use util::{
     closed_mark, date, est_tokens, framework_block, given_up, new_id, path_matches, printable,

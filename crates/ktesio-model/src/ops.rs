@@ -303,6 +303,9 @@ pub struct RecallItem {
     /// readers (walks, `status`, `pack`) follow them to the live head.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub followed: Vec<String>,
+    /// Read-only shared memory provenance (`shared:<label>`), omitted for local records.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provenance: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -402,7 +405,116 @@ fn item(r: Record, full: bool, superseded: bool, heads: &HashMap<String, String>
         title: meta.title,
         path,
         superseded,
+        provenance: String::new(),
     }
+}
+
+/// Like [`recall`], also consulting read-only `[memory] shared` repositories
+/// for `Decision`, `Contract`, and `Lesson` records with explicit
+/// `shared:<label>` provenance (int-jqm6yp#ac2). Local repo records always
+/// take precedence on identical IDs.
+pub fn recall_with_shared(
+    repo: &Repo,
+    cfg: &Config,
+    args: RecallArgs,
+    reply_tokens: u32,
+) -> Result<RecallOut> {
+    if cfg.memory.shared.is_empty() {
+        return recall(repo, args, reply_tokens);
+    }
+    let shared = crate::shared::load_shared(&repo.root, cfg);
+    if shared.records.is_empty() {
+        return recall(repo, args, reply_tokens);
+    }
+    let shared_by_id: HashMap<String, (&Record, &str)> = shared
+        .records
+        .iter()
+        .map(|sr| {
+            (
+                sr.record.meta.id.clone(),
+                (&sr.record, sr.provenance.as_str()),
+            )
+        })
+        .collect();
+
+    let kind_filter = args.kind;
+    let full = args.full;
+    let query = args.text.clone();
+    let by_name = !args.ids.is_empty() || args.from.is_some();
+    let mut out = if let Some(f) = args.from.clone() {
+        // Allow `--from` to start at a shared record ID too.
+        match recall(repo, args, reply_tokens) {
+            Ok(o) => o,
+            Err(_) if shared_by_id.contains_key(&f) => {
+                let (r, prov) = shared_by_id[&f];
+                let mut it = item(r.clone(), full, false, &HashMap::new());
+                it.provenance = prov.to_string();
+                return Ok(RecallOut {
+                    records: vec![it],
+                    missing: Vec::new(),
+                    more: 0,
+                    total: 0,
+                    page: String::new(),
+                    warning: None,
+                    stale: None,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        recall(repo, args, reply_tokens)?
+    };
+
+    let mut seen: HashSet<String> = out.records.iter().map(|r| r.id.clone()).collect();
+    // 1. Resolve any requested IDs not found locally from shared memory.
+    if !out.missing.is_empty() {
+        let mut still_missing = Vec::new();
+        for id in std::mem::take(&mut out.missing) {
+            if let Some(&(r, prov)) = shared_by_id.get(&id) {
+                let mut it = item(r.clone(), full, false, &HashMap::new());
+                it.provenance = prov.to_string();
+                seen.insert(it.id.clone());
+                out.records.push(it);
+            } else {
+                still_missing.push(id);
+            }
+        }
+        out.missing = still_missing;
+    }
+    // 2. Append matching shared records for text search or kind/all listings.
+    let extra: Vec<&crate::shared::SharedRecord> = if let Some(q) = query.as_deref() {
+        crate::shared::search_shared(&shared.records, q)
+    } else if !by_name {
+        shared
+            .records
+            .iter()
+            .filter(|sr| kind_filter.is_none_or(|k| sr.record.meta.kind == k))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let cap = reply_tokens as usize * 7 / 2;
+    let mut used: usize = out
+        .records
+        .iter()
+        .map(|it| serde_json::to_string(it).map(|s| s.len()).unwrap_or(0) + 1)
+        .sum::<usize>()
+        + 64;
+    for sr in extra {
+        if !seen.insert(sr.record.meta.id.clone()) {
+            continue;
+        }
+        let mut it = item(sr.record.clone(), full, false, &HashMap::new());
+        it.provenance = sr.provenance.clone();
+        let len = serde_json::to_string(&it).map(|s| s.len()).unwrap_or(0) + 1;
+        if used + len > cap && !out.records.is_empty() {
+            out.more += 1;
+            continue;
+        }
+        used += len;
+        out.records.push(it);
+    }
+    Ok(out)
 }
 
 /// By ids (any state), or by kind / everything (active records only).

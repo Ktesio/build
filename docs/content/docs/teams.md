@@ -113,7 +113,9 @@ Routing learns from outcomes, and outcomes live in each clone's run state. To po
 ktb share      # writes .ktesio/learned/<member>.toml; commit it
 ```
 
-With `[team] share = true` in `ktesio.toml`, every task commit refreshes the file as well. Either way, commit the file like code: that is what shares it.
+With `[team] share = true` in `ktesio.toml`, every task commit refreshes the file as well. With `[team] auto_share = true`, verify automatically refreshes this clone's file (recording each task's language alongside its kind and tier) and `plan` applies cross-language/tier team priors to cold-start task kinds so fresh clones avoid unnecessary retries. Either way, commit the file like code: that is what shares it.
+
+To share organizational decisions, contracts and lessons across multiple repositories without copying files, list read-only local paths under `[memory] shared = ["../org-standards"]` in `ktesio.toml`: `recall`, `pack`, `check` and `ui` read them with explicit `shared:<label>` provenance and never write into shared paths.
 
 The file holds counts and nothing else. An example:
 

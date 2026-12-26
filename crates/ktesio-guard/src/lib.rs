@@ -11,6 +11,8 @@ mod route;
 pub mod team;
 mod vet;
 
+pub use route::task_lang;
+
 use std::collections::{BTreeSet, HashMap};
 
 use ktesio_model::{Config, Error, Kind, Record, RecordArgs, Repo, Result, path_matches, valid_id};

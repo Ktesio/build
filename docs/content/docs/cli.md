@@ -37,6 +37,7 @@ Nine of the commands are also MCP tools with the same name: `status`, `recall`, 
 | [`accept`, `reject`](#accept-and-reject) | settle an assumption | through `digest` |
 | [`import`](#import) | imports BMAD or SpecKit documents | no |
 | [`report`](#report) | cost per merged change | no |
+| [`ui`](#ui) | interactive terminal or single-file HTML dashboard | no |
 | [`share`](#share) | writes this clone's routing outcomes for teammates | no |
 | [`tracker`](#tracker) | syncs intents with GitHub Issues | no |
 | [`update`](#update) | installs the latest `ktb` | no |
@@ -280,6 +281,18 @@ ktb report
 ```
 
 Prints cost per merged change, release over release. No flags. See [Budgets and cost](@/docs/budgets.md#cost-per-merged-change).
+
+### ui
+
+```text
+ktb ui [--html [--file PATH]] [--all | --scope touched|all] [--json]
+```
+
+`ktb ui` opens an interactive terminal dashboard (or writes a self-contained single-file HTML dashboard with `--html`, optionally to `--file PATH`) showing `[[status]]` kanban columns, decision lineage, open assumptions, drift findings and cost trends.
+
+- `--html` emits a single self-contained HTML file with zero external URLs or CDN assets.
+- `--file PATH` writes the HTML output atomically to `PATH`.
+- `--all` or `--scope touched|all` controls the drift check scope included in the snapshot.
 
 ### share
 

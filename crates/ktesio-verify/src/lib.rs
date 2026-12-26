@@ -3626,7 +3626,7 @@ pub fn verify_attempt(
     });
     let estimated = a.tokens.is_none() && !ran_none;
     if out.pass {
-        if a.commit && !files.is_empty() && cfg.team.share {
+        if a.commit && !files.is_empty() && cfg.team.shares() {
             // Teammates' routers learn from this clone's counts.
             ktesio_guard::team::share(&repo.root, store)?;
         }
@@ -3951,10 +3951,11 @@ pub fn verify_attempt(
         if pass {
             uses(s, &t)?;
         }
+        let lang = ktesio_guard::task_lang(&t.files);
         s.conn
             .execute(
-                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note, lang)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     now(),
                     if t.id.is_empty() { &a.task } else { &t.id },
@@ -3972,6 +3973,7 @@ pub fn verify_attempt(
                     model,
                     a.usd.unwrap_or(0.0),
                     note,
+                    lang,
                 ],
             )
             .map_err(st)?;
@@ -3993,6 +3995,9 @@ pub fn verify_attempt(
     drop(_publication);
     let stored = stored.map(|row| out.outcome = row);
     after_commit(&mut out, stored)?;
+    if cfg.team.auto_share && !t.id.is_empty() {
+        let _ = ktesio_guard::team::share(&repo.root, store);
+    }
     if out.pass && !out.sha.is_empty() && !a.skip_sync {
         let synced = ktesio_index::sync(repo, cfg, store, false);
         after_commit(&mut out, synced.map(drop).map_err(Into::into))?;
@@ -4057,11 +4062,12 @@ fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
     let row = if kept {
         None
     } else {
+        let lang = ktesio_guard::task_lang(&t.files);
         store
             .conn
             .execute(
-                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note)
-                 VALUES(?1, ?2, ?3, ?4, 1, ?5, 0, 0, 0, ?6, ?7, ?8, 0, '', '', 0, '')",
+                "INSERT INTO outcomes(at, task, kind, tier, pass, first_try, tokens, estimated, ms, retries, slice, sha, planning, host, model, usd, note, lang)
+                 VALUES(?1, ?2, ?3, ?4, 1, ?5, 0, 0, 0, ?6, ?7, ?8, 0, '', '', 0, '', ?9)",
                 params![
                     now(),
                     t.id,
@@ -4071,6 +4077,7 @@ fn heal(store: &Store, t: &Task, sha: &str) -> Result<Option<i64>> {
                     t.attempts as i64,
                     t.slice,
                     sha,
+                    lang,
                 ],
             )
             .map_err(st)?;

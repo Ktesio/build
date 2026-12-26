@@ -311,7 +311,7 @@ CREATE TABLE IF NOT EXISTS outcomes(
   tokens INTEGER NOT NULL, estimated INTEGER NOT NULL, ms INTEGER NOT NULL,
   retries INTEGER NOT NULL, slice TEXT NOT NULL, sha TEXT NOT NULL, planning INTEGER NOT NULL,
   wasted INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
-  usd REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
+  usd REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', lang TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS slices(
   id TEXT PRIMARY KEY, intent TEXT NOT NULL, at INTEGER NOT NULL, base TEXT NOT NULL,
   status TEXT NOT NULL, planning_tokens INTEGER NOT NULL DEFAULT 0,
@@ -338,9 +338,9 @@ CREATE INDEX IF NOT EXISTS spend_run ON spend(run);
 CREATE TABLE IF NOT EXISTS triage(kind TEXT PRIMARY KEY, tier TEXT NOT NULL, effort TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS triaged(task TEXT PRIMARY KEY, kind TEXT NOT NULL, tier TEXT NOT NULL, effort TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS team(
-  member TEXT NOT NULL, kind TEXT NOT NULL, tier TEXT NOT NULL, n INTEGER NOT NULL,
-  first INTEGER NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL,
-  PRIMARY KEY(member, kind, tier)) WITHOUT ROWID;
+  member TEXT NOT NULL, kind TEXT NOT NULL, lang TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL,
+  n INTEGER NOT NULL, first INTEGER NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL,
+  PRIMARY KEY(member, kind, lang, tier)) WITHOUT ROWID;
 "#;
 
 /// Beside the cache: the identity its file had when this machine made or
@@ -973,6 +973,7 @@ impl Store {
             ("outcomes", "model", "TEXT NOT NULL DEFAULT ''"),
             ("outcomes", "usd", "REAL NOT NULL DEFAULT 0"),
             ("outcomes", "note", "TEXT NOT NULL DEFAULT ''"),
+            ("outcomes", "lang", "TEXT NOT NULL DEFAULT ''"),
             ("goal_runs", "counted", "INTEGER NOT NULL DEFAULT 1"),
             ("goal_runs", "ask", "TEXT NOT NULL DEFAULT ''"),
             ("goal_runs", "answer", "TEXT NOT NULL DEFAULT ''"),
@@ -992,6 +993,26 @@ impl Store {
                 self.conn
                     .execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {decl};"))?;
             }
+        }
+        // Migrate `team` table to include `lang` in its primary key without losing existing rows.
+        let team_has_lang: bool = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('team') WHERE name='lang'")?
+            .exists([])?;
+        if !team_has_lang {
+            self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE team_v2(
+                   member TEXT NOT NULL, kind TEXT NOT NULL, lang TEXT NOT NULL DEFAULT '',
+                   tier TEXT NOT NULL, n INTEGER NOT NULL, first INTEGER NOT NULL,
+                   tokens INTEGER NOT NULL, usd REAL NOT NULL,
+                   PRIMARY KEY(member, kind, lang, tier)) WITHOUT ROWID;
+                 INSERT INTO team_v2(member, kind, lang, tier, n, first, tokens, usd)
+                   SELECT member, kind, '', tier, n, first, tokens, usd FROM team;
+                 DROP TABLE team;
+                 ALTER TABLE team_v2 RENAME TO team;
+                 COMMIT;",
+            )?;
         }
         self.tidy_slices()?;
         self.rebuild_stale(false)?;

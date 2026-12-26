@@ -749,7 +749,15 @@ fn packed(
     let budget = budget(cfg, args.tier.as_deref())?;
     let task = planned(repo, store, args.task.trim(), &said)?;
     let generation = store.generation()?;
-    let key = pack_key(ktesio_model::VERSION, generation, &args, budget, &task);
+    let shared = ktesio_model::load_shared(&repo.root, cfg);
+    let key = pack_key(
+        ktesio_model::VERSION,
+        generation,
+        &args,
+        budget,
+        &task,
+        shared.fingerprint,
+    );
     if let Some(hit) = store.cached_pack(key)? {
         if let Ok(mut out) = serde_json::from_str::<PackOut>(&hit) {
             out.cached = true;
@@ -759,7 +767,15 @@ fn packed(
         }
     }
     let model = models.get(store, cfg);
-    let mut out = build(store, model, &args, task.as_ref(), budget, t0)?;
+    let mut out = build(
+        store,
+        model,
+        &args,
+        task.as_ref(),
+        &shared.records,
+        budget,
+        t0,
+    )?;
     // Only a speed-up: a pack that could not be kept (another ktb holding
     // the write lock past the busy wait) is still the answer.
     let _ = store.put_pack(key, &serde_json::to_string(&out).unwrap_or_default());
@@ -778,10 +794,16 @@ fn pack_key(
     args: &PackArgs,
     budget: usize,
     task: &Option<Task>,
+    shared_fp: u64,
 ) -> i64 {
+    let shared_part = if shared_fp == 0 {
+        String::new()
+    } else {
+        format!("\0shared:{shared_fp:016x}")
+    };
     xxh3_64(
         format!(
-            "pack-v5\0{version}\0{generation}\0{}\0{budget}\0{}",
+            "pack-v5\0{version}\0{generation}\0{}\0{budget}\0{}{shared_part}",
             serde_json::to_string(args).unwrap_or_default(),
             serde_json::to_string(task).unwrap_or_default()
         )
@@ -912,6 +934,7 @@ fn build(
     model: Option<&Model>,
     args: &PackArgs,
     planned: Option<&Task>,
+    shared: &[ktesio_model::SharedRecord],
     budget: usize,
     t0: Instant,
 ) -> Result<PackOut> {
@@ -1234,6 +1257,54 @@ fn build(
             id: Some(r.id.clone()),
             file: None,
         });
+    }
+    // Read-only shared organizational memory (`[memory] shared = [...]`) with
+    // explicit `[shared:<label>]` provenance labels.
+    if !shared.is_empty() {
+        let mut shared_added: HashSet<String> = HashSet::new();
+        let mut add_shared = |sr: &ktesio_model::SharedRecord, prio: u32, idx: u32| {
+            let id = sr.record.meta.id.as_str();
+            if by_id.contains_key(id) || !shared_added.insert(id.to_string()) {
+                return;
+            }
+            let kind = sr.record.meta.kind.as_str();
+            let title = &sr.record.meta.title;
+            let prov = &sr.provenance;
+            let short = format!(
+                "- {id} [{prov}] {title}: {}\n",
+                first_line(&sr.record.body, 100)
+            );
+            let full = format!(
+                "### {id} {title} ({kind}, {prov})\n{}\n",
+                sr.record.body.trim()
+            );
+            secs.push(Section {
+                order: (11, (picked.len() as u32) + idx),
+                prio,
+                full,
+                short,
+                minimum: None,
+                id: Some(id.to_string()),
+                file: None,
+            });
+        };
+        let mut idx = 0u32;
+        // 1. Explicitly requested shared IDs.
+        for req_id in &ids {
+            if let Some(sr) = shared.iter().find(|s| s.record.meta.id == *req_id) {
+                add_shared(sr, 25, idx);
+                idx += 1;
+            }
+        }
+        // 2. Shared repo-wide decisions/contracts/lessons or query hits.
+        let mut hits = ktesio_model::search_shared(shared, &text);
+        if hits.is_empty() {
+            hits = shared.iter().take(6).collect();
+        }
+        for sr in hits.into_iter().take(6) {
+            add_shared(sr, 45, idx);
+            idx += 1;
+        }
     }
     // Code.
     let mut sym_stmt = store
@@ -1609,7 +1680,7 @@ mod tests {
             task: "change a".into(),
             ..Default::default()
         };
-        let key = |v: &str| pack_key(v, 7, &args, 1000, &None);
+        let key = |v: &str| pack_key(v, 7, &args, 1000, &None, 0);
         assert_eq!(key("0.0.35"), key("0.0.35"));
         assert_ne!(key("0.0.35"), key("0.0.36"));
     }
