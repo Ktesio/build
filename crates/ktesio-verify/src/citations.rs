@@ -137,17 +137,19 @@ pub(crate) fn stale_citations(
         .collect();
     let mut files: BTreeSet<String> = changed.iter().cloned().collect();
     if all || !fresh.is_empty() {
-        let tracked = if ktesio_model::in_git(&repo.root) {
-            git(&repo.root, &["ls-files", "-z"])?
-        } else {
-            String::new()
-        };
-        files.extend(
-            tracked
-                .split('\0')
-                .filter(|p| !p.is_empty())
-                .map(str::to_string),
-        );
+        if ktesio_model::in_git(&repo.root) {
+            if let Some(tracked) = ktesio_model::tracked_files_native(&repo.root) {
+                files.extend(tracked);
+            } else {
+                let tracked = git(&repo.root, &["ls-files", "-z"])?;
+                files.extend(
+                    tracked
+                        .split('\0')
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        }
     }
     if files.is_empty() {
         return Ok(Vec::new());

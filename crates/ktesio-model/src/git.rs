@@ -383,6 +383,200 @@ pub fn drop_own_lock(root: &Path, since: SystemTime) {
     }
 }
 
+/// Environment variables that override git's repository discovery or index.
+/// When any is set, native `.git/` readers fall back to spawning `git`.
+pub(crate) const GIT_ENV_OVERRIDES: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+pub(crate) fn has_git_env() -> bool {
+    GIT_ENV_OVERRIDES
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
+}
+
+/// Resolved `.git` locations for a checkout without spawning `git`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitDirs {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    pub work_tree: PathBuf,
+}
+
+/// Result of reading `HEAD` directly from `.git/` metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeadState {
+    Commit(String),
+    Unborn,
+    Unknown,
+}
+
+/// Resolve the git dir, common dir (shared across linked worktrees), and work
+/// tree root by walking up from `root`. Returns `None` when `GIT_*` override
+/// variables are set or `.git` metadata is absent/unreadable.
+pub fn git_dirs(root: &Path) -> Option<GitDirs> {
+    if has_git_env() {
+        return None;
+    }
+    let work_tree = root.ancestors().find(|d| d.join(".git").exists())?;
+    let dot = work_tree.join(".git");
+    let git_dir = if dot.is_dir() {
+        dot
+    } else {
+        let meta = std::fs::symlink_metadata(&dot).ok()?;
+        if !meta.is_file() || meta.len() > 8192 {
+            return None;
+        }
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let raw = text.strip_prefix("gitdir:")?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            work_tree.join(p)
+        }
+    };
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(c) => {
+            let trimmed = c.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let p = Path::new(trimmed);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                git_dir.join(p)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(_) => return None,
+    };
+    if !common_dir.is_dir() {
+        return None;
+    }
+    Some(GitDirs {
+        git_dir,
+        common_dir,
+        work_tree: work_tree.to_path_buf(),
+    })
+}
+
+fn is_hex_oid(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn safe_ref_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains('\0')
+        && !name.contains('\\')
+        && !name
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
+/// Resolve `HEAD` in pure Rust for normal repos, linked worktrees, symbolic
+/// ref chains, and `packed-refs`. Returns [`HeadState::Unknown`] when `GIT_*`
+/// overrides are set, refs use `reftable`, or files are unreadable/malformed.
+pub fn read_head_native(root: &Path) -> HeadState {
+    let Some(dirs) = git_dirs(root) else {
+        return HeadState::Unknown;
+    };
+    if dirs.common_dir.join("reftable").exists() || dirs.git_dir.join("reftable").exists() {
+        return HeadState::Unknown;
+    }
+    let Ok(mut cur) = std::fs::read_to_string(dirs.git_dir.join("HEAD")) else {
+        return HeadState::Unknown;
+    };
+    for _ in 0..5 {
+        let trimmed = cur.trim();
+        let Some(target) = trimmed.strip_prefix("ref:").map(str::trim) else {
+            return if is_hex_oid(trimmed) {
+                HeadState::Commit(trimmed.to_string())
+            } else {
+                HeadState::Unknown
+            };
+        };
+        if !safe_ref_name(target) {
+            return HeadState::Unknown;
+        }
+        let target = target.to_string();
+        let loose = match std::fs::read_to_string(dirs.git_dir.join(&target)) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::read_to_string(dirs.common_dir.join(&target)) {
+                    Ok(t) => Some(t),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return HeadState::Unknown,
+                }
+            }
+            Err(_) => return HeadState::Unknown,
+        };
+        if let Some(next) = loose {
+            cur = next;
+            continue;
+        }
+        let packed = match std::fs::read_to_string(dirs.common_dir.join("packed-refs")) {
+            Ok(p) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HeadState::Unborn,
+            Err(_) => return HeadState::Unknown,
+        };
+        for line in packed.lines() {
+            if line.starts_with('#') || line.starts_with('^') {
+                continue;
+            }
+            if let Some((sha, name)) = line.split_once(' ')
+                && name == target
+            {
+                return if is_hex_oid(sha) {
+                    HeadState::Commit(sha.to_string())
+                } else {
+                    HeadState::Unknown
+                };
+            }
+        }
+        return HeadState::Unborn;
+    }
+    HeadState::Unknown
+}
+
+/// Read the checked-out branch name (`refs/heads/<name>`) directly from
+/// `.git/HEAD` without spawning `git`. Returns `None` on detached HEAD,
+/// non-branch refs, reftable repos, `GIT_*` overrides, or unreadable metadata.
+pub fn read_branch_native(root: &Path) -> Option<String> {
+    let dirs = git_dirs(root)?;
+    if dirs.common_dir.join("reftable").exists() || dirs.git_dir.join("reftable").exists() {
+        return None;
+    }
+    let head = std::fs::read_to_string(dirs.git_dir.join("HEAD")).ok()?;
+    let target = head.trim().strip_prefix("ref:")?.trim();
+    let branch = target.strip_prefix("refs/heads/")?;
+    safe_ref_name(branch).then(|| branch.to_string())
+}
+
+/// Resolve `HEAD` to its commit SHA (`Ok(None)` when unborn), using the native
+/// `.git/` reader first and falling back to `git rev-parse --verify -q HEAD`.
+pub fn resolve_head(root: &Path) -> Result<Option<String>, GitError> {
+    match read_head_native(root) {
+        HeadState::Commit(sha) => Ok(Some(sha)),
+        HeadState::Unborn => Ok(None),
+        HeadState::Unknown => git_find(root, &["rev-parse", "--verify", "-q", "HEAD"])
+            .map(|o| o.map(|s| s.trim().to_string())),
+    }
+}
+
 /// The git dir of the worktree at `root`, from its `.git` dir or file.
 pub fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
@@ -444,12 +638,7 @@ pub fn git_find_stdin(
 /// the first commit, where git exits 128 and there is nothing to walk.
 pub fn git_history(root: &Path, args: &[&str]) -> Result<String, GitError> {
     git(root, args).or_else(|e| {
-        let nothing = !in_git(root)
-            || e.said_no()
-                && matches!(
-                    git_find(root, &["rev-parse", "--verify", "-q", "HEAD"]),
-                    Ok(None)
-                );
+        let nothing = !in_git(root) || e.said_no() && matches!(resolve_head(root), Ok(None));
         if nothing { Ok(String::new()) } else { Err(e) }
     })
 }
@@ -564,5 +753,112 @@ mod tests {
             let e = GitError::timed_out("status", LIMIT, good).to_string();
             assert!(e.ends_with("gives a slow repo more seconds"), "{e}");
         }
+    }
+
+    /// int-dt2t6z#ac1: pure-Rust .git/ reader resolves HEAD, branch name, and
+    /// common git directory for normal repos, unborn repos, detached HEAD,
+    /// symbolic refs, packed-refs, subdirectories, and linked worktrees, and
+    /// falls back cleanly on reftable or malformed metadata.
+    #[test]
+    fn native_git_metadata_reader_matches_git() {
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = std::env::temp_dir().join(format!("ktesio-native-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _guard = Clean(base.clone());
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |dir: &Path, args: &[&str]| -> String {
+            let o = Command::new("git")
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+
+        // Unborn repo.
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        assert_eq!(read_head_native(&repo), HeadState::Unborn);
+        assert_eq!(read_branch_native(&repo).as_deref(), Some("main"));
+        assert_eq!(resolve_head(&repo).unwrap(), None);
+
+        // Normal commit + subdir resolution.
+        std::fs::create_dir_all(repo.join("sub/dir")).unwrap();
+        std::fs::write(repo.join("sub/dir/a.txt"), "hello\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-qm", "first"]);
+        let sha1 = run_git(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(read_head_native(&repo), HeadState::Commit(sha1.clone()));
+        assert_eq!(
+            read_head_native(&repo.join("sub/dir")),
+            HeadState::Commit(sha1.clone())
+        );
+        assert_eq!(
+            read_branch_native(&repo.join("sub/dir")).as_deref(),
+            Some("main")
+        );
+
+        // Packed-refs resolution (loose ref removed after pack-refs --all).
+        run_git(&repo, &["pack-refs", "--all", "--prune"]);
+        assert!(!repo.join(".git/refs/heads/main").exists());
+        assert_eq!(read_head_native(&repo), HeadState::Commit(sha1.clone()));
+
+        // Chained symbolic ref: HEAD -> refs/heads/alias -> refs/heads/main.
+        std::fs::write(repo.join(".git/refs/heads/alias"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/alias\n").unwrap();
+        assert_eq!(read_head_native(&repo), HeadState::Commit(sha1.clone()));
+        assert_eq!(read_branch_native(&repo).as_deref(), Some("alias"));
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        // Linked worktree with shared common_dir and packed/loose branch.
+        let wt = base.join("wt");
+        run_git(
+            &repo,
+            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        );
+        let dirs = git_dirs(&wt).expect("worktree dirs");
+        assert_eq!(
+            std::fs::canonicalize(&dirs.common_dir).unwrap(),
+            std::fs::canonicalize(repo.join(".git")).unwrap()
+        );
+        assert_eq!(read_branch_native(&wt).as_deref(), Some("feat"));
+        assert_eq!(read_head_native(&wt), HeadState::Commit(sha1.clone()));
+
+        // Detached HEAD in worktree.
+        run_git(&wt, &["checkout", "-q", "--detach", "HEAD"]);
+        assert_eq!(read_branch_native(&wt), None);
+        assert_eq!(read_head_native(&wt), HeadState::Commit(sha1.clone()));
+
+        // Malformed HEAD & reftable fall back cleanly to Unknown.
+        std::fs::write(dirs.git_dir.join("HEAD"), "not-a-sha\n").unwrap();
+        assert_eq!(read_head_native(&wt), HeadState::Unknown);
+        std::fs::write(
+            dirs.git_dir.join("HEAD"),
+            "ref: refs/heads/../../etc/passwd\n",
+        )
+        .unwrap();
+        assert_eq!(read_head_native(&wt), HeadState::Unknown);
+        std::fs::write(dirs.git_dir.join("HEAD"), format!("{sha1}\n")).unwrap();
+        std::fs::create_dir_all(dirs.git_dir.join("reftable")).unwrap();
+        assert_eq!(read_head_native(&wt), HeadState::Unknown);
+        assert_eq!(read_branch_native(&wt), None);
     }
 }

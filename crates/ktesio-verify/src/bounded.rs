@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use ktesio_model::{drop_own_lock, git_dir, own_group};
+use ktesio_model::{drop_own_lock, own_group};
 
 /// Between SIGTERM, on which git removes its `index.lock`, and SIGKILL.
 #[cfg(unix)]
@@ -220,50 +220,11 @@ pub(crate) fn head_commit(root: &Path) -> Option<String> {
 
 /// The commit HEAD names, read from the git dir's files: no git process.
 fn head(root: &Path) -> Head {
-    let Some(dir) = git_dir(root) else {
-        return Head::Unknown;
-    };
-    // A linked worktree keeps its branches in the main git dir.
-    let common =
-        std::fs::read_to_string(dir.join("commondir")).map_or(dir.clone(), |c| dir.join(c.trim()));
-    if common.join("reftable").exists() {
-        return Head::Unknown;
+    match ktesio_model::read_head_native(root) {
+        ktesio_model::HeadState::Commit(sha) => Head::At(sha),
+        ktesio_model::HeadState::Unborn => Head::Unborn,
+        ktesio_model::HeadState::Unknown => Head::Unknown,
     }
-    let Ok(mut at) = std::fs::read_to_string(dir.join("HEAD")) else {
-        return Head::Unknown;
-    };
-    for _ in 0..5 {
-        let Some(name) = at.trim().strip_prefix("ref:").map(str::trim) else {
-            let sha = at.trim();
-            let ok = sha.len() >= 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
-            return if ok {
-                Head::At(sha.to_string())
-            } else {
-                Head::Unknown
-            };
-        };
-        let name = name.to_string();
-        at = match std::fs::read_to_string(dir.join(&name))
-            .or_else(|_| std::fs::read_to_string(common.join(&name)))
-        {
-            Ok(t) => t,
-            Err(_) => {
-                let packed = match std::fs::read_to_string(common.join("packed-refs")) {
-                    Ok(p) => p,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                    Err(_) => return Head::Unknown,
-                };
-                match packed
-                    .lines()
-                    .find_map(|l| l.split_once(' ').filter(|(_, r)| *r == name))
-                {
-                    Some((sha, _)) => sha.to_string(),
-                    None => return Head::Unborn,
-                }
-            }
-        };
-    }
-    Head::Unknown
 }
 
 /// The files a bounded git reads its stdin from and writes its output

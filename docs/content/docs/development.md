@@ -74,7 +74,7 @@ Each limit is a ceiling or a floor, and a breach fails the build. Token counts a
 | Work of a sync after one edit, and of a search | exactly its cap: files whose module edges are computed, rows the vector sweep reads, vectors scored | unit tests in `ktesio-index` and `ktesio-context` |
 | File system calls per record | with a warm cache, 0 opens and 0 reads for `status`, `recall <id>` and an unchanged sync; 0 stats per record for `recall <id>`, 1 stat per record for `status` and unchanged sync (±0.1 per record) | `scripts/syscalls.py` (Linux) |
 | Line coverage of the workspace | >= 90% | the `coverage` job in `.github/workflows/ci.yml` |
-| Git processes one command starts | exact counts of 2 for sync, status, pack and `recall --text`, `recall <id>` 0, check 3, digest 4, plan 5, verify 6, `verify --commit` 14 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
+| Git processes one command starts | exact counts of 1 for sync, pack and `recall --text`, status 2, `recall <id>` 0, check 2, digest 3, plan 3, verify 6, `verify --commit` 12 | `crates/ktesio-cli/tests/spawns.rs` (Unix) |
 
 `cold-start.py` also times `ktb status` and `ktb recall <id>` in a git repo with 400 generated records (embeddings off) and prints the median CPU time (user plus system) of each. The `status` figure fails the script at 30 ms CPU or more, or 80 ms on macOS, where the same work costs three to five times the CPU; `COLD_START_CPU_LIMIT_MS` overrides that limit, for tests. The `recall <id>` figure is measured only. `COLD_START_RUNS` sets the runs per command (default 50). Hosted CI runners print about 5 to 12 ms for `status`, and a loaded Apple silicon Mac about 20 to 45 ms.
 

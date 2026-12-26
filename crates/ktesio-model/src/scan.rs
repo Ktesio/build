@@ -177,15 +177,7 @@ pub(crate) fn sparse_out(root: &Path, copilot: bool) -> Vec<&'static str> {
 }
 
 fn any_index(root: &Path) -> Option<Index> {
-    if [
-        "GIT_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_WORK_TREE",
-        "GIT_OBJECT_DIRECTORY",
-    ]
-    .iter()
-    .any(|v| std::env::var_os(v).is_some())
-    {
+    if crate::git::has_git_env() {
         return None;
     }
     let dot = root.join(".git");
@@ -378,6 +370,343 @@ pub fn clean_index_stats(root: &Path) -> Option<HashMap<String, (i64, i64)>> {
         }
         Some(out)
     }
+}
+
+/// Pure-Rust list of tracked paths from the binary `.git/index` (v2/v3/v4),
+/// matching `git ls-files -z`. Returns `None` when `GIT_*` overrides are set,
+/// the index is sparse/split/SHA-256/unmerged/special, or unreadable.
+pub fn tracked_files_native(root: &Path) -> Option<Vec<String>> {
+    let idx = index(root)?;
+    if idx.entries.iter().any(|e| e.unread || e.special) {
+        return None;
+    }
+    let mut paths: Vec<String> = idx.entries.into_iter().map(|e| e.path).collect();
+    paths.sort();
+    paths.dedup();
+    Some(paths)
+}
+
+/// Working-tree changes derived directly from the binary `.git/index` (v2/v3/v4)
+/// and filesystem metadata without spawning `git`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeChanges {
+    pub tracked: Vec<String>,
+    pub modified: Vec<String>,
+    pub deleted: Vec<String>,
+    pub untracked: Vec<String>,
+}
+
+/// Pure-Rust SHA-1 of a Git blob object (`"blob <len>\0<bytes>"`), used only
+/// for racily-clean or stat-changed entries to verify content equality.
+fn sha1_git_blob(bytes: &[u8]) -> [u8; 20] {
+    let header = format!("blob {}\0", bytes.len());
+    let total_len = (header.len() + bytes.len()) as u64;
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xefcd_ab89,
+        0x98ba_dcfe,
+        0x1032_5476,
+        0xc3d2_e1f0,
+    ];
+    let mut block = [0u8; 64];
+    let mut bi = 0usize;
+    let compress = |h: &mut [u32; 5], blk: &[u8; 64]| {
+        let mut w = [0u32; 80];
+        for (i, chunk) in blk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = *h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9_eba1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc_u32),
+                _ => (b ^ c ^ d, 0xca62_c1d6_u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    };
+    for chunk in [header.as_bytes(), bytes] {
+        for &byte in chunk {
+            block[bi] = byte;
+            bi += 1;
+            if bi == 64 {
+                compress(&mut h, &block);
+                bi = 0;
+            }
+        }
+    }
+    block[bi] = 0x80;
+    bi += 1;
+    if bi > 56 {
+        block[bi..].fill(0);
+        compress(&mut h, &block);
+        bi = 0;
+    }
+    block[bi..56].fill(0);
+    block[56..64].copy_from_slice(&(total_len * 8).to_be_bytes());
+    compress(&mut h, &block);
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Simple `.gitignore` rule matcher for pure-Rust untracked discovery.
+/// Returns `None` when rules contain negations (`!`) or character classes
+/// where delegating to `git` is safer.
+struct IgnoreRule {
+    pat: String,
+    dir_only: bool,
+    anchored: bool,
+}
+
+fn parse_ignore_rules(text: &str) -> Option<Vec<IgnoreRule>> {
+    let mut rules = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('!') || line.contains('[') || line.contains('\\') {
+            return None;
+        }
+        let dir_only = line.ends_with('/');
+        let mut pat = line.trim_end_matches('/').to_string();
+        let anchored = pat.starts_with('/') || pat.contains('/');
+        if let Some(stripped) = pat.strip_prefix('/') {
+            pat = stripped.to_string();
+        }
+        if !pat.is_empty() {
+            rules.push(IgnoreRule {
+                pat,
+                dir_only,
+                anchored,
+            });
+        }
+    }
+    Some(rules)
+}
+
+fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' && t[ti] != b'/' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi + 1 < p.len() && p[pi] == b'*' && p[pi + 1] == b'*' {
+            let next = if pi + 2 < p.len() && p[pi + 2] == b'/' {
+                pi + 3
+            } else {
+                pi + 2
+            };
+            for cut in ti..=t.len() {
+                if glob_match(&pat[next..], &text[cut..]) {
+                    return true;
+                }
+            }
+            return false;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            if t[star_t] == b'/' {
+                return false;
+            }
+            star_t += 1;
+            ti = star_t;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn is_ignored(rel: &str, is_dir: bool, rules: &[IgnoreRule]) -> bool {
+    let base = rel.rsplit('/').next().unwrap_or(rel);
+    for r in rules {
+        if r.dir_only && !is_dir {
+            continue;
+        }
+        if r.anchored {
+            if glob_match(&r.pat, rel) {
+                return true;
+            }
+        } else if glob_match(&r.pat, base) || glob_match(&r.pat, rel) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detect tracked, modified, deleted, and untracked files directly from the
+/// binary `.git/index` (v2/v3/v4) and working tree. Returns `None` on non-safe
+/// configurations (`GIT_*` env, sparse/split/SHA-256 index, submodules,
+/// `core.autocrlf`, `.gitattributes`, nested `.gitignore`, negated ignore rules,
+/// or `core.excludesfile`) so callers fall back to `git`.
+pub fn worktree_changes_native(root: &Path) -> Option<WorktreeChanges> {
+    let idx = index(root)?;
+    if idx
+        .entries
+        .iter()
+        .any(|e| e.unread || e.special || (e.mode & 0o170000 == 0o160000))
+    {
+        return None;
+    }
+    let cfg_text = std::fs::read_to_string(idx.common.join("config")).unwrap_or_default();
+    let cfg_lower = cfg_text.to_ascii_lowercase();
+    if cfg_lower.contains("autocrlf")
+        || cfg_lower.contains("excludesfile")
+        || cfg_lower.contains("filemode = false")
+        || root.join(".gitattributes").exists()
+    {
+        return None;
+    }
+
+    let mut ignore_rules = Vec::new();
+    for p in [idx.common.join("info/exclude"), root.join(".gitignore")] {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            ignore_rules.extend(parse_ignore_rules(&text)?);
+        }
+    }
+
+    let mut tracked = Vec::with_capacity(idx.entries.len());
+    let mut tracked_set = HashSet::with_capacity(idx.entries.len());
+    let mut modified = Vec::new();
+    let mut deleted = Vec::new();
+
+    for e in &idx.entries {
+        tracked.push(e.path.clone());
+        tracked_set.insert(e.path.as_str());
+        let full = root.join(&e.path);
+        let meta = match std::fs::symlink_metadata(&full) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                deleted.push(e.path.clone());
+                continue;
+            }
+            Err(_) => return None,
+        };
+        if clean(root, e, idx.at) {
+            continue;
+        }
+        let kind_bits = e.mode & 0o170000;
+        if kind_bits == 0o100000 && meta.file_type().is_file() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let idx_exec = e.mode & 0o111 != 0;
+                let fs_exec = meta.permissions().mode() & 0o111 != 0;
+                if idx_exec != fs_exec {
+                    modified.push(e.path.clone());
+                    continue;
+                }
+            }
+            if meta.len() != e.stat[5] as u64 {
+                modified.push(e.path.clone());
+                continue;
+            }
+            let bytes = std::fs::read(&full).ok()?;
+            if sha1_git_blob(&bytes) != e.id {
+                modified.push(e.path.clone());
+            }
+        } else if kind_bits == 0o120000 && meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&full).ok()?;
+            #[cfg(unix)]
+            let target_bytes = {
+                use std::os::unix::ffi::OsStrExt;
+                target.as_os_str().as_bytes()
+            };
+            #[cfg(not(unix))]
+            let target_bytes = target.to_string_lossy().into_owned();
+            #[cfg(not(unix))]
+            let target_bytes = target_bytes.as_bytes();
+            if sha1_git_blob(target_bytes) != e.id {
+                modified.push(e.path.clone());
+            }
+        } else {
+            modified.push(e.path.clone());
+        }
+    }
+
+    let mut untracked = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let rd = std::fs::read_dir(&dir).ok()?;
+        for ent in rd {
+            let ent = ent.ok()?;
+            let Ok(name) = ent.file_name().into_string() else {
+                return None;
+            };
+            if name == ".git" {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let full = ent.path();
+            let ft = ent.file_type().ok()?;
+            if ft.is_dir() {
+                if full.join(".git").exists() {
+                    continue;
+                }
+                if is_ignored(&rel, true, &ignore_rules) {
+                    continue;
+                }
+                if full.join(".gitignore").exists() {
+                    return None;
+                }
+                stack.push((full, rel));
+            } else {
+                if tracked_set.contains(rel.as_str()) {
+                    continue;
+                }
+                if is_ignored(&rel, false, &ignore_rules) {
+                    continue;
+                }
+                untracked.push(rel);
+            }
+        }
+    }
+
+    tracked.sort();
+    modified.sort();
+    deleted.sort();
+    untracked.sort();
+    Some(WorktreeChanges {
+        tracked,
+        modified,
+        deleted,
+        untracked,
+    })
 }
 
 /// Without Unix stat fields nothing counts as clean: every file is grepped.
@@ -1269,5 +1598,106 @@ mod tests {
             std::os::unix::fs::symlink(&target, dir.join(".git/index")).unwrap();
             assert!(index(&dir).is_none());
         }
+    }
+
+    /// int-dt2t6z#ac2: pure-Rust .git/index (v2/v3/v4) tracked list and
+    /// working-tree change detection match git for tracked, modified (including
+    /// same-size racily-clean edits), deleted, and untracked files.
+    #[test]
+    fn native_index_tracked_and_worktree_changes_match_git_across_versions() {
+        let dir = std::env::temp_dir().join(format!("ktesio-idx-v234-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Clean(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_git = |args: &[&str]| -> String {
+            let o = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+
+        run_git(&["init", "-q"]);
+        std::fs::write(dir.join(".gitignore"), "*.log\nignored_dir/\n").unwrap();
+        std::fs::create_dir_all(dir.join("src/sub")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("src/b.txt"), "bravo\n").unwrap();
+        std::fs::write(dir.join("src/sub/c.txt"), "charlie\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-qm", "init"]);
+
+        for ver in ["2", "3", "4"] {
+            run_git(&["checkout", "-q", "--", "."]);
+            let _ = std::fs::remove_file(dir.join("new.txt"));
+            let _ = std::fs::remove_file(dir.join("skip.log"));
+            let _ = std::fs::remove_dir_all(dir.join("ignored_dir"));
+            run_git(&["update-index", "--index-version", ver]);
+
+            // 1. Clean tree tracked list matches `git ls-files -z`.
+            let expected_tracked: Vec<String> = run_git(&["ls-files", "-z"])
+                .split('\0')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            let got_tracked = tracked_files_native(&dir)
+                .unwrap_or_else(|| panic!("index v{ver} should parse natively"));
+            assert_eq!(got_tracked, expected_tracked, "v{ver} tracked");
+
+            // 2. Introduce same-size edit (racy!), deletion, untracked, and ignored files.
+            std::fs::write(dir.join("src/a.txt"), "ALPHA\n").unwrap();
+            std::fs::remove_file(dir.join("src/b.txt")).unwrap();
+            std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+            std::fs::write(dir.join("skip.log"), "ignored\n").unwrap();
+            std::fs::create_dir_all(dir.join("ignored_dir")).unwrap();
+            std::fs::write(dir.join("ignored_dir/x.txt"), "ignored\n").unwrap();
+
+            let changes = worktree_changes_native(&dir)
+                .unwrap_or_else(|| panic!("index v{ver} changes should parse natively"));
+            let porcelain = run_git(&["status", "--porcelain=v1", "-z", "-uall"]);
+            let (mut git_mod, mut git_del, mut git_untracked) =
+                (Vec::new(), Vec::new(), Vec::new());
+            for rec in porcelain.split('\0').filter(|s| !s.is_empty()) {
+                let status = &rec[..2];
+                let path = rec[3..].to_string();
+                match status {
+                    " M" => git_mod.push(path),
+                    " D" => git_del.push(path),
+                    "??" => git_untracked.push(path),
+                    other => panic!("unexpected status {other:?} for {path}"),
+                }
+            }
+            git_mod.sort();
+            git_del.sort();
+            git_untracked.sort();
+
+            assert_eq!(changes.tracked, expected_tracked, "v{ver} tracked");
+            assert_eq!(changes.modified, git_mod, "v{ver} modified");
+            assert_eq!(changes.deleted, git_del, "v{ver} deleted");
+            assert_eq!(changes.untracked, git_untracked, "v{ver} untracked");
+        }
+
+        // Fallback when `.gitattributes` is present.
+        std::fs::write(dir.join(".gitattributes"), "* text=auto\n").unwrap();
+        assert!(worktree_changes_native(&dir).is_none());
     }
 }

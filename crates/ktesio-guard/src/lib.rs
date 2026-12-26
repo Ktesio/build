@@ -831,10 +831,7 @@ pub fn plan(
 
     // Empty before the first commit and with no git repo.
     let base = if ktesio_model::in_git(&repo.root) {
-        let head = ["rev-parse", "--verify", "-q", "HEAD"];
-        ktesio_model::git_find(&repo.root, &head)?
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default()
+        ktesio_model::resolve_head(&repo.root)?.unwrap_or_default()
     } else {
         String::new()
     };

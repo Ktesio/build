@@ -1160,8 +1160,10 @@ fn sync_once(
     let max = cfg.index.max_file_kb as u64 * 1024;
     let chunk_size = sync_chunk_size().max(1);
 
-    // 1. What is on disk, and HEAD alongside.
-    let head = git_start(root, &["rev-parse", "HEAD"]);
+    // 1. What is on disk, and HEAD alongside (pure-Rust first, git fallback).
+    let native_head = ktesio_model::read_head_native(root);
+    let head = matches!(native_head, ktesio_model::HeadState::Unknown)
+        .then(|| git_start(root, &["rev-parse", "HEAD"]));
     let (paths, blind) = match listed(root, &cfg.index.skip) {
         Ok(p) => p,
         Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
@@ -1305,10 +1307,23 @@ fn sync_once(
 
     // 2d. Nothing to do: no write lock, no write. HEAD counts only when
     // git names one, as nothing is written without it.
-    let head = match head.and_then(GitRead::output) {
-        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
-        Err(e) if e.fault == GitFault::TimedOut => return Err(ktesio_store::Error(e.to_string())),
-        _ => None,
+    let head = match native_head {
+        ktesio_model::HeadState::Commit(sha) => Some(sha),
+        ktesio_model::HeadState::Unborn => None,
+        ktesio_model::HeadState::Unknown => {
+            match head
+                .expect("spawned for unknown head")
+                .and_then(GitRead::output)
+            {
+                Ok(o) if o.status.success() => {
+                    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+                }
+                Err(e) if e.fault == GitFault::TimedOut => {
+                    return Err(ktesio_store::Error(e.to_string()));
+                }
+                _ => None,
+            }
+        }
     };
     // An index in memory leaves the cache's own marker alone.
     let in_memory = store.in_memory();

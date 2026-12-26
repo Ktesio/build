@@ -845,9 +845,13 @@ pub fn check(repo: &Repo, cfg: &Config, store: &mut Store, a: CheckArgs) -> Resu
             .map(|r| r.path.as_str())
             .collect()
     };
-    let added = if drift.is_empty()
-        || !ktesio_model::in_git(&repo.root)
-        || git(&repo.root, &["rev-parse", "--is-shallow-repository"])?.trim() != "false"
+    let is_shallow = |root: &Path| -> Result<bool> {
+        if let Some(dirs) = ktesio_model::git_dirs(root) {
+            return Ok(dirs.common_dir.join("shallow").is_file());
+        }
+        Ok(git(root, &["rev-parse", "--is-shallow-repository"])?.trim() != "false")
+    };
+    let added = if drift.is_empty() || !ktesio_model::in_git(&repo.root) || is_shallow(&repo.root)?
     {
         BTreeMap::new()
     } else {

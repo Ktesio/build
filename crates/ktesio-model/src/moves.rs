@@ -734,9 +734,9 @@ fn read_commits(repo: &Repo, statuses: Statuses, out: &mut Written) -> Result<Sy
     crate::own_checkout(&repo.root)?;
     let root = &repo.root;
     // No git or no commit: no event to read, and the mark stays.
-    let Some(head) = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
+    let Some(head) = crate::resolve_head(root)
         .ok()
-        .map(|h| h.trim().to_string())
+        .flatten()
         .filter(|h| is_sha(h))
     else {
         return Ok(Synced::default());
