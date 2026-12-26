@@ -15,6 +15,7 @@ mod report;
 mod restate;
 mod runner;
 mod tracker;
+mod tuf;
 mod ui;
 mod update;
 mod upstream;
@@ -76,9 +77,20 @@ fn run(cmd: &str, mut a: Args) -> Result<u8> {
         "update" => {
             let dry = a.flag("dry-run");
             let init = a.flag("init");
+            let refresh_roots = a.flag("refresh-roots");
             a.done()?;
-            let out = update::run(dry, init, &cwd)?;
-            emit(json, &out, || update::human(&out, dry, init))?;
+            if refresh_roots {
+                if dry || init {
+                    return Err(Error::usage(
+                        "--refresh-roots cannot be combined with --dry-run or --init",
+                    ));
+                }
+                let out = update::refresh_roots()?;
+                emit(json, &out, || update::human_refresh(&out))?;
+            } else {
+                let out = update::run(dry, init, &cwd)?;
+                emit(json, &out, || update::human(&out, dry, init))?;
+            }
             0
         }
         "init" => init::run(&cwd, &mut a, json)?,

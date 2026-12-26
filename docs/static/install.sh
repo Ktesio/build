@@ -10,9 +10,10 @@
 #   4. cargo install from crates.io, when no binary fits (musl, glibc < 2.35, no release).
 #
 # Options, as flags (curl ... | sh -s -- --method cargo) or environment variables:
-#   --method brew|binary|cargo  KTB_INSTALL_METHOD  skip detection
-#   --version vX.Y.Z            KTB_VERSION         default: the latest release
-#   --dir DIR                   KTB_INSTALL_DIR     binary only; default ~/.local/bin
+#   --method brew|binary|cargo  KTB_INSTALL_METHOD      skip detection
+#   --version vX.Y.Z            KTB_VERSION             default: the latest release
+#   --dir DIR                   KTB_INSTALL_DIR         binary only; default ~/.local/bin
+#   --require-provenance        KTB_REQUIRE_PROVENANCE  fail closed if gh is absent
 #   KTB_DOWNLOAD_URL  a mirror with <tag>/ktb-<tag>-<target>.tar.gz and <tag>/SHA256SUMS
 #
 # Windows: irm https://build.ktesio.dev/install.ps1 | iex
@@ -34,9 +35,10 @@ has() { command -v "$1" >/dev/null 2>&1; }
 usage() {
   cat <<'USAGE'
 Install ktb, the Ktesio Build command. https://build.ktesio.dev/docs/getting-started/
-  --method brew|binary|cargo  KTB_INSTALL_METHOD  skip detection
-  --version vX.Y.Z            KTB_VERSION         default: the latest release
-  --dir DIR                   KTB_INSTALL_DIR     binary only; default ~/.local/bin
+  --method brew|binary|cargo  KTB_INSTALL_METHOD      skip detection
+  --version vX.Y.Z            KTB_VERSION             default: the latest release
+  --dir DIR                   KTB_INSTALL_DIR         binary only; default ~/.local/bin
+  --require-provenance        KTB_REQUIRE_PROVENANCE  fail closed if gh is absent
 USAGE
 }
 
@@ -164,6 +166,36 @@ install_cargo() {
   fi
 }
 
+# verify_provenance ARCHIVE TAG BASE_URL LABEL
+verify_provenance() {
+  archive=$1
+  tag=$2
+  base_url=$3
+  label=$4
+  if ! has gh; then
+    if [ "$require_provenance" = 1 ]; then
+      die "gh CLI is required for --require-provenance (KTB_REQUIRE_PROVENANCE=1). Install https://cli.github.com and retry. Nothing installed."
+    fi
+    say "verified SHA256SUMS (install gh to also verify release provenance)"
+    return 0
+  fi
+  bundle=$tmp/provenance.jsonl
+  if fetch "$base_url/provenance.jsonl" "$bundle" 2>/dev/null; then
+    if gh attestation verify "$archive" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main --bundle "$bundle" >/dev/null 2>&1 \
+      || gh attestation verify "$archive" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$tag" --bundle "$bundle" >/dev/null 2>&1; then
+      say "verified release provenance with gh"
+      return 0
+    fi
+  else
+    if gh attestation verify "$archive" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main >/dev/null 2>&1 \
+      || gh attestation verify "$archive" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$tag" >/dev/null 2>&1; then
+      say "verified release provenance with gh"
+      return 0
+    fi
+  fi
+  die "release provenance verification failed for $label. Nothing installed."
+}
+
 # download TARGET: fetch and check the release archive into $tmp/$name. It runs as an
 # `if` condition, where set -e is off, so every step checks its own status. Returns 1
 # when the release can't be downloaded, so main can fall back to cargo.
@@ -180,16 +212,17 @@ download() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   say "downloading $name"
-  fetch "$base/$name.tar.gz" "$tmp/a.tar.gz" || {
+  fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz" || {
     say "can't download $base/$name.tar.gz"
     return 1
   }
   fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "can't download $base/SHA256SUMS"
   want=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
   [ -n "$want" ] || die "SHA256SUMS has no line for $name.tar.gz. Nothing installed."
-  got=$(sha256 "$tmp/a.tar.gz")
+  got=$(sha256 "$tmp/$name.tar.gz")
   [ "$got" = "$want" ] || die "checksum mismatch for $name.tar.gz (expected $want, got $got). Nothing installed."
-  tar -xzf "$tmp/a.tar.gz" -C "$tmp" || die "can't unpack $name.tar.gz"
+  verify_provenance "$tmp/$name.tar.gz" "$v" "$base" "$name.tar.gz"
+  tar -xzf "$tmp/$name.tar.gz" -C "$tmp" || die "can't unpack $name.tar.gz"
 }
 
 place() {
@@ -211,6 +244,7 @@ main() {
   method=${KTB_INSTALL_METHOD:-}
   version=${KTB_VERSION:-}
   dir=${KTB_INSTALL_DIR:-}
+  require_provenance=${KTB_REQUIRE_PROVENANCE:-0}
   while [ $# -gt 0 ]; do
     case $1 in
       --method)
@@ -225,6 +259,10 @@ main() {
         dir=${2:?--dir needs a directory}
         shift 2
         ;;
+      --require-provenance)
+        require_provenance=1
+        shift
+        ;;
       -h | --help)
         usage
         exit 0
@@ -232,6 +270,11 @@ main() {
       *) die "unknown option $1 (try --help)" ;;
     esac
   done
+  case $require_provenance in
+    1 | true | TRUE | yes | YES) require_provenance=1 ;;
+    0 | '' | false | FALSE | no | NO) require_provenance=0 ;;
+    *) die "invalid KTB_REQUIRE_PROVENANCE=$require_provenance (use 0 or 1)" ;;
+  esac
   case $version in
     '' | v*) ;;
     *) version=v$version ;;

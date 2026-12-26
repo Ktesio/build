@@ -33,8 +33,16 @@ for c in cargo brew; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$work" > "$work/fake/$c"
   chmod 755 "$work/fake/$c"
 done
-base_path=/usr/bin:/bin
-[ -d /usr/sbin ] && base_path=$base_path:/usr/sbin
+# Build a deterministic base PATH without gh (Ubuntu runners ship /usr/bin/gh).
+mkdir -p "$work/sysbin"
+for cmd in sh dash bash awk cat chmod cmp cp curl cut dirname env getconf grep gzip head ln mkdir mktemp mv openssl printf pwd readlink rm sed sha256sum shasum sysctl tar tr uname wget; do
+  for d in /usr/bin /bin /usr/sbin; do
+    if [ -x "$d/$cmd" ] && [ ! -e "$work/sysbin/$cmd" ]; then
+      ln -s "$d/$cmd" "$work/sysbin/$cmd"
+    fi
+  done
+done
+base_path=$work/sysbin
 
 # run NAME EXPECT_EXIT PATH [VAR=VALUE..] -- ARGS..
 run() {
@@ -167,6 +175,41 @@ managed "$work/external/shims/" "version manager"
 managed_dir "$work/external/shims/" "version manager"
 
 run "unknown option" 1 "$base_path" "$sh" "$script" --nope
+
+# int-tgaz61#ac2: optional gh attestation verify and --require-provenance / KTB_REQUIRE_PROVENANCE=1.
+run "--require-provenance without gh fails closed" 1 "$base_path" KTB_VERSION=$v "$sh" "$script" --method binary --require-provenance
+expect "missing gh diagnostic" "$work/out" "gh CLI is required"
+if [ -e "$work/home/.local/bin/ktb" ]; then
+  echo "FAIL binary installed despite --require-provenance without gh"
+  fails=$((fails + 1))
+else
+  echo "ok   nothing installed on --require-provenance without gh"
+fi
+
+run "KTB_REQUIRE_PROVENANCE=1 without gh fails closed" 1 "$base_path" KTB_VERSION=$v KTB_REQUIRE_PROVENANCE=1 "$sh" "$script" --method binary
+expect "env require-provenance diagnostic" "$work/out" "gh CLI is required"
+
+mkdir -p "$work/gh-ok" "$work/gh-fail"
+printf '{"bundle":true}\n' > "$work/rel/$v/provenance.jsonl"
+printf '#!/bin/sh\necho "gh $*" >> "%s/calls"\nexit 0\n' "$work" > "$work/gh-ok/gh"
+chmod 755 "$work/gh-ok/gh"
+printf '#!/bin/sh\necho "gh $*" >> "%s/calls"\nexit 1\n' "$work" > "$work/gh-fail/gh"
+chmod 755 "$work/gh-fail/gh"
+
+run "gh present and attestation valid installs" 0 "$work/gh-ok:$base_path" KTB_VERSION=$v "$sh" "$script" --method binary --require-provenance
+expect "gh attestation verify invoked with policy and bundle" "$work/calls" "gh attestation verify .* --repo Ktesio/build --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main --bundle "
+expect "provenance success noted" "$work/out" "verified release provenance with gh"
+expect "binary installed after gh verify" "$work/out" "installed ktb 9.9.9"
+
+run "gh present and attestation invalid fails closed" 1 "$work/gh-fail:$base_path" KTB_VERSION=$v "$sh" "$script" --method binary
+expect "provenance failure diagnostic" "$work/out" "release provenance verification failed"
+expect "fallback to tag ref attempted" "$work/calls" "--source-ref refs/tags/$v"
+if [ -e "$work/home/.local/bin/ktb" ]; then
+  echo "FAIL binary installed despite failed provenance"
+  fails=$((fails + 1))
+else
+  echo "ok   nothing installed on failed provenance"
+fi
 
 if [ "$fails" != 0 ]; then
   echo "$fails failed"

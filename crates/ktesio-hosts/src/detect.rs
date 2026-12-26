@@ -553,7 +553,8 @@ mod tests {
             ..env.clone()
         };
         let oc = |e: &Env| e.host_home(Host::Opencode);
-        assert_eq!(oc(&xdg("/x")), Some(PathBuf::from("/x/opencode")));
+        let abs = if cfg!(windows) { r"C:\x" } else { "/x" };
+        assert_eq!(oc(&xdg(abs)), Some(PathBuf::from(abs).join("opencode")));
         assert_eq!(oc(&xdg("rel")), Some(PathBuf::from("/h/.config/opencode")));
     }
 }

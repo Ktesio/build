@@ -9,8 +9,9 @@
 # downloaded, it falls back to `cargo install ktesio-build`.
 #
 # Environment: KTB_VERSION (vX.Y.Z, default the latest release), KTB_INSTALL_DIR,
-# KTB_INSTALL_METHOD (binary or cargo), KTB_DOWNLOAD_URL (a mirror with
-# <tag>\ktb-<tag>-<target>.zip and <tag>\SHA256SUMS).
+# KTB_INSTALL_METHOD (binary or cargo), KTB_REQUIRE_PROVENANCE (1 to fail closed
+# when gh is absent), KTB_DOWNLOAD_URL (a mirror with <tag>\ktb-<tag>-<target>.zip
+# and <tag>\SHA256SUMS).
 
 & {
   $ErrorActionPreference = 'Stop'
@@ -18,6 +19,15 @@
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   $repo = 'Ktesio/build'
   $target = 'x86_64-pc-windows-msvc'
+  $requireProv = $false
+  foreach ($arg in $args) {
+    if ($arg -eq '-RequireProvenance' -or $arg -eq '--require-provenance') { $requireProv = $true }
+  }
+  if ($env:KTB_REQUIRE_PROVENANCE -match '^(?i:1|true|yes)$') {
+    $requireProv = $true
+  } elseif ($env:KTB_REQUIRE_PROVENANCE -and $env:KTB_REQUIRE_PROVENANCE -notmatch '^(?i:0|false|no)$') {
+    throw "invalid KTB_REQUIRE_PROVENANCE=$($env:KTB_REQUIRE_PROVENANCE) (use 0 or 1)"
+  }
 
   function Say($m) { [Console]::Error.WriteLine("ktb: $m") }
 
@@ -130,7 +140,7 @@
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
     Say "downloading $name"
-    $zip = Join-Path $tmp 'a.zip'
+    $zip = Join-Path $tmp "$name.zip"
     try { Invoke-WebRequest -UseBasicParsing -Uri "$base/$name.zip" -OutFile $zip }
     catch {
       if ($method) { throw "can't download $base/$name.zip" }
@@ -147,6 +157,40 @@
     if (-not $want) { throw "SHA256SUMS has no line for $name.zip. Nothing installed." }
     $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
     if ($got -ne $want) { throw "checksum mismatch for $name.zip (expected $want, got $got). Nothing installed." }
+    $ghCmd = Get-Command gh -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $ghCmd) {
+      if ($requireProv) {
+        throw 'gh CLI is required when KTB_REQUIRE_PROVENANCE=1 / -RequireProvenance is set. Install https://cli.github.com and retry. Nothing installed.'
+      }
+      Say 'verified SHA256SUMS (install gh to also verify release provenance)'
+    } else {
+      $bundle = Join-Path $tmp 'provenance.jsonl'
+      $hasBundle = $false
+      try {
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/provenance.jsonl" -OutFile $bundle
+        $hasBundle = $true
+      } catch {
+        $hasBundle = $false
+      }
+      $provOk = $false
+      foreach ($ref in @('refs/heads/main', "refs/tags/$v")) {
+        $ghArgs = @('attestation', 'verify', $zip, '--repo', $repo, '--signer-workflow', "$repo/.github/workflows/release.yml", '--source-ref', $ref)
+        if ($hasBundle) { $ghArgs += @('--bundle', $bundle) }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+          & $ghCmd @ghArgs *> $null
+          if ($LASTEXITCODE -eq 0) { $provOk = $true }
+        } finally {
+          $ErrorActionPreference = $prevEap
+        }
+        if ($provOk) { break }
+      }
+      if (-not $provOk) {
+        throw "release provenance verification failed for $name.zip. Nothing installed."
+      }
+      Say 'verified release provenance with gh'
+    }
     Expand-Archive -Path $zip -DestinationPath $tmp
 
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -182,4 +226,4 @@
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
-}
+} @args

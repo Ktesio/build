@@ -31,9 +31,12 @@ To choose yourself, pass an option:
 | `--method` | `KTB_INSTALL_METHOD` | `brew`, `binary` or `cargo`: skip detection and use that method |
 | `--version` | `KTB_VERSION` | install `vX.Y.Z` in place of the latest release |
 | `--dir` | `KTB_INSTALL_DIR` | where the binary goes, for the binary method (default `~/.local/bin`) |
+| `--require-provenance` | `KTB_REQUIRE_PROVENANCE` | fail closed if `gh` is not installed to verify release provenance |
 | none | `KTB_DOWNLOAD_URL` | download release archives from a mirror |
 
-Flags go after `sh -s --`, as in `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`. On Windows, set the variables: `install.ps1` takes no flags. It copies the new binary beside `ktb.exe` before moving the old one aside. If the final rename fails, it restores the old binary.
+When `gh` is on your `PATH`, both `install.sh` and `install.ps1` verify the downloaded archive with `gh attestation verify` against `Ktesio/build`, `.github/workflows/release.yml`, and `refs/heads/main` (or `refs/tags/vX.Y.Z`) and fail closed on any mismatch. Without `gh`, they verify `SHA256SUMS` unless `--require-provenance` or `KTB_REQUIRE_PROVENANCE=1` is set.
+
+Flags go after `sh -s --`, as in `curl -fsSL https://build.ktesio.dev/install.sh | sh -s -- --method cargo`. On Windows, set the variables (`KTB_REQUIRE_PROVENANCE=1`, etc.) or pass `-RequireProvenance` when invoking the downloaded script directly. It copies the new binary beside `ktb.exe` before moving the old one aside. If the final rename fails, it restores the old binary.
 
 ### Let your agent install it
 
@@ -155,7 +158,7 @@ For a binary install, `ktb update` downloads the release archive and `SHA256SUMS
 If provenance proof is missing, invalid, unavailable, or for another file, repository, workflow, or ref, `ktb update` installs nothing, exits 3, explains why, and leaves the installed binary and repository intact. To recover from a failed check:
 
 - **Transient fetch or rate-limit failure**: wait a moment and run `ktb update` again.
-- **Root rotation before your `ktb` updated**: download and review the updated Sigstore Public Good trusted root from a trusted channel, then pass its path via `KTESIO_PROVENANCE_ROOT=/path/to/trusted_root.json ktb update`.
+- **Root rotation before your `ktb` updated**: run `ktb update --refresh-roots` (or let `ktb update` refresh automatically via Sigstore TUF) to verify signed TUF root/targets chains and cache the rotated trusted roots. For air-gapped recovery, pass a reviewed trusted root file via `KTESIO_PROVENANCE_ROOT=/path/to/trusted_root.json ktb update`.
 - **Persistent mismatch or offline verification**: verify the download by hand with `gh attestation verify` (see [Verify a download](#verify-a-download)), or switch to Homebrew, Cargo, or mise. Do not install an unverified archive.
 
 After provenance passes, `ktb update` unpacks the archive and gives the new binary 10 seconds to report its version. On Unix one rename replaces the binary. On Windows the updater first renames the running executable. The install folder must be writable.

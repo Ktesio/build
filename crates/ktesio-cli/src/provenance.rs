@@ -106,6 +106,43 @@ pub struct TrustedRoots {
     tlogs: Vec<TrustedTlog>,
 }
 
+impl TrustedRoots {
+    /// True when no Fulcio CA or no Rekor transparency log in this root set
+    /// remains valid at UTC Unix timestamp `now_unix`.
+    pub(crate) fn needs_refresh_at(&self, now_unix: i64) -> bool {
+        let has_valid_ca = self.cas.iter().any(|ca| {
+            ca.end.is_none_or(|e| now_unix <= e)
+                && ca.chain.iter().all(|cert| {
+                    let na = cert
+                        .tbs_certificate()
+                        .validity()
+                        .not_after
+                        .to_unix_duration()
+                        .as_secs() as i64;
+                    now_unix <= na
+                })
+        });
+        let has_valid_tlog = self
+            .tlogs
+            .iter()
+            .any(|tl| tl.end.is_none_or(|e| now_unix <= e));
+        !has_valid_ca || !has_valid_tlog
+    }
+}
+
+/// Whether a provenance failure could be caused by rotated or expired trusted
+/// root keys (Fulcio CA or Rekor tlog), warranting one automatic TUF refresh.
+pub(crate) fn is_root_trust_error(err: &Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("transparency log key is not in trusted root")
+        || msg.contains("leaf certificate did not chain to any trusted CA")
+        || msg.contains("certificate issuer mismatch at chain depth ")
+        || msg.contains("CA certificate not valid at Rekor integratedTime ")
+        || msg.contains("X.509 certificate signature verification failed")
+        || msg.contains("Rekor checkpoint signature verification failed")
+        || msg.contains("Rekor signedEntryTimestamp verification failed")
+}
+
 #[derive(Debug, Clone)]
 struct TrustedCa {
     chain: Vec<Certificate>,
@@ -1233,12 +1270,32 @@ fn parse_time_range(r: Option<&RawTimeRange>) -> Result<(Option<i64>, Option<i64
     Ok((start, end))
 }
 
-/// Parse an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.frac]Z`) into Unix seconds.
-fn parse_rfc3339_utc(s: &str) -> Result<i64> {
-    let s = s
-        .strip_suffix('Z')
-        .ok_or_else(|| Error::env(format!("timestamp must end with Z: {s:?}")))?;
-    let (date, time) = s
+/// Parse an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)`) into Unix seconds.
+pub(crate) fn parse_rfc3339_utc(s: &str) -> Result<i64> {
+    let (body, offset_secs) = if let Some(b) = s.strip_suffix('Z') {
+        (b, 0i64)
+    } else if s.len() > 6 && matches!(s.as_bytes()[s.len() - 6], b'+' | b'-') {
+        let split = s.len() - 6;
+        let sign = if s.as_bytes()[split] == b'+' {
+            1i64
+        } else {
+            -1
+        };
+        let (oh, om) = s[split + 1..]
+            .split_once(':')
+            .ok_or_else(|| Error::env(format!("malformed timezone offset: {s:?}")))?;
+        let oh: i64 = oh.parse().map_err(|_| Error::env("bad offset hour"))?;
+        let om: i64 = om.parse().map_err(|_| Error::env("bad offset minute"))?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return Err(Error::env(format!("out-of-range timezone offset: {s:?}")));
+        }
+        (&s[..split], sign * (oh * 3600 + om * 60))
+    } else {
+        return Err(Error::env(format!(
+            "timestamp must end with Z or ±HH:MM: {s:?}"
+        )));
+    };
+    let (date, time) = body
         .split_once('T')
         .ok_or_else(|| Error::env(format!("malformed timestamp: {s:?}")))?;
     let time = time.split_once('.').map_or(time, |(t, _)| t);
@@ -1269,11 +1326,11 @@ fn parse_rfc3339_utc(s: &str) -> Result<i64> {
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Ok(days * 86_400 + hh * 3_600 + mm * 60 + ss)
+    Ok(days * 86_400 + hh * 3_600 + mm * 60 + ss - offset_secs)
 }
 
 /// Strict standard base64 decoder (RFC 4648) with no external dependency.
-fn b64_decode(input: &str) -> Result<Vec<u8>> {
+pub(crate) fn b64_decode(input: &str) -> Result<Vec<u8>> {
     let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !bytes.len().is_multiple_of(4) {
         return Err(Error::env("invalid base64 length"));
@@ -1312,7 +1369,7 @@ fn b64_val(b: u8) -> Result<u8> {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -1384,6 +1441,33 @@ mod tests {
         )
         .expect("v0.0.36 verifies via GitHub API response format");
         assert_eq!(proof2, proof);
+    }
+
+    #[test]
+    fn needs_refresh_and_root_trust_error_and_rfc3339_offsets() {
+        let embedded = embedded_roots().unwrap();
+        assert!(!embedded.needs_refresh_at(1_798_000_000)); // 2026
+        assert!(embedded.needs_refresh_at(2_000_000_000)); // 2033 (past Fulcio CA not_after 2031)
+
+        assert!(is_root_trust_error(&Error::env(
+            "transparency log key is not in trusted root"
+        )));
+        assert!(is_root_trust_error(&Error::env(
+            "leaf certificate did not chain to any trusted CA"
+        )));
+        assert!(!is_root_trust_error(&Error::env(
+            "checksum mismatch for archive"
+        )));
+
+        assert_eq!(
+            parse_rfc3339_utc("2021-12-18T13:28:12.99008-06:00").unwrap(),
+            parse_rfc3339_utc("2021-12-18T19:28:12Z").unwrap()
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2026-01-01T02:30:00+02:30").unwrap(),
+            parse_rfc3339_utc("2026-01-01T00:00:00Z").unwrap()
+        );
+        assert!(parse_rfc3339_utc("2026-01-01T00:00:00").is_err());
     }
 
     /// int-9fskdp#ac2, int-9fskdp#ac3: every tampered, mismatched, or malformed
@@ -1744,7 +1828,8 @@ mod tests {
             parse_rfc3339_utc("2024-02-29T12:00:00Z").unwrap(),
             1_709_208_000
         );
-        assert!(parse_rfc3339_utc("2024-01-01T00:00:00+01:00").is_err());
+        assert!(parse_rfc3339_utc("2024-01-01T00:00:00").is_err());
+        assert!(parse_rfc3339_utc("2024-01-01T00:00:00+25:00").is_err());
         assert!(parse_rfc3339_utc("2024-13-01T00:00:00Z").is_err());
         assert!(parse_rfc3339_utc("not-a-dateZ").is_err());
 
