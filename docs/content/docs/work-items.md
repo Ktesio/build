@@ -33,11 +33,13 @@ Bind an existing item with `ktb tracker bind KEY ID VERSION`. Use the intent ID 
 
 ## Controlled tool contract
 
-The runner gets `tracker-read` or `tracker-write` and a JSON request on stdin with `destination` (provider and target), `change` (key, event, evidence, operation, attempted, revision) and `link` (null or ID, version, event and evidence). Require an allowed target. Find the stable key or operation marker across open and closed items. Return one JSON object. A successful read after writing might return
+The runner gets `tracker-read` or `tracker-write` and a JSON request on stdin with `destination` (provider and target), `change` (key, event, evidence, operation, attempted, revision, plan) and `link` (null or ID, version, event and evidence). Require an allowed target. Find the stable key or operation marker across open and closed items. Return one JSON object. A successful read after writing might return
 
 ```json
 {"destination":{"provider":"github","target":"owner/repo"},"key":"int-aaaaaa","matches":1,"id":"42","version":"7","event":"started","evidence":"PR 123","operation":"op-aaaaaa-write-bbbbbb"}
 ```
+
+When checking an existing link on resume, `tracker-read` gets just `{"key":"int-aaaaaa"}` in `change` together with the destination and current link. Return the same destination, key, match count, ID and version. Include event and evidence for previously confirmed updates.
 
 Use `matches: 0` only for confirmed absence. An error, missing permission or incomplete search must fail. On writes, compare the linked version again, preserve human fields and store the operation marker. Return `{}` after success. The next read must confirm the marker and all mapped fields.
 
@@ -62,3 +64,7 @@ A controlled action saves its progress and tries to sync immediately. Check both
 A changed work item version clears its earlier confirmation. Reconcile human edits and queue the still-valid verification evidence again. Each queued intent update carries a local plan fingerprint. A superseded intent or an amended task list stops replay even when Git HEAD has not moved.
 
 If the provider can prove a write had no effect, a trusted adapter may report `confirmed_absent` with that exact operation ID. A failed search or a missing marker alone cannot prove absence. A pending final update returns `completion-pending`. Confirm the linked item's `closed` event after sync before reporting completion.
+
+## Retire obsolete work
+
+When a pivot invalidates the first unsent change, review `ktb tracker status` with the operator. To retire it, the operator places `retire.json` in the protected control directory. Set `root` to the canonical checkout path, copy `destination` and the entire first `change` from `items.destination` and `items.pending[0]`, give a nonempty `reason` and set `expires` to a short future Unix timestamp. Run `ktb tracker retire OP` for that operation ID. The runner archives the approval as `retired-OP.json` before advancing the queue. Sync the remaining changes. An uncertain write cannot be retired. If the provider proves the exact operation had no effect, sync records that fact before checking for plan changes. A superseded operation can then be retired.

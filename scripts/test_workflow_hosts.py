@@ -44,15 +44,15 @@ def exercise(ktb, host, entry, folder):
                                 capture_output=True, timeout=30)
         if (result.returncode == 0) != ok:
             raise RuntimeError((host, args, result.stdout, result.stderr))
-        return result.stdout
+        return result.stdout if ok else result.stderr
 
     def rpc(name, data, error=False):
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                    "params": {"name": name, "arguments": data}}
         reply = json.loads(run(ktb, "mcp", data=json.dumps(request) + "\n"))["result"]
         assert bool(reply.get("isError")) == error, (host, name, reply)
-        if not error:
-            return json.loads(reply["content"][0]["text"])
+        text = reply["content"][0]["text"]
+        return text if error else json.loads(text)
 
     run("git", "init", "-q")
     (repo / "ktesio.toml").write_text('[index]\nmodel = "off"\n')
@@ -64,6 +64,14 @@ def exercise(ktb, host, entry, folder):
     assert ("AGENTS.md" if host == "aider" else "ktesio") in (repo / entry).read_text()
     guide = (repo / ".agents/skills/ktb-workflow/SKILL.md").read_text()
     run(ktb, "tracker", "choose", "none")
+    # Also prove the boundary when there are no unresolved questions.
+    ready = {"tasks": [{"goal": "Check the local edit", "files": ["existing.py"],
+                        "check": "git status --short"}]}
+    ready_id = json.loads(run(ktb, "plan", "--json", data=json.dumps(ready)))["tasks"][0]["id"]
+    denied = "verification needs a controlled runner"
+    assert denied in run(ktb, "verify", ready_id, "--commit", ok=False)
+    if host != "aider":
+        assert denied in rpc("verify", {"task": ready_id, "commit": True}, error=True)
     for marker, goal, path in JOURNEYS:
         assert marker.lower() in guide.lower(), (host, marker)
         plan = {"tasks": [{"goal": goal, "files": [path], "check": "git status --short"}],
@@ -74,10 +82,13 @@ def exercise(ktb, host, entry, folder):
         assert marker in result["card"]
         if host != "aider":
             recovered = rpc("plan", {"slice": result["slice"]})
-            assert recovered["card"] == result["card"]
-            rpc("verify", {"task": task, "commit": True}, error=True)
-        run(ktb, "run", task, ok=False)
-        run(ktb, "verify", task, "--commit", ok=False)
+            assert denied in rpc("verify", {"task": task, "commit": True}, error=True)
+        else:
+            recovered = json.loads(run(ktb, "plan", "--json",
+                                       data=json.dumps({"slice": result["slice"]})))
+        assert recovered["card"] == result["card"]
+        assert "planning and review only" in run(ktb, "run", task, ok=False)
+        assert denied in run(ktb, "verify", task, "--commit", ok=False)
         assert not (repo / path).exists() or path == "existing.py"
     status = json.loads(run(ktb, "status", "--json"))
     assert status["work_items"]["provider"] == "none"

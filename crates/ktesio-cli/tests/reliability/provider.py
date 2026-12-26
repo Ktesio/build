@@ -26,9 +26,13 @@ c = request["change"]
 database = Path("database")
 record = json.loads(database.read_text()) if database.exists() else {}
 if verb == "tracker-read":
+    if Path("absence").exists():
+        record["confirmed_absent"] = c["operation"]
     print(json.dumps(dict(destination=request["destination"], key=c["key"],
                           matches=int(bool(record)), **record)))
 elif verb == "tracker-write":
+    if Path("reject-write").exists():
+        sys.exit(1)
     record.update(id="42", version=str(int(record.get("version", "0")) + 1),
                   operation=c["operation"], event=c["event"], evidence=c["evidence"])
     database.write_text(json.dumps(record))

@@ -23,7 +23,7 @@ pub fn lock(repo: &Repo) -> Result<FileLock> {
     lock_file(&repo.root.join(p), Duration::ZERO)?
         .ok_or_else(|| Error::usage("another workflow action is in progress; wait for its receipt"))
 }
-fn control(repo: &Repo) -> Result<PathBuf> {
+pub(crate) fn control(repo: &Repo) -> Result<PathBuf> {
     let path = std::env::var_os("KTESIO_CONTROL_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| {

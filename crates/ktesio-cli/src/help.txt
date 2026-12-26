@@ -83,6 +83,7 @@ Commands
   ktb tracker choose github|linear|fibery|azdo TARGET
   ktb tracker choose none  remember no external work items
   ktb tracker guide        show instructions for the chosen provider
+  ktb tracker retire OP    archive an obsolete unsent change with operator approval
   ktb tracker review OP    revalidate a reviewed, unsent change at HEAD
   ktb tracker status       show links and queued updates
   ktb tracker queue KEY EVENT EVIDENCE

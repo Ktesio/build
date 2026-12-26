@@ -66,6 +66,9 @@ fn an_uncommitted_pivot_blocks_replay() {
     let snap = r.ok(&["workflow", "inspect", &task], "");
     let key = snap["task"]["intent"].as_str().unwrap();
     r.ok(&["tracker", "queue", key, "planned", "proposal"], "");
+    r.runner();
+    r.operator("reject-write", "");
+    assert!(!r.run(&["tracker", "sync"], "").status.success());
     r.ok(
         &[
             "record",
@@ -77,9 +80,39 @@ fn an_uncommitted_pivot_blocks_replay() {
         ],
         "User redirected the work.",
     );
-    r.runner();
+    let pending = r.ok(&["tracker", "status"], "");
+    let attempted = &pending["items"]["pending"][0];
+    assert_eq!(attempted["attempted"], true);
+    assert!(
+        !r.run(
+            &[
+                "tracker",
+                "retire",
+                attempted["operation"].as_str().unwrap()
+            ],
+            ""
+        )
+        .status
+        .success()
+    );
+    r.operator("absence", "");
     let result = r.run(&["tracker", "sync"], "");
     assert!(!result.status.success());
     assert!(!r.control().join("database").exists());
     assert_eq!(r.ok(&["tracker", "status"], "")["summary"]["pending"], 1);
+    let status = r.ok(&["tracker", "status"], "");
+    let change = &status["items"]["pending"][0];
+    assert_eq!(change["attempted"], false);
+    let op = change["operation"].as_str().unwrap();
+    let retire = ["tracker", "retire", op];
+    assert!(!r.run(&retire, "").status.success());
+    let mut approval = serde_json::json!({"root":r.root().canonicalize().unwrap(),"destination":status["items"]["destination"],"change":change,"reason":"superseded","expires":0});
+    r.operator("retire.json", &approval.to_string());
+    assert!(!r.run(&retire, "").status.success());
+    approval["expires"] = 4102444800u64.into();
+    r.operator("retire.json", &approval.to_string());
+    assert_eq!(r.ok(&retire, "")["pending"], 0);
+    assert!(r.control().join(format!("retired-{op}.json")).is_file());
+    assert!(!r.run(&retire, "").status.success());
+    assert!(!r.control().join("database").exists());
 }

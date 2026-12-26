@@ -273,6 +273,12 @@ impl Queue {
                         "write outcome unknown; confirm the operation marker remotely before retrying",
                     ));
                 }
+                if c.attempted {
+                    // The adapter explicitly proved absence for this operation.
+                    // Preserve that proof even if a pivot now forbids replay.
+                    self.pending[0].attempted = false;
+                    self.save(repo)?;
+                }
                 if c.plan != plan_version(repo, &c.key)?
                     || c.revision != ktesio_model::resolve_head(&repo.root)?.unwrap_or_default()
                 {
@@ -391,6 +397,35 @@ pub fn command(repo: &Repo, args: &[String], json: bool) -> Result<u8> {
             q.enqueue(repo, key, event, evidence)?
         }
         [action] if action == "sync" => q.sync(repo)?,
+        [action, op] if action == "retire" => {
+            let change = q
+                .pending
+                .first()
+                .filter(|c| &c.operation == op && !c.attempted)
+                .ok_or_else(|| Error::usage("only the first unsent change can be retired"))?;
+            let dir = crate::workflow::control(repo)?;
+            let approval: Value = serde_json::from_slice(&std::fs::read(dir.join("retire.json"))?)
+                .map_err(|_| Error::usage("invalid retirement approval"))?;
+            if !op.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || approval["root"] != json!(repo.root.canonicalize()?)
+                || approval["destination"] != json!(q.destination)
+                || approval["change"] != json!(change)
+                || approval["reason"]
+                    .as_str()
+                    .is_none_or(|v| v.trim().is_empty())
+                || approval["expires"].as_u64().unwrap_or_default() <= now()
+            {
+                return Err(Error::usage(
+                    "operator approval must name this checkout, destination, change, reason and expiry",
+                ));
+            }
+            // Archive first. After a crash the same approval can finish removing
+            // this exact operation, but cannot apply to the following one.
+            let archive = dir.join(format!("retired-{op}.json"));
+            ktesio_model::write_atomic(&archive, approval.to_string().as_bytes())?;
+            q.pending.remove(0);
+            q.save(repo)?;
+        }
         [action, op] if action == "review" => {
             let change = q
                 .pending
