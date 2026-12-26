@@ -12,7 +12,7 @@ Skills (Claude Code: /name, Codex: $name)
   ktb-pivot    change direction mid-build
 
 Commands
-  ktb init [--host auto|claude|codex|copilot|zcode|opencode[,..]] [--yes] [--dry-run]
+  ktb init [--host auto|claude|codex|copilot|zcode|opencode|cursor|gemini|antigravity|windsurf|cline|aider[,..]] [--yes] [--dry-run]
                            set up the repo and install skills for hosts
   ktb doctor               host capability matrix and fallbacks
   ktb status [--left [--skip N] [--worktrees]]

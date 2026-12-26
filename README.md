@@ -6,7 +6,7 @@
 [![crates.io](https://img.shields.io/crates/v/ktesio-build.svg)](https://crates.io/crates/ktesio-build)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done. It isn't another agent: Claude Code, Codex, GitHub Copilot CLI, ZCode or OpenCode still does the work. `ktb` decides what each task needs to know, which model runs it, and when it's finished.
+Ktesio Build gives the coding agent you already use a memory, a budget and a definition of done. It isn't another agent: Claude Code, Codex, GitHub Copilot CLI, ZCode, OpenCode, Cursor, Gemini CLI, Antigravity, Windsurf, Cline / Roo Code or Aider still does the work. `ktb` decides what each task needs to know, which model runs it, and when it's finished.
 
 ```text
 Two chained features · 177k-line Rust workspace · scored by hidden tests
@@ -113,7 +113,7 @@ You then drive Ktesio Build from your agent, through nine skills. In Claude Code
 
 ## Hosts
 
-One setup in the repo serves all five hosts. They differ in what they let Ktesio Build do:
+One setup in the repo serves all eleven hosts. They differ in what they let Ktesio Build do:
 
 | Host | A model per task | Usage it reports |
 | --- | --- | --- |
@@ -122,6 +122,9 @@ One setup in the repo serves all five hosts. They differ in what they let Ktesio
 | GitHub Copilot CLI | In headless runs, per tier. A live session keeps one model, so routing is advice there | Tokens. Copilot bills premium requests, not USD |
 | ZCode | Its tier agents name a model, but a live session runs tasks inline on its own model. A headless run uses one model | Tokens, when ZCode reports them |
 | OpenCode | Its tier agents name a model, but a live session keeps its own. Headless runs pass the tier's model per task when a tier sets one | Tokens and USD, from headless runs |
+| Gemini CLI | In headless runs (`gemini -p --model`). A live session keeps one model | Tokens, from `stream-json` headless runs |
+| Aider | In headless runs (`aider --model`). Uses CLI twins (no MCP client) | Tokens and USD, from headless output |
+| Cursor, Antigravity, Windsurf, Cline / Roo Code | Live session chooses model in the editor; headless via `[run] cmd` | Estimated from packs live, or `ktesio-usage:` from `[run] cmd` |
 
 `ktb doctor` can exit 0 even when a host needs setup. Check `ready` and the rows for the host you use. T3 Code drives Claude Code or Codex underneath, so a repo set up for those works in T3 Code as is. [Hosts](https://build.ktesio.dev/docs/hosts/) has the files each host reads and the fallback for each gap.
 

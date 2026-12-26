@@ -26,6 +26,9 @@ const ACTIVE: &[(Host, &str)] = &[
     (Host::Codex, "CODEX_SANDBOX"),
     (Host::Codex, "CODEX_SANDBOX_NETWORK_DISABLED"),
     (Host::Codex, "CODEX_CI"),
+    (Host::Gemini, "GEMINI_CLI"),
+    (Host::Cursor, "CURSOR_AGENT"),
+    (Host::Antigravity, "ANTIGRAVITY_AGENT"),
 ];
 
 /// Each host's config folder: the variable that moves it, else its folder
@@ -35,6 +38,12 @@ const HOMES: &[(Host, &str, &str)] = &[
     (Host::Codex, "CODEX_HOME", ".codex"),
     (Host::Copilot, "COPILOT_HOME", ".copilot"),
     (Host::Zcode, "ZCODE_HOME", ".zcode"),
+    (Host::Cursor, "CURSOR_HOME", ".cursor"),
+    (Host::Gemini, "GEMINI_HOME", ".gemini"),
+    (Host::Antigravity, "ANTIGRAVITY_HOME", ".gemini/antigravity"),
+    (Host::Windsurf, "WINDSURF_HOME", ".codeium/windsurf"),
+    (Host::Cline, "CLINE_HOME", ".cline"),
+    (Host::Aider, "AIDER_HOME", ".aider"),
 ];
 
 /// OpenCode documents no variable of its own: its folder is
@@ -251,10 +260,27 @@ pub fn detect(root: &Path, env: &Env) -> Vec<Detected> {
                 ]
                 .iter()
                 .any(|f| root.join(f).exists()),
+                Host::Cursor => [".cursor/rules", ".cursor/mcp.json", ".cursorrules"]
+                    .iter()
+                    .any(|f| root.join(f).exists()),
+                Host::Gemini => [".gemini/settings.json", "GEMINI.md"]
+                    .iter()
+                    .any(|f| root.join(f).exists()),
+                Host::Antigravity => [".agent/rules", ".antigravity"]
+                    .iter()
+                    .any(|f| root.join(f).exists()),
+                Host::Windsurf => [".windsurf/rules", ".windsurfrules"]
+                    .iter()
+                    .any(|f| root.join(f).exists()),
+                Host::Cline => [".clinerules", ".roo/mcp.json", ".roo/rules"]
+                    .iter()
+                    .any(|f| root.join(f).exists()),
+                Host::Aider => root.join(".aider.conf.yml").exists(),
             };
             let cli = match h {
                 // ZCode bundles its CLI inside the app rather than on PATH.
                 Host::Zcode => env.which("zcode").or_else(|| crate::zcode_cli(env)),
+                _ if !h.has_cli() => None,
                 _ => env.which(h.bin()),
             };
             Detected {
@@ -302,6 +328,19 @@ pub fn tiers_for(h: Host, _env: &Env) -> Tiers {
         },
         // ZCode picks its GLM model itself; agents carry model and effort.
         Host::Zcode => Tiers {
+            fast: Tier::new("default", "low"),
+            balanced: Tier::new("default", "medium"),
+            deep: Tier::new("default", "high"),
+        },
+        // Cursor, Gemini CLI, Antigravity, Windsurf, Cline/Roo Code and Aider
+        // use the user's configured model by default; pin models per tier in
+        // ktesio.toml when desired.
+        Host::Cursor
+        | Host::Gemini
+        | Host::Antigravity
+        | Host::Windsurf
+        | Host::Cline
+        | Host::Aider => Tiers {
             fast: Tier::new("default", "low"),
             balanced: Tier::new("default", "medium"),
             deep: Tier::new("default", "high"),

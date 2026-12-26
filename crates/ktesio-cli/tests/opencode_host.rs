@@ -206,7 +206,9 @@ fn unknown_host_error_lists_opencode() {
     let o = ktb(&d, &["init", "--host", "bogus"], "");
     assert_eq!(o.status.code(), Some(2));
     assert!(
-        stderr(&o).contains("copilot, zcode or opencode"),
+        stderr(&o).contains(
+            "copilot, zcode, opencode, cursor, gemini, antigravity, windsurf, cline or aider"
+        ),
         "{}",
         stderr(&o)
     );

@@ -47,7 +47,9 @@ One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/c
 | GitHub Copilot CLI | `copilot -p --model M --effort E` |
 | ZCode | `zcode -p --json`. It has no model flag, so it runs its own model |
 | OpenCode | `opencode run --standalone --archived --format json --auto`, with `--model provider/model#effort` when the tier sets a model |
-| anything else | the command in `[run] cmd` |
+| Gemini CLI | `gemini -p ... --output-format stream-json --approval-mode yolo`, with `--model M` when the tier sets a model |
+| Aider | `aider --message ... --yes-always --no-auto-commits --no-stream`, with `--model M` when the tier sets a model |
+| Cursor, Antigravity, Windsurf, Cline / Roo Code, or anything else | the command in `[run] cmd` |
 
 `M` and `E` are the tier's model and effort from `[tiers.<host>]`. A model of `default` passes no model flag. On OpenCode the effort is the `#effort` suffix of the model.
 
@@ -59,7 +61,7 @@ A custom `[run] cmd` runs through `sh -c` with the prompt on stdin and `KTESIO_T
 
 Claude Code and Codex get the prompt on stdin, Copilot, ZCode and OpenCode as an argument. A prompt over 96 KiB (16 KiB on Windows) is too long for that on some systems, so Copilot and OpenCode then get it on stdin too, and ZCode is told to read it from `.ktesio/cache/prompt-<pid>.md`, which is removed when the call ends.
 
-The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN` and `KTESIO_OPENCODE_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
+The variables `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN`, `KTESIO_OPENCODE_BIN`, `KTESIO_GEMINI_BIN` and `KTESIO_AIDER_BIN` name the host binary to start. All `[run]` keys are in [Configuration](@/docs/configuration.md).
 
 ## When an attempt goes wrong
 
