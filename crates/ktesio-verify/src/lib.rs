@@ -12,6 +12,7 @@ mod confirm;
 mod digest;
 mod digest_text;
 mod log;
+mod markdown;
 mod quiet;
 mod revert;
 mod rules;
@@ -29,11 +30,13 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 pub use check::{CheckArgs, CheckOut, Finding, check};
+pub use citations::{CitationEdit, FixCitationsOut, FixedFile, fix_citations};
 pub use confirm::{
     ConfirmOut, DecisionReview, DecisionTitle, ReviewGroup, confirm, confirm_reviewed,
     review_decisions,
 };
 pub use digest::{DigestArgs, DigestOut, SettleOut, accept, digest, reject, rollback_list};
+pub use markdown::{check_markdown, digest_markdown};
 pub use revert::revert_slice;
 pub use run::{Ran, detect_commands, run_cmd};
 

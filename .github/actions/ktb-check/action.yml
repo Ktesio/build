@@ -1,0 +1,108 @@
+name: "Ktesio Build Check"
+description: "Run ktb check, publish a concise Markdown PR summary (intents, ACs, drift, assumptions), and optionally comment on the pull request."
+
+inputs:
+  scope:
+    description: "Check scope: touched (default) or all"
+    required: false
+    default: "touched"
+  ktb-bin:
+    description: "Path to an already-installed ktb binary (skips install when set)"
+    required: false
+    default: ""
+  ktb-version:
+    description: "Version tag to install when ktb-bin is unset (default: latest)"
+    required: false
+    default: "latest"
+  comment-pr:
+    description: "Post or update a sticky pull request comment with the summary"
+    required: false
+    default: "true"
+  fail-on-error:
+    description: "Fail the workflow step when ktb check exits non-zero"
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to post pull request comments"
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  passed:
+    description: "true if ktb check exited 0, false otherwise"
+    value: ${{ steps.check.outputs.passed }}
+  markdown-path:
+    description: "Path to the generated Markdown report"
+    value: ${{ steps.check.outputs.markdown-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve ktb binary
+      id: bin
+      shell: bash
+      env:
+        INPUT_BIN: ${{ inputs.ktb-bin }}
+        INPUT_VER: ${{ inputs.ktb-version }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_BIN" ]; then
+          echo "path=$INPUT_BIN" >> "$GITHUB_OUTPUT"
+        elif command -v ktb >/dev/null 2>&1; then
+          echo "path=$(command -v ktb)" >> "$GITHUB_OUTPUT"
+        else
+          if [ "$INPUT_VER" != "latest" ]; then
+            export KTB_VERSION="$INPUT_VER"
+          fi
+          curl -fsSL https://build.ktesio.dev/install.sh | sh
+          echo "path=$HOME/.local/bin/ktb" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Run ktb check
+      id: check
+      shell: bash
+      env:
+        KTB: ${{ steps.bin.outputs.path }}
+        SCOPE: ${{ inputs.scope }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        set -uo pipefail
+        OUT_FILE="${RUNNER_TEMP:-/tmp}/ktb-check-summary.md"
+        set +e
+        "$KTB" check --scope "$SCOPE" --format markdown > "$OUT_FILE"
+        STATUS=$?
+        set -e
+        cat "$OUT_FILE" >> "$GITHUB_STEP_SUMMARY"
+        echo "markdown-path=$OUT_FILE" >> "$GITHUB_OUTPUT"
+        if [ "$STATUS" -eq 0 ]; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+        fi
+        if [ "$STATUS" -ne 0 ] && [ "$FAIL_ON_ERROR" = "true" ]; then
+          echo "ktb check exited with status $STATUS" >&2
+          exit "$STATUS"
+        fi
+
+    - name: Post or update PR comment
+      if: always() && inputs.comment-pr == 'true' && github.event_name == 'pull_request' && inputs.github-token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        OUT_FILE: ${{ steps.check.outputs.markdown-path }}
+      run: |
+        set -euo pipefail
+        [ -f "$OUT_FILE" ] || exit 0
+        MARKER="<!-- ktesio-build:check -->"
+        BODY_FILE="${RUNNER_TEMP:-/tmp}/ktb-pr-comment.md"
+        printf '%s\n\n' "$MARKER" > "$BODY_FILE"
+        cat "$OUT_FILE" >> "$BODY_FILE"
+        EXISTING=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" \
+          --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" | head -n 1 || true)
+        if [ -n "$EXISTING" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING" -F "body=@$BODY_FILE" >/dev/null
+        else
+          gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -F "body=@$BODY_FILE" >/dev/null
+        fi

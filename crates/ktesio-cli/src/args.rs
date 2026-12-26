@@ -49,6 +49,7 @@ const VALUED: &[&str] = &[
     "max-tokens",
     "answer",
     "close",
+    "format",
 ];
 
 /// Options that take a value for one command only: `reject --revert` is a
@@ -58,6 +59,8 @@ const VALUED_FOR: &[(&str, &str)] = &[
     ("check", "expect"),
     ("check", "note"),
     ("check", "confirm"),
+    ("tracker", "fixture"),
+    ("tracker", "repo"),
 ];
 
 impl Args {
