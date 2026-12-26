@@ -2,6 +2,24 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.41] - 2026-12-26
+
+**Upgrading from 0.0.40** — Run `ktb update`. With mise, change the pin to `0.0.41` and run `mise install` instead. In each project, run `ktb init`, review the refreshed files, then run `ktb sync` and restart agent sessions. Check the installation with `ktb doctor --json`.
+
+### Planning and recovery
+
+- The new `ktb-workflow` skill guides new projects, existing codebases, pivots, performance work and UI, UX or copy tasks. Planning groups related questions, keeps partial answers across restarts and pauses dependent tasks until the user decides. (#438)
+- If verification times out, run `ktb verify TASK --status` or pass `status: true` to the MCP verify tool. Check the recorded outcome and commit before retrying. An interrupted attempt requires reconciliation. (#438)
+
+### Work items and execution
+
+- Choose GitHub Issues, Linear, Fibery, Azure DevOps or no external tracker. `ktb tracker guide` explains the selected provider. Queued updates survive restarts and require readback before they count as synced. (#438)
+- Set up a [controlled runner](https://build.ktesio.dev/docs/workflow/) before saving a tracker choice, including `none`. That choice enables controlled execution. The runner checks the task, revision, budget and approval before acting. A merge that deploys needs approval for the target environment. (#438)
+
+### Release checks
+
+- Upgrade checks can now fetch GitHub attestations for older binaries that shipped without a bundled provenance file. (#434)
+
 ## [0.0.40] - 2026-12-26
 
 **Upgrading from 0.0.39** — Run `ktb update`. With mise, change the pin to `0.0.40` and run `mise install` instead. In each repo, run `ktb init`, review and commit the refreshed files, then run `ktb sync`. The new index stores imports and keeps your run history. Restart agent sessions so their MCP servers can read the new index. Check the setup with `ktb doctor --json`.
@@ -752,6 +770,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.41]: https://github.com/Ktesio/build/releases/tag/v0.0.41
 [0.0.40]: https://github.com/Ktesio/build/releases/tag/v0.0.40
 [0.0.39]: https://github.com/Ktesio/build/releases/tag/v0.0.39
 [0.0.38]: https://github.com/Ktesio/build/releases/tag/v0.0.38
