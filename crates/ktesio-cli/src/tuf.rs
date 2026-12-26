@@ -1042,8 +1042,15 @@ mod tests {
 
     #[test]
     fn refresh_at_supports_non_consistent_snapshot_pem_ed25519_and_key_rotation() {
-        let base = std::env::temp_dir().join(format!("ktb-tuf-unit-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        struct Tmp(PathBuf);
+        impl Drop for Tmp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let tmp = Tmp(std::env::temp_dir().join(format!("ktb-tuf-unit-{}", std::process::id())));
+        let base = &tmp.0;
+        let _ = fs::remove_dir_all(base);
         let repo = base.join("repo");
         let cache = base.join("cache");
         fs::create_dir_all(repo.join("targets")).unwrap();
@@ -1157,7 +1164,5 @@ mod tests {
         );
         fs::write(repo.join("snapshot.json"), &bad_snap).unwrap();
         assert!(refresh_at(&url, &cache, &r1_bytes, now).is_err());
-
-        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -6,7 +6,7 @@ extra:
   group: "reference"
 ---
 
-`ktb` is one binary with twenty commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
+`ktb` is one binary with twenty-one commands. This page lists each one with its flags. Read it when you script `ktb`, or when a skill names a command and you want to run it yourself.
 
 Nine of the commands are also MCP tools with the same name: `status`, `recall`, `record`, `sync`, `pack`, `plan`, `verify`, `check` and `digest`. The command takes the same input and prints the same JSON as the tool. [For agents](@/docs/agents.md) describes the tools and their replies. The other commands exist only on the command line.
 
