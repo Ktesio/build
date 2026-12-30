@@ -156,31 +156,70 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     }
     let superseded: std::collections::BTreeSet<_> =
         records.iter().flat_map(|r| &r.meta.supersedes).collect();
-    if task.intent.is_empty()
-        || superseded.contains(&task.intent)
-        || !records
-            .iter()
-            .any(|r| r.meta.id == task.intent && r.meta.kind == Kind::Intent)
-    {
+    let Some(intent) = records.iter().find(|r| {
+        !task.intent.is_empty()
+            && r.meta.id == task.intent
+            && r.meta.kind == Kind::Intent
+            && !superseded.contains(&task.intent)
+    }) else {
         return Err(Error::usage(
             "missing or superseded goal; sync and re-plan before acting",
         ));
-    }
+    };
     let mut inputs = Vec::new();
     let mut blockers = Vec::new();
+    let mut questions = ktesio_guard::pending(store, &task.slice)?
+        .into_iter()
+        .map(|call| json!(call))
+        .collect::<Vec<_>>();
+    let aliases = ktesio_model::status_aliases(&records, &task.intent);
+    let changes = ktesio_verify::changes(repo)?;
     for r in &records {
-        if superseded.contains(&r.meta.id) {
+        let q = &r.meta;
+        if superseded.contains(&q.id) {
             continue;
         }
-        if r.meta.kind == Kind::Question
-            && (r.meta.links.is_empty() || r.meta.links.iter().any(|l| l.ends_with(&task.intent)))
-        {
-            blockers.push(r.meta.id.clone());
+        inputs.push(q.id.as_str());
+        if q.kind != Kind::Question {
+            continue;
         }
-        inputs.push(r.meta.id.as_str());
+        let linked = q.links.iter().any(|link| {
+            link.split_once(':')
+                .is_some_and(|(_, id)| aliases.iter().any(|a| a == id))
+        }) || intent
+            .meta
+            .links
+            .iter()
+            .any(|link| link.split_once(':').is_some_and(|(_, id)| id == q.id));
+        let (reason, path) = if linked {
+            ("intent", None)
+        } else if q.links.is_empty() && q.paths.is_empty() {
+            ("global", None)
+        } else if let Some(path) = task
+            .files
+            .iter()
+            .find(|file| {
+                q.paths.iter().any(|p| {
+                    ktesio_model::path_matches(p, file) || ktesio_model::path_matches(file, p)
+                })
+            })
+            .or_else(|| {
+                changes
+                    .dirty
+                    .iter()
+                    .filter(|file| q.paths.iter().any(|p| ktesio_model::path_matches(p, file)))
+                    .min()
+            })
+        {
+            ("path", Some(path))
+        } else {
+            continue;
+        };
+        blockers.push(q.id.clone());
+        questions.push(json!({"id":q.id,"title":q.title,"reason":reason,"path":path}));
     }
     inputs.sort();
-    let changes = ktesio_verify::changed_files(repo)?;
+    let changes = changes.files;
     let mut changed = Vec::new();
     for name in &changes {
         stays_in_repo(&repo.root, name)?;
@@ -204,7 +243,6 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
         &["diff", "--cached", "--raw", "--no-abbrev", "--no-ext-diff"],
     )?;
     let branch = ktesio_model::read_branch_native(&repo.root);
-    let questions = ktesio_guard::pending(store, &task.slice)?;
     let receipt = ktesio_verify::verification_status(repo, id)?;
     Ok(
         json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"staged":staged,"questions":questions,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),

@@ -38,6 +38,16 @@ Enable `trusted_disposable_fixture` only in a credential-free, disposable projec
 
 Set the exact canonical paths. Run checks without deployment credentials. The example passes other allowed action and target pairs to a fixed absolute argument vector from policy. A tracker needs a matching `destination` and a `tracker` map with fixed `tracker-read` and `tracker-write` tool commands. Supply the adapters through the trusted host, following the [work item contract](@/docs/work-items.md). Keep credentials at that boundary. Commands read JSON from stdin and return a single JSON object up to 64 KiB.
 
+## Which questions block a task
+
+In `ktb workflow inspect TASK --json`, `records` identifies snapshot inputs. Only the question records in `blockers` hold this task. Find them by ID in `questions`, alongside pending planning calls. Each blocking record gives its title and a reason.
+
+- `global` applies when the question has no paths or links.
+- `intent` means a direct link between the question and the intent, including a question that cites an earlier status of the same intent.
+- `path` names a matching task or checkout path. Staged edits, rename sources and working changes count even outside the planned files.
+
+Resolve applicable questions before executing. A question limited to unrelated files can stay open.
+
 ## Approve and run one action
 
 1. Plan the task under an active intent. Run `ktb workflow inspect TASK --json`. Review the project, task, files, goal, outstanding choices, work item and verification. The operator must compare the target with the actual project and permissions.
