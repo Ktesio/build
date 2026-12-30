@@ -182,18 +182,36 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     inputs.sort();
     let changes = ktesio_verify::changed_files(repo)?;
     let mut changed = Vec::new();
+    let mut path_reviews = Vec::new();
     for name in &changes {
-        stays_in_repo(&repo.root, name)?;
-        let p = repo.root.join(name);
-        let object = if p.try_exists()? {
-            if !p.is_file() || p.is_symlink() {
-                return Err(Error::usage(
-                    "review changed links or submodules before execution",
-                ));
+        // Check the parent first. Never follow the final link, even to
+        // decide whether its referent exists.
+        let rel = Path::new(name);
+        if let Some(parent) = rel
+            .parent()
+            .and_then(Path::to_str)
+            .filter(|v| !v.is_empty())
+        {
+            stays_in_repo(&repo.root, parent)?;
+        }
+        let p = repo.root.join(rel);
+        let object = match p.symlink_metadata() {
+            Ok(m) if m.is_symlink() => {
+                let target = fs::read_link(&p)?;
+                path_reviews
+                    .push(json!({"path": name,"kind":"symlink","target":target.to_string_lossy()}));
+                "symlink".into()
             }
-            ktesio_model::git(&repo.root, &["hash-object", "--no-filters", "--", name])?
-        } else {
-            "deleted".into()
+            Ok(m) if m.is_file() => {
+                stays_in_repo(&repo.root, name)?;
+                ktesio_model::git(&repo.root, &["hash-object", "--no-filters", "--", name])?
+            }
+            Ok(_) => {
+                path_reviews.push(json!({"path":name,"kind":"submodule_or_special"}));
+                "special".into()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "deleted".into(),
+            Err(e) => return Err(e.into()),
         };
         changed.push((name, object.trim().to_owned()));
     }
@@ -201,13 +219,33 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     // A staged blob can change independently of the working copy.
     let staged = ktesio_model::git(
         &repo.root,
-        &["diff", "--cached", "--raw", "--no-abbrev", "--no-ext-diff"],
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-abbrev",
+            "--no-ext-diff",
+        ],
     )?;
+    // A staged link can be absent or a regular file in the worktree.
+    // With renames disabled each header has exactly one raw pathname.
+    let mut fields = staged.split_terminator('\0');
+    while let Some(header) = fields.next() {
+        let path = fields
+            .next()
+            .ok_or_else(|| Error::usage("missing staged path"))?;
+        let mut modes = header.trim_start_matches(':').split_whitespace().take(2);
+        if let Some(mode) = modes.find(|m| matches!(*m, "120000" | "160000")) {
+            path_reviews.push(json!({"kind":"index","path":path,"mode":mode}));
+        }
+    }
     let branch = ktesio_model::read_branch_native(&repo.root);
     let questions = ktesio_guard::pending(store, &task.slice)?;
     let receipt = ktesio_verify::verification_status(repo, id)?;
     Ok(
-        json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"staged":staged,"questions":questions,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
+        json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"path_reviews":path_reviews,"staged":staged,"questions":questions,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
     )
 }
 
@@ -272,6 +310,11 @@ fn execute(
     {
         return Err(Error::usage(
             "stale, expired or out-of-scope approval; inspect the task again",
+        ));
+    }
+    if snapshot["path_reviews"] != json!([]) {
+        return Err(Error::usage(
+            "review changed links or submodules in workflow inspect path_reviews with the operator; reconcile them and inspect again before execution",
         ));
     }
     if snapshot["blockers"] != json!([])

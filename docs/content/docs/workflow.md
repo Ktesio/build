@@ -52,6 +52,12 @@ The example with an empty snapshot and expired timestamp is deliberately invalid
 
 The actions are `plan`, `edit`, `research`, `verify`, `exception`, `merge`, `publish`, `deploy`, `deploy-local`, `rollback`, `confirm` and `complete`. Sync queued evidence at each milestone. Only independent reversible local work with `independent: true` can continue with pending updates. Report built, verified, merged, published and confirmed separately.
 
+## Review changed links
+
+`ktb workflow inspect TASK --json` lists changed links in `path_reviews` with the path and literal target. An index entry reports the staged path and Git mode. Inspection can show a dangling link without opening its target. Execution stays blocked while reviews remain, including for submodules.
+
+After an upgrade, compare `.claude/skills/ktb-workflow` with the expected relative target `../../.agents/skills/ktb-workflow` and review the destination files and staged diff. An expected name alone proves nothing about the destination. Have the operator reconcile the installation through the approved maintenance process. Inspect again and request a new approval for the resulting checkout. Never approve a link by editing a snapshot.
+
 ## Recover an interrupted action
 
 The protected `pending-action` file stops a second dispatch, including one with a fresh grant. Read `ktb workflow status ID` from the operator account. Inspect the matching verification receipt, Git history, tracker and pipeline run before deciding what happened. Leave the marker in place while the result is uncertain. If the operation landed, reconcile its missing evidence and sync the tracker without dispatching it again. Keep the receipt and archive the marker with the operator’s findings only after reconciliation. For a failed deployment, confirm the live state, review the pipeline rollback and obtain a new grant for `rollback`.
