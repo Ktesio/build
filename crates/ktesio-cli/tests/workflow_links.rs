@@ -54,3 +54,38 @@ fn installer_link_is_identified_but_even_a_matching_grant_cannot_dispatch() {
             .success()
     );
 }
+
+#[test]
+fn filtered_links_and_unstaged_link_removals_still_need_review() {
+    let r = Repo::new("inspect-link-removal");
+    r.ok(&["tracker", "choose", "none"], "");
+    let task = r.task();
+    r.runner();
+    let denied = |id: &str, path: &str| {
+        let grant = r.grant(&task, "edit", id);
+        assert!(
+            grant["snapshot"]["path_reviews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == path),
+            "{grant}"
+        );
+        assert!(
+            !r.run(&["workflow", "execute", &task, "edit", "staging"], "")
+                .status
+                .success()
+        );
+        assert!(!r.control().join("pending-action").exists());
+    };
+    symlink("src", r.root().join("node_modules")).unwrap();
+    denied("filtered", "node_modules");
+    std::fs::remove_file(r.root().join("node_modules")).unwrap();
+    symlink("src", r.root().join("link")).unwrap();
+    r.git(&["add", "link"]);
+    r.git(&["commit", "-qm", "link"]);
+    std::fs::remove_file(r.root().join("link")).unwrap();
+    denied("removed", "link");
+    r.put("link", "regular file");
+    denied("replaced", "link");
+}

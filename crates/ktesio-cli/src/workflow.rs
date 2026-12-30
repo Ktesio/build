@@ -183,6 +183,17 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     let changes = ktesio_verify::changed_files(repo)?;
     let mut changed = Vec::new();
     let mut path_reviews = Vec::new();
+    // Verification omits build debris. A link there still needs review.
+    for name in ktesio_model::untracked(&repo.root)? {
+        if changes.binary_search(&name).is_err() {
+            let path = repo.root.join(&name);
+            if path.symlink_metadata()?.is_symlink() {
+                let target = fs::read_link(path)?;
+                path_reviews
+                    .push(json!({"path":name,"kind":"symlink","target":target.to_string_lossy()}));
+            }
+        }
+    }
     for name in &changes {
         // Check the parent first. Never follow the final link, even to
         // decide whether its referent exists.
@@ -231,14 +242,27 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     )?;
     // A staged link can be absent or a regular file in the worktree.
     // With renames disabled each header has exactly one raw pathname.
-    let mut fields = staged.split_terminator('\0');
-    while let Some(header) = fields.next() {
-        let path = fields
-            .next()
-            .ok_or_else(|| Error::usage("missing staged path"))?;
-        let mut modes = header.trim_start_matches(':').split_whitespace().take(2);
-        if let Some(mode) = modes.find(|m| matches!(*m, "120000" | "160000")) {
-            path_reviews.push(json!({"kind":"index","path":path,"mode":mode}));
+    let unstaged = ktesio_model::git(
+        &repo.root,
+        &[
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-abbrev",
+            "--no-ext-diff",
+        ],
+    )?;
+    for (kind, diff) in [("index", &staged), ("worktree", &unstaged)] {
+        let mut fields = diff.split_terminator('\0');
+        while let Some(header) = fields.next() {
+            let path = fields
+                .next()
+                .ok_or_else(|| Error::usage("missing staged path"))?;
+            let mut modes = header.trim_start_matches(':').split_whitespace().take(2);
+            if let Some(mode) = modes.find(|m| matches!(*m, "120000" | "160000")) {
+                path_reviews.push(json!({"kind":kind,"path":path,"mode":mode}));
+            }
         }
     }
     let branch = ktesio_model::read_branch_native(&repo.root);

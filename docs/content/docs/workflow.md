@@ -54,7 +54,7 @@ The actions are `plan`, `edit`, `research`, `verify`, `exception`, `merge`, `pub
 
 ## Review changed links
 
-`ktb workflow inspect TASK --json` lists changed links in `path_reviews` with the path and literal target. An index entry reports the staged path and Git mode. Inspection can show a dangling link without opening its target. Execution stays blocked while reviews remain, including for submodules.
+`ktb workflow inspect TASK --json` lists changed links in `path_reviews` with the path and literal target. Index and worktree entries report the path and Git mode, including removed links. Inspection can show a dangling link without opening its target. Execution stays blocked while reviews remain, including for submodules.
 
 After an upgrade, compare `.claude/skills/ktb-workflow` with the expected relative target `../../.agents/skills/ktb-workflow` and review the destination files and staged diff. An expected name alone proves nothing about the destination. Have the operator reconcile the installation through the approved maintenance process. Inspect again and request a new approval for the resulting checkout. Never approve a link by editing a snapshot.
 
