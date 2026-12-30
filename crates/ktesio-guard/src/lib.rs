@@ -1651,6 +1651,15 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
         [&a.slice],
     )
     .map_err(st)?;
+    // Closing drops the last link to a failed task. A later plan may
+    // reuse its assumption by title, but must never regain edit rights.
+    tx.execute(
+        "DELETE FROM meta WHERE k IN (
+            SELECT 'assumption-draft:' || a.value FROM tasks t JOIN json_each(t.asms) a
+            WHERE t.slice=?1 AND t.attempts>0 AND t.status!='done')",
+        [&a.slice],
+    )
+    .map_err(st)?;
     tx.execute(
         "DELETE FROM tasks WHERE slice=?1 AND status!='done'",
         [&a.slice],

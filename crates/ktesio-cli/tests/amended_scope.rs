@@ -115,3 +115,23 @@ fn an_invalid_record_path_never_damages_the_existing_draft() {
     assert!(result["warn"].to_string().contains("supersede"), "{result}");
     assert_eq!(std::fs::read(name).unwrap(), before);
 }
+
+#[test]
+fn closing_a_failed_plan_cannot_make_a_used_assumption_editable() {
+    let r = Repo::new("scope-amend-closed");
+    let p = plan(&r);
+    let name = r.root().join(path(&p));
+    let before = std::fs::read(&name).unwrap();
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    let out: Value = serde_json::from_slice(&r.run(&["verify", t], "").stdout).unwrap();
+    assert_eq!(out["pass"], false, "{out}");
+    r.ok(&["plan", "--close", p["slice"].as_str().unwrap()], "");
+    let next = plan(&r);
+    assert_eq!(path(&p), path(&next));
+    let amended = amend(&r, &next, json!(["new/x.rs"]));
+    assert_eq!(std::fs::read(name).unwrap(), before);
+    assert!(
+        amended["warn"].to_string().contains("supersede"),
+        "{amended}"
+    );
+}
