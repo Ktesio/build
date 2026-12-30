@@ -3550,7 +3550,7 @@ fn run_attempt<'a>(
             out.pass = false;
             out.next = "pause".into();
             out.failure = format!(
-                "commit held: it would leave out {} change(s) outside the task's files, and {why}: {}{}. `git add` the ones that are this task's work and verify again; a check that passed with the same command is not run again. If they are another session's, wait for it to commit them; or, {hand}, commit by hand: stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
+                "commit held: it would leave out {} change(s) outside the task's files, and {why}: {}{}. `git add` the ones that are this task's work and verify again; a check that passed with the same command is not run again. If they are another session's, wait for it to commit them{}",
                 held.len(),
                 names.join(", "),
                 if more > 0 {
@@ -3558,7 +3558,14 @@ fn run_attempt<'a>(
                 } else {
                     String::new()
                 },
-                msg.trim_end()
+                if ktesio_model::managed(repo)? {
+                    ".".to_owned()
+                } else {
+                    format!(
+                        "; or, {hand}, commit by hand: stage the task's changes (not `left_out`) and run `git commit -F -` with this message on stdin:\n\n{}",
+                        msg.trim_end()
+                    )
+                }
             );
             out.ms = t0.elapsed().as_millis() as u64;
             return Ok(out);
@@ -3578,6 +3585,7 @@ fn run_attempt<'a>(
         }
         None => failure,
     };
+    let mut repo_hint = None;
     if let Some(r) = out.ran.iter().find(|r| !r.ok).filter(|_| !out.pass) {
         if !r.failed.is_empty() {
             out.failure
@@ -3590,6 +3598,7 @@ fn run_attempt<'a>(
         // own check, a control or a coverage floor.
         let own_passed = out.ran.iter().any(|x| x.why == TASK_CHECK && x.ok);
         if a.commit
+            && !ktesio_model::managed(repo)?
             && (own_passed || r.infra)
             && r.why != TASK_CHECK
             && !r.why.starts_with("control ")
@@ -3614,7 +3623,7 @@ fn run_attempt<'a>(
                     msg.trim_end()
                 )
             };
-            out.failure.push_str(&format!(
+            repo_hint = Some(format!(
                 "\nChecks that passed are cached: verifying again runs only `{}` and the checks after it. As a last resort, when it failed on the machine or on tests this change does not touch, commit the work yourself: {how}",
                 r.cmd
             ));
@@ -3911,6 +3920,11 @@ fn run_attempt<'a>(
             },
             _ => "stop".into(),
         };
+    }
+    if out.next == "stop" && !t.id.is_empty() {
+        out.failure.push_str(&format!("\nStop here. Inspect ktb verify {} --status and preserve the failed attempt. Request a bounded repair and fresh verification approval on this task.",t.id));
+    } else if let Some(hint) = repo_hint {
+        out.failure.push_str(&hint);
     }
     if follow_up {
         if out.pass {

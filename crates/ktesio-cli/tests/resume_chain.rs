@@ -190,7 +190,7 @@ fn two_previews_keep_run_state_and_git_unchanged() {
     let git = r.git_state();
     for _ in 0..2 {
         let v = r.ktb(&["run", &r.slice, "--dry-run"], "", 0);
-        assert_statuses(&v, &["planned", "skipped", "skipped"]);
+        assert_statuses(&v, &["stopped", "skipped", "skipped"]);
         assert_eq!(r.state(), state);
         assert_eq!(r.git_state(), git);
         assert_eq!(r.calls(), "");
@@ -204,7 +204,7 @@ fn retry_runs_the_chain_once_with_or_without_preview() {
         let r = Chain::stopped("retry", true);
         if preview {
             let v = r.ktb(&["run", &r.slice, "--dry-run"], "", 0);
-            assert_statuses(&v, &["planned", "skipped", "skipped"]);
+            assert_statuses(&v, &["stopped", "skipped", "skipped"]);
         }
         fs::write(r.dir.join("ready"), "").unwrap();
         let v = r.ktb(&["run", &r.slice], "", 0);

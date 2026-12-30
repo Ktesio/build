@@ -2353,7 +2353,8 @@ fn slices_conn(
                 sum(t.status='failed'),
                 (SELECT substr(v, length(s.id) + 2) FROM meta
                  WHERE k='{REFUSED}' AND substr(v, 1, length(s.id) + 1)=s.id||' '),
-                group_concat(CASE WHEN t.status!='done' THEN t.id END), s.status='stopped'
+                group_concat(CASE WHEN t.status!='done' THEN t.id END), s.status='stopped',
+                group_concat(CASE WHEN t.status='stopped' THEN t.id END)
          FROM slices s JOIN tasks t ON t.slice=s.id
          WHERE {which} AND NOT EXISTS (
              SELECT 1 FROM tasks d
@@ -2376,6 +2377,13 @@ fn slices_conn(
             failed: r.get::<_, i64>(6)? as u32,
             refused: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             paused: r.get(9)?,
+            stopped_tasks: r
+                .get::<_, Option<String>>(10)?
+                .unwrap_or_default()
+                .split(',')
+                .filter(|id| id.starts_with("tsk-") && ktesio_model::well_formed(id))
+                .map(String::from)
+                .collect(),
             questions: if has_calls {
                 let body: Option<String> = conn
                     .query_row(

@@ -45,6 +45,8 @@ pub struct OpenSlice {
     pub paused: bool,
     pub planned: u32,
     pub stopped: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stopped_tasks: Vec<String>,
     /// Tasks whose last attempt failed, with another one to go.
     #[serde(skip_serializing_if = "no_tasks")]
     pub failed: u32,
@@ -1598,7 +1600,8 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
     // the old intent leaves the live one), as `graph` reads supersession.
     // A stranded slice is named while any task is unfinished, planned or
     // not (all stopped or failed): nothing else would show it. Others need
-    // a task to run. Only the newest such slice is considered.
+    // a task to run or a stopped task to inspect. A stopped task alone
+    // never puts the slice back in the runnable list.
     let followed = |mut s: OpenSlice| {
         match g.slice_heads.get(s.intent.as_str()) {
             Some(&(head, true)) => s.intent = head.to_string(),
@@ -1636,7 +1639,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
         a.slices
             .into_iter()
             .map(followed)
-            .find(|s| !s.paused && (s.to_run() > 0 || s.stranded))
+            .find(|s| !s.paused && (s.to_run() > 0 || s.stranded || !s.stopped_tasks.is_empty()))
             .filter(wanted)
     });
     // Named beside `next`, not by it: someone said stop.
@@ -1725,6 +1728,16 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
                 s.done,
                 s.unfinished,
                 if then.starts_with("or ") { ", " } else { "; " }
+            ),
+        }
+    } else if let Some(s) = slice.as_ref()
+        && let Some(task) = s.stopped_tasks.first()
+    {
+        Next {
+            action: format!("inspect stopped task {task}"),
+            cmd: format!("ktb verify {task} --status"),
+            why: format!(
+                "{task} stopped. Preserve the edits and receipt. Request a bounded repair on the same task before running any more checks."
             ),
         }
     } else if let Some(s) = &slice {
@@ -1970,7 +1983,7 @@ pub fn progress(root: &Path, records: &[Record], a: ProgressArgs) -> Progress {
             page: crate::ops::page_note(a.skip, shown, total),
             done: done_n,
             held: held_n,
-            slice,
+            slice: slice.filter(|s| s.stranded || s.to_run() > 0 || !s.verifying.is_empty()),
             signals,
             missing: missing_release_files(root),
             import: import.map(str::to_string),

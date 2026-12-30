@@ -30,7 +30,7 @@ The prompt tells the session that only the task's `files` are committed, and to 
 
 `ktb run SLICE --dry-run` shows the tier, model, effort and command for each planned task. It starts no agents and records no attempts, outcomes or spend. Repeated previews leave tasks, the slice, Git HEAD and your working tree unchanged.
 
-Suppose B depends on A and C depends on B. After A stops, the preview shows A as `planned` and B and C as `skipped`. Asking for B or C by id while A is stopped also skips it.
+Suppose B depends on A and C depends on B. After A stops, the preview shows A as `stopped` with [recovery instructions](@/docs/verification-recovery.md#when-an-attempt-stops) and B and C as `skipped`. Asking for B or C by id while A is stopped also skips it.
 
 `ktb run SLICE` resumes the slice, passing over completed tasks. If A succeeds on retry, the same run starts B, then C once B succeeds. If A stops again or pauses, B and C stay blocked.
 
