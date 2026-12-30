@@ -48,12 +48,36 @@ fn refresh_unpublished_scope_only_for_the_tasks_using_it() {
 }
 #[test]
 fn committed_or_edited_scope_requires_reconciliation() {
-    for mode in ["commit", "manual", "stage"] {
+    for mode in [
+        "commit",
+        "manual",
+        "stage",
+        "sibling",
+        "linked",
+        "attempted",
+    ] {
         let r = Repo::new(&format!("protect-scope-{mode}"));
         let p = plan(&r);
         let name = path(&p);
         let file = r.root().join(&name);
-        if mode == "manual" {
+        if mode == "linked" {
+            let id = p["calls"][0]["id"].as_str().unwrap();
+            r.ok(
+                &[
+                    "record",
+                    "decision",
+                    "--title",
+                    "Keep ordering",
+                    "--link",
+                    &format!("depends_on:{id}"),
+                ],
+                "This decision relies on the draft.",
+            );
+        } else if mode == "attempted" {
+            let t = p["tasks"][0]["id"].as_str().unwrap();
+            let out: Value = serde_json::from_slice(&r.run(&["verify", t], "").stdout).unwrap();
+            assert_eq!(out["pass"], false, "{out}");
+        } else if mode == "manual" {
             r.put(
                 &name,
                 &std::fs::read_to_string(&file)
@@ -62,8 +86,12 @@ fn committed_or_edited_scope_requires_reconciliation() {
             );
         } else {
             r.git(&["add", &name]);
-            if mode == "commit" {
+            if mode == "commit" || mode == "sibling" {
                 r.git(&["commit", "-qm", "existing scope"]);
+                if mode == "sibling" {
+                    r.git(&["switch", "--detach", "HEAD~1"]);
+                    r.git(&["restore", "--source", "@{-1}", "--worktree", "--", &name]);
+                }
             }
         }
         let before = std::fs::read_to_string(&file).unwrap();
@@ -75,4 +103,15 @@ fn committed_or_edited_scope_requires_reconciliation() {
             "{q}"
         );
     }
+}
+
+#[test]
+fn an_invalid_record_path_never_damages_the_existing_draft() {
+    let r = Repo::new("scope-amend-invalid");
+    let p = plan(&r);
+    let name = r.root().join(path(&p));
+    let before = std::fs::read(&name).unwrap();
+    let result = amend(&r, &p, json!([r"src\new.rs"]));
+    assert!(result["warn"].to_string().contains("supersede"), "{result}");
+    assert_eq!(std::fs::read(name).unwrap(), before);
 }

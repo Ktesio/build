@@ -1122,6 +1122,19 @@ pub fn plan(
             "the slice changed while planning; retry plan with its current tasks",
         ));
     }
+    // A re-plan can reset attempts, drop a task or replace its calls.
+    // Retire used drafts before losing those links, even on a full re-plan.
+    for task in &old {
+        if task.attempts > 0 || task.status == "done" {
+            for id in &task.asms {
+                tx.execute(
+                    "DELETE FROM meta WHERE k=?1",
+                    [format!("assumption-draft:{id}")],
+                )
+                .map_err(st)?;
+            }
+        }
+    }
     // A newer slice for the same intent replaces the stopped-slice note so
     // `status` does not keep pointing at the superseded slice.
     if !a.intent.is_empty()
@@ -1521,7 +1534,16 @@ pub fn plan(
             .flat_map(|(_, o)| &o.asms)
             .collect();
         for id in changed {
-            if let Err(e) = refresh_scope(repo, store, cfg, &slice, id) {
+            let referenced = records.iter().any(|r| {
+                r.meta.supersedes.contains(id)
+                    || r.meta
+                        .links
+                        .iter()
+                        .any(|link| link.split_once(':').is_some_and(|(_, target)| target == id))
+            });
+            if referenced {
+                warn.push(format!("{id}: review assumption paths before verification. Another record refers to this assumption. Check its successor or supersede it with the corrected paths."));
+            } else if let Err(e) = refresh_scope(repo, store, cfg, &slice, id) {
                 warn.push(format!("{id}: review assumption paths before verification ({e}); supersede the record with the corrected paths or settle it with a decision"));
             }
         }
@@ -1772,10 +1794,12 @@ fn refresh_scope(repo: &Repo, store: &Store, cfg: &Config, slice: &str, id: &str
         )?
         .trim()
             != r.path
-        || (ktesio_model::resolve_head(&repo.root)?.is_some()
-            && !ktesio_model::git(&repo.root, &["log", "-1", "--format=%H", "--", &r.path])?
-                .trim()
-                .is_empty())
+        || !ktesio_model::git(
+            &repo.root,
+            &["log", "--all", "-1", "--format=%H", "--", &r.path],
+        )?
+        .trim()
+        .is_empty()
     {
         return Err(Error::usage("record is shared, used, staged or published"));
     }
@@ -1786,6 +1810,7 @@ fn refresh_scope(repo: &Repo, store: &Store, cfg: &Config, slice: &str, id: &str
         return Err(Error::usage("record was edited"));
     }
     r.meta.paths = paths;
+    ktesio_model::validate(&r.meta, &r.body)?;
     let updated = ktesio_model::render(&r.meta, &r.body);
     ktesio_model::write_in_repo(&repo.root, &r.path, updated.as_bytes())?;
     store.set_meta(&key, &updated)?;
