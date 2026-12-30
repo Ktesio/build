@@ -15,6 +15,7 @@ fn workflow_reports_only_applicable_questions_with_reasons() {
         r.ok(&args, "Pending.")["id"].clone()
     };
     let other = ask("Pricing", &["--path", "business/pricing.md"]);
+    let recursive = ask("Other pricing", &["--path", "**/pricing.md"]);
     let staged = ask("Docs", &["--path", "docs/**"]);
     let global = ask("All work", &[]);
     let linked = ask(
@@ -28,6 +29,7 @@ fn workflow_reports_only_applicable_questions_with_reasons() {
         !blocked.contains(&other) && !blocked.contains(&staged),
         "{v}"
     );
+    assert!(!blocked.contains(&recursive));
     assert_eq!(blocked.len(), 3);
     for (id, why) in [(&global, "global"), (&linked, "intent"), (&local, "path")] {
         assert!(blocked.contains(id));
@@ -52,6 +54,12 @@ fn workflow_reports_only_applicable_questions_with_reasons() {
     );
     r.put("business/pricing.md", "changed");
     assert!(inspect()["blockers"].as_array().unwrap().contains(&other));
+    assert!(
+        inspect()["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&recursive)
+    );
 }
 
 #[test]

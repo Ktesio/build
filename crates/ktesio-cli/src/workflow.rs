@@ -227,7 +227,23 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
         } else if let Some(path) = task
             .files
             .iter()
-            .find(|file| q.paths.iter().any(|p| scopes_overlap(p, file)))
+            .find(|file| {
+                let name = file.trim_start_matches("./");
+                let concrete = !name.contains('*')
+                    && stays_in_repo(&repo.root, name).is_ok()
+                    && repo
+                        .root
+                        .join(name)
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file());
+                q.paths.iter().any(|p| {
+                    if concrete {
+                        ktesio_model::path_matches(p.trim_start_matches("./"), name)
+                    } else {
+                        scopes_overlap(p, name)
+                    }
+                })
+            })
             .or_else(|| {
                 changes
                     .dirty
