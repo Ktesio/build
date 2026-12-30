@@ -44,7 +44,7 @@ In `ktb workflow inspect TASK --json`, `records` identifies snapshot inputs. Onl
 
 - `global` applies when the question has no paths or links.
 - `intent` means a direct link between the question and the intent, including a question that cites an earlier status of the same intent.
-- `path` names a matching task or checkout path. Staged edits, rename sources and working changes count even outside the planned files.
+- `path` names a matching task or checkout path. Overlapping task and question patterns count even before editing. Staged edits, rename sources and working changes count even outside the planned files.
 
 Resolve applicable questions before executing. A question limited to unrelated files can stay open.
 

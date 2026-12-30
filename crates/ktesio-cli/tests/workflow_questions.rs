@@ -53,3 +53,38 @@ fn workflow_reports_only_applicable_questions_with_reasons() {
     r.put("business/pricing.md", "changed");
     assert!(inspect()["blockers"].as_array().unwrap().contains(&other));
 }
+
+#[test]
+fn clean_plans_match_normalized_and_intersecting_scopes() {
+    let r = Repo::new("scope-workflow-patterns");
+    let i = r.ok(
+        &["record", "intent", "--title", "Scope test"],
+        "Test paths.",
+    );
+    let plan = r.plan(json!({"intent":i["id"], "tasks":[{"goal":"Check files","files":["./src/x.rs","lib/private/*.rs","web/pay/*.rs"]}]}));
+    let task = plan["tasks"][0]["id"].as_str().unwrap();
+    let mut ids = Vec::new();
+    for path in [
+        "src",
+        "./lib/*/auth.rs",
+        "web/**/foo.rs",
+        "lib/public/*.rs",
+        "web/pay/*.ts",
+    ] {
+        ids.push(
+            r.ok(
+                &["record", "question", "--title", path, "--path", path],
+                "Pending.",
+            )["id"]
+                .clone(),
+        );
+    }
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "questions"]);
+    let snapshot = r.ok(&["workflow", "inspect", task], "");
+    assert_eq!(snapshot["changed"], json!([]));
+    let blockers = snapshot["blockers"].as_array().unwrap();
+    for (index, id) in ids.iter().enumerate() {
+        assert_eq!(blockers.contains(id), index < 3, "{snapshot}");
+    }
+}

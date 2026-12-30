@@ -147,6 +147,35 @@ struct Research {
     stop: String,
 }
 
+// Both scopes include descendants. Compare components until one prefix
+// ends or a recursive wildcard can consume the rest of the other prefix.
+fn scopes_overlap(a: &str, b: &str) -> bool {
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|s| !s.is_empty() && *s != ".")
+    }
+    for (x, y) in parts(a).zip(parts(b)) {
+        if x == "**" || y == "**" {
+            return true;
+        }
+        let matches = match (x.split_once('*'), y.split_once('*')) {
+            // The fixed prefixes and suffixes must agree. Any intervening
+            // literal fragments can be concatenated inside the wildcards.
+            (Some((px, tx)), Some((py, ty))) => {
+                let sx = tx.rsplit('*').next().unwrap();
+                let sy = ty.rsplit('*').next().unwrap();
+                (px.starts_with(py) || py.starts_with(px)) && (sx.ends_with(sy) || sy.ends_with(sx))
+            }
+            (Some(_), None) => ktesio_model::path_matches(x, y),
+            (None, Some(_)) => ktesio_model::path_matches(y, x),
+            (None, None) => x == y,
+        };
+        if !matches {
+            return false;
+        }
+    }
+    true
+}
+
 fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Result<Value> {
     let task = ktesio_guard::task(store, id)?
         .ok_or_else(|| Error::usage("unknown task; re-plan in the active checkout"))?;
@@ -198,16 +227,16 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
         } else if let Some(path) = task
             .files
             .iter()
-            .find(|file| {
-                q.paths.iter().any(|p| {
-                    ktesio_model::path_matches(p, file) || ktesio_model::path_matches(file, p)
-                })
-            })
+            .find(|file| q.paths.iter().any(|p| scopes_overlap(p, file)))
             .or_else(|| {
                 changes
                     .dirty
                     .iter()
-                    .filter(|file| q.paths.iter().any(|p| ktesio_model::path_matches(p, file)))
+                    .filter(|file| {
+                        q.paths
+                            .iter()
+                            .any(|p| ktesio_model::path_matches(p.trim_start_matches("./"), file))
+                    })
                     .min()
             })
         {
