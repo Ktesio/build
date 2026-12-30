@@ -1010,6 +1010,12 @@ pub fn plan(
                     ..Default::default()
                 },
             )?;
+            // Only a draft this planner created can follow a file amendment.
+            // Reusing a matching owner-authored title gives no such authority.
+            if !r.existing {
+                let text = std::fs::read_to_string(repo.root.join(&r.path))?;
+                store.set_meta(&format!("assumption-draft:{}", r.id), &text)?;
+            }
             for i in &gated {
                 task_asms.entry(*i).or_default().push(r.id.clone());
             }
@@ -1505,6 +1511,21 @@ pub fn plan(
     // A re-plan that adds work opens the slice again; one that leaves
     // nothing to do leaves it finished.
     settle_slice(&tx, &slice, true)?;
+    if a.amend {
+        let changed: BTreeSet<_> = a
+            .tasks
+            .iter()
+            .zip(&keep)
+            .filter_map(|(t, k)| k.map(|k| (t, &old[k])))
+            .filter(|(t, o)| t.files != o.files)
+            .flat_map(|(_, o)| &o.asms)
+            .collect();
+        for id in changed {
+            if let Err(e) = refresh_scope(repo, store, cfg, &slice, id) {
+                warn.push(format!("{id}: review assumption paths before verification ({e}); supersede the record with the corrected paths or settle it with a decision"));
+            }
+        }
+    }
     tx.commit().map_err(st)?;
     // Check profiles outside the write transaction, once the effective
     // tier and effort are known for both new and retained tasks.
@@ -1696,6 +1717,79 @@ fn close(repo: &Repo, store: &Store, a: &PlanArgs) -> Result<PlanOut> {
 /// A newly flagged task needs its own verdict even if the scope has not changed.
 fn same_task(o: &Old, t: &TaskIn) -> bool {
     o.goal == t.goal && o.files == t.files && o.check == t.check && o.risk == t.risk
+}
+
+/// The caller holds the publication lock and the plan transaction. Read the
+/// final task rows so a shared assumption keeps every dependent's scope.
+fn refresh_scope(repo: &Repo, store: &Store, cfg: &Config, slice: &str, id: &str) -> Result<()> {
+    let mut paths = Vec::new();
+    let mut used = false;
+    let mut q = store
+        .conn
+        .prepare(
+            "SELECT t.slice, t.files, t.status, t.attempts,
+                EXISTS(SELECT 1 FROM outcomes o WHERE o.task=t.id AND o.slice=t.slice)
+         FROM tasks t JOIN json_each(t.asms) a WHERE a.value=?1",
+        )
+        .map_err(st)?;
+    let mut rows = q.query([id]).map_err(st)?;
+    while let Some(row) = rows.next().map_err(st)? {
+        let owner: String = row.get(0).map_err(st)?;
+        let files: String = row.get(1).map_err(st)?;
+        let status: String = row.get(2).map_err(st)?;
+        let attempts: i64 = row.get(3).map_err(st)?;
+        // Changing a task can reset its counter. Its outcomes still count.
+        let attempted: bool = row.get(4).map_err(st)?;
+        used |= owner != slice || status == "done" || attempts > 0 || attempted;
+        paths.extend(
+            serde_json::from_str::<Vec<String>>(&files)
+                .map_err(|_| Error::usage("cannot read task files"))?,
+        );
+    }
+    drop(rows);
+    drop(q);
+    if paths.is_empty() {
+        return Err(Error::usage("no remaining files for this assumption"));
+    }
+    paths.retain(|p| !cfg.check.is_shared(p));
+    let paths = dedup(paths);
+    let Some(mut r) = repo.get(id)? else {
+        return Err(Error::usage("missing record"));
+    };
+    if r.meta.paths == paths {
+        return Ok(());
+    }
+    let key = format!("assumption-draft:{id}");
+    let file = repo.root.join(&r.path);
+    if used
+        || r.meta.kind != Kind::Assumption
+        || !r.newer.is_empty()
+        || !file.symlink_metadata()?.is_file()
+        || !ktesio_model::in_git(&repo.root)
+        || ktesio_model::git(
+            &repo.root,
+            &["ls-files", "--others", "--exclude-standard", "--", &r.path],
+        )?
+        .trim()
+            != r.path
+        || (ktesio_model::resolve_head(&repo.root)?.is_some()
+            && !ktesio_model::git(&repo.root, &["log", "-1", "--format=%H", "--", &r.path])?
+                .trim()
+                .is_empty())
+    {
+        return Err(Error::usage("record is shared, used, staged or published"));
+    }
+    let draft = store
+        .meta(&key)?
+        .ok_or_else(|| Error::usage("unknown draft origin"))?;
+    if std::fs::read_to_string(&file)? != draft || ktesio_model::render(&r.meta, &r.body) != draft {
+        return Err(Error::usage("record was edited"));
+    }
+    r.meta.paths = paths;
+    let updated = ktesio_model::render(&r.meta, &r.body);
+    ktesio_model::write_in_repo(&repo.root, &r.path, updated.as_bytes())?;
+    store.set_meta(&key, &updated)?;
+    Ok(())
 }
 
 /// A task as an earlier plan of the slice left it.

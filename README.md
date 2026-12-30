@@ -32,6 +32,8 @@ One run, on 27 November 2026. The same two features cost $5.93 with plain Claude
 
 If `ktb record` reports whitespace that would fail `git diff --check`, fix the named body line and resubmit. The check runs before the record is saved.
 
+When you amend task files, `plan` updates untouched generated assumption drafts. Review any scope warnings before verification.
+
 When [replacing a record](https://build.ktesio.dev/docs/records/#superseding), explain the current rule in words people still search for. Check that the answer covers any exceptions.
 
 Tests can keep citing the original intent ID through any number of status changes. If you rewrite the intent's body, [cite its new ID](https://build.ktesio.dev/docs/records/#body) in the tests that cover it.

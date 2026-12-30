@@ -83,6 +83,8 @@ To change one task, send `slice`, `amend: true` and only that task, with its `id
 
 Every other task stays as it is. A field left out or empty keeps its value, so clearing a field takes a full re-plan. A task without an `id` is added at the end. A done task can't be amended. Add a task for the change instead.
 
+When you amend files, a generated assumption that is still an untouched, untracked draft follows the combined files of the tasks that use it. Shared ledgers still stay out. If the record is staged, published, edited, used elsewhere or its origin cannot be checked, read `warn` and review the named record. Preserve its history by superseding it with the corrected scope or settling the question in a decision.
+
 ## Close a slice
 
 A slice is open while it has work left. It is done when its last task is verified, and a re-plan that adds a task opens it again.
