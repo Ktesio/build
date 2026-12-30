@@ -24,7 +24,7 @@ Only after reconciling an interrupted operation, use `ktb verify TASK --acknowle
 A finished receipt with `next: stop` ends automatic retries, even when a different check failed this time. `failed_check` gives the one-based command position and source when available. Compare it with the original `ran` list. The receipt excludes commands and output.
 
 1. Keep the edits and capture `ktb verify TASK --status --json` and the outcome number. The next verification replaces this receipt. Check the original checkout, Git history and any stash named by the run.
-2. Run `ktb workflow inspect TASK --json`. Reconcile any pending operator action first. A dry run grants no authority. Do not acknowledge a finished attempt, reset the plan or commit by hand.
+2. For a local plan with an active intent, run `ktb workflow inspect TASK --json`. Otherwise have the operator reconcile the task and goal first. Reconcile any pending operator action first. A dry run grants no authority. Do not acknowledge a finished attempt, reset the plan or commit by hand.
 3. Request an explicit, time-limited repair of this task with a scope and budget. After an approved edit, inspect the changed snapshot again. Request a new single-use [verification approval](@/docs/workflow.md#approve-and-run-one-action). Without approval, leave the task stopped.
 4. Verify the same task through the runner. Check its new receipt, outcome and commit. Prior outcomes remain in the task history. A new failure can stop again.
 

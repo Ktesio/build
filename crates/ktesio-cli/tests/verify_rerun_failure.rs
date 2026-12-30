@@ -146,10 +146,11 @@ fn a_full_disk_stops_with_the_remedy() {
     let f = failure(&v);
     assert!(f.starts_with("stopped: `echo"), "{f}");
     assert!(
-        f.contains("failed on the machine, not on the code: the disk is full. Free disk space, then run the task again."),
+        f.contains("failed on the machine, not on the code: the disk is full. Free disk space."),
         "{f}"
     );
 
+    assert!(!f.contains("then run the task again"), "{f}");
     let (r, task) = Repo::new(
         "not-disk",
         "commands = [\"echo 'test disk_space_left ... FAILED'; exit 101\"]\n",

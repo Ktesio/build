@@ -109,12 +109,12 @@ impl<'a> Receipt<'a> {
                 self.value["state"] = json!("finished");
                 self.value["pass"] = json!(out.pass);
                 if out.next == "stop" {
-                    self.value["recovery"] = json!(format!(
-                        "Keep the checkout and receipt. Inspect with ktb workflow inspect {} and request a bounded repair and new verification approval on the same task.",
-                        self.task
-                    ));
+                    self.value["recovery"] = json!(
+                        "Keep the checkout and receipt. Have the operator confirm the task and active intent before requesting a bounded repair and fresh verification approval. If there is no active plan, reconcile the scope first."
+                    );
                     // Use a position and source, never persist a command or log.
-                    if let Some((i, ran)) = out.ran.iter().enumerate().find(|(_, r)| !r.ok) {
+                    if let Some(i) = out.failed_command {
+                        let ran = &out.ran[i];
                         let source = if ran.why.starts_with("[[verify.rules]]") {
                             "verify rule"
                         } else if ran.why.starts_with("control ") {

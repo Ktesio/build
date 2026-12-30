@@ -129,6 +129,9 @@ pub struct VerifyOut {
     pub pass: bool,
     /// Commands run, with their result: (command, ok, ms, cached).
     pub ran: Vec<Ran>,
+    /// First blocking command, excluding accepted control warnings.
+    #[serde(skip)]
+    failed_command: Option<usize>,
     /// The failure: a failed command's failure lines (at most 40) and,
     /// when lines were left out, the path of its full log.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -3581,12 +3584,21 @@ fn run_attempt<'a>(
     out.failure = match &hopeless {
         Some(why) => {
             out.next = "stop".into();
-            format!("stopped: {why}, then run the task again.\n{failure}")
+            format!("stopped: {why}.\n{failure}")
         }
         None => failure,
     };
     let mut repo_hint = None;
-    if let Some(r) = out.ran.iter().find(|r| !r.ok).filter(|_| !out.pass) {
+    if !out.pass {
+        out.failed_command = out.ran.iter().position(|r| {
+            !r.ok
+                && !r
+                    .why
+                    .strip_prefix("control ")
+                    .is_some_and(|id| warned.iter().any(|w| w == id))
+        });
+    }
+    if let Some(r) = out.failed_command.map(|i| &out.ran[i]) {
         if !r.failed.is_empty() {
             out.failure
                 .push_str(&format!("\nfailing tests: {}", r.failed.join(", ")));
