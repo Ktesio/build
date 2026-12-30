@@ -27,6 +27,8 @@ Detected commands cover Cargo, npm, pnpm, yarn and bun scripts, pytest when the 
 
 With `require_ac_tests` (on by default), cite each acceptance check in a test as `<intent-id>#ac1`. The number must match exactly. For example, `#ac10` does not cite `ac1`. A `docs` or `chore` task claims its checks in a `Ktesio-Checks` commit trailer instead.
 
+Before repository commands start, `verify` checks the working tree for missing references and reports the missing IDs and relevant changed paths. The assigned check runs first so it can generate test references, even when repository commands run in parallel. A missing reference fails the attempt under the usual retry limits.
+
 After controls finish, `verify` runs one `git grep` for all of the task's checks. If a control removes the only citation for a check, verification fails.
 
 Both `verify` and `status` ignore citations under the four top-level folders `.ktesio/`, `.agents/`, `.claude/` and `.codex/`, even with `GIT_LITERAL_PATHSPECS=1`. Inline tests and scripts count, even under paths listed in `[index] skip`.
