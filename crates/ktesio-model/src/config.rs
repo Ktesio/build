@@ -182,6 +182,8 @@ pub struct Verify {
     /// Commands run in order, in place of the detected ones. Each must
     /// exit 0. One that names `paths` runs only for a change under them.
     pub commands: Vec<Lane>,
+    /// Run all repository lanes without reusing a cached check.
+    pub full: bool,
     /// With no `commands`, run the ones detected from the repo (Cargo, npm,
     /// Python, Go). Off: only task checks, rules and controls run.
     pub detect: bool,
@@ -336,6 +338,7 @@ impl Default for Verify {
     fn default() -> Self {
         Verify {
             commands: Vec::new(),
+            full: false,
             detect: true,
             env: BTreeMap::new(),
             detach: true,

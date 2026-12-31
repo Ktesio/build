@@ -6,7 +6,7 @@
 //! reject lists exactly the commits built on it.
 
 mod attempt;
-pub use attempt::{acknowledge, verification_status};
+pub use attempt::{acknowledge, verification_history, verification_status};
 mod bounded;
 mod check;
 mod citations;
@@ -1178,6 +1178,27 @@ fn reaches_all(path: &str) -> bool {
         )
         || name.contains("-lock.")
         || name.contains(".lock")
+}
+
+// Only the final cache key is persisted. Keep environment values out
+// of receipts, command lines, errors and logs. A longer outer timeout
+// alone must not invalidate a passing command.
+fn environment_key(tree: u64, settings: &ktesio_model::Verify, epoch: &str) -> u64 {
+    let mut vars: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+    for (name, value) in &settings.env {
+        vars.insert(name.into(), value.into());
+    }
+    let mut key = tree.to_le_bytes().to_vec();
+    for (name, value) in vars {
+        for item in [name, value] {
+            key.extend_from_slice(item.as_encoded_bytes());
+            key.push(0);
+        }
+    }
+    key.extend_from_slice(ktesio_model::VERSION.as_bytes());
+    key.push(0);
+    key.extend_from_slice(epoch.as_bytes());
+    xxh3_64(&key)
 }
 
 /// The cache key of check `cmd` on the tree `base` keys; None when the
@@ -2662,7 +2683,14 @@ fn run_attempt<'a>(
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
-    let settings = this_run(&cfg.verify, a.timeout)?;
+    let mut settings = this_run(&cfg.verify, a.timeout)?;
+    // The operator grant has been checked. Mask its one-time ID in both
+    // subprocesses and the effective environment used to key their passes.
+    if std::env::var_os("KTESIO_ACTIVE_ACTION").is_some() {
+        settings
+            .env
+            .insert("KTESIO_ACTIVE_ACTION".into(), String::new());
+    }
     ktesio_model::own_checkout(&repo.root)?;
     // First of all that git is asked: one that can't say what changed ends
     // verify here, before a task is looked up or an attempt counted.
@@ -3006,8 +3034,29 @@ fn run_attempt<'a>(
         planned.is_some() && t.kind == "check" && files.is_empty() && unnamed.is_empty();
 
     // With no git repo there is nothing to tell two trees apart by.
-    let key_base = if in_git {
-        tree_key(repo, head.as_deref(), &all)
+    let full = settings.full || std::env::var_os("KTESIO_RECHECK_ALL").is_some_and(|v| v == "1");
+    if full {
+        // External inputs may have changed without changing any tree key.
+        // Clear all variants before launch, even if the run is interrupted.
+        // A concurrent check can finish after this deletion. Its key
+        // belongs to the old generation, so even a late write stays stale.
+        in_one(store, |s| {
+            s.conn
+                .execute(
+                    "INSERT OR REPLACE INTO meta(k,v) VALUES('verify_epoch',hex(randomblob(16)))",
+                    [],
+                )
+                .map_err(st)?;
+            s.conn.execute("DELETE FROM verify_cache", []).map_err(st)?;
+            Ok(())
+        })?;
+    }
+    let key_base = if in_git && !full {
+        let epoch = store
+            .meta("verify_epoch")
+            .map_err(|e| Error::env(e.to_string()))?
+            .unwrap_or_default();
+        tree_key(repo, head.as_deref(), &all).map(|key| environment_key(key, &settings, &epoch))
     } else {
         None
     };
@@ -3070,7 +3119,7 @@ fn run_attempt<'a>(
         if let Some(i) = v
             .iter()
             .position(|c| c == "cargo test --quiet")
-            .filter(|_| !check_only)
+            .filter(|_| !check_only && !full)
         {
             match run::cargo_scope(&repo.root, &files) {
                 run::CargoScope::Full => {}

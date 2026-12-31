@@ -78,7 +78,10 @@ Commands
                            interactive terminal or single-file HTML dashboard
   ktb share                write this clone's routing outcomes for teammates
   ktb workflow status ID     read a protected execution receipt by action ID
+  ktb workflow attempts TASK  inspect up to 20 verification receipts, newest first
+  ktb workflow progress TASK show outcome evidence, elapsed time and review triggers
   ktb workflow inspect TASK  show the current approval snapshot and blockers
+  ktb workflow readiness TASK ACTION TARGET  check a deployment grant without dispatch
   ktb workflow execute TASK ACTION TARGET  run a scoped, approved action
   ktb tracker choose github|linear|fibery|azdo TARGET
   ktb tracker choose none  remember no external work items

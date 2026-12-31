@@ -96,6 +96,8 @@ The counts of work are held the same way, so a change that does less must lower 
 
 The reply limit is a setting, and no CI job checks it: `recall` cuts its reply to `[budgets] reply` tokens, 2,000 by default.
 
+The workspace release profile optimizes bundled SQLite for size. When changing it, compare startup, indexing, pack and recall on the same fixtures and check the Linux binary size in CI.
+
 ### Kill test
 
 `python3 scripts/chaos.py target/release/ktb` (Unix) runs `sync --full`, `record` and `plan` in a generated repo of 400 records, 120 times in all, and kills each with `kill -9` at a random moment. After every kill `ktb status` and `ktb sync` have to exit 0, every record has to load and the index has to pass SQLite's integrity check; at the end no temp file may be left under `.ktesio/`. A failure prints the command, the delay and the seed: `--seed` repeats the delays, `--runs` sets the count. It takes about 15 seconds, up to a minute on a loaded machine. CI does not run it, since it depends on chance; `crates/ktesio-cli/tests/chaos.rs` runs six rounds of it and checks that it sees damage. Run it when you change how records, plans or the index are written, and before a release.
@@ -143,6 +145,10 @@ For each condition, cost per success divides the cost of **all** attempts by suc
 `eligible` means the result merits review. Require a lower cost per success or fewer median human interventions on the chained task. The host's permission denials are a separate count. To evaluate the intervention criterion, supply independently observed `human_interventions` on every row of a separate analysis copy. Keep the original ledger unchanged.
 
 Verify the ledger's origin, binaries and actual charges separately. The report checks internal consistency. It cannot authenticate a ledger or turn simulated trials into evidence about a paid host. Check [required pack evidence](@/docs/search.md#comparing-planned-packs-under-pressure) before considering any change.
+
+### Replay a stalled task offline
+
+Run `python3 scripts/bench-workflow.py target/release/ktb --baseline /path/to/ktb-0.0.42 --runs 3` on macOS or Linux. Omit the baseline for a candidate smoke test. The script creates disposable repositories, feeds synthetic evidence, checks expired approval handling on the candidate and exercises citation failure, a stopped check, timeout and authorized repair. Compare median time and the individual samples. A zero baseline for repeated work gives no percentage saving. This replay cannot establish production spending or human effort.
 
 ## Releases
 

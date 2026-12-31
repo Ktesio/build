@@ -39,6 +39,42 @@ pub fn verification_status(repo: &Repo, task: &str) -> Result<Value> {
     Ok(v)
 }
 
+fn archive(task: &str, id: &Value) -> Result<String> {
+    let id = id
+        .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .ok_or_else(|| Error::env("invalid attempt ID"))?;
+    Ok(format!("{}-{id}.json", base(task)))
+}
+
+/// The current receipt remains authoritative. Never replay a past action.
+pub fn verification_history(repo: &Repo, task: &str) -> Result<Value> {
+    let mut current = verification_status(repo, task)?;
+    let mut rows = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = current["id"].as_str() {
+        if !seen.insert(id.to_owned()) {
+            return Err(Error::env("cycle in verification history"));
+        }
+        let previous = current["previous"].clone();
+        rows.push(current);
+        if previous.is_null() {
+            break;
+        }
+        if rows.len() == 20 {
+            return Ok(json!({"receipts":rows,"more":true}));
+        }
+        let rel = archive(task, &previous)?;
+        stays_in_repo(&repo.root, &rel)?;
+        current = serde_json::from_slice(&std::fs::read(repo.root.join(rel))?)
+            .map_err(|_| Error::env("invalid prior verification receipt"))?;
+        if current["id"] != previous || current["task"] != task {
+            return Err(Error::env("wrong prior verification receipt"));
+        }
+    }
+    Ok(json!({"receipts":rows,"more":false}))
+}
+
 fn take(repo: &Repo, task: &str) -> Result<FileLock> {
     let path = format!("{}.lock", base(task));
     stays_in_repo(&repo.root, &path)?;
@@ -85,7 +121,8 @@ impl<'a> Receipt<'a> {
         files: &[String],
     ) -> Result<Self> {
         let lock = take(repo, task)?;
-        if let Some(v) = read(repo, task)?
+        let prior = read(repo, task)?;
+        if let Some(v) = &prior
             && v["state"] == "running"
         {
             return Err(Error::usage(format!(
@@ -94,7 +131,20 @@ impl<'a> Receipt<'a> {
             )));
         }
 
-        let value = json!({"files":files,"id":ktesio_model::new_id("try"),"task":task,"commit":commit,"head":head,"state":"running","safe_to_retry":false,"next":"poll ktb verify --status"});
+        let mut value = json!({"files":files,"id":ktesio_model::new_id("try"),"task":task,"commit":commit,"head":head,"state":"running","safe_to_retry":false,"next":"poll ktb verify --status"});
+        if let Some(old) = prior {
+            let path = archive(task, &old["id"])?;
+            stays_in_repo(&repo.root, &path)?;
+            match std::fs::read(repo.root.join(&path)) {
+                Ok(data) if serde_json::from_slice::<Value>(&data).ok() == Some(old.clone()) => {}
+                Ok(_) => return Err(Error::env("verification history collision")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    write_in_repo(&repo.root, &path, old.to_string().as_bytes())?
+                }
+                Err(e) => return Err(e.into()),
+            }
+            value["previous"] = old["id"].clone();
+        }
         save(repo, task, &value)?;
         Ok(Self {
             repo,
@@ -108,6 +158,18 @@ impl<'a> Receipt<'a> {
             Ok(out) => {
                 self.value["state"] = json!("finished");
                 self.value["pass"] = json!(out.pass);
+                self.value["duration_ms"] = json!(out.ms);
+                self.value["reused"] = json!(out.ran.iter().filter(|r| r.cached).count());
+                if !out.pass {
+                    self.value["failure_kind"] =
+                        json!(match out.failed_command.map(|i| &out.ran[i]) {
+                            Some(r) if r.timeout => "timeout",
+                            Some(r) if r.infra => "infrastructure",
+                            Some(_) => "check",
+                            None if out.next == "pause" => "pause",
+                            None => "verification",
+                        });
+                }
                 if out.next == "stop" {
                     self.value["recovery"] = json!(
                         "Keep the checkout and receipt. Have the operator confirm the task and active intent before requesting a bounded repair and fresh verification approval. If there is no active plan, reconcile the scope first."
