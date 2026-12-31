@@ -58,7 +58,7 @@ Resolve applicable questions before executing. A question limited to unrelated f
 
 Run `ktb workflow progress TASK --json` before spending or retrying. Check `state`, `reasons`, `idle_s` and the next proof. The clock starts at the earliest local plan for the intent. A new task, passing check or merge alone never resets it. Ktesio Build evaluates progress on demand and again before controlled dispatch. It has no background timer. Direct CLI work outside controlled execution needs a person to act on the report.
 
-An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. Replace INTENT with the intent ID. Use Unix seconds, ordered events and distinct shareable evidence IDs. For example, an exchange has reached sign-in but has yet to return a reply.
+An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. Replace INTENT with the ID in `progress.ledger`. Status changes retain the original ID and token spend. A rewritten goal has its own ledger. Use Unix seconds, ordered events and distinct shareable evidence IDs. For example, an exchange has reached sign-in but has yet to return a reply.
 
 ```json
 {
@@ -74,13 +74,13 @@ An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. 
 }
 ```
 
-Only a `proof` at a strictly higher positive stage resets the clock and counts. Record misses as `attempt` at or below the last proven stage (default 0). Successful controlled merges are counted automatically in `merges-INTENT.json`. Use the same approval ID when recording one as a prerequisite. Record work outside the runner yourself. Keep one condition per intent and carry its history across handoffs.
+Only a `proof` at a strictly higher positive stage resets the clock and counts. Record a miss as `attempt`. It counts even if it reports an unproven higher stage. Successful controlled merges are counted automatically in `merges-INTENT.json`. Use the same approval ID when recording one as a prerequisite. Record work outside the runner yourself. Keep one condition per intent and carry its history across handoffs.
 
 Defaults give a warning at 30 minutes and require review at 90 minutes, two misses or two prerequisites since the last advance. At `review`, pause discretionary work. To proceed once, include a `review` object in a fresh grant. Supply nonempty `diagnostic`, `investment`, `defer`, `cost` and `decision` strings and positive `estimated_seconds`. Describe the smallest test, the larger investment, the option to defer and the choice approved. Reinspect after changes. Rollback, confirmation and completion retain their ordinary checks.
 
 ### Estimate time and account for spend
 
-`forecast` shows the median and 90th percentile of up to 20 recent timed task attempts. With none, it uses successful project samples. Missing estimates are null. Compare whole attempts to the configured per-command timeout as a warning only. Check individual deadlines, available CPUs and one-minute load when available. Allow time for cleanup.
+`forecast` shows the median and 90th percentile of up to 20 recent timed task attempts. For hosted work it reads verification receipts to exclude worker runtime. With no task samples it uses successful project samples without a recorded host. `usage.unknown_durations` counts hosted attempts missing timing evidence. Totals exclude them. Missing estimates are null. Compare whole attempts to the configured per-command timeout as a warning only. Check individual deadlines, available CPUs and one-minute load when available. Allow time for cleanup.
 
 `usage` separates verification time, its retry portion, reported and estimated tokens. Reported entries of a million tokens or more are flagged and excluded from the total. An optional `costs` member of the outcome file can include these fields.
 
@@ -93,7 +93,7 @@ Defaults give a warning at 30 minutes and require review at 90 minutes, two miss
 }
 ```
 
-Amounts are integer millionths of a US dollar. Enforce live limits in the runner. After a metered action, reconcile actual totals and set `costs.reconciled` to the approval ID in `progress.last_metered` before another discretionary grant. Ktesio Build saves this ID in `metered-INTENT.json`. Live projections and the cleanup reserve must also cover the readiness estimate. Missing amounts stay unknown. A limit with unknown spend or projection, overflow or insufficient room after cleanup puts discretionary work on `budget_hold` even with a review. Mark `accepted` only with evidence of the full condition. Until then cost per acceptance is null. Use `ci`, `human_wait` or `prerequisite` intervals. Combined elapsed time counts overlap once, approximating local intervals from the recorded time and duration.
+Amounts are integer millionths of a US dollar. Enforce live limits in the runner. After a metered action, reconcile actual totals and set `costs.reconciled` to the approval ID in `progress.last_metered` before another discretionary grant. Ktesio Build saves this ID in `metered-INTENT.json`. Live projections and the cleanup reserve must also cover the readiness estimate. Missing amounts stay unknown. Supply an explicit cleanup reserve, even when zero. A limit with unknown spend or projection, overflow or insufficient room after cleanup puts discretionary work on `budget_hold` even with a review. Mark `accepted` only with evidence of the full condition. Until then cost per acceptance is null. Use `ci`, `human_wait` or `prerequisite` intervals. Combined elapsed time counts overlap once, approximating local intervals from the recorded time and duration.
 
 ## Approve and run one action
 

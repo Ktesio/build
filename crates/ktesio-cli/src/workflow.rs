@@ -356,7 +356,7 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     }
     let branch = ktesio_model::read_branch_native(&repo.root);
     let receipt = ktesio_verify::verification_status(repo, id)?;
-    let progress = progress::snapshot(repo, store, &task, &intent.body)?;
+    let progress = progress::snapshot(repo, store, &task, &intent.body, &aliases)?;
     Ok(
         json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"path_reviews":path_reviews,"staged":staged,"questions":questions,"progress":progress,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
     )
@@ -639,14 +639,27 @@ fn execute(
         ));
     }
     progress::guard(&snapshot, action, g.review.as_ref())?;
-    let budget = dir.join(format!("spent-{}", t.intent));
-    let spent = match fs::read_to_string(&budget) {
-        Ok(v) => v
-            .parse::<u64>()
-            .map_err(|_| Error::env("invalid spend ledger"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(e.into()),
-    };
+    let ledger = snapshot["progress"]["ledger"].as_str().unwrap();
+    // Older versions spent against the then-current ID. Sum all buckets
+    // but write only the original one, so an upgrade cannot reset spend.
+    let budget = dir.join(format!("spent-{ledger}"));
+    let (mut original, mut spent) = (0u64, 0u64);
+    for alias in snapshot["progress"]["aliases"].as_array().unwrap() {
+        let key = alias.as_str().unwrap();
+        let amount = match fs::read_to_string(dir.join(format!("spent-{key}"))) {
+            Ok(v) => v
+                .parse::<u64>()
+                .map_err(|_| Error::env("invalid spend ledger"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e.into()),
+        };
+        if key == ledger {
+            original = amount;
+        }
+        spent = spent
+            .checked_add(amount)
+            .ok_or_else(|| Error::usage("budget overflow"))?;
+    }
     let next = spent
         .checked_add(g.tokens)
         .ok_or_else(|| Error::usage("budget overflow"))?;
@@ -677,13 +690,7 @@ fn execute(
     )?;
     file.sync_all()?;
     ktesio_model::write_atomic(&pending, g.id.as_bytes())?;
-    ktesio_model::write_atomic(&budget, next.to_string().as_bytes())?;
-    if !snapshot["progress"]["costs"]["limit_usd_micro"].is_null() {
-        ktesio_model::write_atomic(
-            &dir.join(format!("metered-{}.json", t.intent)),
-            json!(g.id).to_string().as_bytes(),
-        )?;
-    }
+    ktesio_model::write_atomic(&budget, (original + g.tokens).to_string().as_bytes())?;
     let at = now();
     if matches!(action, "deploy" | "deploy-local" | "merge" | "publish")
         && readiness(&g, &snapshot, action, target, at)["ready"] != true
@@ -696,7 +703,17 @@ fn execute(
     if timeout == 0 {
         return Err(Error::usage("approval expired before dispatch"));
     }
-    let result = invoke(repo, "execute", &input, timeout)?;
+    progress::guard(&snapshot, action, g.review.as_ref())?;
+    // The operator repeats inspection before doing any work. Preserve the
+    // approved snapshot until the runner returns, including on runner error.
+    let response = invoke(repo, "execute", &input, timeout);
+    if !snapshot["progress"]["costs"]["limit_usd_micro"].is_null() {
+        ktesio_model::write_atomic(
+            &dir.join(format!("metered-{ledger}.json")),
+            json!(g.id).to_string().as_bytes(),
+        )?;
+    }
+    let result = response?;
     if result["id"] != g.id
         || result["action"] != action
         || result["target"] != target
@@ -722,7 +739,7 @@ fn execute(
         }
     }
     if action == "merge" {
-        progress::merged(&dir, repo, &t.intent, &g.id)?;
+        progress::merged(&dir, repo, ledger, &g.id)?;
     }
     let event = match action {
         "plan" => "planned",
@@ -788,7 +805,7 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
     let current = snapshot(&repo, &store, task, &q)?;
     let out = match args {
         [verb, _] if verb == "inspect" => current,
-        [verb, _] if verb == "progress" => progress::preview(&store, &cfg, &current)?,
+        [verb, _] if verb == "progress" => progress::preview(&repo, &store, &cfg, &current)?,
         [verb, _, action, target] if verb == "readiness" => readiness(
             &approval(&control(&repo)?)?,
             &current,

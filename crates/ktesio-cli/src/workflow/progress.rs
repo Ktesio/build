@@ -84,9 +84,11 @@ pub(super) fn snapshot(
     store: &ktesio_store::Store,
     task: &ktesio_guard::Task,
     body: &str,
+    aliases: &[String],
 ) -> Result<Value> {
-    let id = &task.intent;
-    if !ktesio_model::valid_id(id) {
+    // All status-only moves keep the original intent's operator evidence.
+    let id = aliases.last().unwrap_or(&task.intent);
+    if !aliases.iter().all(|a| ktesio_model::valid_id(a)) {
         return Err(Error::usage("invalid outcome intent"));
     }
     let e: Evidence = read(repo, &format!("outcome-{id}.json"))?;
@@ -94,9 +96,11 @@ pub(super) fn snapshot(
     let unreconciled = e.costs.reconciled != last_charge;
     let planned: u64 = store
         .conn
-        .query_row("SELECT MIN(at) FROM slices WHERE intent=?1", [id], |r| {
-            r.get::<_, i64>(0).map(|v| v.max(0) as u64)
-        })
+        .query_row(
+            "SELECT MIN(at) FROM slices WHERE intent IN (SELECT value FROM json_each(?1))",
+            [json!(aliases).to_string()],
+            |r| r.get::<_, i64>(0).map(|v| v.max(0) as u64),
+        )
         .map_err(|e| Error::env(e.to_string()))?;
     let start = e.started_at.unwrap_or(planned);
     let (warn, pause, limit) = (
@@ -145,11 +149,9 @@ pub(super) fn snapshot(
                 misses = 0;
                 prerequisites = 0;
             }
-            Kind::Attempt => {
-                if event.stage <= high {
-                    misses += 1;
-                }
-            }
+            // Only proof advances an outcome. A claim of reaching a higher
+            // stage without evidence must never suppress review.
+            Kind::Attempt => misses += 1,
             Kind::Prerequisite => prerequisites += 1,
         }
     }
@@ -169,7 +171,7 @@ pub(super) fn snapshot(
         e.next_proof.trim()
     };
     Ok(
-        json!({"last_metered":last_charge,"cost_blocked":unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
+        json!({"ledger":id,"aliases":aliases,"last_metered":last_charge,"cost_blocked":unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
         "prerequisites":prerequisites,"misses":misses,"review_after":limit,
         "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next}),
     )
@@ -235,7 +237,7 @@ struct Costs {
     infrastructure_usd_micro: Option<u64>,
     next_usd_micro: Option<u64>,
     limit_usd_micro: Option<u64>,
-    cleanup_usd_micro: u64,
+    cleanup_usd_micro: Option<u64>,
     accepted: bool,
     intervals: Vec<Interval>,
 }
@@ -255,7 +257,7 @@ impl Costs {
     fn blocked(&self) -> bool {
         self.limit_usd_micro.is_some_and(|limit| {
             self.total()
-                .and_then(|v| v.checked_add(self.cleanup_usd_micro))
+                .and_then(|v| v.checked_add(self.cleanup_usd_micro?))
                 .is_none_or(|v| v >= limit || self.next_usd_micro.is_none_or(|n| n > limit - v))
         })
     }
@@ -296,6 +298,7 @@ fn capacity() -> Value {
 }
 
 pub(super) fn preview(
+    repo: &Repo,
     store: &ktesio_store::Store,
     cfg: &ktesio_model::Config,
     s: &Value,
@@ -316,19 +319,41 @@ pub(super) fn preview(
         external[kind] = json!(duration(intervals));
     }
     let id = s["task"]["id"].as_str().unwrap();
-    let intent = s["task"]["intent"].as_str().unwrap();
+    let aliases = s["progress"]["aliases"].to_string();
+    let mut timings = std::collections::BTreeMap::new();
+    let mut unknown_times = 0u64;
     let mut samples = vec![];
     let (mut retry, mut measured, mut estimated, mut suspect, mut verify) =
         (0u64, 0u64, 0u64, 0, 0u64);
     let db = |e: ktesio_store::rusqlite::Error| Error::env(e.to_string());
-    let mut q=store.conn.prepare("SELECT o.task,o.at,o.ms,o.tokens,o.estimated,o.retries FROM outcomes o JOIN slices sl ON sl.id=o.slice WHERE sl.intent=?1 AND o.planning=0 ORDER BY o.id DESC").map_err(db)?;
-    let mut rows = q.query([intent]).map_err(db)?;
+    let mut q=store.conn.prepare("SELECT o.task,o.at,o.ms,o.tokens,o.estimated,o.retries,o.host,o.id FROM outcomes o JOIN slices sl ON sl.id=o.slice WHERE sl.intent IN (SELECT value FROM json_each(?1)) AND o.planning=0 ORDER BY o.id DESC").map_err(db)?;
+    let mut rows = q.query([aliases]).map_err(db)?;
     while let Some(r) = rows.next().map_err(db)? {
         let number = |i| r.get::<_, i64>(i).map(|n| n.max(0) as u64).map_err(db);
         let end = number(1)?.saturating_mul(1000);
-        let ms = number(2)?;
+        let task = r.get::<_, String>(0).map_err(db)?;
+        // A host can supply worker time in outcomes.ms. Use the independent
+        // verification receipt for hosted work, never the worker duration.
+        let ms = if r.get::<_, String>(6).map_err(db)?.is_empty() {
+            number(2)?
+        } else {
+            if !timings.contains_key(&task) {
+                let history = ktesio_verify::verification_history(repo, &task)?;
+                let times: std::collections::BTreeMap<_, _> = history["receipts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| Some((v["outcome"].as_u64()?, v["duration_ms"].as_u64()?)))
+                    .collect();
+                timings.insert(task.clone(), times);
+            }
+            timings[&task].get(&number(7)?).copied().unwrap_or_else(|| {
+                unknown_times += 1;
+                0
+            })
+        };
         let tokens = number(3)?;
-        if ms > 0 && r.get::<_, String>(0).map_err(db)? == id && samples.len() < 20 {
+        if ms > 0 && task == id && samples.len() < 20 {
             samples.push(ms)
         }
         ranges.push((end.saturating_sub(ms), end));
@@ -347,7 +372,7 @@ pub(super) fn preview(
     let mut source = "task";
     if samples.is_empty() {
         source = "project";
-        let mut history=store.conn.prepare("SELECT ms FROM outcomes WHERE planning=0 AND pass=1 AND ms>0 ORDER BY id DESC LIMIT 20").map_err(db)?;
+        let mut history=store.conn.prepare("SELECT ms FROM outcomes WHERE planning=0 AND host='' AND pass=1 AND ms>0 ORDER BY id DESC LIMIT 20").map_err(db)?;
         for row in history.query_map([], |r| r.get::<_, i64>(0)).map_err(db)? {
             samples.push(row.map_err(db)? as u64);
         }
@@ -364,9 +389,9 @@ pub(super) fn preview(
     report["forecast"] = json!({"source":source,"samples":samples.len(),"median_ms":percentile(50),"p90_ms":percentile(90),
         "command_timeout_s":deadline,"check_deadlines":risk,"capacity":capacity,
         "suggestion":if capacity["high_load"]==true {"Wait for capacity or isolate the job. Keep individual deadlines."}else if risk{"Compare individual command budgets with recent attempt times before starting."}else if samples.is_empty(){"No verification timing history."}else{"Check available time against the recent attempts."}});
-    report["usage"] = json!({"verify_ms":verify,"retry_ms":retry,"interval_ms":external,"combined_elapsed_ms":duration(ranges),
+    report["usage"] = json!({"unknown_durations":unknown_times,"verify_ms":verify,"retry_ms":retry,"interval_ms":external,"combined_elapsed_ms":duration(ranges),
         "reported_tokens":measured,"estimated_tokens":estimated,"suspect_token_entries":suspect,
         "total_usd_micro":costs.total(),"per_accepted_usd_micro":if costs.accepted{costs.total()}else{None},
-        "remaining_usd_micro":costs.limit_usd_micro.zip(costs.total()).map(|(l,t)|l.saturating_sub(t).saturating_sub(costs.cleanup_usd_micro))});
+        "remaining_usd_micro":costs.limit_usd_micro.zip(costs.total()).zip(costs.cleanup_usd_micro).map(|((l,t),c)|l.saturating_sub(t).saturating_sub(c))});
     Ok(report)
 }

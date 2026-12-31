@@ -29,7 +29,7 @@ fn action_requires_scope_review_after_two_misses() {
     records(
         &r,
         &t,
-        json!({"started_at":now-2400,"condition":"wake twice","next_proof":"exchange","events":[{"kind":"proof","at":now-2300,"id":"auth","stage":1},{"kind":"attempt","at":now-40,"id":"a"},{"kind":"attempt","at":now-30,"id":"b"}]}),
+        json!({"started_at":now-2400,"condition":"wake twice","next_proof":"exchange","events":[{"kind":"proof","at":now-2300,"id":"auth","stage":1},{"kind":"attempt","at":now-40,"id":"a","stage":2},{"kind":"attempt","at":now-30,"id":"b","stage":2}]}),
     );
     let p = r.ok(&["workflow", "progress", &t], "");
     assert_eq!(p["state"], "review");
@@ -99,6 +99,13 @@ fn preview_deduplicates_intervals_and_reserves_cleanup() {
             .status
             .success()
     );
+    let mut missing = e.clone();
+    missing["costs"]["cleanup_usd_micro"] = Value::Null;
+    records(&r, &t, missing);
+    assert_eq!(
+        r.ok(&["workflow", "progress", &t], "")["state"],
+        "budget_hold"
+    );
     e["costs"]["model_usd_micro"] = Value::Null;
     records(&r, &t, e);
     let p = r.ok(&["workflow", "progress", &t], "");
@@ -129,6 +136,36 @@ fn metered_grants_require_reconciliation_before_more_spending() {
     r.ok(&run, "");
 }
 
+#[test]
+fn metered_verification_reinspects_before_dispatch_and_follows_the_status_move() {
+    let r = Repo::new("metered-status");
+    r.put("ktesio.toml","[index]\nmodel='off'\n[[status]]\nname='working'\nactive=true\non={built='review'}\n[[status]]\nname='review'\nnext=false\n[[status]]\nname='done'\ndone=true\n");
+    r.put(".ktesio/intents/int-b00001.md","+++\nid = \"int-b00001\"\nkind = \"intent\"\ntitle = \"Metered\"\ncreated = \"2026-01-01\"\ntags = [\"status-working\"]\n+++\n\nCheck the result.\nac1: it works\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "fixture"]);
+    r.ok(&["tracker", "choose", "none"], "");
+    let plan = r.plan(json!({"intent":"int-b00001","tasks":[{"goal":"Add test","files":["tests/b.rs"],"acs":["ac1"],"check":"git status --short"}]}));
+    let t = plan["tasks"][0]["id"].as_str().unwrap();
+    r.operator(
+        "runner",
+        include_str!("../../../scripts/controlled-runner.py"),
+    );
+    r.operator("policy.json",&json!({"root":r.root(),"ktb":env!("CARGO_BIN_EXE_ktb"),"actions":{"verify":{"staging":["verify"]}},"trusted_disposable_fixture":true}).to_string());
+    r.put("tests/b.rs", "// int-b00001#ac1\n");
+    records(
+        &r,
+        t,
+        json!({"costs":{"limit_usd_micro":100,"model_usd_micro":5,"infrastructure_usd_micro":1,"next_usd_micro":3,"cleanup_usd_micro":0}}),
+    );
+    r.grant(t, "verify", "metered");
+    r.ok(&["workflow", "execute", t, "verify", "staging"], "");
+    let p = r.ok(&["workflow", "progress", t], "");
+    assert_ne!(p["intent"], "int-b00001", "{p}");
+    assert_eq!(p["progress"]["ledger"], "int-b00001");
+    assert_eq!(p["progress"]["last_metered"], "metered");
+    assert_eq!(p["state"], "budget_hold");
+}
+
 // int-act5c8#ac3
 #[test]
 fn retry_resumes_passes_and_preserves_receipts() {
@@ -150,6 +187,27 @@ fn retry_resumes_passes_and_preserves_receipts() {
     assert_eq!(h["receipts"][0]["reused"], 2);
     let p = r.ok(&["workflow", "progress", &t], "");
     assert!(p["forecast"]["samples"].as_u64().unwrap() >= 1);
+    // Hosted outcomes report worker time. Only the receipt times verification.
+    let conn =
+        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    conn.execute(
+        "UPDATE outcomes SET host='fixture',ms=9999999 WHERE task=?1",
+        [&t],
+    )
+    .unwrap();
+    drop(conn);
+    let p = r.ok(&["workflow", "progress", &t], "");
+    assert_eq!(p["usage"]["unknown_durations"], 0);
+    assert_eq!(
+        p["usage"]["verify_ms"].as_u64().unwrap(),
+        h["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["duration_ms"].as_u64().unwrap())
+            .sum::<u64>()
+    );
+    assert!(p["forecast"]["p90_ms"].as_u64().unwrap() < 9999999);
     assert_eq!(
         std::fs::read_to_string(r.root().join(".git/count")).unwrap(),
         "check\n"
@@ -179,19 +237,50 @@ fn full_verification_runs_even_unaffected_lanes_and_ignores_cache() {
 }
 
 #[test]
-fn environment_change_invalidates_a_pass_without_recording_the_value() {
-    let r = Repo::new("repair-environment");
+fn forced_failure_invalidates_the_earlier_pass() {
+    let r = Repo::new("forced-failure");
     r.put(
         "ktesio.toml",
-        "[index]\nmodel='off'\n[verify]\ncommands=['echo ran >> .git/count']\n",
+        "[index]\nmodel='off'\n[verify]\ncommands=['test ! -f .git/broken']\n",
     );
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "fixture"]);
     r.put("src/x.rs", "pub fn changed() {}");
-    for (value, cached) in [
-        ("fixture-a", false),
-        ("fixture-a", true),
-        ("fixture-b", false),
+    let run = |full| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ktb"));
+        c.env_clear()
+            .env("HOME", r.root().parent().unwrap().join("home"))
+            .env("KTESIO_APPS_DIR", r.root().parent().unwrap().join("apps"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .current_dir(r.root())
+            .args(["verify", "test files", "--json"]);
+        if full {
+            c.env("KTESIO_RECHECK_ALL", "1");
+        }
+        let out = c.output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(run(false)["pass"], true);
+    r.put(".git/broken", "true");
+    assert_eq!(run(true)["pass"], false);
+    assert_eq!(run(false)["pass"], false);
+}
+
+#[test]
+fn environment_change_invalidates_a_pass_without_recording_the_value() {
+    let r = Repo::new("repair-environment");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel='off'\n[verify]\ncommands=['test -z \"$KTESIO_ACTIVE_ACTION\" && echo ran >> .git/count']\n",
+    );
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "fixture"]);
+    r.put("src/x.rs", "pub fn changed() {}");
+    for (value, action, cached) in [
+        ("fixture-a", "one", false),
+        ("fixture-a", "two", true),
+        ("fixture-b", "three", false),
     ] {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ktb"));
         c.env_clear()
@@ -200,6 +289,7 @@ fn environment_change_invalidates_a_pass_without_recording_the_value() {
             .env("KTESIO_NO_UPDATE_CHECK", "1")
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("FIXTURE_INPUT", value)
+            .env("KTESIO_ACTIVE_ACTION", action)
             .current_dir(r.root())
             .args(["verify", "test files", "--json"]);
         let out = c.output().unwrap();

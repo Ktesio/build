@@ -2681,7 +2681,14 @@ fn run_attempt<'a>(
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
     // Before anything runs, so a bad value is refused with nothing done.
-    let settings = this_run(&cfg.verify, a.timeout)?;
+    let mut settings = this_run(&cfg.verify, a.timeout)?;
+    // The operator grant has been checked. Mask its one-time ID in both
+    // subprocesses and the effective environment used to key their passes.
+    if std::env::var_os("KTESIO_ACTIVE_ACTION").is_some() {
+        settings
+            .env
+            .insert("KTESIO_ACTIVE_ACTION".into(), String::new());
+    }
     ktesio_model::own_checkout(&repo.root)?;
     // First of all that git is asked: one that can't say what changed ends
     // verify here, before a task is looked up or an attempt counted.
@@ -3026,6 +3033,14 @@ fn run_attempt<'a>(
 
     // With no git repo there is nothing to tell two trees apart by.
     let full = settings.full || std::env::var_os("KTESIO_RECHECK_ALL").is_some_and(|v| v == "1");
+    if full {
+        // External inputs may have changed without changing any tree key.
+        // Clear all variants before launch, even if the run is interrupted.
+        store
+            .conn
+            .execute("DELETE FROM verify_cache", [])
+            .map_err(|e| Error::env(e.to_string()))?;
+    }
     let key_base = if in_git && !full {
         tree_key(repo, head.as_deref(), &all).map(|key| environment_key(key, &settings))
     } else {

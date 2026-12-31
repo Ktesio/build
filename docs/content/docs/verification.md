@@ -51,7 +51,7 @@ Before anything runs, verify stops in three cases:
 
 After the checks pass, a commit held over changes it would leave out also answers `pause`. See [What a commit holds](#what-a-commit-holds).
 
-To force all repository lanes on an ordinary code change, set `full = true` under `[verify]` or run with `KTESIO_RECHECK_ALL=1`. This disables cached passes and automatic Cargo package narrowing. Records-only handling, mandatory checks and commit rules still apply. Use this when tools or inputs outside Git change, and compare with a full run before narrowing a lane.
+To force all repository lanes on an ordinary code change, set `full = true` under `[verify]` or run with `KTESIO_RECHECK_ALL=1`. This clears all previous passes from the local check cache before running and disables cache reuse and automatic Cargo package narrowing. Checks under a controlled grant see an empty `KTESIO_ACTIVE_ACTION` value so a fresh approval alone does not invalidate a pass. Records-only handling, mandatory checks and commit rules still apply. Use this when tools or inputs outside Git change, and compare with a full run before narrowing a lane.
 
 ## What a command's paths leave out
 
