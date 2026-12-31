@@ -57,3 +57,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Keep the release binary under the Linux size ceiling (dec-87434f).
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
