@@ -20,6 +20,12 @@ Start with `ktb-workflow`. At entry, handoff, branch switch, pivot and before wr
 
 Read prior answers before grouping the [remaining choices](@/docs/planning.md#the-card). Keep unanswered choices open. Stop dependent work until the user decides. Explain blockers with the impact, responsible person and smallest safe next step.
 
+## Tracker, operator runner and CI
+
+A tracker such as GitHub Issues stores the plan and its progress. The operator runner is a program in a trusted environment that performs an approved action against a specific checkout. A CI runner such as Blacksmith provides a machine for a workflow job. Choosing a tracker does not install either runner.
+
+For example, the operator can approve one verification on the reviewed snapshot. If a file changes before dispatch, the runner refuses the stale approval. A successful verification returns a commit receipt. Publishing that commit requires a separate approval.
+
 ## Set up the execution boundary
 
 All hosts can plan and review. Restrict the agent to read-only access to the project and withhold unrestricted shells, write tools and credentials from it and its delegates. Use a separate trusted account or isolated job to hold the checkout used for writes. Expose only approved operations through that boundary. A checkout alone cannot restrict another process that already has permission to edit files or deploy.

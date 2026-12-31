@@ -2,6 +2,21 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.42] - 2026-12-31
+
+**Upgrading from 0.0.41** — Run `ktb update`, or update your mise pin to `0.0.42` and run `mise install`. Run `ktb init`, review the generated changes, run `ktb sync` and restart agent sessions.
+
+### Verification
+
+- Missing acceptance references now fail after the assigned task check and before repository commands. The final reference check still runs after controls. (#444)
+- Inspect a stopped attempt with `ktb verify TASK --status`. Receipts identify the blocking check when available. Previews preserve the stop. Ask for a bounded repair on the same task and a new verification approval. (#447)
+
+### Planning and workflow
+
+- Amending task files updates untouched generated assumption drafts across dependent tasks. Used, published or manually edited records keep their history. Check `warn` for reconciliation guidance. (#448)
+- `ktb workflow inspect TASK` lists changed links and their targets. Execution stays blocked until the operator reconciles the changes. (#445)
+- Inspection identifies applicable global, intent and path questions and explains why each one blocks the task. Unrelated paths no longer block independent work. (#446)
+
 ## [0.0.41] - 2026-12-26
 
 **Upgrading from 0.0.40** — Run `ktb update`. With mise, change the pin to `0.0.41` and run `mise install` instead. In each project, run `ktb init`, review the refreshed files, then run `ktb sync` and restart agent sessions. Check the installation with `ktb doctor --json`.
@@ -770,6 +785,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.42]: https://github.com/Ktesio/build/releases/tag/v0.0.42
 [0.0.41]: https://github.com/Ktesio/build/releases/tag/v0.0.41
 [0.0.40]: https://github.com/Ktesio/build/releases/tag/v0.0.40
 [0.0.39]: https://github.com/Ktesio/build/releases/tag/v0.0.39
