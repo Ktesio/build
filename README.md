@@ -36,6 +36,8 @@ When [replacing a record](https://build.ktesio.dev/docs/records/#superseding), e
 
 Tests can keep citing the original intent ID through any number of status changes. If you rewrite the intent's body, [cite its new ID](https://build.ktesio.dev/docs/records/#body) in the tests that cover it.
 
+Use `ktb workflow inspect TASK --json` to see which questions block the task and why. A matching path, an intent link or a global question can put work on hold.
+
 Start with [controlled workflows](https://build.ktesio.dev/docs/workflow/) for a new project, an existing checkout, a pivot, engineering, design or copy. Choose GitHub Issues, Linear, Fibery, Azure DevOps or none with `ktb tracker choose`. This puts execution behind an operator-provided runner. Configure it before switching an existing project. Read [work item recovery](https://build.ktesio.dev/docs/work-items/) for the queue and provider guides. After a lost verification reply use `ktb verify TASK --status` before retrying.
 
 Review changed links and their targets in `ktb workflow inspect TASK --json` under `path_reviews`. Execution stays blocked until the operator reconciles them.

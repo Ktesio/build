@@ -147,6 +147,35 @@ struct Research {
     stop: String,
 }
 
+// Both scopes include descendants. Compare components until one prefix
+// ends or a recursive wildcard can consume the rest of the other prefix.
+fn scopes_overlap(a: &str, b: &str) -> bool {
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|s| !s.is_empty() && *s != ".")
+    }
+    for (x, y) in parts(a).zip(parts(b)) {
+        if x == "**" || y == "**" {
+            return true;
+        }
+        let matches = match (x.split_once('*'), y.split_once('*')) {
+            // The fixed prefixes and suffixes must agree. Any intervening
+            // literal fragments can be concatenated inside the wildcards.
+            (Some((px, tx)), Some((py, ty))) => {
+                let sx = tx.rsplit('*').next().unwrap();
+                let sy = ty.rsplit('*').next().unwrap();
+                (px.starts_with(py) || py.starts_with(px)) && (sx.ends_with(sy) || sy.ends_with(sx))
+            }
+            (Some(_), None) => ktesio_model::path_matches(x, y),
+            (None, Some(_)) => ktesio_model::path_matches(y, x),
+            (None, None) => x == y,
+        };
+        if !matches {
+            return false;
+        }
+    }
+    true
+}
+
 fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Result<Value> {
     let task = ktesio_guard::task(store, id)?
         .ok_or_else(|| Error::usage("unknown task; re-plan in the active checkout"))?;
@@ -156,31 +185,86 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     }
     let superseded: std::collections::BTreeSet<_> =
         records.iter().flat_map(|r| &r.meta.supersedes).collect();
-    if task.intent.is_empty()
-        || superseded.contains(&task.intent)
-        || !records
-            .iter()
-            .any(|r| r.meta.id == task.intent && r.meta.kind == Kind::Intent)
-    {
+    let Some(intent) = records.iter().find(|r| {
+        !task.intent.is_empty()
+            && r.meta.id == task.intent
+            && r.meta.kind == Kind::Intent
+            && !superseded.contains(&task.intent)
+    }) else {
         return Err(Error::usage(
             "missing or superseded goal; sync and re-plan before acting",
         ));
-    }
+    };
     let mut inputs = Vec::new();
     let mut blockers = Vec::new();
+    let mut questions = ktesio_guard::pending(store, &task.slice)?
+        .into_iter()
+        .map(|call| json!(call))
+        .collect::<Vec<_>>();
+    let aliases = ktesio_model::status_aliases(&records, &task.intent);
+    let changes = ktesio_verify::changes(repo)?;
     for r in &records {
-        if superseded.contains(&r.meta.id) {
+        let q = &r.meta;
+        if superseded.contains(&q.id) {
             continue;
         }
-        if r.meta.kind == Kind::Question
-            && (r.meta.links.is_empty() || r.meta.links.iter().any(|l| l.ends_with(&task.intent)))
-        {
-            blockers.push(r.meta.id.clone());
+        inputs.push(q.id.as_str());
+        if q.kind != Kind::Question {
+            continue;
         }
-        inputs.push(r.meta.id.as_str());
+        let linked = q.links.iter().any(|link| {
+            link.split_once(':')
+                .is_some_and(|(_, id)| aliases.iter().any(|a| a == id))
+        }) || intent
+            .meta
+            .links
+            .iter()
+            .any(|link| link.split_once(':').is_some_and(|(_, id)| id == q.id));
+        let (reason, path) = if linked {
+            ("intent", None)
+        } else if q.links.is_empty() && q.paths.is_empty() {
+            ("global", None)
+        } else if let Some(path) = task
+            .files
+            .iter()
+            .find(|file| {
+                let name = file.trim_start_matches("./");
+                let concrete = !name.contains('*')
+                    && stays_in_repo(&repo.root, name).is_ok()
+                    && repo
+                        .root
+                        .join(name)
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file());
+                q.paths.iter().any(|p| {
+                    if concrete {
+                        ktesio_model::path_matches(p.trim_start_matches("./"), name)
+                    } else {
+                        scopes_overlap(p, name)
+                    }
+                })
+            })
+            .or_else(|| {
+                changes
+                    .dirty
+                    .iter()
+                    .filter(|file| {
+                        q.paths
+                            .iter()
+                            .any(|p| ktesio_model::path_matches(p.trim_start_matches("./"), file))
+                    })
+                    .min()
+            })
+        {
+            ("path", Some(path))
+        } else {
+            continue;
+        };
+        blockers.push(q.id.clone());
+        questions.push(json!({"id":q.id,"title":q.title,"reason":reason,"path":path}));
     }
     inputs.sort();
-    let changes = ktesio_verify::changed_files(repo)?;
+    let changes = changes.files;
     let mut changed = Vec::new();
     let mut path_reviews = Vec::new();
     // Verification omits build debris. A link there still needs review.
@@ -266,7 +350,6 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
         }
     }
     let branch = ktesio_model::read_branch_native(&repo.root);
-    let questions = ktesio_guard::pending(store, &task.slice)?;
     let receipt = ktesio_verify::verification_status(repo, id)?;
     Ok(
         json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"path_reviews":path_reviews,"staged":staged,"questions":questions,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
