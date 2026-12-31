@@ -87,10 +87,33 @@ pub(super) fn snapshot(
     aliases: &[String],
 ) -> Result<Value> {
     // All status-only moves keep the original intent's operator evidence.
-    let id = aliases.last().unwrap_or(&task.intent);
+    let mut ledgers = Vec::new();
     if !aliases.iter().all(|a| ktesio_model::valid_id(a)) {
         return Err(Error::usage("invalid outcome intent"));
     }
+    if std::env::var_os("KTESIO_CONTROL_DIR").is_some() {
+        let dir = control(repo)?;
+        for alias in aliases {
+            for prefix in ["outcome", "metered", "merges"] {
+                if dir.join(format!("{prefix}-{alias}.json")).try_exists()? {
+                    ledgers.push(alias);
+                    break;
+                }
+            }
+        }
+    }
+    // A status-only join can have several predecessors. Never discard an
+    // existing ledger or approve more work from a partial view of spend.
+    let id = ledgers
+        .first()
+        .copied()
+        .or_else(|| aliases.last())
+        .unwrap_or(&task.intent);
+    let conflicts = if ledgers.len() > 1 {
+        ledgers
+    } else {
+        Vec::new()
+    };
     let e: Evidence = read(repo, &format!("outcome-{id}.json"))?;
     let last_charge: Option<String> = read(repo, &format!("metered-{id}.json"))?;
     let unreconciled = e.costs.reconciled != last_charge;
@@ -171,7 +194,7 @@ pub(super) fn snapshot(
         e.next_proof.trim()
     };
     Ok(
-        json!({"ledger":id,"aliases":aliases,"last_metered":last_charge,"cost_blocked":unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
+        json!({"ledger":id,"conflicting_ledgers":conflicts,"aliases":aliases,"last_metered":last_charge,"cost_blocked":!conflicts.is_empty() || unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
         "prerequisites":prerequisites,"misses":misses,"review_after":limit,
         "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next}),
     )
@@ -213,6 +236,11 @@ pub(super) fn report(s: &Value, at: u64) -> Value {
 pub(super) fn guard(s: &Value, action: &str, review: Option<&Review>) -> Result<()> {
     if matches!(action, "rollback" | "confirm" | "complete") {
         return Ok(());
+    }
+    if s["progress"]["conflicting_ledgers"] != json!([]) {
+        return Err(Error::usage(
+            "reconcile conflicting outcome ledgers before dispatch",
+        ));
     }
     if s["progress"]["cost_blocked"] == true {
         return Err(Error::usage(

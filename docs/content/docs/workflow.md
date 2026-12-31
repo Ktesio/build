@@ -58,7 +58,7 @@ Resolve applicable questions before executing. A question limited to unrelated f
 
 Run `ktb workflow progress TASK --json` before spending or retrying. Check `state`, `reasons`, `idle_s` and the next proof. The clock starts at the earliest local plan for the intent. A new task, passing check or merge alone never resets it. Ktesio Build evaluates progress on demand and again before controlled dispatch. It has no background timer. Direct CLI work outside controlled execution needs a person to act on the report.
 
-An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. Replace INTENT with the ID in `progress.ledger`. Status changes retain the original ID and token spend. A rewritten goal has its own ledger. Use Unix seconds, ordered events and distinct shareable evidence IDs. For example, an exchange has reached sign-in but has yet to return a reply.
+An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. Replace INTENT with the ID in `progress.ledger`. Status changes retain the existing ledger and token spend. If equivalent IDs have several ledgers, `conflicting_ledgers` lists them and discretionary work pauses. Have the operator consolidate evidence, charges and merge history under one ID and archive the other files outside the control directory. Reinspect before spending. A rewritten goal has its own ledger. Use Unix seconds, ordered events and distinct shareable evidence IDs. For example, an exchange has reached sign-in but has yet to return a reply.
 
 ```json
 {

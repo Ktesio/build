@@ -164,6 +164,20 @@ fn metered_verification_reinspects_before_dispatch_and_follows_the_status_move()
     assert_eq!(p["progress"]["ledger"], "int-b00001");
     assert_eq!(p["progress"]["last_metered"], "metered");
     assert_eq!(p["state"], "budget_hold");
+    // A second ledger on another equivalent ID must not hide a prior hold.
+    r.operator(
+        &format!("outcome-{}.json", p["intent"].as_str().unwrap()),
+        "{}",
+    );
+    let p = r.ok(&["workflow", "progress", t], "");
+    assert_eq!(
+        p["progress"]["conflicting_ledgers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(p["state"], "budget_hold");
 }
 
 // int-act5c8#ac3
@@ -262,8 +276,17 @@ fn forced_failure_invalidates_the_earlier_pass() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     assert_eq!(run(false)["pass"], true);
+    let conn =
+        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    let pass: i64 = conn
+        .query_row("SELECT key FROM verify_cache LIMIT 1", [], |row| row.get(0))
+        .unwrap();
     r.put(".git/broken", "true");
     assert_eq!(run(true)["pass"], false);
+    // Simulate a sibling that finished after the forced run invalidated it.
+    conn.execute("INSERT INTO verify_cache(key,at) VALUES(?1,0)", [pass])
+        .unwrap();
+    drop(conn);
     assert_eq!(run(false)["pass"], false);
 }
 

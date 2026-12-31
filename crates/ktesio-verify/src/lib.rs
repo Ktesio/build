@@ -1183,7 +1183,7 @@ fn reaches_all(path: &str) -> bool {
 // Only the final cache key is persisted. Keep environment values out
 // of receipts, command lines, errors and logs. A longer outer timeout
 // alone must not invalidate a passing command.
-fn environment_key(tree: u64, settings: &ktesio_model::Verify) -> u64 {
+fn environment_key(tree: u64, settings: &ktesio_model::Verify, epoch: &str) -> u64 {
     let mut vars: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
     for (name, value) in &settings.env {
         vars.insert(name.into(), value.into());
@@ -1196,6 +1196,8 @@ fn environment_key(tree: u64, settings: &ktesio_model::Verify) -> u64 {
         }
     }
     key.extend_from_slice(ktesio_model::VERSION.as_bytes());
+    key.push(0);
+    key.extend_from_slice(epoch.as_bytes());
     xxh3_64(&key)
 }
 
@@ -3036,13 +3038,25 @@ fn run_attempt<'a>(
     if full {
         // External inputs may have changed without changing any tree key.
         // Clear all variants before launch, even if the run is interrupted.
-        store
-            .conn
-            .execute("DELETE FROM verify_cache", [])
-            .map_err(|e| Error::env(e.to_string()))?;
+        // A concurrent check can finish after this deletion. Its key
+        // belongs to the old generation, so even a late write stays stale.
+        in_one(store, |s| {
+            s.conn
+                .execute(
+                    "INSERT OR REPLACE INTO meta(k,v) VALUES('verify_epoch',hex(randomblob(16)))",
+                    [],
+                )
+                .map_err(st)?;
+            s.conn.execute("DELETE FROM verify_cache", []).map_err(st)?;
+            Ok(())
+        })?;
     }
     let key_base = if in_git && !full {
-        tree_key(repo, head.as_deref(), &all).map(|key| environment_key(key, &settings))
+        let epoch = store
+            .meta("verify_epoch")
+            .map_err(|e| Error::env(e.to_string()))?
+            .unwrap_or_default();
+        tree_key(repo, head.as_deref(), &all).map(|key| environment_key(key, &settings, &epoch))
     } else {
         None
     };
