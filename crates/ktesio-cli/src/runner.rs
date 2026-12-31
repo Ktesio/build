@@ -51,6 +51,8 @@ pub struct TaskRun {
     pub status: String,
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub recovery: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub sha: String,
     /// The stash commit holding a stopped task's work (`git stash apply <sha>`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1275,6 +1277,14 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                         break;
                     }
                 }
+                if a.dry_run && row.status == "stopped" {
+                    tr.status = "stopped".into();
+                    tr.recovery = format!(
+                        "Inspect ktb verify {} --status and request a bounded repair before retrying.",
+                        row.id
+                    );
+                    break;
+                }
                 if a.dry_run {
                     tr.status = "planned".into();
                     tr.attempts.push(Attempt {
@@ -1815,6 +1825,9 @@ pub fn human(o: &RunOut) -> String {
             }
         } else if t.status == "removed" {
             s.push_str(&format!("    {REMOVED}\n"));
+        }
+        if !t.recovery.is_empty() {
+            s.push_str(&format!("    {}\n", t.recovery));
         }
         if !t.stash.is_empty() {
             s.push_str(&format!("    restore with `git stash apply {}`\n", t.stash));

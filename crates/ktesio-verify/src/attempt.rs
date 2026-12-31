@@ -108,6 +108,23 @@ impl<'a> Receipt<'a> {
             Ok(out) => {
                 self.value["state"] = json!("finished");
                 self.value["pass"] = json!(out.pass);
+                if out.next == "stop" {
+                    self.value["recovery"] = json!(
+                        "Keep the checkout and receipt. Have the operator confirm the task and active intent before requesting a bounded repair and fresh verification approval. If there is no active plan, reconcile the scope first."
+                    );
+                    // Use a position and source, never persist a command or log.
+                    if let Some(i) = out.failed_command {
+                        let ran = &out.ran[i];
+                        let source = if ran.why.starts_with("[[verify.rules]]") {
+                            "verify rule"
+                        } else if ran.why.starts_with("control ") {
+                            "control"
+                        } else {
+                            ran.why.as_str()
+                        };
+                        self.value["failed_check"] = json!({"position":i+1,"source":source});
+                    }
+                }
                 self.value["next"] = json!(out.next);
                 self.value["sha"] = json!(out.sha);
                 self.value["outcome"] = json!(out.outcome);

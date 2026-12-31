@@ -62,6 +62,8 @@ A repo with no intents, such as a brownfield repo right after `ktb init`, gets `
 
 In a sparse checkout that leaves `.ktesio` out, the records are in git but not on disk, so no command sees them. `next` is then the command that adds them, with the hosts' folders that are left out too, such as `git sparse-checkout add .ktesio .agents .claude`. Run it in the folder that holds `ktesio.toml`. The first command after it indexes the repo again, since git removes the cache with the folder.
 
+When verification stops a task in an open slice, `next` can point to `ktb verify TASK --status`. Read the receipt and [request a bounded repair](@/docs/verification-recovery.md#when-an-attempt-stops). A stopped task alone does not put its slice back in the runnable list.
+
 ### A stopped slice
 
 A run that ends without finishing its slice marks it stopped: you pressed Ctrl-C, it got SIGTERM, a task gave up or waits on an assumption. `next` does not offer such a slice, since you may have meant to stop it. While it still has a task to run, `status` names it in `stopped`, with the commands that go on with it and drop it:

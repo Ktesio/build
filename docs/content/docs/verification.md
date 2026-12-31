@@ -229,6 +229,8 @@ A failed check names the tests its output lists as failing (cargo, go and pytest
 
 ### A repo-wide check fails after the task's check passed
 
+For a stopped task, follow [verification recovery](@/docs/verification-recovery.md#when-an-attempt-stops). In a controlled workflow only the approved runner can verify and commit. The following fallback applies to unmanaged workflows that permit it and have retries left.
+
 Verify still holds the commit: the repo's commands are part of what done means. With `--commit`, when a repo-wide command fails after the task's own check passed, or fails on the machine, `failure` ends with how to go on:
 
 - verify again: checks that passed are cached, so only the failed command and the ones after it run;
