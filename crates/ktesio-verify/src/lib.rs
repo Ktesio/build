@@ -3128,6 +3128,87 @@ fn run_attempt<'a>(
             idle.push(&l.run);
         }
     }
+    let require_refs = cfg.verify.require_ac_tests
+        && !claims_checks(&t)
+        && !t.intent.is_empty()
+        && !t.acs.is_empty();
+    let check_refs = |flags: &mut Vec<String>| -> Result<(String, BTreeSet<String>)> {
+        // A test written before a status move cites the id the intent had.
+        let ids = ktesio_model::status_aliases(&records, &t.intent);
+        let needles: Vec<Vec<String>> = t
+            .acs
+            .iter()
+            .map(|ac| {
+                let bare = ktesio_model::ac_bare(ac);
+                ids.iter().map(|id| format!("{id}#{bare}")).collect()
+            })
+            .collect();
+        // One grep for every check. `-F` also matches `#ac1` inside
+        // `#ac10`, so the lines it prints are read again with `cites`.
+        // `--no-color`: a colour code after the match hides the digit.
+        let mut args = vec![
+            "--no-literal-pathspecs",
+            "grep",
+            "-H",
+            "-z",
+            "-I",
+            "-F",
+            "--no-color",
+            "--untracked",
+        ];
+        // A long status history multiplies aliases by criteria. Keep
+        // patterns off the command line, especially on Windows.
+        args.extend(["-f", "-"]);
+        let mut patterns = String::new();
+        for n in needles.iter().flatten() {
+            patterns.push_str(n);
+            patterns.push('\n');
+        }
+        let excludes: Vec<_> = ktesio_model::View::CITATION_EXCLUDES
+            .iter()
+            .map(|s| format!(":(exclude){s}"))
+            .collect();
+        args.extend(["--", "."]);
+        args.extend(excludes.iter().map(String::as_str));
+        let lines = if in_git {
+            ktesio_model::git_find_stdin(&repo.root, &args, patterns.as_bytes())?
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let omitted = if a.commit && !merging && !check_only {
+            omitted_citations(repo, &lines, &files)?
+        } else {
+            BTreeSet::new()
+        };
+        let (missing, held) = uncited(&lines, &needles, &omitted);
+        let mut message = String::new();
+        if !missing.is_empty() {
+            message = format!(
+                "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
+                missing.join(", ")
+            );
+            let paths: Vec<_> = files
+                .iter()
+                .filter(|p| {
+                    ktesio_model::View::citation_path(p)
+                        && repo
+                            .root
+                            .join(p)
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_file())
+                })
+                .map(|p| p.escape_debug().to_string())
+                .collect();
+            if !paths.is_empty() {
+                flags.push(format!(
+                    "searched the working tree including {}",
+                    briefly(&paths)
+                ));
+            }
+        }
+        Ok((message, held))
+    };
     let log_name = if t.id.is_empty() { "verify" } else { &t.id };
     if failure.is_empty() {
         if cmds.is_empty() && idle.is_empty() && cfg.verify.detect && !records_only {
@@ -3135,81 +3216,101 @@ fn run_attempt<'a>(
                 "no test, type or lint command found; set [verify] commands in ktesio.toml".into(),
             );
         }
-        if settings.parallel && cmds.len() > 1 {
-            type CmdSlot = Option<(Ran, Option<String>, Option<i64>)>;
-            let mut results: Vec<CmdSlot> = (0..cmds.len()).map(|_| None).collect();
-            let mut to_run: Vec<(usize, &str)> = Vec::new();
-            let mut keys: Vec<Option<i64>> = Vec::with_capacity(cmds.len());
-            for (i, c) in cmds.iter().enumerate() {
-                let key = check_key(key_base, c);
-                keys.push(key);
-                if cache_has(store, key)? {
-                    results[i] = Some((
-                        Ran {
+        // A task check may generate its own evidence. Keep it ahead of
+        // repository commands even when those commands run in parallel.
+        let first = usize::from(require_refs && cmds.first().is_some_and(|c| c == t.check.trim()));
+        let (assigned, rest) = cmds.split_at(first);
+        for (preflight, cmds) in [(false, assigned), (require_refs, rest)] {
+            if cmds.is_empty() {
+                continue;
+            }
+            if preflight {
+                let (missing, _) = check_refs(&mut out.flags)?;
+                if !missing.is_empty() {
+                    failure = missing;
+                    break;
+                }
+            }
+            if settings.parallel && cmds.len() > 1 {
+                type CmdSlot = Option<(Ran, Option<String>, Option<i64>)>;
+                let mut results: Vec<CmdSlot> = (0..cmds.len()).map(|_| None).collect();
+                let mut to_run: Vec<(usize, &str)> = Vec::new();
+                let mut keys: Vec<Option<i64>> = Vec::with_capacity(cmds.len());
+                for (i, c) in cmds.iter().enumerate() {
+                    let key = check_key(key_base, c);
+                    keys.push(key);
+                    if cache_has(store, key)? {
+                        results[i] = Some((
+                            Ran {
+                                cmd: c.clone(),
+                                ok: true,
+                                ms: 0,
+                                cached: true,
+                                ..Default::default()
+                            },
+                            None,
+                            None,
+                        ));
+                    } else {
+                        to_run.push((i, c.as_str()));
+                    }
+                }
+                for (idx, ran, text) in run::run_cmds_parallel(&repo.root, &to_run, &settings)? {
+                    results[idx] = Some((ran, Some(text), keys[idx]));
+                }
+                for (i, slot) in results.into_iter().enumerate() {
+                    let (mut ran, text, key) = slot.expect("every command produced a result");
+                    let c = &cmds[i];
+                    if ran.ok {
+                        if let Some(k) = key {
+                            cache_put(store, Some(k))?;
+                        }
+                        out.ran.push(ran);
+                    } else {
+                        let text = text.unwrap_or_default();
+                        apply_failure(&mut ran, &text);
+                        if failure.is_empty() {
+                            if ran.timeout {
+                                stopped = Some(timed_out(&ran, settings.timeout_s));
+                            }
+                            failure = log::report(&repo.root, log_name, c, &text);
+                            hopeless = run::cannot_pass(c, &text);
+                        }
+                        out.ran.push(ran);
+                    }
+                }
+            } else {
+                for c in cmds {
+                    let key = check_key(key_base, c);
+                    if cache_has(store, key)? {
+                        out.ran.push(Ran {
                             cmd: c.clone(),
                             ok: true,
                             ms: 0,
                             cached: true,
                             ..Default::default()
-                        },
-                        None,
-                        None,
-                    ));
-                } else {
-                    to_run.push((i, c.as_str()));
-                }
-            }
-            for (idx, ran, text) in run::run_cmds_parallel(&repo.root, &to_run, &settings)? {
-                results[idx] = Some((ran, Some(text), keys[idx]));
-            }
-            for (i, slot) in results.into_iter().enumerate() {
-                let (mut ran, text, key) = slot.expect("every command produced a result");
-                let c = &cmds[i];
-                if ran.ok {
-                    if let Some(k) = key {
-                        cache_put(store, Some(k))?;
+                        });
+                        continue;
+                    }
+                    let (ran, text) = run_cmd(&repo.root, c, &settings)?;
+                    let ok = ran.ok;
+                    if ran.timeout {
+                        stopped = Some(timed_out(&ran, settings.timeout_s));
                     }
                     out.ran.push(ran);
-                } else {
-                    let text = text.unwrap_or_default();
-                    apply_failure(&mut ran, &text);
-                    if failure.is_empty() {
-                        if ran.timeout {
-                            stopped = Some(timed_out(&ran, settings.timeout_s));
-                        }
+                    if ok {
+                        cache_put(store, key)?;
+                    } else {
                         failure = log::report(&repo.root, log_name, c, &text);
                         hopeless = run::cannot_pass(c, &text);
+                        read_failure(&mut out.ran, &text);
+                        break;
                     }
-                    out.ran.push(ran);
                 }
             }
-        } else {
-            for c in &cmds {
-                let key = check_key(key_base, c);
-                if cache_has(store, key)? {
-                    out.ran.push(Ran {
-                        cmd: c.clone(),
-                        ok: true,
-                        ms: 0,
-                        cached: true,
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                let (ran, text) = run_cmd(&repo.root, c, &settings)?;
-                let ok = ran.ok;
-                if ran.timeout {
-                    stopped = Some(timed_out(&ran, settings.timeout_s));
-                }
-                out.ran.push(ran);
-                if ok {
-                    cache_put(store, key)?;
-                } else {
-                    failure = log::report(&repo.root, log_name, c, &text);
-                    hopeless = run::cannot_pass(c, &text);
-                    read_failure(&mut out.ran, &text);
-                    break;
-                }
+
+            if !failure.is_empty() {
+                break;
             }
         }
     }
@@ -3354,72 +3455,10 @@ fn run_attempt<'a>(
             }
         }
     }
-    // Controls can rewrite a test. Read citations only after the last command.
+    // A passing command or control can still change the candidate.
     let mut omitted_tests = BTreeSet::new();
-    // Acceptance checks must each be referenced by a test, except a docs
-    // or chore task's: its commit claims them (`Ktesio-Checks:`) instead.
-    if failure.is_empty()
-        && cfg.verify.require_ac_tests
-        && !claims_checks(&t)
-        && !t.intent.is_empty()
-        && !t.acs.is_empty()
-    {
-        // A test written before a status move cites the id the intent had.
-        let ids = ktesio_model::status_aliases(&records, &t.intent);
-        let needles: Vec<Vec<String>> = t
-            .acs
-            .iter()
-            .map(|ac| {
-                let bare = ktesio_model::ac_bare(ac);
-                ids.iter().map(|id| format!("{id}#{bare}")).collect()
-            })
-            .collect();
-        // One grep for every check. `-F` also matches `#ac1` inside
-        // `#ac10`, so the lines it prints are read again with `cites`.
-        // `--no-color`: a colour code after the match hides the digit.
-        let mut args = vec![
-            "--no-literal-pathspecs",
-            "grep",
-            "-H",
-            "-z",
-            "-I",
-            "-F",
-            "--no-color",
-            "--untracked",
-        ];
-        // A long status history multiplies aliases by criteria. Keep
-        // patterns off the command line, especially on Windows.
-        args.extend(["-f", "-"]);
-        let mut patterns = String::new();
-        for n in needles.iter().flatten() {
-            patterns.push_str(n);
-            patterns.push('\n');
-        }
-        let excludes: Vec<_> = ktesio_model::View::CITATION_EXCLUDES
-            .iter()
-            .map(|s| format!(":(exclude){s}"))
-            .collect();
-        args.extend(["--", "."]);
-        args.extend(excludes.iter().map(String::as_str));
-        let lines = if in_git {
-            ktesio_model::git_find_stdin(&repo.root, &args, patterns.as_bytes())?
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let omitted = if a.commit && !merging && !check_only {
-            omitted_citations(repo, &lines, &files)?
-        } else {
-            BTreeSet::new()
-        };
-        let (missing, held) = uncited(&lines, &needles, &omitted);
-        omitted_tests = held;
-        if !missing.is_empty() {
-            failure = format!(
-                "acceptance checks with no test referencing them: {} (put the id in the test name or a comment)",
-                missing.join(", ")
-            );
-        }
+    if failure.is_empty() && require_refs {
+        (failure, omitted_tests) = check_refs(&mut out.flags)?;
     }
     for r in out.ran.iter_mut().filter(|r| r.why.is_empty()) {
         r.why = why_ran(&r.cmd, &t, cfg, &chosen);
