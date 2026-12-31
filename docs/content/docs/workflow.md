@@ -54,6 +54,47 @@ In `ktb workflow inspect TASK --json`, `records` identifies snapshot inputs. Onl
 
 Resolve applicable questions before executing. A question limited to unrelated files can stay open.
 
+## See whether the outcome advanced
+
+Run `ktb workflow progress TASK --json` before spending or retrying. Check `state`, `reasons`, `idle_s` and the next proof. The clock starts at the earliest local plan for the intent. A new task, passing check or merge alone never resets it. Ktesio Build evaluates progress on demand and again before controlled dispatch. It has no background timer. Direct CLI work outside controlled execution needs a person to act on the report.
+
+An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. Replace INTENT with the intent ID. Use Unix seconds, ordered events and distinct shareable evidence IDs. For example, an exchange has reached sign-in but has yet to return a reply.
+
+```json
+{
+  "condition": "Receive both replies",
+  "next_proof": "Observe the first reply",
+  "started_at": 1767225600,
+  "warn_s": 1800, "pause_s": 5400, "review_after": 2,
+  "events": [
+    {"at": 1767225660, "kind": "proof", "id": "signed-in", "stage": 1},
+    {"at": 1767225960, "kind": "attempt", "id": "miss-1", "stage": 1},
+    {"at": 1767226200, "kind": "prerequisite", "id": "support-1"}
+  ]
+}
+```
+
+Only a `proof` at a strictly higher positive stage resets the clock and counts. Record misses as `attempt` at or below the last proven stage (default 0). Successful controlled merges are counted automatically in `merges-INTENT.json`. Use the same approval ID when recording one as a prerequisite. Record work outside the runner yourself. Keep one condition per intent and carry its history across handoffs.
+
+Defaults give a warning at 30 minutes and require review at 90 minutes, two misses or two prerequisites since the last advance. At `review`, pause discretionary work. To proceed once, include a `review` object in a fresh grant. Supply nonempty `diagnostic`, `investment`, `defer`, `cost` and `decision` strings and positive `estimated_seconds`. Describe the smallest test, the larger investment, the option to defer and the choice approved. Reinspect after changes. Rollback, confirmation and completion retain their ordinary checks.
+
+### Estimate time and account for spend
+
+`forecast` shows the median and 90th percentile of up to 20 recent timed task attempts. With none, it uses successful project samples. Missing estimates are null. Compare whole attempts to the configured per-command timeout as a warning only. Check individual deadlines, available CPUs and one-minute load when available. Allow time for cleanup.
+
+`usage` separates verification time, its retry portion, reported and estimated tokens. Reported entries of a million tokens or more are flagged and excluded from the total. An optional `costs` member of the outcome file can include these fields.
+
+```json
+{
+  "model_usd_micro": 200000, "infrastructure_usd_micro": 300000,
+  "next_usd_micro": 100000, "limit_usd_micro": 1000000,
+  "cleanup_usd_micro": 50000, "accepted": false,
+  "intervals": [{"kind": "ci", "start": 1767225660, "end": 1767225900}]
+}
+```
+
+Amounts are integer millionths of a US dollar. Enforce live limits in the runner. After a metered action, reconcile actual totals and set `costs.reconciled` to the approval ID in `progress.last_metered` before another discretionary grant. Ktesio Build saves this ID in `metered-INTENT.json`. Live projections and the cleanup reserve must also cover the readiness estimate. Missing amounts stay unknown. A limit with unknown spend or projection, overflow or insufficient room after cleanup puts discretionary work on `budget_hold` even with a review. Mark `accepted` only with evidence of the full condition. Until then cost per acceptance is null. Use `ci`, `human_wait` or `prerequisite` intervals. Combined elapsed time counts overlap once, approximating local intervals from the recorded time and duration.
+
 ## Approve and run one action
 
 1. Plan the task under an active intent. Run `ktb workflow inspect TASK --json`. Review the project, task, files, goal, outstanding choices, work item and verification. The operator must compare the target with the actual project and permissions.
@@ -83,6 +124,25 @@ The protected `pending-action` file stops a second dispatch, including one with 
 The runner spends the full token allocation up front per intent across agents and retries. Keep the same overall limit unless the user approves an extension. Reserve time and tokens for verification. The time limit is the shorter of the grant's seconds and remaining lifetime. Meter actual usage in the isolated host and label estimates. For research add a `research` object with `decision`, cheapest `check` and `stop` condition. Reuse valid evidence and stop as soon as the choice is settled.
 
 For merges, publication, deployment and rollback include `deployment` with `environment`, `method`, `effect`, `rollback` and the user's `approval` reference. The target must equal the environment and select a fixed command in operator policy. Check whether a merge or release triggers deployment. Choose `pipeline` for approved infrastructure as code, `no-deployment` only for a merge or publication known to have no deployment, and `explicit-local-request` only when the user requested that exact local action. A changed revision or failed rollout needs a fresh review before retry or rollback.
+
+## Check a live action
+
+Use `ktb workflow readiness TASK ACTION TARGET --json` with the current approval. Read `ready` and `missing`. The command checks the supplied evidence without contacting the environment or authorizing execution. The operator must verify the facts independently. Execution repeats the checks and enforces the other workflow gates.
+
+For deploy, deploy-local and any pipeline merge or publication, include this `readiness` object in the grant. Replace example values with reviewed facts. Never include a credential.
+
+```json
+{
+  "revision": "replace-with-inspected-head", "configuration": "pipeline-revision",
+  "operator": "operator-id", "reviewer": "independent-reviewer-id",
+  "permissions": true, "network": true, "dns": true, "credentials_until": 0,
+  "first_failure": "Capture the first failed step and request ID",
+  "cleanup_authorized": true, "run_s": 90, "cleanup_s": 30,
+  "expected_usd_micro": 50000, "cleanup_usd_micro": 10000, "ceiling_usd_micro": 80000
+}
+```
+
+The identities must differ. Credentials must last through the allowed window. Run and cleanup must both have positive time and fit together in that window. Their combined cost must fit the ceiling. For a merge or publication with no deployment, keep the explicit deployment assessment. Rollback still requires separate authority. After upgrading, refresh installed hosts, update operator policy for these fields and issue fresh grants from the new inspection snapshot.
 
 ## Check a host before enabling writes
 

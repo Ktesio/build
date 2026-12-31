@@ -105,6 +105,10 @@ impl Repo {
     }
     pub fn grant(&self, task: &str, action: &str, id: &str) -> Value {
         let v = serde_json::json!({"id":id,"snapshot":self.ok(&["workflow","inspect",task],""),"action":action,"target":"staging","reason":"user requested","expires":4102444800u64,"seconds":12,"tokens":100,"limit":1000,"reserve":200});
+        let mut v = v;
+        if matches!(action, "merge" | "publish" | "deploy" | "deploy-local") {
+            v["readiness"] = serde_json::json!({"revision":v["snapshot"]["head"],"configuration":"fixture","operator":"operator","reviewer":"reviewer","permissions":true,"network":true,"dns":true,"credentials_until":4102444800u64,"first_failure":"stage report","cleanup_authorized":true,"run_s":8,"cleanup_s":2,"expected_usd_micro":500,"cleanup_usd_micro":200,"ceiling_usd_micro":1000});
+        }
         self.operator("approval.json", &v.to_string());
         v
     }

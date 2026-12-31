@@ -1,6 +1,7 @@
 //! Boundary between the unprivileged planner and an operator-owned runner.
 //! The operator controls the environment, approval directory, tool access and
 //! process isolation. No command, credential or executable comes from the plan.
+mod progress;
 use crate::work_items::Queue;
 use ktesio_model::{Error, FileLock, Kind, Repo, Result, lock_file, stays_in_repo};
 use serde::Deserialize;
@@ -129,6 +130,10 @@ struct Grant {
     deployment: Option<Deployment>,
     #[serde(default)]
     research: Option<Research>,
+    #[serde(default)]
+    review: Option<progress::Review>,
+    #[serde(default)]
+    readiness: Option<Readiness>,
 }
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -351,8 +356,9 @@ fn snapshot(repo: &Repo, store: &ktesio_store::Store, id: &str, q: &Queue) -> Re
     }
     let branch = ktesio_model::read_branch_native(&repo.root);
     let receipt = ktesio_verify::verification_status(repo, id)?;
+    let progress = progress::snapshot(repo, store, &task, &intent.body)?;
     Ok(
-        json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"path_reviews":path_reviews,"staged":staged,"questions":questions,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
+        json!({"root":repo.root.canonicalize()?,"head":head,"branch":branch,"task":task,"records":inputs,"changed":changed,"path_reviews":path_reviews,"staged":staged,"questions":questions,"progress":progress,"blockers":blockers,"tracker":q.summary(),"link":q.link_for(&task.intent),"verification":receipt}),
     )
 }
 
@@ -381,6 +387,133 @@ fn receipt(repo: &Repo, id: &str) -> Result<Value> {
     Ok(v)
 }
 
+// Facts supplied by the isolated operator. No credentials enter a grant.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Readiness {
+    revision: String,
+    configuration: String,
+    operator: String,
+    reviewer: String,
+    permissions: bool,
+    network: bool,
+    dns: bool,
+    credentials_until: u64,
+    first_failure: String,
+    cleanup_authorized: bool,
+    run_s: u64,
+    cleanup_s: u64,
+    expected_usd_micro: u64,
+    cleanup_usd_micro: u64,
+    ceiling_usd_micro: u64,
+}
+
+fn readiness(g: &Grant, s: &Value, action: &str, target: &str, at: u64) -> Value {
+    let mut missing = Vec::new();
+    if g.action != action
+        || g.target != target
+        || g.snapshot != *s
+        || g.expires <= at
+        || g.id.is_empty()
+        || !g.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || g.reason.trim().is_empty()
+        || target.trim().is_empty()
+        || g.tokens == 0
+        || g.seconds == 0
+    {
+        missing.push("current approval");
+    }
+    let live = match (action, &g.deployment) {
+        ("merge" | "publish", Some(d))
+            if d.method == "no-deployment" && d.environment == target =>
+        {
+            false
+        }
+        ("merge" | "publish" | "deploy" | "deploy-local", Some(d))
+            if d.environment == target
+                && d.method
+                    == if action == "deploy-local" {
+                        "explicit-local-request"
+                    } else {
+                        "pipeline"
+                    } =>
+        {
+            true
+        }
+        _ => {
+            missing.push("deployment assessment");
+            true
+        }
+    };
+    if let Some(d) = &g.deployment
+        && required(&[&d.effect, &d.rollback, &d.approval]).is_err()
+    {
+        missing.push("effect, rollback and authority")
+    }
+    if s["progress"]["cost_blocked"] == true {
+        missing.push("outcome budget");
+    }
+    if live {
+        if let Some(r) = &g.readiness {
+            if r.revision.is_empty() || r.revision != s["head"] {
+                missing.push("revision")
+            }
+            if r.configuration.trim().is_empty() {
+                missing.push("configuration")
+            }
+            if r.operator.trim().is_empty()
+                || r.reviewer.trim().is_empty()
+                || r.operator.trim() == r.reviewer.trim()
+            {
+                missing.push("operator and independent reviewer")
+            }
+            if !r.permissions {
+                missing.push("permissions")
+            }
+            if !r.network {
+                missing.push("network")
+            }
+            if !r.dns {
+                missing.push("DNS")
+            }
+            if r.first_failure.trim().is_empty() {
+                missing.push("first failure diagnostic")
+            }
+            if !r.cleanup_authorized || r.cleanup_s == 0 {
+                missing.push("cleanup authority and reserve")
+            }
+            let max = g.seconds.min(g.expires.saturating_sub(at));
+            if r.run_s == 0 || r.run_s.checked_add(r.cleanup_s).is_none_or(|v| v > max) {
+                missing.push("run and cleanup time")
+            }
+            if r.credentials_until.saturating_sub(at) < max {
+                missing.push("credential lifetime")
+            }
+            let costs = &s["progress"]["costs"];
+            if !costs["limit_usd_micro"].is_null()
+                && (costs["next_usd_micro"].as_u64().unwrap_or(0) < r.expected_usd_micro
+                    || costs["cleanup_usd_micro"].as_u64().unwrap_or(0) < r.cleanup_usd_micro)
+            {
+                missing.push("outcome projection and cleanup reserve");
+            }
+            if r.expected_usd_micro
+                .checked_add(r.cleanup_usd_micro)
+                .is_none_or(|v| v > r.ceiling_usd_micro)
+            {
+                missing.push("cost including cleanup")
+            }
+        } else {
+            missing.push("readiness evidence")
+        }
+    }
+    json!({"live":live,"ready":missing.is_empty(),"missing":missing,"authorizes_execution":false})
+}
+
+fn approval(dir: &Path) -> Result<Grant> {
+    serde_json::from_slice(&fs::read(dir.join("approval.json"))?)
+        .map_err(|e| Error::usage(format!("invalid approval: {e}")))
+}
+
 fn execute(
     repo: &Repo,
     store: &ktesio_store::Store,
@@ -401,8 +534,7 @@ fn execute(
             fs::read_to_string(&pending)?
         )));
     }
-    let g: Grant = serde_json::from_slice(&fs::read(dir.join("approval.json"))?)
-        .map_err(|e| Error::usage(format!("invalid approval: {e}")))?;
+    let g = approval(&dir)?;
     let task = snapshot["task"]["id"].as_str().unwrap();
     let t = ktesio_guard::runnable_task(store, task)?
         .ok_or_else(|| Error::usage("task no longer active"))?;
@@ -506,6 +638,7 @@ fn execute(
             "sync the verified work item before publication",
         ));
     }
+    progress::guard(&snapshot, action, g.review.as_ref())?;
     let budget = dir.join(format!("spent-{}", t.intent));
     let spent = match fs::read_to_string(&budget) {
         Ok(v) => v
@@ -522,6 +655,12 @@ fn execute(
             "budget exhausted; preserve verification reserve and request a specific extension",
         ));
     }
+    if matches!(action, "deploy" | "deploy-local" | "merge" | "publish") {
+        let check = readiness(&g, &snapshot, action, target, now());
+        if check["ready"] != true {
+            return Err(Error::usage(format!("not ready: {}", check["missing"])));
+        }
+    }
     let receipt = dir.join(format!("action-{}.json", g.id));
     let mut file = File::options()
         .create_new(true)
@@ -530,7 +669,7 @@ fn execute(
         .map_err(|_| {
             Error::usage("approval consumed or unavailable; inspect the previous operation")
         })?;
-    let input = json!({"id":g.id,"snapshot":snapshot,"action":action,"target":target,"reason":g.reason,"seconds":g.seconds,"tokens":g.tokens,"deployment":g.deployment,"research":g.research});
+    let input = json!({"id":g.id,"snapshot":snapshot,"action":action,"target":target,"reason":g.reason,"seconds":g.seconds,"tokens":g.tokens,"deployment":g.deployment,"research":g.research,"review":g.review,"readiness":g.readiness});
     file.write_all(
         json!({"state":"pending","request":input})
             .to_string()
@@ -539,7 +678,21 @@ fn execute(
     file.sync_all()?;
     ktesio_model::write_atomic(&pending, g.id.as_bytes())?;
     ktesio_model::write_atomic(&budget, next.to_string().as_bytes())?;
-    let timeout = g.seconds.min(g.expires.saturating_sub(now()));
+    if !snapshot["progress"]["costs"]["limit_usd_micro"].is_null() {
+        ktesio_model::write_atomic(
+            &dir.join(format!("metered-{}.json", t.intent)),
+            json!(g.id).to_string().as_bytes(),
+        )?;
+    }
+    let at = now();
+    if matches!(action, "deploy" | "deploy-local" | "merge" | "publish")
+        && readiness(&g, &snapshot, action, target, at)["ready"] != true
+    {
+        return Err(Error::usage(
+            "readiness expired before dispatch. Reconcile the pending approval",
+        ));
+    }
+    let timeout = g.seconds.min(g.expires.saturating_sub(at));
     if timeout == 0 {
         return Err(Error::usage("approval expired before dispatch"));
     }
@@ -567,6 +720,9 @@ fn execute(
                 "runner did not produce a new successful verification for this revision",
             ));
         }
+    }
+    if action == "merge" {
+        progress::merged(&dir, repo, &t.intent, &g.id)?;
     }
     let event = match action {
         "plan" => "planned",
@@ -609,7 +765,17 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
         crate::emit(json, &v, || format!("{v:#}\n"))?;
         return Ok(0);
     }
-    let _lock = if args.first().is_some_and(|s| s == "inspect") {
+    if let [verb, task] = args
+        && verb == "attempts"
+    {
+        let v = ktesio_verify::verification_history(&repo, task)?;
+        crate::emit(json, &v, || format!("{v:#}\n"))?;
+        return Ok(0);
+    }
+    let _lock = if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "inspect" | "progress" | "readiness"))
+    {
         None
     } else {
         Some(lock(&repo)?)
@@ -622,6 +788,14 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
     let current = snapshot(&repo, &store, task, &q)?;
     let out = match args {
         [verb, _] if verb == "inspect" => current,
+        [verb, _] if verb == "progress" => progress::preview(&store, &cfg, &current)?,
+        [verb, _, action, target] if verb == "readiness" => readiness(
+            &approval(&control(&repo)?)?,
+            &current,
+            action,
+            target,
+            now(),
+        ),
         [verb, _, action, target] if verb == "execute" => {
             if crate::work_items::destination(&repo)?.is_none() {
                 return Err(Error::usage(

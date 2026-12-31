@@ -144,6 +144,10 @@ For each condition, cost per success divides the cost of **all** attempts by suc
 
 Verify the ledger's origin, binaries and actual charges separately. The report checks internal consistency. It cannot authenticate a ledger or turn simulated trials into evidence about a paid host. Check [required pack evidence](@/docs/search.md#comparing-planned-packs-under-pressure) before considering any change.
 
+### Replay a stalled task offline
+
+Run `python3 scripts/bench-workflow.py target/release/ktb --baseline /path/to/ktb-0.0.42 --runs 3` on macOS or Linux. Omit the baseline for a candidate smoke test. The script creates disposable repositories, feeds synthetic evidence, checks expired approval handling on the candidate and exercises citation failure, a stopped check, timeout and authorized repair. Compare median time and the individual samples. A zero baseline for repeated work gives no percentage saving. This replay cannot establish production spending or human effort.
+
 ## Releases
 
 The workspace `version` in `Cargo.toml` drives `.github/workflows/release.yml`:

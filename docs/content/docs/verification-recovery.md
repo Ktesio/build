@@ -28,6 +28,10 @@ A finished receipt with `next: stop` ends automatic retries, even when a differe
 3. Request an explicit, time-limited repair of this task with a scope and budget. After an approved edit, inspect the changed snapshot again. Request a new single-use [verification approval](@/docs/workflow.md#approve-and-run-one-action). Without approval, leave the task stopped.
 4. Verify the same task through the runner. Check its new receipt, outcome and commit. Prior outcomes remain in the task history. A new failure can stop again.
 
+## Compare attempts
+
+Run `ktb workflow attempts TASK --json` in the same checkout. It follows local receipts newest first, up to 20, with `more` when an older link remains. New receipts can show command time (`duration_ms`), reused checks (`reused`) and `failure_kind` for a check failure, timeout, infrastructure error, pause or other verification failure. A refusal before verification starts can have no receipt. History is local to the cache. Only the current receipt guides recovery. A timeout diagnosis never grants a retry after a stop.
+
 ## A client disconnects during commit
 
 Suppose the host stops waiting after five minutes. Its request deadline and the verification timeout are separate. Reconnect in the same checkout and inspect the receipt before starting another worker.

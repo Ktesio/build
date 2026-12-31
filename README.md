@@ -42,6 +42,8 @@ Use `ktb workflow inspect TASK --json` to see which questions block the task and
 
 Start with [controlled workflows](https://build.ktesio.dev/docs/workflow/) for a new project, an existing checkout, a pivot, engineering, design or copy. Choose GitHub Issues, Linear, Fibery, Azure DevOps or none with `ktb tracker choose`. This puts execution behind an operator-provided runner. Configure it before switching an existing project. Read [work item recovery](https://build.ktesio.dev/docs/work-items/) for the queue and provider guides. After a lost verification reply use `ktb verify TASK --status` before retrying.
 
+Before another attempt, use `ktb workflow progress TASK` for evidence, stalls and cost estimates. Compare receipts with `ktb workflow attempts TASK`. Check a live grant with `ktb workflow readiness TASK ACTION TARGET`. [The workflow guide](https://build.ktesio.dev/docs/workflow/) explains operator inputs and the approval changes. To rerun all repository lanes on code changes without cached passes, set `KTESIO_RECHECK_ALL=1`.
+
 Review changed links and their targets in `ktb workflow inspect TASK --json` under `path_reviews`. Execution stays blocked until the operator reconciles them.
 
 You start a change from your agent with the `ktb-build` skill and say what you want. The skill walks four steps: plan, guard, run, settle.

@@ -108,6 +108,7 @@ What `ktb verify` runs for every task. See [Verification and review](@/docs/veri
 | `env` | `{}` | variables set for every command verify runs, such as `{ CI = "1" }` |
 | `detach` | `true` | run each command in its own process group with no stdin, so a timeout or Ctrl-C ends everything it started. `false` runs it as from your shell: in `ktb`'s process group, with the terminal as stdin when `ktb` has one. On Windows a timeout ends the command's whole process tree either way |
 | `require_ac_tests` | `true` | each acceptance check of the intent must be cited by a test, as `int-xxxxxx#ac1`. A `docs` or `chore` task cites its checks in the commit |
+| `full` | `false` | run all repository lanes for code changes without cached passes or Cargo package narrowing |
 | `timeout_s` | `900` | seconds one command may run. `ktb verify --timeout` or `KTESIO_VERIFY_TIMEOUT_S` overrides it for one run |
 | `commit_timeout_s` | `300` | seconds `git commit` may take, hooks and signing included, for a task's commit and a revert's. Past it git is stopped and verify errors with the index as it was. Raise it for a slow pre-commit hook |
 
@@ -238,6 +239,7 @@ Variables `ktb` reads:
 | `KTESIO_HF_ENDPOINT` | where the embedding model is fetched from (default `https://huggingface.co`) |
 | `KTESIO_CLAUDE_BIN`, `KTESIO_CODEX_BIN`, `KTESIO_COPILOT_BIN`, `KTESIO_OPENCODE_BIN` | the host binary `ktb run` starts |
 | `KTESIO_LINGER_S` | seconds a finished Claude run may stay open before it is ended (default 30) |
+| `KTESIO_RECHECK_ALL` | `1` enables `[verify] full` for this process |
 | `KTESIO_VERIFY_TIMEOUT_S` | seconds each verify check may run, over `[verify] timeout_s`; `verify --timeout` wins over it |
 | `KTESIO_GIT_TIMEOUT_S` | seconds one git read may take (default 45). Past it git and the hooks it runs are stopped, and the command exits 3. A value that is not seconds above 0 (`120s`) is not used, and that error names it. Raise it for a repo where `git status` is slower than that |
 | `KTESIO_APPS_DIR` | where `ktb` looks for `ZCode.app` (default `/Applications` on macOS) |

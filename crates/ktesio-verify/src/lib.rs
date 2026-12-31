@@ -6,7 +6,7 @@
 //! reject lists exactly the commits built on it.
 
 mod attempt;
-pub use attempt::{acknowledge, verification_status};
+pub use attempt::{acknowledge, verification_history, verification_status};
 mod bounded;
 mod check;
 mod citations;
@@ -1178,6 +1178,25 @@ fn reaches_all(path: &str) -> bool {
         )
         || name.contains("-lock.")
         || name.contains(".lock")
+}
+
+// Only the final cache key is persisted. Keep environment values out
+// of receipts, command lines, errors and logs. A longer outer timeout
+// alone must not invalidate a passing command.
+fn environment_key(tree: u64, settings: &ktesio_model::Verify) -> u64 {
+    let mut vars: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+    for (name, value) in &settings.env {
+        vars.insert(name.into(), value.into());
+    }
+    let mut key = tree.to_le_bytes().to_vec();
+    for (name, value) in vars {
+        for item in [name, value] {
+            key.extend_from_slice(item.as_encoded_bytes());
+            key.push(0);
+        }
+    }
+    key.extend_from_slice(ktesio_model::VERSION.as_bytes());
+    xxh3_64(&key)
 }
 
 /// The cache key of check `cmd` on the tree `base` keys; None when the
@@ -3006,8 +3025,9 @@ fn run_attempt<'a>(
         planned.is_some() && t.kind == "check" && files.is_empty() && unnamed.is_empty();
 
     // With no git repo there is nothing to tell two trees apart by.
-    let key_base = if in_git {
-        tree_key(repo, head.as_deref(), &all)
+    let full = settings.full || std::env::var_os("KTESIO_RECHECK_ALL").is_some_and(|v| v == "1");
+    let key_base = if in_git && !full {
+        tree_key(repo, head.as_deref(), &all).map(|key| environment_key(key, &settings))
     } else {
         None
     };
@@ -3070,7 +3090,7 @@ fn run_attempt<'a>(
         if let Some(i) = v
             .iter()
             .position(|c| c == "cargo test --quiet")
-            .filter(|_| !check_only)
+            .filter(|_| !check_only && !full)
         {
             match run::cargo_scope(&repo.root, &files) {
                 run::CargoScope::Full => {}
