@@ -84,7 +84,7 @@ If a check passes in your shell and fails here, set `[verify] detach = false`. T
 After checkout, add this step to a job with `ktb` on its path. It writes the [check report](@/docs/cli.md#check) to the job summary without posting a comment.
 
 ```yaml
-- uses: Ktesio/build/.github/actions/ktb-check@v0.0.42
+- uses: Ktesio/build/.github/actions/ktb-check@v0.0.43
   with:
     comment-pr: "false"
     scope: all
