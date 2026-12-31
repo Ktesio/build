@@ -64,7 +64,7 @@ You can also download the archive for your platform from [Releases](https://gith
 Each release archive carries a build provenance attestation: a Sigstore signature naming the repository, workflow, branch and commit that built it. Releases after v0.0.22 attest `SHA256SUMS` too; v0.0.22 and earlier attest only the archives. Download `provenance.jsonl` beside the archive from the same release and run the [GitHub CLI](https://cli.github.com).
 
 ```sh
-gh attestation verify ktb-v0.0.41-x86_64-unknown-linux-gnu.tar.gz --bundle provenance.jsonl --repo Ktesio/build \
+gh attestation verify ktb-v0.0.42-x86_64-unknown-linux-gnu.tar.gz --bundle provenance.jsonl --repo Ktesio/build \
   --signer-workflow Ktesio/build/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
@@ -146,7 +146,7 @@ In your other repos, `ktb` says when the installed files are behind. `status` ca
 
 `init` records what it installed in `.ktesio/installed`: the `ktb` version and a hash of the packaged skills, agents and rules. Commit it with them. The check reads only that file, and the hash changes only when the packaged files do, so a release that leaves them alone asks nothing of you. The stamp means every host in `ktesio.toml` has this `ktb`'s files: an `init` with `--host` that leaves some of them out writes it only when those hosts have nothing to change (a `.codex/config.toml` deleted in a commit counts as nothing), and otherwise its `.ktesio/installed` step names the hosts behind and the `ktb init --host` that brings them up. An `init` that covers them, or the refresh `ktb update --init` runs, still writes its own version over an older one, without calling the files stale, so the stamp names the newest `ktb` that wrote or checked them; a newer version with the same hash stays. When a teammate's newer `ktb` wrote the files, the message says to run `ktb update` instead, and `ktb init` from the older `ktb` stops before it writes older files over them (delete `.ktesio/installed` to install them anyway). `init` also never writes through a symlink that leads out of the repo.
 
-When upgrading to 0.0.41, run `ktb init` to install `ktb-workflow` and refresh your host instructions. Review the changes, run `ktb sync` and restart your agent sessions. Use `ktb doctor --json` to check the installation. Before selecting a [work item destination](@/docs/work-items.md), set up [controlled execution](@/docs/workflow.md). Saving a choice, including `none`, requires a runner for subsequent task execution and verification.
+When upgrading to 0.0.42, run `ktb init` to install `ktb-workflow` and refresh your host instructions. Review the changes, run `ktb sync` and restart your agent sessions. Use `ktb doctor --json` to check the installation. Before selecting a [work item destination](@/docs/work-items.md), set up [controlled execution](@/docs/workflow.md). Saving a choice, including `none`, requires a runner for subsequent task execution and verification.
 
 When upgrading from 0.0.39, run `ktb sync` to rebuild the index with import information. Your run history stays in place. Use the same version in every session sharing a checkout. See [Two versions on one cache](@/docs/search.md#two-versions-on-one-cache).
 
@@ -187,7 +187,7 @@ On a terminal, `ktb` also tells you once a day when a newer version is out, or w
 
 ```toml
 [tools]
-"github:Ktesio/build" = "0.0.41"
+"github:Ktesio/build" = "0.0.42"
 ```
 
 `mise install` downloads that release's binary. To move the pin, change the version, run `mise install` and then `ktb init`, and commit `mise.toml` with the refreshed files and `.ktesio/installed`, which names the `ktb` that wrote them. When a teammate has moved the pin, your `ktb` says the skills are from a newer `ktb`: run `mise install`. `ktb update` leaves a `ktb` that mise installed alone, since replacing it would break the pin: it says how to move the pin, and the daily notice of a newer version stays quiet (the one about a withdrawn version does not).
