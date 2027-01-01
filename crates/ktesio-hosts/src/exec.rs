@@ -90,6 +90,9 @@ pub struct ExecOut {
     /// did not recover from), cut to 500 bytes; empty when none.
     pub error: String,
     pub usage: Usage,
+    /// Separate API model totals when a session used more than one.
+    #[serde(skip)]
+    pub model_usage: Vec<Usage>,
     pub ms: u64,
     /// Ended because ktb caught SIGINT, SIGTERM or SIGHUP
     /// ([`ktesio_model::signal::caught`]) while it ran.
@@ -686,6 +689,70 @@ pub fn parse_claude(stdout: &str) -> (bool, String, Usage) {
     (ok, reply, usage)
 }
 
+#[cfg(test)]
+#[test]
+fn separate_model_totals_or_leave_unknown() {
+    let line = r#"{"type":"result","modelUsage":{"a":{"inputTokens":7,"outputTokens":2},"b":{"inputTokens":3,"outputTokens":4,"cacheReadInputTokens":5}}}"#;
+    let mut u = Usage {
+        input: 10,
+        output: 6,
+        cache_read: 5,
+        ..Default::default()
+    };
+    let split = claude_models(line, &u);
+    assert_eq!(split.len(), 2);
+    assert_eq!(split.iter().map(Usage::total).sum::<u64>(), 21);
+    u.output += 1;
+    let unknown = claude_models(line, &u);
+    assert_eq!(unknown.len(), 1);
+    assert!(unknown[0].model.is_empty());
+}
+
+// Never price a mixed session at its most frequent model's rate.
+fn claude_models(stdout: &str, total: &Usage) -> Vec<Usage> {
+    let unknown = || {
+        vec![Usage {
+            model: String::new(),
+            ..total.clone()
+        }]
+    };
+    let Some(result) = stdout
+        .lines()
+        .rev()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .find(|v| v["type"] == "result")
+    else {
+        return unknown();
+    };
+    let Some(models) = result["modelUsage"].as_object() else {
+        return unknown();
+    };
+    if models.len() == 1 {
+        return Vec::new();
+    }
+    let split: Vec<_> = models
+        .iter()
+        .map(|(model, v)| Usage {
+            input: u(v, "inputTokens"),
+            output: u(v, "outputTokens"),
+            cache_read: u(v, "cacheReadInputTokens"),
+            cache_write: u(v, "cacheCreationInputTokens"),
+            usd: None,
+            model: model.clone(),
+        })
+        .collect();
+    let sum = |f: fn(&Usage) -> u64| split.iter().map(f).try_fold(0_u64, u64::checked_add);
+    if sum(|v| v.input) == Some(total.input)
+        && sum(|v| v.output) == Some(total.output)
+        && sum(|v| v.cache_read) == Some(total.cache_read)
+        && sum(|v| v.cache_write) == Some(total.cache_write)
+    {
+        split
+    } else {
+        unknown()
+    }
+}
+
 /// Codex `exec --json` events: usage is summed over `turn.completed`.
 pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
     let mut usage = Usage::default();
@@ -1156,6 +1223,25 @@ pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
         model: model.unwrap_or_default(),
         ..Default::default()
     })
+}
+
+/// Resolve only the requested Codex thread, never a project-supplied path.
+pub fn codex_usage_file(home: &Path, thread: &str) -> Option<std::path::PathBuf> {
+    if thread.len() != 36
+        || !thread.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return None;
+    }
+    let sessions = home.join("sessions").canonicalize().ok()?;
+    let file = find_file(&sessions, &format!("-{thread}.jsonl"), 4)?;
+    let path = file.canonicalize().ok()?;
+    (path == file && path.starts_with(sessions) && path.is_file()).then_some(path)
 }
 
 fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf> {
@@ -1711,7 +1797,13 @@ pub fn exec_watched(
             }
         }
     }
+    let model_usage = if matches!(runner, Runner::Claude) && usage.total() > 0 {
+        claude_models(&stdout, &usage)
+    } else {
+        Vec::new()
+    };
     Ok(ExecOut {
+        model_usage,
         ok,
         stuck: status.is_none() && !lingered && !stopped && !interrupted,
         reply: clip(&reply, 2000),

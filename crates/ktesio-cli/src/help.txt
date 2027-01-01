@@ -81,6 +81,9 @@ Commands
   ktb workflow attempts TASK  inspect up to 20 verification receipts, newest first
   ktb workflow focus [INTENT]  show or select a parent across linked worktrees
   ktb workflow close INTENT REF  archive the focus with proof or a deferral reason
+  ktb workflow observe TASK KIND REF [STAGE]  proof, attempt, prerequisite or merge
+  ktb workflow usage TASK [codex]  price JSON usage or import this Codex thread
+  ktb workflow prices TASK  refresh API rates for recorded models
   ktb workflow progress TASK show outcome evidence, elapsed time and review triggers
   ktb workflow inspect TASK  show the current approval snapshot and blockers
   ktb workflow readiness TASK ACTION TARGET  check a deployment grant without dispatch

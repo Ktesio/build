@@ -1,4 +1,6 @@
 //! Observe an outcome through public commands, including a clean checkout.
+#[cfg(unix)]
+use reliability::exe;
 mod reliability;
 use reliability::Repo;
 use serde_json::{Value, json};
@@ -229,4 +231,183 @@ fn older_checkout_recognizes_parent_first_selected_after_status_move() {
         resumed["outcome"]["started_at"],
         focused["outcome"]["started_at"]
     );
+}
+
+fn support(r: &Repo, name: &str, check: &str) -> String {
+    let i = r.ok(&["record", "intent", "--title", name], name);
+    let p = r
+        .plan(json!({"intent":i["id"],"tasks":[{"goal":name,"files":["src/x.rs"],"check":check}]}));
+    p["tasks"][0]["id"].as_str().unwrap().into()
+}
+#[test]
+fn direct_failures_follow_the_parent_and_proof_is_monotone() {
+    // int-bzv1vs#ac1
+    let r = Repo::new("evidence");
+    focus(&r);
+    let a = support(&r, "Prepare client", "git diff --exit-code");
+    r.put("src/x.rs", "fn one() {}\n");
+    let out = r.run(&["verify", &a], "");
+    assert!(!out.status.success());
+    let p = r.ok(&["workflow", "progress", &a], "");
+    assert_eq!(p["progress"]["misses"], 1, "{p}");
+    let receipt = r.ok(&["verify", &a, "--status"], "");
+    assert_eq!(p["progress"]["shared"]["last_event"]["id"], receipt["id"]);
+    let b = support(&r, "Prepare server", "git diff --exit-code");
+    assert!(!r.run(&["verify", &b], "").status.success());
+    let p = r.ok(&["workflow", "progress", &b], "");
+    assert_eq!(p["state"], "review");
+    assert_eq!(p["progress"]["misses"], 2);
+    let proof = ["workflow", "observe", &b, "proof", "reply-check", "1"];
+    let v = r.ok(&proof, "");
+    assert_eq!(v["progress"]["proof"], "reply-check");
+    assert_eq!(v["progress"]["misses"], 0);
+    assert_eq!(v["state"], "tracking");
+    assert!(
+        !r.run(
+            &["workflow", "observe", &b, "proof", "duplicate-stage", "1"],
+            ""
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !r.run(
+            &["workflow", "observe", &b, "proof", "reply-check", "2"],
+            ""
+        )
+        .status
+        .success()
+    );
+    assert_eq!(r.ok(&proof, "")["progress"]["shared"]["observations"], 3);
+}
+
+#[test]
+fn direct_prerequisites_and_receipts_are_distinct_from_proof() {
+    // int-bzv1vs#ac2
+    let r = Repo::new("supporting-work");
+    let t = r.task();
+    assert!(
+        !r.run(&["workflow", "observe", &t, "attempt", "ref"], "")
+            .status
+            .success()
+    );
+    focus(&r);
+    r.put("src/x.rs", "fn changed() {}\n");
+    let v = r.ok(&["verify", &t, "--commit"], "");
+    let p = r.ok(&["workflow", "progress", &t], "");
+    assert_eq!(p["progress"]["shared"]["last_event"]["sha"], v["sha"]);
+    assert_eq!(p["progress"]["prerequisites"], 1);
+    let merge = ["workflow", "observe", &t, "merge", "pr-1"];
+    r.ok(&merge, "");
+    assert_eq!(r.ok(&merge, "")["progress"]["prerequisites"], 1);
+    let attempt = ["workflow", "observe", &t, "attempt", "diagnostic"];
+    r.ok(&attempt, "");
+    assert_eq!(r.ok(&attempt, "")["progress"]["misses"], 1);
+    let hold = r.ok(
+        &["workflow", "observe", &t, "prerequisite", "external-check"],
+        "",
+    );
+    assert_eq!(hold["state"], "review");
+    assert_eq!(hold["progress"]["prerequisites"], 2);
+    assert!(hold["progress"]["proof"].is_null());
+    assert!(
+        !r.run(&["workflow", "observe", &t, "attempt", "pr-1"], "")
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn current_prices_and_direct_import_are_idempotent() {
+    // int-bzv1vs#ac3
+    use std::{io::Write, process::Stdio};
+    let r = Repo::new("priced-usage");
+    let t = r.task();
+    focus(&r);
+    let base = r.root().parent().unwrap().to_path_buf();
+    let bin = base.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let curl = bin.join("curl");
+    exe::write_exe(
+        &curl,
+        r#"#!/bin/sh
+echo "$@" >> "$HOME/lookups"
+cat "$HOME/rates"
+"#,
+    );
+    let home = base.join("home");
+    let rates = home.join("rates");
+    let lookups = home.join("lookups");
+    let thread = "10000000-0000-0000-0000-000000000022";
+    let cmd = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ktb"))
+            .args(args)
+            .current_dir(r.root())
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("HOME", &home)
+            .env("CODEX_THREAD_ID", thread)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let page = "### Standard pricing data\n| Model | Input | Output | Cached input |\n| measured-id | $2 | $10 | $0.5 |";
+    std::fs::write(&rates, page).unwrap();
+    let sample = json!({"id":"request-example","provider":"openai","model":"measured-id","input":10,"output":4,"cache_read":2,"cache_write":0});
+    let report = || r.ok(&["workflow", "progress", &t], "");
+    let usage = || cmd(&["workflow", "usage", &t], &sample.to_string());
+    assert_eq!(usage()["estimated_usd_micro"], 61);
+    assert_eq!(usage()["samples"], 1);
+    assert_eq!(report()["usage"]["api_estimate_usd_micro"], 61);
+    assert!(report()["usage"]["total_usd_micro"].is_null());
+    let calls = std::fs::read_to_string(&lookups).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    assert!(calls.contains("https://developers.openai.com/api/docs/pricing.md"));
+    assert!(!calls.contains("measured-id"));
+    assert!(!r.run(&["workflow", "usage", &t], "{}").status.success());
+    let dir = home.join(".codex/sessions/2026/12/01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let trace = dir.join(format!("rollout-today-{thread}.jsonl"));
+    let now = ktesio_model::outcome::now();
+    let stamp = format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        ktesio_model::date(now),
+        now / 3600 % 24,
+        now / 60 % 60,
+        now % 60
+    );
+    let info = json!({"total_token_usage":{"total_tokens":999},"last_token_usage":{"input_tokens":12,"cached_input_tokens":2,"output_tokens":4}});
+    let tick =
+        json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count","info":info}});
+    std::fs::write(&trace,format!("{}\n{tick}\n{tick}\n",json!({"type":"turn_context","payload":{"model":"measured-id","message":"fixture-private"}}))).unwrap();
+    let import = || cmd(&["workflow", "usage", &t, "codex"], "");
+    assert_eq!(import()["estimated_usd_micro"], 122);
+    assert_eq!(import()["added"], 0);
+    assert_eq!(
+        std::fs::read_to_string(&lookups).unwrap().lines().count(),
+        1
+    );
+    assert!(
+        !std::fs::read_to_string(r.root().join(".git/ktb-outcomes.json"))
+            .unwrap()
+            .contains("fixture-private")
+    );
+    std::fs::write(&rates, page.replace("$2 ", "$3 ")).unwrap();
+    assert_eq!(
+        cmd(&["workflow", "prices", &t], "")["estimated_usd_micro"],
+        142
+    );
+    std::fs::write(&rates, "unavailable").unwrap();
+    assert!(cmd(&["workflow", "prices", &t], "")["estimated_usd_micro"].is_null());
 }

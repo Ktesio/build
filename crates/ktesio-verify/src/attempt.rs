@@ -108,6 +108,7 @@ fn save(repo: &Repo, task: &str, v: &Value) -> Result<()> {
 pub(super) struct Receipt<'a> {
     repo: &'a Repo,
     task: String,
+    parent: Option<String>,
     value: Value,
     _lock: FileLock,
 }
@@ -131,7 +132,11 @@ impl<'a> Receipt<'a> {
             )));
         }
 
+        let parent = ktesio_model::outcome::active(repo)?.map(|o| o.parent);
         let mut value = json!({"files":files,"id":ktesio_model::new_id("try"),"task":task,"commit":commit,"head":head,"state":"running","safe_to_retry":false,"next":"poll ktb verify --status"});
+        if let Some(id) = &parent {
+            value["parent"] = json!(id);
+        }
         if let Some(old) = prior {
             let path = archive(task, &old["id"])?;
             stays_in_repo(&repo.root, &path)?;
@@ -149,6 +154,7 @@ impl<'a> Receipt<'a> {
         Ok(Self {
             repo,
             task: task.to_string(),
+            parent,
             value,
             _lock: lock,
         })
@@ -198,6 +204,29 @@ impl<'a> Receipt<'a> {
                 self.value["next"] = json!("Inspect Git and the error before retrying.");
             }
         }
-        save(self.repo, &self.task, &self.value)
+        save(self.repo, &self.task, &self.value)?;
+        let Some(parent) = self.parent else {
+            return Ok(());
+        };
+        use ktesio_model::outcome::{Event, Kind, observe};
+        let id = self.value["id"].as_str().unwrap();
+        // Keep free-form tasks and diagnostics out of shared metadata.
+        let task = if self.task.starts_with("tsk-") && ktesio_model::well_formed(&self.task) {
+            &self.task
+        } else {
+            id
+        };
+        let kind = match result {
+            Ok(out) if out.next == "pause" => return Ok(()),
+            Ok(out) if out.pass && !out.sha.is_empty() => Kind::Verified,
+            Ok(out) if out.pass => Kind::Check,
+            _ => Kind::Attempt,
+        };
+        let mut event = Event::new(task, kind, id);
+        if let Ok(out) = result {
+            event.ms = out.ms;
+            event.sha.clone_from(&out.sha);
+        }
+        observe(self.repo, &parent, event)
     }
 }

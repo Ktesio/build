@@ -635,6 +635,7 @@ fn drive(
             out.stopped = format!("interrupted by {}", signal::name(sig));
             break;
         }
+        let parent = ktesio_model::outcome::active(repo)?.map(|o| o.parent);
         let row = meter_start(store, id, &format!("session {}", part.id))?;
         // At the cap the session keeps running while the person is asked.
         let mut watch = |u: &Usage, pgid: u32| -> ktesio_hosts::Watch {
@@ -681,6 +682,7 @@ fn drive(
             }
         };
         settle(store, row, &ex.usage)?;
+        crate::workflow::pricing::worker(repo, parent.as_deref(), &part.id, runner, &ex);
         // Nested attempts still open were killed with the session.
         store
             .conn

@@ -82,6 +82,37 @@ Only a `proof` at a strictly higher positive stage resets the clock and counts. 
 
 Defaults give a warning at 30 minutes and require review at 90 minutes, two misses or two prerequisites since the last advance. At `review`, pause discretionary work. To proceed once, include a `review` object in a fresh grant. Supply nonempty `diagnostic`, `investment`, `defer`, `cost` and `decision` strings and positive `estimated_seconds`. Describe the smallest test, the larger investment, the option to defer and the choice approved. Reinspect after changes. Rollback, confirmation and completion retain their ordinary checks.
 
+### Record progress across tasks
+
+With a focus, CLI and MCP verification save a receipt reference and duration. A failed check is a missed attempt. A check without a commit is timing evidence only. A successful commit counts once per task as supporting work. A controlled merge for that task does not count it twice. Failed controlled edits, merges, publications and deployments count as misses. If a runner fails to return a result, the event says `unconfirmed`. Inspect the pending operation and resources before doing anything else.
+
+For work outside Ktesio Build, record a shareable reference against a planned task. For example, a test fixture enabled sign-in, a deployment stopped and a later check proved both users could sign in.
+
+```sh
+ktb workflow observe TASK prerequisite fixture-setup
+ktb workflow observe TASK attempt run-32
+ktb workflow observe TASK merge pr-41
+ktb workflow observe TASK proof sign-in-report 1
+```
+
+Use `merge` for the same task's external PR and `prerequisite` for a separate item. Ktesio Build cannot see an external CI or hosting account by itself. A replay of identical evidence has no effect. A proof needs a new reference and a higher stage. Only proof advances the parent clock and resets its counters. It leaves receipts, completion checks, operator limits and approval requirements intact. `workflow focus` shows the most recent 20 events. Check `progress.shared` for totals across linked worktrees and the latest event. Timings count work, which may overlap.
+
+### Estimate model use from current prices
+
+Focused headless runs collect model usage when a host reports it. For direct Codex work, run `ktb workflow usage TASK codex` at each checkpoint. This explicitly reads the current thread's local usage events since the most recent activation. Import before deferring the outcome. Use a thread dedicated to that outcome. Counts include planning and retries in the same thread. Repeat imports skip previously seen counts. Other hosts can report one text request at a time with a stable ID. Here is an example.
+
+```sh
+ktb workflow usage TASK <<'JSON'
+{"id":"request-17","provider":"openai","model":"gpt-5.4","input":800,"output":160,"cache_read":1200,"cache_write":0}
+JSON
+```
+
+Use the exact API provider and model ID. Split uncached input, output including reasoning once, cache reads and short cache writes. Supply `cache_write_long` separately for long writes. For combined requests set `aggregate` to true. A total alone cannot identify the context pricing tier. Keep external imports separate from automatically recorded calls. Never include a key, prompt or private text.
+
+Usage capture fetches public standard text prices with curl over HTTPS. Ktesio Build checks [OpenAI](https://developers.openai.com/api/docs/pricing/) or [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) first and uses the exact provider entry in [Models.dev](https://models.dev/) for other matches. Only fixed public pages are requested. Usage counts, names and project data stay local. Rates are reused for one hour. Set `KTESIO_NO_PRICE_FETCH=1` to disable public lookups. `ktb workflow prices TASK` fetches current rates again for the recorded models. Inspection and progress reports stay offline.
+
+`usage.api_estimate_usd_micro` estimates recorded use in millionths of a dollar. `progress.model_usage` shows the source, fetch time, category order, rates per million tokens, priced subtotal and unpriced count. Missing splits, unavailable rates and ambiguous context tiers leave the complete estimate unknown. Always check which sessions reported usage. List prices exclude subscription terms, negotiated rates and infrastructure. Only reconciled operator charges count toward a live monetary limit.
+
 ### Estimate time and account for spend
 
 `forecast` shows the median and 90th percentile of up to 20 recent timed task attempts. For hosted work it reads verification receipts to exclude worker runtime. With no task samples it uses successful project samples without a recorded host. `usage.unknown_durations` counts hosted attempts missing timing evidence. Totals exclude them. Missing estimates are null. Compare whole attempts to the configured per-command timeout as a warning only. Check individual deadlines, available CPUs and one-minute load when available. Allow time for cleanup.

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 #[cfg(unix)]
 #[path = "../support/exe.rs"]
-mod exe;
+pub mod exe;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 

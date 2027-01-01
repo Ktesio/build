@@ -369,3 +369,45 @@ fn live_readiness_stops_before_a_receipt_or_token_reservation() {
     assert_eq!(r.ok(&check, "")["ready"], true);
     assert_eq!(r.ok(&run, "")["receipt"]["action"], "deploy");
 }
+
+#[test]
+fn shared_receipts_survive_the_merge_and_an_unconfirmed_dispatch() {
+    let r = Repo::new("shared-managed");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "scope"]);
+    r.runner();
+    let i = r.ok(&["workflow", "progress", &t], "")["intent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.ok(&["workflow", "focus", &i], "");
+    r.put("src/x.rs", "fn changed() {}\n");
+    r.grant(&t, "verify", "checked");
+    r.ok(&["workflow", "execute", &t, "verify", "staging"], "");
+    let approve = |action: &str, id: &str| {
+        let mut g = r.grant(&t, action, id);
+        g["deployment"] = json!({"environment":"staging","method":"pipeline","approval":"user approved","effect":"update","rollback":"revert"});
+        r.operator("approval.json", &g.to_string());
+    };
+    approve("merge", "merged");
+    r.ok(&["workflow", "execute", &t, "merge", "staging"], "");
+    let progress = || r.ok(&["workflow", "progress", &t], "");
+    assert_eq!(progress()["progress"]["shared"]["prerequisites"], 1);
+    assert_eq!(
+        progress()["progress"]["shared"]["last_event"]["kind"],
+        "merge"
+    );
+    approve("deploy", "unsure");
+    r.operator("failed-deployment", "");
+    assert!(
+        !r.run(&["workflow", "execute", &t, "deploy", "staging"], "")
+            .status
+            .success()
+    );
+    let p = progress();
+    assert_eq!(p["progress"]["shared"]["last_event"]["kind"], "unconfirmed");
+    assert_eq!(p["progress"]["shared"]["misses"], 1);
+    assert!(r.control().join("pending-action").exists());
+}

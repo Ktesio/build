@@ -2666,7 +2666,7 @@ pub fn verify_attempt(
         && let Ok(out) = &mut result
     {
         out.flags.push(format!(
-            "Could not save final verification receipt: {e}. Inspect Git before retrying."
+            "Could not save final verification receipt or outcome observation: {e}. Inspect Git before retrying."
         ));
     }
     result

@@ -215,19 +215,35 @@ pub(super) fn snapshot(
         result["parent"] = json!(o.parent);
         result["parent_condition"] = json!(o.condition);
         result["parent_started_at"] = json!(o.started_at);
+        let shared = o.summary()?;
+        result["shared"] = json!(shared);
+        result["model_usage"] = super::pricing::summary(&o.usage);
+        let parent_last = shared.last_advanced_at;
+        let parent_warn = parent_last.saturating_add(1800);
+        let parent_pause = parent_last.saturating_add(5400);
         if !operator {
             result["condition"] = json!(o.condition);
             result["started_at"] = json!(o.started_at);
+            result["proof"] = json!(shared.proof);
+            result["stage"] = json!(shared.stage);
+            if shared.observations > 0 {
+                result["observation"] = json!("shared");
+            }
         }
-        // The parent and any existing child hold apply independently.
-        result["last_advanced_at"] = json!(last.min(o.started_at));
-        result["warn_at"] = json!(
-            last.saturating_add(warn)
-                .min(o.started_at.saturating_add(1800))
-        );
-        result["pause_at"] = json!(
-            last.saturating_add(pause)
-                .min(o.started_at.saturating_add(5400))
+        // Local proof can advance a local clock. A protected clock, even
+        // the plan-time fallback in a managed checkout, stays independent.
+        let child = operator || ktesio_model::managed(repo)? || shared.proof.is_none();
+        let earlier = |local: u64, protected: u64| if child { local.min(protected) } else { local };
+        result["last_advanced_at"] = json!(earlier(parent_last, last));
+        result["warn_at"] = json!(earlier(parent_warn, last.saturating_add(warn)));
+        result["pause_at"] = json!(earlier(parent_pause, last.saturating_add(pause)));
+        if !operator {
+            result["prerequisites"] = json!(shared.prerequisites);
+            result["misses"] = json!(shared.misses);
+        }
+    } else if !operator && result["observation_error"].is_null() {
+        result["next_proof"] = json!(
+            "No shared observations. Select the original acceptance intent with ktb workflow focus INTENT before supporting work."
         );
     }
     Ok(result)
@@ -251,7 +267,8 @@ pub(super) fn report(s: &Value, at: u64) -> Value {
         reasons.push("elapsed")
     }
     for k in ["misses", "prerequisites"] {
-        if p[k].as_u64() >= p["review_after"].as_u64() {
+        if p[k].as_u64() >= p["review_after"].as_u64() || p["shared"][k].as_u64().unwrap_or(0) >= 2
+        {
             reasons.push(k)
         }
     }
@@ -464,5 +481,7 @@ pub(super) fn preview(
         "reported_tokens":measured,"estimated_tokens":estimated,"suspect_token_entries":suspect,
         "total_usd_micro":costs.total(),"per_accepted_usd_micro":if costs.accepted{costs.total()}else{None},
         "remaining_usd_micro":costs.limit_usd_micro.zip(costs.total()).zip(costs.cleanup_usd_micro).map(|((l,t),c)|l.saturating_sub(t).saturating_sub(c))});
+    report["usage"]["api_estimate_usd_micro"] =
+        s["progress"]["model_usage"]["estimated_usd_micro"].clone();
     Ok(report)
 }

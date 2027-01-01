@@ -20,8 +20,15 @@ pub struct Outcome {
     pub aliases: Vec<String>,
     pub condition: String,
     pub started_at: u64,
+    /// Exclude unrelated thread activity before focus or during a deferral.
+    #[serde(default)]
+    pub focused_at: u64,
     pub closed: bool,
     pub closure_log: Vec<(u64, String)>,
+    #[serde(default)]
+    pub events: Vec<Event>,
+    #[serde(default)]
+    pub usage: Vec<serde_json::Value>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -66,6 +73,9 @@ fn read(p: &Path) -> Result<Journal> {
     {
         return Err(Error::usage("invalid parent outcome or clock"));
     }
+    if let Some(o) = j.outcomes.iter().find(|o| !o.closed) {
+        o.summary()?;
+    }
     Ok(j)
 }
 
@@ -81,6 +91,9 @@ fn change<T>(repo: &Repo, f: impl FnOnce(&mut Journal) -> Result<T>) -> Result<T
 }
 
 pub fn active(repo: &Repo) -> Result<Option<Outcome>> {
+    if !crate::in_git(&repo.root) {
+        return Ok(None);
+    }
     Ok(read(&path(repo)?)?.outcomes.into_iter().find(|o| !o.closed))
 }
 
@@ -102,6 +115,9 @@ pub fn focus(repo: &Repo, aliases: &[String], condition: &str, started_at: u64) 
             )));
         }
         if let Some(existing) = j.outcomes.iter_mut().find(|o| matches(o)) {
+            if existing.closed {
+                existing.focused_at = now();
+            }
             existing.closed = false;
             existing.aliases.extend_from_slice(aliases);
             existing.aliases.sort();
@@ -112,8 +128,11 @@ pub fn focus(repo: &Repo, aliases: &[String], condition: &str, started_at: u64) 
                 aliases: aliases.to_vec(),
                 condition: condition.into(),
                 started_at,
+                focused_at: now(),
                 closed: false,
                 closure_log: Vec::new(),
+                events: Vec::new(),
+                usage: Vec::new(),
             });
         }
         Ok(())
@@ -134,6 +153,151 @@ pub fn close(repo: &Repo, parent: &str, evidence: &str) -> Result<()> {
             .ok_or_else(|| Error::usage("expected the current parent intent"))?;
         o.closure_log.push((now(), evidence.trim().into()));
         o.closed = true;
+        Ok(())
+    })
+}
+
+/// Event references identify evidence, never authority. A task may produce
+/// many receipts but contributes at most one unit of supporting work.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Proof,
+    Attempt,
+    Prerequisite,
+    Verified,
+    Merge,
+    Check,
+    Unconfirmed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub id: String,
+    pub task: String,
+    pub kind: Kind,
+    pub at: u64,
+    pub stage: u64,
+    pub ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha: String,
+}
+
+impl Event {
+    pub fn new(task: &str, kind: Kind, id: &str) -> Self {
+        Self {
+            id: id.trim().into(),
+            task: task.into(),
+            kind,
+            at: 0,
+            stage: 0,
+            ms: 0,
+            sha: String::new(),
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub struct Summary<'a> {
+    pub last_advanced_at: u64,
+    pub proof: Option<&'a str>,
+    pub stage: u64,
+    pub misses: u64,
+    pub prerequisites: u64,
+    pub verify_ms: u64,
+    pub observations: usize,
+    pub last_event: Option<&'a Event>,
+}
+
+impl Outcome {
+    pub fn summary(&self) -> Result<Summary<'_>> {
+        let mut s = Summary {
+            last_advanced_at: self.started_at,
+            ..Default::default()
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        let mut work = std::collections::BTreeSet::new();
+        let mut previous = self.started_at;
+        let clock = now();
+        for e in &self.events {
+            if e.at < previous
+                || e.at > clock
+                || e.id.trim().is_empty()
+                || e.id.len() > 256
+                || !ids.insert(&e.id)
+                || (e.kind == Kind::Proof) != (e.stage > 0)
+            {
+                return Err(Error::usage(
+                    "expected ordered observations with unique references and a stage for proof only",
+                ));
+            }
+            previous = e.at;
+            s.last_event = Some(e);
+            s.observations += 1;
+            s.verify_ms = s.verify_ms.saturating_add(e.ms);
+            match e.kind {
+                Kind::Proof => {
+                    if e.stage <= s.stage {
+                        return Err(Error::usage("proof must advance the accepted stage"));
+                    }
+                    s.stage = e.stage;
+                    s.last_advanced_at = e.at;
+                    s.proof = Some(&e.id);
+                    s.misses = 0;
+                    s.prerequisites = 0;
+                }
+                Kind::Attempt | Kind::Unconfirmed => s.misses += 1,
+                Kind::Prerequisite => s.prerequisites += 1,
+                Kind::Verified | Kind::Merge => {
+                    // A merge for the same task after proof is still the
+                    // same preparation, even across a branch or squash.
+                    if work.insert(&e.task) {
+                        s.prerequisites += 1;
+                    }
+                }
+                Kind::Check => {}
+            }
+        }
+        Ok(s)
+    }
+}
+
+/// Never attribute a slow operation to a parent selected while it ran.
+pub fn update<T>(
+    repo: &Repo,
+    parent: &str,
+    f: impl FnOnce(&mut Outcome) -> Result<T>,
+) -> Result<T> {
+    change(repo, |j| {
+        let o = j
+            .outcomes
+            .iter_mut()
+            .find(|o| o.parent == parent && !o.closed)
+            .ok_or_else(|| {
+                Error::usage("parent changed. Reconcile this observation with the original outcome")
+            })?;
+        f(o)
+    })
+}
+
+pub fn observe(repo: &Repo, parent: &str, mut event: Event) -> Result<()> {
+    update(repo, parent, |o| {
+        if let Some(old) = o.events.iter().find(|e| e.id == event.id) {
+            if old.kind == event.kind
+                && old.stage == event.stage
+                && old.task == event.task
+                && old.sha == event.sha
+            {
+                return Ok(());
+            }
+            return Err(Error::usage(
+                "this reference already identifies other evidence",
+            ));
+        }
+        event.at = now();
+        o.events.push(event);
+        o.summary()?;
         Ok(())
     })
 }

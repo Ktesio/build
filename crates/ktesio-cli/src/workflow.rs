@@ -1,6 +1,7 @@
 //! Boundary between the unprivileged planner and an operator-owned runner.
 //! The operator controls the environment, approval directory, tool access and
 //! process isolation. No command, credential or executable comes from the plan.
+pub(crate) mod pricing;
 mod progress;
 use crate::work_items::Queue;
 use ktesio_model::{Error, FileLock, Kind, Repo, Result, lock_file, stays_in_repo};
@@ -713,7 +714,32 @@ fn execute(
             json!(g.id).to_string().as_bytes(),
         )?;
     }
+    let record = |kind| -> Result<()> {
+        if let Some(parent) = snapshot["progress"]["parent"].as_str() {
+            ktesio_model::outcome::observe(
+                repo,
+                parent,
+                ktesio_model::outcome::Event::new(task, kind, &format!("action-{}", g.id)),
+            )?;
+        }
+        Ok(())
+    };
+    let attempted = matches!(
+        action,
+        "deploy" | "deploy-local" | "merge" | "publish" | "edit"
+    );
+    if attempted && response.is_err() {
+        record(ktesio_model::outcome::Kind::Unconfirmed)?;
+    }
     let result = response?;
+    if attempted
+        && result["id"] == g.id
+        && result["action"] == action
+        && result["target"] == target
+        && result["ok"] == false
+    {
+        record(ktesio_model::outcome::Kind::Attempt)?;
+    }
     if result["id"] != g.id
         || result["action"] != action
         || result["target"] != target
@@ -740,6 +766,7 @@ fn execute(
     }
     if action == "merge" {
         progress::merged(&dir, repo, ledger, &g.id)?;
+        record(ktesio_model::outcome::Kind::Merge)?;
     }
     let event = match action {
         "plan" => "planned",
@@ -799,7 +826,15 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
             [verb, id, evidence] if verb == "close" => outcome::close(&repo, id, evidence)?,
             _ => return Err(Error::usage("see ktb workflow --help")),
         }
-        let v = json!({"outcome":outcome::active(&repo)?});
+        let view = if let Some(o) = outcome::active(&repo)? {
+            let end = o.events.len();
+            json!({"parent":o.parent,"started_at":o.started_at,"condition":o.condition,
+                "closure_log":o.closure_log,"shared":o.summary()?,
+                "recent":&o.events[end.saturating_sub(20)..],"model_usage":pricing::summary(&o.usage)})
+        } else {
+            Value::Null
+        };
+        let v = json!({"outcome":view});
         crate::emit(json, &v, || format!("{v:#}\n"))?;
         return Ok(0);
     }
@@ -832,6 +867,36 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
     ktesio_index::sync(&repo, &cfg, &mut store, false).map_err(|e| Error::env(e.to_string()))?;
     let current = snapshot(&repo, &store, task, &q)?;
     let out = match args {
+        [verb, _, kind, id, rest @ ..] if verb == "observe" => {
+            use ktesio_model::outcome::{Event, Kind, observe};
+            let parent = current["progress"]["parent"].as_str().ok_or_else(|| {
+                Error::usage("select the original intent with ktb workflow focus INTENT")
+            })?;
+            let (kind, stage) = match (kind.as_str(), rest) {
+                ("proof", [stage]) => (
+                    Kind::Proof,
+                    stage
+                        .parse()
+                        .map_err(|_| Error::usage("expected a positive proof stage"))?,
+                ),
+                ("attempt", []) => (Kind::Attempt, 0),
+                ("prerequisite", []) => (Kind::Prerequisite, 0),
+                ("merge", []) => (Kind::Merge, 0),
+                _ => {
+                    return Err(Error::usage(
+                        "expected proof REF STAGE, attempt REF, merge REF or prerequisite REF",
+                    ));
+                }
+            };
+            let mut event = Event::new(task, kind, id);
+            event.stage = stage;
+            observe(&repo, parent, event)?;
+            progress::report(&snapshot(&repo, &store, task, &q)?, now())
+        }
+        [verb, _] if matches!(verb.as_str(), "usage" | "prices") => {
+            pricing::command(&repo, task, verb == "prices")?
+        }
+        [verb, _, host] if verb == "usage" && host == "codex" => pricing::codex(&repo, task)?,
         [verb, _] if verb == "inspect" => current,
         [verb, _] if verb == "progress" => progress::preview(&repo, &store, &cfg, &current)?,
         [verb, _, action, target] if verb == "readiness" => readiness(
