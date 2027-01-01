@@ -120,6 +120,8 @@ impl<'a> Receipt<'a> {
         commit: bool,
         head: Option<&str>,
         files: &[String],
+        planned: Option<&ktesio_guard::Task>,
+        dispatched: Option<crate::Dispatch<'_>>,
     ) -> Result<Self> {
         let lock = take(repo, task)?;
         let prior = read(repo, task)?;
@@ -132,7 +134,24 @@ impl<'a> Receipt<'a> {
             )));
         }
 
-        let parent = ktesio_model::outcome::active(repo)?.map(|o| o.parent);
+        // A worker and its dispatched verification are one reviewed attempt.
+        // Operator verification is separately gated in controlled_verify.
+        let parent = if dispatched.is_some() || ktesio_model::managed(repo)? {
+            let current = ktesio_model::outcome::active(repo)?.map(|o| o.parent);
+            if dispatched.is_some_and(|d| d.parent != current.as_deref()) {
+                return Err(Error::usage(
+                    "the parent outcome changed while the worker was running. Inspect the worktree and reconcile before verification",
+                ));
+            }
+            current
+        } else {
+            ktesio_model::outcome::before(
+                repo,
+                task,
+                "verify",
+                ktesio_model::outcome::scope(planned)?,
+            )?
+        };
         let mut value = json!({"files":files,"id":ktesio_model::new_id("try"),"task":task,"commit":commit,"head":head,"state":"running","safe_to_retry":false,"next":"poll ktb verify --status"});
         if let Some(id) = &parent {
             value["parent"] = json!(id);

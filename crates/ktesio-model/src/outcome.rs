@@ -29,6 +29,8 @@ pub struct Outcome {
     pub events: Vec<Event>,
     #[serde(default)]
     pub usage: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -133,6 +135,7 @@ pub fn focus(repo: &Repo, aliases: &[String], condition: &str, started_at: u64) 
                 closure_log: Vec::new(),
                 events: Vec::new(),
                 usage: Vec::new(),
+                decisions: Vec::new(),
             });
         }
         Ok(())
@@ -151,6 +154,7 @@ pub fn close(repo: &Repo, parent: &str, evidence: &str) -> Result<()> {
             .iter_mut()
             .find(|o| o.aliases.iter().any(|a| a == parent) && !o.closed)
             .ok_or_else(|| Error::usage("expected the current parent intent"))?;
+        o.consume(repo, parent, "close", None)?;
         o.closure_log.push((now(), evidence.trim().into()));
         o.closed = true;
         Ok(())
@@ -195,6 +199,32 @@ impl Event {
             ms: 0,
             sha: String::new(),
         }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    diagnostic: String,
+    investment: String,
+    defer: String,
+    estimated_seconds: u64,
+    cost: String,
+    decision: String,
+}
+
+impl Review {
+    pub fn valid(&self) -> bool {
+        self.estimated_seconds > 0
+            && [
+                &self.diagnostic,
+                &self.investment,
+                &self.defer,
+                &self.cost,
+                &self.decision,
+            ]
+            .iter()
+            .all(|v| !v.trim().is_empty())
     }
 }
 
@@ -300,4 +330,199 @@ pub fn observe(repo: &Repo, parent: &str, mut event: Event) -> Result<()> {
         o.summary()?;
         Ok(())
     })
+}
+
+/// A local review acknowledges a single proposed action. It never grants
+/// access, raises a limit or changes a task's verification disposition.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub id: String,
+    pub target: String,
+    pub action: String,
+    pub head: String,
+    pub root: PathBuf,
+    scope: Option<u64>,
+    pub at: u64,
+    pub expires: u64,
+    pub used_at: Option<u64>,
+    version: (usize, usize, u64),
+    review: Review,
+}
+
+/// Fingerprint the proposed task, including its scope and check. This
+/// guards against stale reviews, never against a malicious local editor.
+pub fn scope<T: Serialize>(task: Option<&T>) -> Result<Option<u64>> {
+    task.map(|t| {
+        serde_json::to_vec(t)
+            .map(|data| xxhash_rust::xxh3::xxh3_64(&data))
+            .map_err(|e| Error::env(e.to_string()))
+    })
+    .transpose()
+}
+
+fn target_key(target: &str) -> String {
+    if crate::well_formed(target) {
+        target.to_owned()
+    } else {
+        format!(
+            "adhoc-{:016x}",
+            xxhash_rust::xxh3::xxh3_64(target.as_bytes())
+        )
+    }
+}
+
+impl Review {
+    fn allows(&self, action: &str) -> bool {
+        self.valid()
+            && matches!(
+                (action, self.decision.as_str()),
+                ("run" | "goal" | "verify", "diagnostic" | "investment") | ("close", "defer")
+            )
+    }
+}
+
+impl Summary<'_> {
+    pub fn stalled(&self, clock: u64) -> bool {
+        clock >= self.last_advanced_at.saturating_add(5400)
+            || self.misses >= 2
+            || self.prerequisites >= 2
+    }
+}
+
+impl Outcome {
+    fn version(&self) -> (usize, usize, u64) {
+        let charges = serde_json::to_vec(&self.usage).unwrap_or_default();
+        (
+            self.events.len(),
+            self.closure_log.len(),
+            xxhash_rust::xxh3::xxh3_64(&charges),
+        )
+    }
+
+    fn consume(
+        &mut self,
+        repo: &Repo,
+        target: &str,
+        action: &str,
+        scope: Option<u64>,
+    ) -> Result<()> {
+        let at = now();
+        if !self.summary()?.stalled(at) {
+            return Ok(());
+        }
+        let version = self.version();
+        let head = crate::resolve_head(&repo.root)?.unwrap_or_default();
+        let root = repo.root.canonicalize()?;
+        let Some(d) = self.decisions.last_mut().filter(|d| {
+            d.action == action
+                && d.target == target_key(target)
+                && d.head == head
+                && d.root == root
+                && d.scope == scope
+                && d.expires == d.at.saturating_add(900)
+                && d.used_at.is_none()
+                && d.at <= at
+                && at < d.expires
+                && d.version == version
+                && d.review.allows(action)
+        }) else {
+            let target = if crate::well_formed(target) {
+                target
+            } else {
+                "TASK"
+            };
+            return Err(Error::usage(format!(
+                "outcome {} stalled. Check ktb workflow focus and compare a diagnostic, investment and deferral with time and cost. Record the owner's decision with ktb workflow review {target} {action} REF before another attempt",
+                self.parent
+            )));
+        };
+        d.used_at = Some(at);
+        Ok(())
+    }
+}
+
+pub fn review(
+    repo: &Repo,
+    target: &str,
+    action: &str,
+    id: &str,
+    scope: Option<u64>,
+    review: Review,
+) -> Result<serde_json::Value> {
+    if !review.valid()
+        || id.trim().is_empty()
+        || id.trim() != id
+        || id.len() > 256
+        || id.chars().any(char::is_control)
+    {
+        return Err(Error::usage(
+            "supply a unique decision reference and a diagnostic, investment, deferral, time, cost and decision",
+        ));
+    }
+    if target.trim().is_empty() || !review.allows(action) {
+        return Err(Error::usage(
+            "choose diagnostic or investment for a launch, defer to close",
+        ));
+    }
+    let head = crate::resolve_head(&repo.root)?.unwrap_or_default();
+    let root = repo.root.canonicalize()?;
+    change(repo, |j| {
+        if j.outcomes
+            .iter()
+            .flat_map(|o| &o.decisions)
+            .any(|d| d.id == id)
+        {
+            return Err(Error::usage("decision reference already used"));
+        }
+        let o = j
+            .outcomes
+            .iter_mut()
+            .find(|o| !o.closed)
+            .ok_or_else(|| Error::usage("no focused outcome"))?;
+        let at = now();
+        if !o.summary()?.stalled(at) {
+            return Err(Error::usage(
+                "no reassessment due. Reviews cannot be saved in advance",
+            ));
+        }
+        if action == "close" && !o.aliases.iter().any(|id| id == target) {
+            return Err(Error::usage("expected the current parent intent"));
+        }
+        let d = Decision {
+            id: id.into(),
+            target: target_key(target),
+            action: action.into(),
+            head,
+            root,
+            scope,
+            at,
+            expires: at.saturating_add(900),
+            version: o.version(),
+            review,
+            used_at: None,
+        };
+        let result = serde_json::json!({"parent":o.parent,"decision":d});
+        o.decisions.push(d);
+        Ok(result)
+    })
+}
+
+/// Check immediately before launching the work. Test and consume atomically
+/// on a hold, including when two linked worktrees race to use the review.
+pub fn before(
+    repo: &Repo,
+    target: &str,
+    action: &str,
+    scope: Option<u64>,
+) -> Result<Option<String>> {
+    let Some(o) = active(repo)? else {
+        return Ok(None);
+    };
+    if o.summary()?.stalled(now()) {
+        update(repo, &o.parent, |current| {
+            current.consume(repo, target, action, scope)
+        })?;
+    }
+    Ok(Some(o.parent))
 }

@@ -467,3 +467,43 @@ fn mismatched_runner_reply_is_unconfirmed() {
         "unconfirmed"
     );
 }
+
+#[test]
+fn local_decisions_never_replace_a_grant_and_approved_rollback_survives_a_hold() {
+    // int-qpydxq#ac3
+    let r = Repo::new("rollback-hold");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "scope"]);
+    r.runner();
+    let p = r.ok(&["workflow", "progress", &t], "");
+    r.ok(&["workflow", "focus", p["intent"].as_str().unwrap()], "");
+    r.put("src/x.rs", "fn changed() {}\n");
+    for id in ["first", "second"] {
+        r.ok(&["workflow", "observe", &t, "attempt", id], "");
+    }
+    let mut decision = review();
+    decision["decision"] = json!("diagnostic");
+    assert!(
+        !r.run(
+            &["workflow", "review", &t, "verify", "local"],
+            &decision.to_string()
+        )
+        .status
+        .success()
+    );
+    let mut g = r.grant(&t, "verify", "checked");
+    let check = ["workflow", "execute", &t, "verify", "staging"];
+    assert!(!r.run(&check, "").status.success());
+    g["review"] = decision;
+    r.operator("approval.json", &g.to_string());
+    r.ok(&check, "");
+    assert_eq!(r.ok(&["workflow", "progress", &t], "")["state"], "review");
+    let mut g = r.grant(&t, "rollback", "restore");
+    let rollback = ["workflow", "execute", &t, "rollback", "staging"];
+    assert!(!r.run(&rollback, "").status.success());
+    g["deployment"] = json!({"environment":"staging","method":"pipeline","approval":"user approved","effect":"restore","rollback":"cleanup"});
+    r.operator("approval.json", &g.to_string());
+    assert_eq!(r.ok(&rollback, "")["receipt"]["action"], "rollback");
+}

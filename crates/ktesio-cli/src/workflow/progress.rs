@@ -37,31 +37,7 @@ enum Kind {
     Prerequisite,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Review {
-    diagnostic: String,
-    investment: String,
-    defer: String,
-    estimated_seconds: u64,
-    cost: String,
-    decision: String,
-}
-
-impl Review {
-    fn valid(&self) -> bool {
-        self.estimated_seconds > 0
-            && [
-                &self.diagnostic,
-                &self.investment,
-                &self.defer,
-                &self.cost,
-                &self.decision,
-            ]
-            .iter()
-            .all(|v| !v.trim().is_empty())
-    }
-}
+pub(super) use ktesio_model::outcome::Review;
 
 fn read<T: serde::de::DeserializeOwned + Default>(repo: &Repo, name: &str) -> Result<T> {
     if std::env::var_os("KTESIO_CONTROL_DIR").is_none() {
@@ -217,6 +193,7 @@ pub(super) fn snapshot(
         result["parent_started_at"] = json!(o.started_at);
         let shared = o.summary()?;
         result["shared"] = json!(shared);
+        result["last_review"] = json!(o.decisions.last());
         result["model_usage"] = super::pricing::summary(&o.usage);
         let parent_last = shared.last_advanced_at;
         let parent_warn = parent_last.saturating_add(1800);
@@ -232,7 +209,7 @@ pub(super) fn snapshot(
         }
         // Local proof can advance a local clock. A protected clock, even
         // the plan-time fallback in a managed checkout, stays independent.
-        let child = operator || ktesio_model::managed(repo)? || shared.proof.is_none();
+        let child = operator || ktesio_model::managed(repo)?;
         let earlier = |local: u64, protected: u64| if child { local.min(protected) } else { local };
         result["last_advanced_at"] = json!(earlier(parent_last, last));
         result["warn_at"] = json!(earlier(parent_warn, last.saturating_add(warn)));

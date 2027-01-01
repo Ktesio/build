@@ -56,11 +56,11 @@ Resolve applicable questions before executing. A question limited to unrelated f
 
 ## See whether the outcome advanced
 
-Run `ktb workflow progress TASK --json` before spending or retrying. Check `state`, `reasons`, `idle_s` and the next proof. With no focus the clock starts at the earliest local plan for this intent. An `unmeasured` state means Ktesio Build has no outcome observations. A new task, passing check or merge alone never resets it. Ktesio Build evaluates progress on demand and again before controlled dispatch. It has no background timer. Direct CLI work outside controlled execution needs a person to act on the report.
+Run `ktb workflow progress TASK --json` before spending or retrying. Check `state`, `reasons`, `idle_s` and the next proof. With no focus the clock starts at the earliest local plan for this intent. An `unmeasured` state means Ktesio Build has no outcome observations. A new task, passing check or merge alone never resets it. Ktesio Build checks progress on demand and at dispatch. With a focus, it also checks before direct verification, a worker launch or a goal session. It has no background timer. Without a focus the direct report is advisory. External programs still need someone to check progress before spending.
 
 For a goal spanning branches, run `ktb workflow focus INTENT` once with the original acceptance intent. Every task in this clone, including new supporting intents in linked worktrees, now reports that parent. Start with `ktb workflow focus` when you resume. The clock starts at the first local plan for the parent or when you select it if there is no plan. Select the same parent again to resume with the original clock.
 
-One focus applies to the whole clone. Keep unrelated concurrent work in a separate clone. To switch, run `ktb workflow close INTENT REF` with a shareable proof reference or reason for deferral. This archives the observation without accepting work. The journal lives in the common Git directory as `ktb-outcomes.json`. It survives deleting a linked checkout and stays out of commits. Status-only changes preserve the original parent ID and closing references. The earlier parent or task deadline applies. A damaged journal holds discretionary work while inspection and authorized rollback remain available. Local observations grant no permission and cannot replace protected operator evidence.
+One focus applies to the whole clone. Keep unrelated concurrent work in a separate clone. To switch, run `ktb workflow close INTENT REF` with a shareable proof reference or reason for deferral. This archives the observation without accepting work. The journal lives in the common Git directory as `ktb-outcomes.json`. It survives deleting a linked checkout and stays out of commits. Status-only changes preserve the original parent ID and closing references. In managed projects the earlier parent or protected task deadline applies. In a direct checkout the focused parent sets the deadline. A damaged journal holds discretionary work while inspection and authorized rollback remain available. Local observations grant no permission and cannot replace protected operator evidence.
 
 An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. Replace INTENT with the ID in `progress.ledger`. Status changes retain the existing ledger and token spend. If equivalent IDs have several ledgers, `conflicting_ledgers` lists them and discretionary work pauses. Have the operator consolidate evidence, charges and merge history under one ID and archive the other files outside the control directory. Reinspect before spending. A rewritten goal has its own ledger. Use Unix seconds, ordered events and distinct shareable evidence IDs. For example, an exchange has reached sign-in but has yet to return a reply.
 
@@ -81,6 +81,22 @@ An operator can keep an optional `outcome-INTENT.json` in `KTESIO_CONTROL_DIR`. 
 Only a `proof` at a strictly higher positive stage resets the clock and counts. Record a miss as `attempt`. It counts even if it reports an unproven higher stage. Successful controlled merges are counted automatically in `merges-INTENT.json`. Use the same approval ID when recording one as a prerequisite. Record work outside the runner yourself. Keep one condition per intent and carry its history across handoffs.
 
 Defaults give a warning at 30 minutes and require review at 90 minutes, two misses or two prerequisites since the last advance. At `review`, pause discretionary work. To proceed once, include a `review` object in a fresh grant. Supply nonempty `diagnostic`, `investment`, `defer`, `cost` and `decision` strings and positive `estimated_seconds`. Describe the smallest test, the larger investment, the option to defer and the choice approved. Reinspect after changes. Rollback, confirmation and completion retain their ordinary checks.
+
+### Review a paused action
+
+In a project with an operator runner, put the review in the grant. A local review cannot authorize a controlled action. In a direct checkout with an approved exception, first show the owner the last accepted proof, what is still unknown, evidence of the failure, time and cost so far, and the least expensive diagnostic that could change the decision. Include the larger investment and the option to defer. Wait for their decision. Record it with a unique, shareable reference. For example, after the owner chooses a local diagnostic, run
+
+```sh
+ktb workflow review TASK verify review-17 <<'JSON'
+{"diagnostic":"Replay the failed step locally","investment":"Prepare a hosted retry","defer":"Wait for the operator","estimated_seconds":60,"cost":"Local check only, no API or hosted spend","decision":"diagnostic"}
+JSON
+```
+
+Replace TASK with the task ID. Use `verify` for one CLI or MCP verification, `run` for one worker with its own verification or `goal` with the next part's intent ID for one goal session. Each new worker and retry checks again. Focused batches run in order even with `--parallel`. Keep independent activity in separate clones. The review does not stop work already running. Inspect the last receipt with `ktb verify TASK --status` before attempting recovery.
+
+For a launch, `decision` must be `diagnostic` or `investment`. To defer during a hold, use `ktb workflow review INTENT close REF` with `decision` set to `defer` before `ktb workflow close INTENT REF`. The deadline and history survive reopening. When evidence advances, record proof instead. Status, evidence capture, dry runs, reconciliation and independently authorized recovery remain available.
+
+The review is single use and expires in 15 minutes. It applies to the latest reviewed target, action, checkout, revision, task plan and observations. It never grants permission, resets counters, raises a budget or lifts a stop. A fresh observation or a new price changes the evidence. Reassess before spending again. See `last_review` in `ktb workflow focus` for the recorded decision and use time. Keep the JSON under 16 KiB and leave out secrets.
 
 ### Record progress across tasks
 

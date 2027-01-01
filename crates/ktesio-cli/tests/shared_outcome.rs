@@ -411,3 +411,240 @@ cat "$HOME/rates"
     std::fs::write(&rates, "unavailable").unwrap();
     assert!(cmd(&["workflow", "prices", &t], "")["estimated_usd_micro"].is_null());
 }
+
+fn reassess(choice: &str) -> String {
+    json!({"diagnostic":"replay locally","investment":"change environment","defer":"leave paused","estimated_seconds":20,"cost":"local, no API calls","decision":choice}).to_string()
+}
+
+fn pause(r: &Repo, t: &str) {
+    for id in ["one", "two"] {
+        r.ok(&["workflow", "observe", t, "attempt", id], "");
+    }
+    assert_eq!(r.ok(&["workflow", "progress", t], "")["state"], "review");
+}
+
+fn held(r: &Repo, args: &[&str]) {
+    let result = r.run(args, "");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        !result.status.success() && text.contains("stalled"),
+        "{args:?} {text}"
+    );
+}
+
+#[test]
+fn hold_precedes_receipt_and_only_the_scoped_launch_consumes_a_decision() {
+    // int-qpydxq#ac1 int-qpydxq#ac2
+    let r = Repo::new("one-reassessment");
+    let parent = focus(&r);
+    let t = r.task();
+    let other = support(&r, "Wire client", "git status --short");
+    let decision = reassess("diagnostic");
+    let review = ["workflow", "review", &t, "verify", "agreement-1"];
+    assert!(!r.run(&review, &decision).status.success());
+    pause(&r, &t);
+    r.put("src/x.rs", "fn changed() {}\n");
+    let verify = ["verify", &t];
+    held(&r, &verify);
+    assert_eq!(r.ok(&["verify", &t, "--status"], "")["state"], "missing");
+    assert!(!r.run(&review, "{}").status.success());
+    assert!(!r.run(&review, &reassess("defer")).status.success());
+    r.ok(&review, &decision);
+    assert!(!r.run(&review, &decision).status.success());
+    held(&r, &["verify", &other]);
+    held(&r, &["workflow", "close", &parent, "not yet"]);
+    let state = || r.ok(&["workflow", "focus"], "")["outcome"]["last_review"].clone();
+    assert!(state()["used_at"].is_null());
+    let v = r.ok(&verify, "");
+    assert_eq!(v["pass"], true);
+    assert!(state()["used_at"].is_number());
+    let last = r.ok(&["verify", &t, "--status"], "");
+    held(&r, &verify);
+    assert_eq!(r.ok(&["verify", &t, "--status"], "")["id"], last["id"]);
+    r.ok(
+        &["workflow", "review", &parent, "close", "handoff"],
+        &reassess("defer"),
+    );
+    r.ok(&["workflow", "close", &parent, "wait for access"], "");
+    r.ok(&["workflow", "focus", &parent], "");
+    held(&r, &verify);
+    r.ok(&["workflow", "observe", &t, "proof", "reply-1", "1"], "");
+    assert_eq!(r.ok(&verify, "")["pass"], true);
+}
+
+#[test]
+fn changed_inputs_and_old_decisions_require_another_review() {
+    // int-qpydxq#ac2
+    let r = Repo::new("stale-reassessment");
+    focus(&r);
+    let t = r.task();
+    pause(&r, &t);
+    let review = |id: &str| {
+        r.ok(
+            &["workflow", "review", &t, "verify", id],
+            &reassess("investment"),
+        )
+    };
+    let verify = ["verify", &t];
+    review("before-activity");
+    r.ok(&["workflow", "observe", &t, "merge", "pr-9"], "");
+    held(&r, &verify);
+    review("before-revision");
+    r.git(&["commit", "--allow-empty", "-qm", "new HEAD"]);
+    held(&r, &verify);
+    review("before-amend");
+    let slice = r.ok(&["workflow", "inspect", &t], "")["task"]["slice"].clone();
+    r.plan(json!({"slice":slice,"amend":true,"tasks":[{"id":t,"check":"git diff --stat"}]}));
+    held(&r, &verify);
+    review("past");
+    let path = r.root().join(".git/ktb-outcomes.json");
+    let mut j: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let last = j["outcomes"][0]["decisions"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    let now = ktesio_model::outcome::now();
+    last["at"] = json!(now - 901);
+    last["expires"] = json!(now - 1);
+    std::fs::write(path, j.to_string()).unwrap();
+    held(&r, &verify);
+    let summary = ktesio_model::outcome::Summary {
+        last_advanced_at: 60,
+        ..Default::default()
+    };
+    assert!(!summary.stalled(5459));
+    assert!(summary.stalled(5460));
+}
+
+#[test]
+fn competing_launches_cannot_share_a_single_review() {
+    let r = Repo::new("competing-review");
+    focus(&r);
+    let t = r.task();
+    pause(&r, &t);
+    r.ok(
+        &["workflow", "review", &t, "verify", "once"],
+        &reassess("diagnostic"),
+    );
+    r.put("src/x.rs", "fn changed() {}\n");
+    let check = || r.run(&["verify", &t], "").status.success();
+    std::thread::scope(|s| {
+        let first = s.spawn(check);
+        let second = s.spawn(check);
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+    let receipts = r.ok(&["workflow", "attempts", &t], "");
+    assert_eq!(receipts["receipts"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_workers_and_goal_sessions_check_before_launch() {
+    // int-qpydxq#ac1
+    let r = Repo::new("before-worker");
+    r.put("ktesio.toml","[index]\nmodel='off'\n[run]\ncmd = 'cat >/dev/null && echo ran >> ../calls && echo changed >> src/x.rs'\n");
+    let parent = focus(&r);
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "plan"]);
+    pause(&r, &t);
+    let log = r.root().parent().unwrap().join("calls");
+    r.ok(&["run", &t, "--dry-run"], "");
+    held(&r, &["run", &t]);
+    held(&r, &["run", "--intent", &parent, "--max-tokens", "100"]);
+    r.ok(
+        &["workflow", "review", &t, "verify", "just-check"],
+        &reassess("diagnostic"),
+    );
+    held(&r, &["run", &t]);
+    assert!(!log.exists());
+    r.ok(
+        &["workflow", "review", &t, "run", "worker"],
+        &reassess("diagnostic"),
+    );
+    let v = r.ok(&["run", &t], "");
+    assert_eq!(v["tasks"][0]["status"], "done");
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "ran\n");
+    let p = r.ok(&["workflow", "progress", &t], "");
+    assert_eq!(p["progress"]["shared"]["prerequisites"], 1);
+    assert!(p["progress"]["last_review"]["used_at"].is_number());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_still_requires_operator_recovery() {
+    // int-qpydxq#ac2
+    let r = Repo::new("held-stop");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel='off'\n[verify]\ncommands=['grep clean src/x.rs']\n",
+    );
+    focus(&r);
+    let intent = r.ok(
+        &["record", "intent", "--title", "Prepare message"],
+        "Change a handler.",
+    );
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "fixture"]);
+    let p=r.plan(json!({"intent":intent["id"],"tasks":[{"goal":"Fix data","files":["src/x.rs"],"check":"grep fixed src/x.rs"}],"triage":[{"task":0,"tier":"deep"}]}));
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    for edit in ["bad", "fixed"] {
+        r.put("src/x.rs", edit);
+        assert!(!r.run(&["verify", t, "--commit"], "").status.success());
+    }
+    let status = || r.ok(&["verify", t, "--status"], "");
+    let last = status();
+    assert_eq!(last["next"], "stop");
+    assert!(
+        !r.run(
+            &["workflow", "review", t, "verify", "retry"],
+            &reassess("diagnostic")
+        )
+        .status
+        .success()
+    );
+    assert_eq!(status()["id"], last["id"]);
+    assert_eq!(
+        r.ok(&["workflow", "attempts", t], "")["receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_second_miss_holds_an_automatic_worker_retry_and_preserves_edits() {
+    // int-qpydxq#ac1
+    let r = Repo::new("pause-automatic");
+    r.put("ktesio.toml","[index]\nmodel='off'\n[run]\ncmd = 'cat >/dev/null && echo ran >> ../calls && echo changed >> src/x.rs'\n");
+    focus(&r);
+    let intent = r.ok(
+        &["record", "intent", "--title", "Prepare message"],
+        "Change a handler.",
+    );
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "fixture"]);
+    let p=r.plan(json!({"intent":intent["id"],"tasks":[{"goal":"Fix data","files":["src/x.rs"],"check":"grep missing src/x.rs"}],"triage":[{"task":0,"tier":"deep"}]}));
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    r.ok(&["workflow", "observe", t, "attempt", "one"], "");
+    held(&r, &["run", t]);
+    let log = r.root().parent().unwrap().join("calls");
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "ran\n");
+    assert!(
+        std::fs::read_to_string(r.root().join("src/x.rs"))
+            .unwrap()
+            .contains("changed")
+    );
+    assert_eq!(
+        r.ok(&["workflow", "progress", t], "")["progress"]["misses"],
+        2
+    );
+    assert_eq!(r.ok(&["verify", t, "--status"], "")["next"], "retry");
+}

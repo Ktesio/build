@@ -2649,6 +2649,13 @@ pub fn verify(
     verify_attempt(repo, cfg, store, host, a, None)
 }
 
+/// The task and focus selected immediately before the worker started.
+#[derive(Clone, Copy)]
+pub struct Dispatch<'a> {
+    pub task: &'a Task,
+    pub parent: Option<&'a str>,
+}
+
 /// For a runner, bind verification to the exact task sent to the worker.
 pub fn verify_attempt(
     repo: &Repo,
@@ -2656,7 +2663,7 @@ pub fn verify_attempt(
     store: &mut Store,
     host: Option<&str>,
     a: VerifyArgs,
-    dispatched: Option<&Task>,
+    dispatched: Option<Dispatch<'_>>,
 ) -> Result<VerifyOut> {
     ktesio_model::controlled_verify(repo, &a.task)?;
     let mut receipt = None;
@@ -2678,7 +2685,7 @@ fn run_attempt<'a>(
     store: &mut Store,
     host: Option<&str>,
     mut a: VerifyArgs,
-    dispatched: Option<&Task>,
+    dispatched: Option<Dispatch<'_>>,
     receipt: &mut Option<attempt::Receipt<'a>>,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
@@ -2711,7 +2718,7 @@ fn run_attempt<'a>(
     } else {
         None
     };
-    if let Some(sent) = dispatched
+    if let Some(sent) = dispatched.map(|d| d.task)
         && planned.as_ref() != Some(sent)
     {
         return Err(Error::usage(format!(
@@ -2856,6 +2863,8 @@ fn run_attempt<'a>(
         a.commit,
         head.as_deref(),
         &files,
+        planned.as_ref().filter(|_| !elsewhere),
+        dispatched,
     )?);
     let noted: Vec<String> = noted
         .into_iter()

@@ -842,7 +842,7 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
         let view = if let Some(o) = outcome::active(&repo)? {
             let end = o.events.len();
             json!({"parent":o.parent,"started_at":o.started_at,"condition":o.condition,
-                "closure_log":o.closure_log,"shared":o.summary()?,
+                "closure_log":o.closure_log,"shared":o.summary()?,"last_review":o.decisions.last(),
                 "recent":&o.events[end.saturating_sub(20)..],"model_usage":pricing::summary(&o.usage)})
         } else {
             Value::Null
@@ -878,6 +878,66 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
         return Err(Error::usage("see ktb workflow --help"));
     };
     ktesio_index::sync(&repo, &cfg, &mut store, false).map_err(|e| Error::env(e.to_string()))?;
+    if let [verb, target, action, id] = args
+        && verb == "review"
+    {
+        use ktesio_model::outcome;
+        if action != "close" && ktesio_model::managed(&repo)? {
+            return Err(Error::usage(
+                "the operator must include the review in a fresh grant",
+            ));
+        }
+        let scope = match action.as_str() {
+            "verify" | "run" => {
+                let t = ktesio_guard::runnable_task(&store, target)?;
+                if t.is_none()
+                    && (action == "run"
+                        || (target.starts_with("tsk-")
+                            && ktesio_model::well_formed(target)
+                            && ktesio_model::branch_task(&repo.root, target)?.is_none()))
+                {
+                    return Err(Error::usage("review needs a current task"));
+                }
+                let status = ktesio_verify::verification_status(&repo, target)?;
+                if t.as_ref().is_some_and(|t| t.status == "stopped")
+                    || status["next"] == "stop"
+                    || matches!(status["state"].as_str(), Some("running" | "unknown"))
+                {
+                    return Err(Error::usage(
+                        "resolve the prior stop or interrupted verification with the operator first",
+                    ));
+                }
+                outcome::scope(t.as_ref())?
+            }
+            "goal" => {
+                let (intents, invalid) = repo.load(&[Kind::Intent])?;
+                if !invalid.is_empty()
+                    || !intents.iter().any(|r| r.meta.id == *target)
+                    || intents.iter().any(|r| r.meta.supersedes.contains(target))
+                {
+                    return Err(Error::usage("review needs the current goal part intent"));
+                }
+                None
+            }
+            "close" => None,
+            _ => return Err(Error::usage("review verify, run, goal or close")),
+        };
+        let mut buf = Vec::new();
+        std::io::stdin().take(16385).read_to_end(&mut buf)?;
+        if buf.len() > 16384 {
+            return Err(Error::usage("review exceeds 16 KiB"));
+        }
+        let review = serde_json::from_slice(&buf)
+            .map_err(|e| Error::usage(format!("invalid review: {e}")))?;
+        let v = outcome::review(&repo, target, action, id, scope, review)?;
+        crate::emit(json, &v, || {
+            format!(
+                "{v:#}
+"
+            )
+        })?;
+        return Ok(0);
+    }
     let current = snapshot(&repo, &store, task, &q)?;
     let out = match args {
         [verb, _, kind, id, rest @ ..] if verb == "observe" => {
