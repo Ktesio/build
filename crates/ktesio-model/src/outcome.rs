@@ -448,8 +448,26 @@ pub fn review(
     action: &str,
     id: &str,
     scope: Option<u64>,
-    review: Review,
+    read_review: impl FnOnce() -> Result<Review>,
 ) -> Result<serde_json::Value> {
+    // Capture what was being reviewed before waiting for input. Never
+    // hold the shared lock while another person is deciding.
+    let at = now();
+    let original = active(repo)?.ok_or_else(|| Error::usage("no focused outcome"))?;
+    if !original.summary()?.stalled(at) {
+        return Err(Error::usage(
+            "no reassessment due. Reviews cannot be saved in advance",
+        ));
+    }
+    let head = crate::resolve_head(&repo.root)?.unwrap_or_default();
+    let root = repo.root.canonicalize()?;
+    let managed = crate::managed(repo)?;
+    if managed && action != "close" {
+        return Err(Error::usage(
+            "the operator must include the review in a fresh grant",
+        ));
+    }
+    let review = read_review()?;
     if !review.valid()
         || id.trim().is_empty()
         || id.trim() != id
@@ -465,8 +483,6 @@ pub fn review(
             "choose diagnostic or investment for a launch, defer to close",
         ));
     }
-    let head = crate::resolve_head(&repo.root)?.unwrap_or_default();
-    let root = repo.root.canonicalize()?;
     change(repo, |j| {
         if j.outcomes
             .iter()
@@ -480,10 +496,21 @@ pub fn review(
             .iter_mut()
             .find(|o| !o.closed)
             .ok_or_else(|| Error::usage("no focused outcome"))?;
-        let at = now();
-        if !o.summary()?.stalled(at) {
+        let clock = now();
+        if clock < at
+            || clock >= at.saturating_add(900)
+            || root != repo.root.canonicalize()?
+            || head != crate::resolve_head(&repo.root)?.unwrap_or_default()
+            || managed != crate::managed(repo)?
+            || o.parent != original.parent
+            || o.version() != original.version()
+            || o.decisions.len() != original.decisions.len()
+            || o.decisions.last().and_then(|d| d.used_at)
+                != original.decisions.last().and_then(|d| d.used_at)
+            || !o.summary()?.stalled(clock)
+        {
             return Err(Error::usage(
-                "no reassessment due. Reviews cannot be saved in advance",
+                "stale review. Check the current outcome and reassess",
             ));
         }
         if action == "close" && !o.aliases.iter().any(|id| id == target) {

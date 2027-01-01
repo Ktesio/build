@@ -113,6 +113,12 @@ pub(super) struct Receipt<'a> {
     _lock: FileLock,
 }
 
+pub(super) struct Launch<'a> {
+    pub planned: Option<&'a ktesio_guard::Task>,
+    pub dispatched: Option<crate::Dispatch<'a>>,
+    pub controlled: bool,
+}
+
 impl<'a> Receipt<'a> {
     pub fn start(
         repo: &'a Repo,
@@ -120,8 +126,7 @@ impl<'a> Receipt<'a> {
         commit: bool,
         head: Option<&str>,
         files: &[String],
-        planned: Option<&ktesio_guard::Task>,
-        dispatched: Option<crate::Dispatch<'_>>,
+        launch: Launch<'_>,
     ) -> Result<Self> {
         let lock = take(repo, task)?;
         let prior = read(repo, task)?;
@@ -136,7 +141,17 @@ impl<'a> Receipt<'a> {
 
         // A worker and its dispatched verification are one reviewed attempt.
         // Operator verification is separately gated in controlled_verify.
-        let parent = if dispatched.is_some() || ktesio_model::managed(repo)? {
+        let Launch {
+            planned,
+            dispatched,
+            controlled,
+        } = launch;
+        if controlled != ktesio_model::managed(repo)? {
+            return Err(Error::usage(
+                "verification mode changed. Inspect the current execution policy",
+            ));
+        }
+        let parent = if dispatched.is_some() || controlled {
             let current = ktesio_model::outcome::active(repo)?.map(|o| o.parent);
             if dispatched.is_some_and(|d| d.parent != current.as_deref()) {
                 return Err(Error::usage(
@@ -145,12 +160,7 @@ impl<'a> Receipt<'a> {
             }
             current
         } else {
-            ktesio_model::outcome::before(
-                repo,
-                task,
-                "verify",
-                ktesio_model::outcome::scope(planned)?,
-            )?
+            ktesio_model::outcome::before(repo, task, "verify", crate::task_scope(planned)?)?
         };
         let mut value = json!({"files":files,"id":ktesio_model::new_id("try"),"task":task,"commit":commit,"head":head,"state":"running","safe_to_retry":false,"next":"poll ktb verify --status"});
         if let Some(id) = &parent {
@@ -248,4 +258,43 @@ impl<'a> Receipt<'a> {
         }
         observe(self.repo, &parent, event)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_late_tracker_choice_does_not_count_as_an_operator_grant() {
+    use std::fs;
+    let path =
+        std::env::temp_dir().join(format!("ktb-verify-mode-{}", ktesio_model::new_id("try")));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    fs::create_dir_all(path.join(".ktesio/cache/attempts")).unwrap();
+    let repo = Repo::new(&path);
+    let task = "tsk-abcdef";
+    let controlled = ktesio_model::controlled_verify(&repo, task).unwrap();
+    assert!(!controlled);
+    fs::write(
+        path.join(ktesio_model::TRACKER_CHOICE),
+        r#"{"provider":"none"}"#,
+    )
+    .unwrap();
+    let result = Receipt::start(
+        &repo,
+        task,
+        false,
+        None,
+        &[],
+        Launch {
+            controlled,
+            planned: None,
+            dispatched: None,
+        },
+    );
+    assert!(result.err().unwrap().to_string().contains("mode changed"));
+    assert!(read(&repo, task).unwrap().is_none());
 }

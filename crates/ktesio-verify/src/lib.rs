@@ -2649,6 +2649,11 @@ pub fn verify(
     verify_attempt(repo, cfg, store, host, a, None)
 }
 
+/// Include the internal risk and effort fields omitted from Task's public JSON.
+pub fn task_scope(task: Option<&Task>) -> Result<Option<u64>> {
+    ktesio_model::outcome::scope(task.map(|t| (t, t.risk, &t.verdict)).as_ref())
+}
+
 /// The task and focus selected immediately before the worker started.
 #[derive(Clone, Copy)]
 pub struct Dispatch<'a> {
@@ -2665,7 +2670,6 @@ pub fn verify_attempt(
     a: VerifyArgs,
     dispatched: Option<Dispatch<'_>>,
 ) -> Result<VerifyOut> {
-    ktesio_model::controlled_verify(repo, &a.task)?;
     let mut receipt = None;
     let mut result = run_attempt(repo, cfg, store, host, a, dispatched, &mut receipt);
     if let Some(r) = receipt
@@ -2689,6 +2693,7 @@ fn run_attempt<'a>(
     receipt: &mut Option<attempt::Receipt<'a>>,
 ) -> Result<VerifyOut> {
     let t0 = Instant::now();
+    let controlled = ktesio_model::controlled_verify(repo, &a.task)?;
     // Before anything runs, so a bad value is refused with nothing done.
     let mut settings = this_run(&cfg.verify, a.timeout)?;
     // The operator grant has been checked. Mask its one-time ID in both
@@ -2863,8 +2868,11 @@ fn run_attempt<'a>(
         a.commit,
         head.as_deref(),
         &files,
-        planned.as_ref().filter(|_| !elsewhere),
-        dispatched,
+        attempt::Launch {
+            planned: planned.as_ref().filter(|_| !elsewhere),
+            dispatched,
+            controlled,
+        },
     )?);
     let noted: Vec<String> = noted
         .into_iter()

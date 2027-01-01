@@ -882,11 +882,6 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
         && verb == "review"
     {
         use ktesio_model::outcome;
-        if action != "close" && ktesio_model::managed(&repo)? {
-            return Err(Error::usage(
-                "the operator must include the review in a fresh grant",
-            ));
-        }
         let scope = match action.as_str() {
             "verify" | "run" => {
                 let t = ktesio_guard::runnable_task(&store, target)?;
@@ -907,7 +902,7 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
                         "resolve the prior stop or interrupted verification with the operator first",
                     ));
                 }
-                outcome::scope(t.as_ref())?
+                ktesio_verify::task_scope(t.as_ref())?
             }
             "goal" => {
                 let (intents, invalid) = repo.load(&[Kind::Intent])?;
@@ -922,13 +917,22 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
             "close" => None,
             _ => return Err(Error::usage("review verify, run, goal or close")),
         };
-        let mut buf = Vec::new();
-        std::io::stdin().take(16385).read_to_end(&mut buf)?;
-        if buf.len() > 16384 {
-            return Err(Error::usage("review exceeds 16 KiB"));
-        }
-        let review = serde_json::from_slice(&buf)
-            .map_err(|e| Error::usage(format!("invalid review: {e}")))?;
+        let review = || {
+            let mut buf = Vec::new();
+            std::io::stdin().take(16385).read_to_end(&mut buf)?;
+            if buf.len() > 16384 {
+                return Err(Error::usage("review exceeds 16 KiB"));
+            }
+            if matches!(action.as_str(), "run" | "verify")
+                && scope
+                    != ktesio_verify::task_scope(
+                        ktesio_guard::runnable_task(&store, target)?.as_ref(),
+                    )?
+            {
+                return Err(Error::usage("task changed. Review the current plan"));
+            }
+            serde_json::from_slice(&buf).map_err(|e| Error::usage(format!("invalid review: {e}")))
+        };
         let v = outcome::review(&repo, target, action, id, scope, review)?;
         crate::emit(json, &v, || {
             format!(

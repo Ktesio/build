@@ -527,7 +527,7 @@ fn run_task_in_worktree(
             &wt_repo,
             &t.id,
             "run",
-            ktesio_model::outcome::scope(Some(&t))?,
+            ktesio_verify::task_scope(Some(&t))?,
         ) {
             Ok(parent) => parent,
             Err(e) => {
@@ -861,6 +861,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     let mut capped = false;
     // Set when a git operation half way in this checkout ends the run.
     let mut unfinished = false;
+    let mut review_pending = false;
     let mut blocked: BTreeSet<i64> = all
         .iter()
         .filter(|r| r.status == "stopped")
@@ -1029,6 +1030,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     continue;
                 }
                 if let Some(why) = w.verify_err {
+                    review_pending |= tr.status == "paused";
                     if out.stopped.is_empty() {
                         out.stopped = why;
                     }
@@ -1361,10 +1363,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     repo,
                     &t.id,
                     "run",
-                    ktesio_model::outcome::scope(Some(&t))?,
+                    ktesio_verify::task_scope(Some(&t))?,
                 ) {
                     Ok(parent) => parent,
                     Err(e) => {
+                        review_pending = true;
                         tr.status = "paused".into();
                         out.stopped = e.to_string();
                         break;
@@ -1681,7 +1684,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             .tasks
             .iter()
             .any(|t| !matches!(t.status.as_str(), "done" | "removed" | "unavailable"));
-    let status = if out.pass {
+    // A reassessment hold changes no slice disposition. In particular
+    // a bare run must still find its open slice after a decision arrives.
+    let status = if review_pending {
+        None
+    } else if out.pass {
         Some("done")
     } else if waits {
         Some("open")

@@ -555,7 +555,7 @@ fn direct_workers_and_goal_sessions_check_before_launch() {
     pause(&r, &t);
     let log = r.root().parent().unwrap().join("calls");
     r.ok(&["run", &t, "--dry-run"], "");
-    held(&r, &["run", &t]);
+    held(&r, &["run"]);
     held(&r, &["run", "--intent", &parent, "--max-tokens", "100"]);
     r.ok(
         &["workflow", "review", &t, "verify", "just-check"],
@@ -567,7 +567,7 @@ fn direct_workers_and_goal_sessions_check_before_launch() {
         &["workflow", "review", &t, "run", "worker"],
         &reassess("diagnostic"),
     );
-    let v = r.ok(&["run", &t], "");
+    let v = r.ok(&["run"], "");
     assert_eq!(v["tasks"][0]["status"], "done");
     assert_eq!(std::fs::read_to_string(log).unwrap(), "ran\n");
     let p = r.ok(&["workflow", "progress", &t], "");
@@ -634,7 +634,8 @@ fn the_second_miss_holds_an_automatic_worker_retry_and_preserves_edits() {
     let p=r.plan(json!({"intent":intent["id"],"tasks":[{"goal":"Fix data","files":["src/x.rs"],"check":"grep missing src/x.rs"}],"triage":[{"task":0,"tier":"deep"}]}));
     let t = p["tasks"][0]["id"].as_str().unwrap();
     r.ok(&["workflow", "observe", t, "attempt", "one"], "");
-    held(&r, &["run", t]);
+    held(&r, &["run", p["slice"].as_str().unwrap()]);
+    held(&r, &["run"]);
     let log = r.root().parent().unwrap().join("calls");
     assert_eq!(std::fs::read_to_string(log).unwrap(), "ran\n");
     assert!(
@@ -647,4 +648,57 @@ fn the_second_miss_holds_an_automatic_worker_retry_and_preserves_edits() {
         2
     );
     assert_eq!(r.ok(&["verify", t, "--status"], "")["next"], "retry");
+}
+
+#[test]
+fn the_decision_waits_without_holding_the_journal_and_rejects_intervening_changes() {
+    // int-qpydxq#ac2
+    let r = Repo::new("while-reading");
+    focus(&r);
+    let t = r.task();
+    pause(&r, &t);
+    let repo = ktesio_model::Repo::new(r.root());
+    let decide = |id: &str, change: &dyn Fn()| {
+        let v = ktesio_model::outcome::review(&repo, &t, "verify", id, None, || {
+            change();
+            Ok(serde_json::from_str(&reassess("diagnostic")).unwrap())
+        });
+        assert!(v.unwrap_err().to_string().contains("stale review"));
+    };
+    decide("during-event", &|| {
+        r.ok(&["workflow", "observe", &t, "attempt", "external"], "");
+    });
+    decide("during-commit", &|| {
+        r.git(&["commit", "--allow-empty", "-qm", "next revision"])
+    });
+    decide("during-mode-change", &|| {
+        r.put(".ktesio/work-items.json", r#"{"provider":"none"}"#)
+    });
+    assert!(r.ok(&["workflow", "focus"], "")["outcome"]["last_review"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_only_to_triage_effort_invalidates_the_worker_decision() {
+    let r = Repo::new("stale-effort");
+    r.put(
+        "ktesio.toml",
+        "[index]\nmodel='off'\n[run]\ncmd = 'cat >/dev/null && echo ran >> ../calls'\n",
+    );
+    focus(&r);
+    let i = r.ok(
+        &["record", "intent", "--title", "Prepare request"],
+        "Send a request.",
+    );
+    let p=r.plan(json!({"intent":i["id"],"tasks":[{"goal":"Fix data","files":["src/x.rs"],"check":"git status --short"}],"triage":[{"task":0,"tier":"deep","effort":"high"}]}));
+    let t = p["tasks"][0]["id"].as_str().unwrap();
+    pause(&r, t);
+    r.ok(
+        &["workflow", "review", t, "run", "before-effort"],
+        &reassess("diagnostic"),
+    );
+    let v = r.plan(json!({"slice":p["slice"],"triage":[{"task":0,"tier":"deep","effort":"max"}]}));
+    assert_eq!(v["tasks"][0]["effort"], "max");
+    held(&r, &["run", t]);
+    assert!(!r.root().parent().unwrap().join("calls").exists());
 }
