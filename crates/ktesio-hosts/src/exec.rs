@@ -60,6 +60,9 @@ pub const DENY: &[&str] = &[
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Usage {
+    /// Preserve the provider for each request across Codex session changes.
+    #[serde(skip)]
+    pub provider: String,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -93,8 +96,6 @@ pub struct ExecOut {
     /// Separate API model totals when a session used more than one.
     #[serde(skip)]
     pub model_usage: Vec<Usage>,
-    #[serde(skip)]
-    pub codex_provider: String,
     pub ms: u64,
     /// Ended because ktb caught SIGINT, SIGTERM or SIGHUP
     /// ([`ktesio_model::signal::caught`]) while it ran.
@@ -666,6 +667,7 @@ pub fn parse_claude(stdout: &str) -> (bool, String, Usage) {
     };
     let us = &v["usage"];
     let usage = Usage {
+        provider: String::new(),
         input: u(us, "input_tokens"),
         output: u(us, "output_tokens"),
         cache_read: u(us, "cache_read_input_tokens"),
@@ -735,6 +737,7 @@ fn claude_models(stdout: &str, total: &Usage) -> Vec<Usage> {
     let split: Vec<_> = models
         .iter()
         .map(|(model, v)| Usage {
+            provider: String::new(),
             input: u(v, "inputTokens"),
             output: u(v, "outputTokens"),
             cache_read: u(v, "cacheReadInputTokens"),
@@ -1031,6 +1034,7 @@ fn parse_loose(stdout: &str) -> (String, Usage) {
         };
         let pick = |a: &str, b: &str| u(us, a).max(u(us, b));
         let found = Usage {
+            provider: String::new(),
             input: pick("inputTokens", "input_tokens"),
             output: pick("outputTokens", "output_tokens"),
             cache_read: pick("cacheReadTokens", "cache_read_input_tokens"),
@@ -1085,6 +1089,7 @@ pub fn parse_gemini(stdout: &str) -> (bool, String, Usage) {
             };
             let pick = |a: &str, b: &str| u(st, a).max(u(st, b));
             let found = Usage {
+                provider: String::new(),
                 input: pick("input_tokens", "inputTokens"),
                 output: pick("output_tokens", "outputTokens"),
                 cache_read: pick("cached", "cached_tokens"),
@@ -1199,7 +1204,7 @@ fn codex_rollout(stdout: &str, codex_home: &Path) -> Option<CodexTrace> {
             .then(|| v["thread_id"].as_str().map(str::to_string))
             .flatten()
     })?;
-    let file = find_file(&codex_home.join("sessions"), &format!("{thread}.jsonl"), 4)?;
+    let file = codex_usage_file(codex_home, &thread)?;
     codex_trace(std::io::BufReader::new(std::fs::File::open(file).ok()?), 0).ok()
 }
 
@@ -1229,7 +1234,6 @@ fn codex_tokens(u: &Value, add_reasoning: bool) -> Usage {
 
 #[derive(Default)]
 pub struct CodexTrace {
-    pub provider: String,
     pub usage: Usage,
     pub requests: Vec<(u64, Usage)>,
 }
@@ -1261,6 +1265,7 @@ pub fn codex_trace(reader: impl std::io::BufRead, start: u64) -> std::io::Result
         start % 60
     );
     let mut trace = CodexTrace::default();
+    let mut provider: Option<String> = None;
     let mut model = String::new();
     let mut mixed = false;
     let mut seen = std::collections::BTreeSet::new();
@@ -1278,13 +1283,12 @@ pub fn codex_trace(reader: impl std::io::BufRead, start: u64) -> std::io::Result
         let p = &v["payload"];
         match v["type"].as_str() {
             Some("session_meta") => {
-                let provider = p["model_provider"].as_str().unwrap_or_default();
-                if !trace.provider.is_empty() && trace.provider != provider {
+                let next = p["model_provider"].as_str().unwrap_or_default();
+                if provider.as_deref().is_some_and(|previous| previous != next) {
                     mixed = true;
-                    trace.provider.clear();
-                    break;
+                    model.clear();
                 }
-                trace.provider = provider.into();
+                provider = Some(next.into());
             }
             Some("turn_context") => {
                 let next = p["model"].as_str().unwrap_or_default();
@@ -1322,6 +1326,7 @@ pub fn codex_trace(reader: impl std::io::BufRead, start: u64) -> std::io::Result
                 {
                     row.model = model.clone();
                 }
+                row.provider = provider.clone().unwrap_or_default();
                 trace.requests.push((n, row));
             }
             _ => {}
@@ -1329,6 +1334,7 @@ pub fn codex_trace(reader: impl std::io::BufRead, start: u64) -> std::io::Result
     }
     if !mixed {
         trace.usage.model = model;
+        trace.usage.provider = provider.unwrap_or_default();
     }
     Ok(trace)
 }
@@ -1346,7 +1352,10 @@ pub fn codex_usage_file(home: &Path, thread: &str) -> Option<std::path::PathBuf>
     {
         return None;
     }
-    let sessions = home.join("sessions").canonicalize().ok()?;
+    let sessions = home.canonicalize().ok()?.join("sessions");
+    if !sessions.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
     let file = find_file(&sessions, &format!("-{thread}.jsonl"), 4)?;
     let path = file.canonicalize().ok()?;
     (path == file && path.starts_with(sessions) && path.is_file()).then_some(path)
@@ -1356,12 +1365,13 @@ fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf>
     let mut dirs = Vec::new();
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
             dirs.push(p);
-        } else if p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(suffix))
+        } else if kind.is_file()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(suffix))
         {
             return Some(p);
         }
@@ -1849,7 +1859,6 @@ pub fn exec_watched(
     if let Some(f) = &usage_file {
         let _ = std::fs::remove_file(f);
     }
-    let mut codex_provider = String::new();
     let mut model_usage = Vec::new();
     if matches!(runner, Runner::Codex { .. }) {
         let home = codex_home.or_else(|| crate::Env::from_process().host_home(crate::Host::Codex));
@@ -1860,7 +1869,7 @@ pub fn exec_watched(
             if trace.reconciles(&usage) {
                 model_usage = trace.requests.into_iter().map(|(_, u)| u).collect();
             }
-            codex_provider = trace.provider;
+            usage.provider = trace.usage.provider;
             usage.model = trace.usage.model;
         }
     }
@@ -1913,7 +1922,6 @@ pub fn exec_watched(
     }
     Ok(ExecOut {
         model_usage,
-        codex_provider,
         ok,
         stuck: status.is_none() && !lingered && !stopped && !interrupted,
         reply: clip(&reply, 2000),
@@ -2414,7 +2422,7 @@ mod tests {
         let day = home.join("sessions/2026/11/27");
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(
-            day.join("rollout-2026-11-27T08-00-00-th1.jsonl"),
+            day.join("rollout-2026-11-27T08-00-00-01a27d38-0000-7000-8000-000000000001.jsonl"),
             concat!(
                 r#"{"type":"turn_context","payload":{"model":"glm-5.3-flash","effort":"medium"}}"#,
                 "\n",
@@ -2427,14 +2435,32 @@ mod tests {
             ),
         )
         .unwrap();
-        let out =
-            "{\"type\":\"thread.started\",\"thread_id\":\"th1\"}\n{\"type\":\"turn.started\"}\n";
+        let out = "{\"type\":\"thread.started\",\"thread_id\":\"01a27d38-0000-7000-8000-000000000001\"}\n{\"type\":\"turn.started\"}\n";
         let (ok, _, u0) = parse_codex(out);
         assert!(!ok);
         assert_eq!(u0.total(), 0);
         let u = codex_rollout_usage(out, &home).unwrap();
         assert_eq!((u.input, u.cache_read, u.output), (500, 4500, 20));
         assert_eq!(u.model, "glm-5.3-flash");
+        let id = "01a27d38-0000-7000-8000-000000000001";
+        for bad in ["", "000000000001", "glitch"] {
+            assert!(codex_rollout_usage(&out.replace(id, bad), &home).is_none());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let file = codex_usage_file(&home, id).unwrap();
+            let other = home.join("elsewhere");
+            std::fs::rename(&file, &other).unwrap();
+            symlink(&other, &file).unwrap();
+            assert!(codex_rollout_usage(out, &home).is_none());
+            std::fs::remove_file(&file).unwrap();
+            let moved = home.join("moved");
+            std::fs::rename(&day, &moved).unwrap();
+            std::fs::rename(&other, moved.join(file.file_name().unwrap())).unwrap();
+            symlink(&moved, &day).unwrap();
+            assert!(codex_rollout_usage(out, &home).is_none());
+        }
     }
 
     #[test]
@@ -2592,9 +2618,19 @@ mod tests {
         );
         let turn = |m: &str| serde_json::json!({"type":"turn_context","payload":{"model":m}});
         let tick = |n: u64| serde_json::json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":24*n,"input_tokens":20*n,"cached_input_tokens":9*n,"cache_write_input_tokens":3*n,"output_tokens":4*n},"last_token_usage":a}}});
-        let lines = [turn("one"), tick(1), tick(1), turn("two"), tick(2)]
-            .map(|v| v.to_string())
-            .join("\n");
+        let meta =
+            |p: &str| serde_json::json!({"type":"session_meta","payload":{"model_provider":p}});
+        let lines = [
+            meta("first"),
+            turn("one"),
+            tick(1),
+            tick(1),
+            meta("second"),
+            turn("two"),
+            tick(2),
+        ]
+        .map(|v| v.to_string())
+        .join("\n");
         let trace = codex_trace(lines.as_bytes(), 0).unwrap();
         assert_eq!(trace.requests.len(), 2);
         assert!(trace.usage.model.is_empty());
@@ -2602,6 +2638,9 @@ mod tests {
         assert!(trace.reconciles(&usage));
         assert_eq!(trace.requests[0].1.model, "one");
         assert_eq!(trace.requests[1].1.model, "two");
+        assert!(trace.usage.provider.is_empty());
+        assert_eq!(trace.requests[0].1.provider, "first");
+        assert_eq!(trace.requests[1].1.provider, "second");
         assert!(!trace.reconciles(&Usage::default()));
     }
 

@@ -208,8 +208,8 @@ echo "codex $*" > "$HOME/calls"
 echo "$CODEX_HOME" > "$HOME/home"
 cat "$CODEX_HOME/ktb-balanced.config.toml" > balanced.txt
 mkdir -p "$CODEX_HOME/sessions"
-echo '{"type":"turn_context","payload":{"model":"from-rollout"}}' > "$CODEX_HOME/sessions/rollout-th1.jsonl"
-echo '{"type":"thread.started","thread_id":"th1"}'
+echo '{"type":"turn_context","payload":{"model":"from-rollout"}}' > "$CODEX_HOME/sessions/rollout-01a27d38-0000-7000-8000-000000000001.jsonl"
+echo '{"type":"thread.started","thread_id":"01a27d38-0000-7000-8000-000000000001"}'
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}'
 "#,
     );

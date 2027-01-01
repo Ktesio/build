@@ -423,7 +423,7 @@ fn codex_rows(reader: impl std::io::BufRead, thread: &str, start: u64) -> Result
         .into_iter()
         .map(|(total, row)| Sample {
             id: format!("codex-{:016x}-{total}", xxh3_64(thread.as_bytes())),
-            provider: trace.provider.clone(),
+            provider: row.provider,
             model: row.model,
             input: row.input,
             output: row.output,
@@ -465,7 +465,7 @@ pub(super) fn codex(repo: &Repo, task: &str) -> Result<Value> {
 fn sample(runner: &Runner, u: &Usage) -> Sample {
     let (provider, model) = match runner {
         Runner::Claude => ("anthropic", u.model.as_str()),
-        Runner::Codex { .. } => ("openai", u.model.as_str()),
+        Runner::Codex { .. } => (u.provider.as_str(), u.model.as_str()),
         Runner::Gemini => ("google", u.model.as_str()),
         _ => u.model.split_once('/').unwrap_or(("", u.model.as_str())),
     };
@@ -500,7 +500,6 @@ pub(crate) fn worker(repo: &Repo, parent: Option<&str>, task: &str, runner: &Run
         for u in rows {
             let mut item = sample(runner, u);
             if matches!(runner, Runner::Codex { .. }) {
-                item.provider = ex.codex_provider.clone();
                 item.aggregate = ex.model_usage.is_empty();
             }
             entries.push(capture(&o, task, item, &mut sources)?);
@@ -581,6 +580,7 @@ mod tests {
             usage(15, "1970-01-01T00:00:09Z", true),
             usage(30, at, true),
             usage(30, at, true),
+            json!({"type":"session_meta","payload":{"model_provider":"new"}}),
             model("model-b"),
             usage(47, at, false),
         ]
@@ -592,6 +592,7 @@ mod tests {
         assert_eq!(batches[0].model, "model-a");
         assert_eq!(batches[0].counts(), [3, 5, 7, 0, 0]);
         assert_eq!(batches[1].model, "model-b");
+        assert_eq!(batches[1].provider, "new");
         assert_eq!(batches[1].output, 7);
     }
 
@@ -600,6 +601,7 @@ mod tests {
         let u = Usage {
             input: 3,
             output: 4,
+            provider: "openai".into(),
             model: "example".into(),
             ..Default::default()
         };

@@ -109,12 +109,12 @@ claude.lock)
   ;;
 codex.ok)
   echo 'warming up'
-  echo "{\"type\":\"thread.started\",\"thread_id\":\"th-$KTESIO_TASK_IDX\"}"
+  echo "{\"type\":\"thread.started\",\"thread_id\":\"01a27d38-0000-7000-8000-00000000000$KTESIO_TASK_IDX\"}"
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"codex did it"}}'
   echo '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":9}}'
   ;;
 codex.killed)
-  echo "{\"type\":\"thread.started\",\"thread_id\":\"th-$KTESIO_TASK_IDX\"}"
+  echo "{\"type\":\"thread.started\",\"thread_id\":\"01a27d38-0000-7000-8000-00000000000$KTESIO_TASK_IDX\"}"
   echo '{"type":"error","message":"boom"}'
   exit 1
   ;;
@@ -976,8 +976,14 @@ fn codex_output_and_session_log_are_read() {
         )
         .unwrap();
     };
-    log("th-0", "gpt-ran", 1, 0, 1);
-    log("th-1", "gpt-killed", 50, 10, 5);
+    log("01a27d38-0000-7000-8000-000000000000", "gpt-ran", 1, 0, 1);
+    log(
+        "01a27d38-0000-7000-8000-000000000001",
+        "gpt-killed",
+        50,
+        10,
+        5,
+    );
     let p = r.plan(json!({"tasks": [
         {"goal": "one", "files": ["work.txt"], "check": "test -f work.txt"},
         {"goal": "two", "files": ["work.txt"], "check": "test -f work.txt"}
