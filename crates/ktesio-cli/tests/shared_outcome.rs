@@ -46,6 +46,24 @@ fn same_parent_across_a_fresh_linked_checkout() {
         assert!(out.status.success(), "{args:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
+    r.ok(&["workflow", "close", &parent, "handoff"], "");
+    let moved = r.ok(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            &parent,
+            "--state",
+            "in-progress",
+        ],
+        "",
+    );
+    r.git(&["add", ".ktesio/intents"]);
+    r.git(&["commit", "-qm", "Move status"]);
+    let head = ktesio_model::resolve_head(&r.root()).unwrap().unwrap();
+    r.git(&["-C", "../sibling", "merge", "--ff-only", &head]);
+    let resumed = run(&["workflow", "focus", moved["id"].as_str().unwrap()], "");
+    assert_eq!(resumed["outcome"]["parent"], parent);
     let child = run(
         &["record", "intent", "--title", "Prepare mail server"],
         "Install settings.",
@@ -92,7 +110,12 @@ fn missing_history_and_explicit_close() {
     assert!(
         r.ok(&["workflow", "close", &parent, "deferred until Monday"], "")["outcome"].is_null()
     );
-    assert_eq!(r.ok(&["workflow", "focus", &parent], ""), v);
+    let resumed = r.ok(&["workflow", "focus", &parent], "");
+    assert_eq!(resumed["outcome"]["started_at"], v["outcome"]["started_at"]);
+    assert_eq!(
+        resumed["outcome"]["closure_log"][0][1],
+        "deferred until Monday"
+    );
     assert!(!r.root().join(".ktesio/ktb-outcomes.json").exists());
     r.put(".git/ktb-outcomes.json", "malformed");
     assert!(!r.run(&["workflow", "focus"], "").status.success());
@@ -109,4 +132,52 @@ fn do_not_follow_an_outcome_symlink() {
     )
     .unwrap();
     assert!(!r.run(&["workflow", "focus"], "").status.success());
+}
+
+#[test]
+fn either_elapsed_clock_holds_even_with_a_fresh_other_clock() {
+    let r = Repo::new("both-clocks");
+    let t = r.task();
+    let progress = || r.ok(&["workflow", "progress", &t], "");
+    let intent = progress()["intent"].as_str().unwrap().to_string();
+    let db =
+        ktesio_store::rusqlite::Connection::open(r.root().join(".ktesio/cache/index.db")).unwrap();
+    db.execute("UPDATE slices SET at=at-6000", []).unwrap();
+    r.operator("marker", "controlled");
+    focus(&r);
+    assert_eq!(progress()["state"], "review");
+    r.operator(
+        &format!("outcome-{intent}.json"),
+        &json!({"started_at":ktesio_model::outcome::now()}).to_string(),
+    );
+    assert_eq!(progress()["state"], "tracking");
+    let path = r.root().join(".git/ktb-outcomes.json");
+    let mut j: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    j["outcomes"][0]["started_at"] = json!(ktesio_model::outcome::now() - 6000);
+    std::fs::write(&path, j.to_string()).unwrap();
+    assert_eq!(progress()["state"], "review");
+    std::fs::write(&path, "bad").unwrap();
+    assert_eq!(progress()["reasons"], json!(["observations"]));
+}
+
+#[test]
+fn git_overrides_cannot_redirect_focus() {
+    let r = Repo::new("own-focus");
+    let other = Repo::new("foreign-focus");
+    let parent = focus(&r);
+    for key in ["GIT_DIR", "GIT_COMMON_DIR"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_ktb"))
+            .args(["workflow", "focus", &parent])
+            .current_dir(r.root())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", r.root().parent().unwrap().join("home"))
+            .env("KTESIO_NO_UPDATE_CHECK", "1")
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env(key, other.root().join(".git"))
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{key}");
+    }
+    assert!(!other.root().join(".git/ktb-outcomes.json").exists());
 }

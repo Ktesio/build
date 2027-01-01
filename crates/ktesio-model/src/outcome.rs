@@ -19,7 +19,8 @@ pub struct Outcome {
     pub parent: String,
     pub condition: String,
     pub started_at: u64,
-    pub closed: Option<String>,
+    pub closed: bool,
+    pub closure_log: Vec<(u64, String)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -29,6 +30,7 @@ struct Journal {
 }
 
 fn path(repo: &Repo) -> Result<PathBuf> {
+    crate::own_checkout(&repo.root)?;
     let dir = match git_dirs(&repo.root) {
         Some(dirs) => dirs.common_dir,
         None => {
@@ -53,7 +55,7 @@ fn read(p: &Path) -> Result<Journal> {
     }
     let j: Journal = serde_json::from_slice(&fs::read(p)?)
         .map_err(|e| Error::usage(format!("invalid outcome journal: {e}")))?;
-    if j.outcomes.iter().filter(|o| o.closed.is_none()).count() > 1
+    if j.outcomes.iter().filter(|o| !o.closed).count() > 1
         || j.outcomes
             .iter()
             .any(|o| !crate::valid_id(&o.parent) || o.started_at > now())
@@ -75,32 +77,43 @@ fn change<T>(repo: &Repo, f: impl FnOnce(&mut Journal) -> Result<T>) -> Result<T
 }
 
 pub fn active(repo: &Repo) -> Result<Option<Outcome>> {
-    Ok(read(&path(repo)?)?
-        .outcomes
-        .into_iter()
-        .find(|o| o.closed.is_none()))
+    Ok(read(&path(repo)?)?.outcomes.into_iter().find(|o| !o.closed))
 }
 
-pub fn focus(repo: &Repo, parent: &str, condition: &str, started_at: u64) -> Result<()> {
+pub fn focus(repo: &Repo, aliases: &[String], condition: &str, started_at: u64) -> Result<()> {
     change(repo, |j| {
+        let parent = aliases
+            .first()
+            .ok_or_else(|| Error::usage("missing parent intent"))?;
+        if j.outcomes
+            .iter()
+            .filter(|o| aliases.contains(&o.parent))
+            .count()
+            > 1
+        {
+            return Err(Error::usage(
+                "multiple parent histories for this intent. Reconcile them before resuming",
+            ));
+        }
         if let Some(other) = j
             .outcomes
             .iter()
-            .find(|o| o.closed.is_none() && o.parent != parent)
+            .find(|o| !o.closed && !aliases.contains(&o.parent))
         {
             return Err(Error::usage(format!(
                 "already following {}. Close it explicitly before switching outcomes",
                 other.parent
             )));
         }
-        if let Some(existing) = j.outcomes.iter_mut().find(|o| o.parent == parent) {
-            existing.closed = None;
+        if let Some(existing) = j.outcomes.iter_mut().find(|o| aliases.contains(&o.parent)) {
+            existing.closed = false;
         } else {
             j.outcomes.push(Outcome {
                 parent: parent.into(),
                 condition: condition.into(),
                 started_at,
-                closed: None,
+                closed: false,
+                closure_log: Vec::new(),
             });
         }
         Ok(())
@@ -117,9 +130,10 @@ pub fn close(repo: &Repo, parent: &str, evidence: &str) -> Result<()> {
         let o = j
             .outcomes
             .iter_mut()
-            .find(|o| o.parent == parent && o.closed.is_none())
+            .find(|o| o.parent == parent && !o.closed)
             .ok_or_else(|| Error::usage("expected the current parent intent"))?;
-        o.closed = Some(evidence.trim().into());
+        o.closure_log.push((now(), evidence.trim().into()));
+        o.closed = true;
         Ok(())
     })
 }

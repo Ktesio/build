@@ -794,7 +794,7 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
                     .ok_or_else(|| Error::usage("focus requires a current intent"))?;
                 let aliases = ktesio_model::status_aliases(&intents, id);
                 let start = progress::first_plan(&store, &aliases)?.unwrap_or_else(now);
-                outcome::focus(&repo, id, parent.body.trim(), start)?;
+                outcome::focus(&repo, &aliases, parent.body.trim(), start)?;
             }
             [verb, id, evidence] if verb == "close" => outcome::close(&repo, id, evidence)?,
             _ => return Err(Error::usage("see ktb workflow --help")),

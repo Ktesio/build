@@ -132,7 +132,7 @@ pub(super) fn snapshot(
     let e: Evidence = read(repo, &format!("outcome-{id}.json"))?;
     let last_charge: Option<String> = read(repo, &format!("metered-{id}.json"))?;
     let unreconciled = e.costs.reconciled != last_charge;
-    let local = ktesio_model::outcome::active(repo)?;
+    let local = ktesio_model::outcome::active(repo);
     let planned = first_plan(store, aliases)?.unwrap_or_else(now);
     let start = e.started_at.unwrap_or(planned);
     let (warn, pause, limit) = (
@@ -206,17 +206,29 @@ pub(super) fn snapshot(
         "prerequisites":prerequisites,"misses":misses,"review_after":limit,
         "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next});
     result["observation"] = json!(if operator { "operator" } else { "unmeasured" });
-    if let Some(o) = local {
+    // A broken local journal holds discretionary work but cannot prevent
+    // inspection or an independently approved rollback.
+    if local.is_err() {
+        result["observation_error"] = json!("check the shared journal with ktb workflow focus");
+    }
+    if let Ok(Some(o)) = local {
         result["parent"] = json!(o.parent);
         result["parent_condition"] = json!(o.condition);
         result["parent_started_at"] = json!(o.started_at);
         if !operator {
             result["condition"] = json!(o.condition);
             result["started_at"] = json!(o.started_at);
-            result["last_advanced_at"] = json!(o.started_at);
-            result["warn_at"] = json!(o.started_at.saturating_add(warn));
-            result["pause_at"] = json!(o.started_at.saturating_add(pause));
         }
+        // The parent and any existing child hold apply independently.
+        result["last_advanced_at"] = json!(last.min(o.started_at));
+        result["warn_at"] = json!(
+            last.saturating_add(warn)
+                .min(o.started_at.saturating_add(1800))
+        );
+        result["pause_at"] = json!(
+            last.saturating_add(pause)
+                .min(o.started_at.saturating_add(5400))
+        );
     }
     Ok(result)
 }
@@ -232,6 +244,9 @@ pub(super) fn merged(dir: &std::path::Path, repo: &Repo, intent: &str, key: &str
 pub(super) fn report(s: &Value, at: u64) -> Value {
     let p = &s["progress"];
     let mut reasons = vec![];
+    if !p["observation_error"].is_null() {
+        reasons.push("observations");
+    }
     if at >= p["pause_at"].as_u64().unwrap() {
         reasons.push("elapsed")
     }
@@ -259,6 +274,11 @@ pub(super) fn report(s: &Value, at: u64) -> Value {
 pub(super) fn guard(s: &Value, action: &str, review: Option<&Review>) -> Result<()> {
     if matches!(action, "rollback" | "confirm" | "complete") {
         return Ok(());
+    }
+    if !s["progress"]["observation_error"].is_null() {
+        return Err(Error::usage(
+            "repair the shared outcome journal before dispatch",
+        ));
     }
     if s["progress"]["conflicting_ledgers"] != json!([]) {
         return Err(Error::usage(
