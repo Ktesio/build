@@ -113,6 +113,8 @@ ktb workflow observe TASK proof sign-in-report 1
 
 Use `merge` for the same task's external PR and `prerequisite` for a separate item. Ktesio Build cannot see an external CI or hosting account by itself. A replay of identical evidence has no effect. A proof needs a new reference and a higher stage. Only proof advances the parent clock and resets its counters. It leaves receipts, completion checks, operator limits and approval requirements intact. `workflow focus` shows the most recent 20 events. Check `progress.shared` for totals across linked worktrees and the latest event. Timings count work, which may overlap.
 
+Developers can [replay the pause across five fresh worktrees](@/docs/development.md#replay-linked-worktrees) with local commands. The replay starts with no evidence, counts real check launches and exercises an authorized rollback during a hold.
+
 ### Estimate model use from current prices
 
 Focused headless runs collect model usage when a host reports it. For direct Codex work, run `ktb workflow usage TASK codex` at each checkpoint. This explicitly reads the current thread's local usage events since the most recent activation. Import before deferring the outcome. Use a thread dedicated to that outcome. Counts include planning and retries in the same thread. A change of model is priced by request. A headless model split must reconcile with the host totals. A missing provider stays unknown. Repeat imports skip previously seen counts. Other hosts can report one text request at a time with a stable ID. Here is an example.

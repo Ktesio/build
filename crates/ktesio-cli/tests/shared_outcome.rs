@@ -702,3 +702,27 @@ fn a_change_only_to_triage_effort_invalidates_the_worker_decision() {
     held(&r, &["run", t]);
     assert!(!r.root().parent().unwrap().join("calls").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn fresh_worktrees_populate_their_own_history() {
+    // int-j3nsxh#ac1 int-j3nsxh#ac2
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/bench-outcomes.py");
+    let run = Command::new("python3")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_ktb"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let result: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let sample = &result["runs"][0];
+    assert_eq!(sample["linked_checkouts"], 5);
+    assert_eq!(sample["unreviewed_launches_after_misses"], 0);
+    assert_eq!(sample["after_merges"], "review");
+    assert_eq!(sample["cleanup"], true);
+}

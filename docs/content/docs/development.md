@@ -150,6 +150,18 @@ Verify the ledger's origin, binaries and actual charges separately. The report c
 
 Run `python3 scripts/bench-workflow.py target/release/ktb --baseline /path/to/ktb-0.0.42 --runs 3` on macOS or Linux. Omit the baseline for a candidate smoke test. The script creates disposable repositories, feeds synthetic evidence, checks expired approval handling on the candidate and exercises citation failure, a stopped check, timeout and authorized repair. Compare median time and the individual samples. A zero baseline for repeated work gives no percentage saving. This replay cannot establish production spending or human effort.
 
+### Replay linked worktrees
+
+On macOS or Linux with Git and Python 3.9 or later, run
+
+```sh
+python3 scripts/bench-outcomes.py target/release/ktb --baseline /path/to/ktb-0.0.43 --runs 3
+```
+
+Omit `--baseline` to check just the candidate. A single candidate run also runs in the Unix test suite. Each sample starts with a disposable repository and five new linked checkouts. It uses public commands, real Git merges, a short wall-clock pause and a local exchange. It never writes a progress ledger or adjusts a clock. A disposable operator grants verification and cleanup. No model, network or deployment is needed.
+
+Check `misses`, `on_resume`, `unreviewed_launches_after_misses`, `prerequisites` and `after_merges`. The candidate must stop before an unreviewed third launch. One reviewed diagnostic can run once. A proven reply resets the counts. Two supporting merges bring the hold back, and the operator can still release the reservation. The baseline uses the same checks without the new outcome commands. Compare the decisions and launch log first. Elapsed time includes setup and the pause. It does not measure production savings or a full 90-minute wait.
+
 ## Releases
 
 The workspace `version` in `Cargo.toml` drives `.github/workflows/release.yml`:
