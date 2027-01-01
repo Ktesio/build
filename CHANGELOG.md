@@ -2,6 +2,25 @@
 
 All notable changes to Ktesio Build. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Each version's section becomes the notes of its GitHub release.
 
+## [0.0.44] - 2027-01-01
+
+**Upgrading from 0.0.43** — Run `ktb update` or change the mise pin to `0.0.44` and run `mise install`. Review `ktb init --dry-run`, run `ktb init` and `ktb sync`, then restart your agent sessions. Inspect a fresh snapshot before reissuing any operator approvals. For work in progress, select the original acceptance intent and record the latest proof. Earlier activity needs explicit evidence. (#452)
+
+### Keep the original outcome in view
+
+- Select one parent per clone with `ktb workflow focus INTENT`. Linked worktrees and new supporting tasks retain the clock, evidence and decision history. Resume with `ktb workflow focus` and check `ktb workflow progress TASK` before spending. (#452)
+- Verification through the CLI or MCP and controlled actions record evidence automatically. Use `ktb workflow observe` for external attempts, merges and proof. A successful supporting commit and its merge count once. Missing observations show as `unmeasured`. (#452)
+- With a focus, two misses, two prerequisites or 90 minutes without advancing proof pause new verification, worker launches, retries and goal sessions. Focused batches run in order. A direct checkout with an approved exception can record the owner's decision with `ktb workflow review` for one action within 15 minutes. Controlled execution still requires the operator. Approved recovery stays available. (#452)
+
+### Estimate model use
+
+- Focused headless runs collect reported model usage. For direct work, submit measured counts with `ktb workflow usage TASK` or import usage from a dedicated Codex thread with `ktb workflow usage TASK codex`. Inspect the provider, model, rates and source. Reprice with `ktb workflow prices TASK`. (#452)
+- Price lookups fetch public tables for the reported provider and model over HTTPS with curl and reuse rates for an hour. Usage stays local. Set `KTESIO_NO_PRICE_FETCH=1` to disable these lookups. Missing counts or rates stay unknown. Standard API estimates cannot replace reconciled charges or authorize spending. (#452)
+
+### Regression coverage
+
+- The offline replay starts without evidence and checks five linked worktrees, two failed attempts, a reviewed diagnostic, two supporting merges and an approved rollback. See the [development guide](https://build.ktesio.dev/docs/development/#replay-linked-worktrees). (#452)
+
 ## [0.0.43] - 2026-12-31
 
 **Upgrading from 0.0.42** — Run `ktb update` or update your mise pin to `0.0.43` and run `mise install`. Review `ktb init --dry-run`, run `ktb init` and `ktb sync`, then restart agent sessions. Refresh operator policy and reissue approvals from fresh inspection snapshots before controlled work. (#450)
@@ -801,6 +820,7 @@ After updating, run `ktb update` once more inside each repo, or `ktb init` there
 
 First release on crates.io: `cargo install ktesio-build` installs `ktb`, a CLI and an MCP server with the same commands, for Claude Code, Codex, GitHub Copilot CLI and ZCode. It covers project memory in `.ktesio/`, context packs, routing across fast, balanced and deep tiers, verification with commit trailers, and `ktb import` from BMAD and SpecKit.
 
+[0.0.44]: https://github.com/Ktesio/build/releases/tag/v0.0.44
 [0.0.43]: https://github.com/Ktesio/build/releases/tag/v0.0.43
 [0.0.42]: https://github.com/Ktesio/build/releases/tag/v0.0.42
 [0.0.41]: https://github.com/Ktesio/build/releases/tag/v0.0.41

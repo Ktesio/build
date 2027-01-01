@@ -193,11 +193,11 @@ When `ktb update` checks or refreshes a repo, `repo.skipped` counts skipped step
 An example, shortened:
 
 ```text
-Ktesio Build 0.0.43  /home/you/your-repo
+Ktesio Build 0.0.44  /home/you/your-repo
   yes     config              ktesio.toml, hosts: claude, codex
   yes     rules               AGENTS.md block is current
-  yes     installed files     what ktb 0.0.43 installs
-  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.43
+  yes     installed files     what ktb 0.0.44 installs
+  yes     on PATH             /home/you/.cargo/bin/ktb, ktb 0.0.44
 
 Codex
   ready   no
@@ -266,7 +266,7 @@ Claude Code is the only host where per-task model and effort are a plain `yes`. 
 | Headless runs | yes | yes | no | no |
 | Token usage | partial | partial | partial | partial |
 
-Gemini CLI and Aider use the tier’s model in headless runs. Use `ktb run --parallel` for concurrent tasks in separate worktrees. Aider reads `AGENTS.md` and uses the CLI commands directly. In the editors, pick the model in the UI and set `[run] cmd` for headless work.
+Gemini CLI and Aider use the tier’s model in headless runs. Use `ktb run --parallel` for concurrent tasks in separate worktrees. A [focused run](@/docs/run.md#run-a-slice) checks progress between tasks and runs them in order. Aider reads `AGENTS.md` and uses the CLI commands directly. In the editors, pick the model in the UI and set `[run] cmd` for headless work.
 
 What `partial` means on each host, and what Ktesio Build does instead:
 

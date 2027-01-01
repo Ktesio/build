@@ -1,0 +1,7 @@
+# `ktb check --confirm dec-mn6tqd`: still true for these files as they are.
+id = "dec-mn6tqd"
+date = "2027-01-01"
+note = "Reviewed the 0.0.44 workspace and dependency version changes. Only bundled SQLite uses opt-level s. The Linux limit stays at 28 MB and #452 passed at 27.42 MB."
+
+[files]
+"Cargo.toml" = "5f3ac0e8bd41ab6322451158e2431440042dd303"

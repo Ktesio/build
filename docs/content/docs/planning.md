@@ -34,7 +34,7 @@ Each task gets a `group` number. Groups run in order, and tasks in one group can
 - A task runs after every task it `depends` on.
 - Two tasks that name the same file never share a group.
 
-So after the skeleton, tasks that share no files and no dependencies run side by side. Parallel groups apply when the host dispatches subagents in a live session. `ktb run` runs the tasks one at a time, in group order.
+So after the skeleton, tasks that share no files and no dependencies run side by side. Parallel groups apply when the host dispatches subagents in a live session. By default, `ktb run` runs tasks one at a time in group order. [Headless runs](@/docs/run.md#run-a-slice) can use `--parallel` when no outcome is in focus.
 
 ## Checks are vetted, not run
 

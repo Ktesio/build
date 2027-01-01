@@ -10,12 +10,13 @@ Ktesio Build bounds what an agent reads, counts what each task spends, and stops
 
 ## Tokens and USD
 
-Tokens are counted everywhere. USD appears only where the host reports a price.
+Headless runs count tokens and use host-reported charges for USD caps. Separately, `ktb workflow progress TASK` shows a [current API price estimate](@/docs/workflow.md#estimate-model-use-from-current-prices) for measured usage on a focused outcome. Estimates cannot satisfy a USD cap.
 
 | Where | Unit |
 | --- | --- |
 | `[budgets]`: context packs and tool replies | tokens |
 | `ktb digest` | tokens |
+| `ktb workflow progress TASK` | measured model usage and an API estimate in millionths of a dollar. Missing rates or incomplete counts leave the total unknown |
 | `ktb report` | USD and tokens, per merged change |
 | goal-run caps | USD with `--max-usd`, tokens with `--max-tokens` |
 
