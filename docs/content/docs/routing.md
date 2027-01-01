@@ -82,7 +82,7 @@ Each tier maps to a model and an effort in `[tiers.<host>]`. See [Configuration]
 
 For Codex, `plan` checks the profile in `$CODEX_HOME` (normally `~/.codex`) on each plan and amendment, including any effort set by triage. Without a match, the session runs the task inline. A headless [`ktb run`](@/docs/run.md) can still pass the tier settings directly.
 
-Tasks carry a `group`. In a live session, a host that can dispatch subagents in parallel starts the tasks of one group together. `ktb run` runs them headless, one at a time, in group order. [Parallel groups](@/docs/planning.md#parallel-groups-and-the-walking-skeleton) says how groups are formed.
+Tasks carry a `group`. In a live session, a host that can dispatch subagents in parallel starts the tasks of one group together. By default, `ktb run` runs them headless, one at a time in group order. See [when `--parallel` applies](@/docs/run.md#run-a-slice). [Parallel groups](@/docs/planning.md#parallel-groups-and-the-walking-skeleton) says how groups are formed.
 
 What each host supports is in [What each host can do](@/docs/hosts.md#what-each-host-can-do), and `ktb doctor` shows it for your machine.
 

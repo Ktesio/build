@@ -38,6 +38,8 @@ Suppose B depends on A and C depends on B. After A stops, the preview shows A as
 
 Use `ktb run SLICE --parallel` or set `parallel = true` under `[run]` to run independent tasks in the same group at once. Start with a commit and a clean tracked tree. If tracked files have pending changes or fewer than two tasks are ready, the group runs sequentially.
 
+With `ktb workflow focus INTENT`, the group runs one task at a time even with `--parallel`. Each worker and retry checks the shared outcome before launch. If the task pauses, inspect `ktb workflow progress TASK` and [review the next action](@/docs/workflow.md#review-a-paused-action). An approved worker can finish its verification. A retry needs a fresh check.
+
 Each parallel task gets its own Git worktree under `.ktesio/cache/worktrees/`. Ktesio Build applies passing commits to your checkout in task order and removes the temporary worktrees when the group finishes. To run checks within one task concurrently, see [Verification](@/docs/verification.md#how-commands-run).
 
 One `ktb run` runs per checkout. It holds an operating-system lock on `.ktesio/cache/run.lock` while it runs, so a second one in the same checkout exits at once with code 3 and names the pid of the run that holds it. The system lets go of the lock when that `ktb` exits, even when it crashes or is killed, so there is never a lock to remove by hand. A goal run takes no run lock itself: the `ktb run` its session starts does. `--dry-run` starts nothing and takes none. To run two slices side by side, use two worktrees.
@@ -139,6 +141,8 @@ A goal run will not start without a cap, from `--max-usd`, `--max-tokens`, or `[
 `--dry-run` lists the unfinished intents in the order they would run, assuming each one finishes, and starts nothing.
 
 ### When a goal run stops
+
+Before each goal session, Ktesio Build checks for a [focused outcome that needs review](@/docs/workflow.md#review-a-paused-action). A hold stops the run before the session starts.
 
 The run stops on its own:
 

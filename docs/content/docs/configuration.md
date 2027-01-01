@@ -158,7 +158,7 @@ How `ktb run` drives tasks and goals headless. See [Headless and goal runs](@/do
 | --- | --- | --- |
 | `host` | `""` | the host to run on: a `[tiers]` key. Empty means the host `ktb` runs inside, else the first one in `ktesio.toml` |
 | `cmd` | `""` | a custom runner, in place of a host CLI (see below) |
-| `parallel` | `false` | run independent tasks in the same dependency group concurrently in ephemeral isolated git worktrees and merge passing commits in deterministic order |
+| `parallel` | `false` | run independent tasks in the same dependency group concurrently in ephemeral isolated git worktrees and merge passing commits in deterministic order. [Focused runs](@/docs/run.md#run-a-slice) stay sequential |
 | `timeout_s` | `1800` | seconds one attempt may take |
 | `stall_s` | `600` | stop an attempt that changes no file for this many seconds. `0` turns it off. The check is a read-only `git status` that takes no lock, every 10 s (or every `stall_s`, if that is shorter). One that takes longer than that is stopped and settles nothing, so a hook that hangs leaves the attempt to `timeout_s`, which the checks' own time counts toward |
 | `max_usd` | `0.0` | goal runs: the spend cap in USD. `0` means none |
@@ -234,6 +234,7 @@ Variables `ktb` reads:
 | Variable | Effect |
 | --- | --- |
 | `KTESIO_HOME` | the folder for the embedding model and the update check. The default is `ktesio` in the user cache folder: `$XDG_CACHE_HOME`, else `~/Library/Caches` on macOS and `~/.cache` elsewhere |
+| `KTESIO_NO_PRICE_FETCH` | set it to `1` or any other value to disable public [API price lookups](@/docs/workflow.md#estimate-model-use-from-current-prices) for measured usage. Unset it to enable lookups again |
 | `KTESIO_NO_UPDATE_CHECK` | `1` (any value but empty or `0`) turns off the daily check for a newer `ktb`. It is already off when `CI` is set or an agent runs `ktb` |
 | `KTESIO_INDEX_ENDPOINT`, `KTESIO_RELEASES_ENDPOINT` | where `ktb update` reads the crates.io index and the release archives (default `https://index.crates.io` and the GitHub releases), for mirrors and tests. https or file only |
 | `KTESIO_HF_ENDPOINT` | where the embedding model is fetched from (default `https://huggingface.co`) |

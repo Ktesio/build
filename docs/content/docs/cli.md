@@ -193,7 +193,7 @@ ktb run --answer keep|pause|kill|continue|redo [RUN]
 The first form runs planned tasks headless on their tiers: it verifies each one, retries, escalates, or stops that branch. With a slice id it runs the slice. With a task id it runs that task. With neither it runs the newest open slice. It exits 1 when a task didn't pass. A host failure (an outage or a spent quota) stops the run with no outcome recorded, the slice still open and `stopped` naming the error. So does an unfinished rebase, cherry-pick or merge in the checkout. SIGHUP leaves the slice open too; Ctrl-C and SIGTERM mark it stopped.
 
 - `--host` picks the host CLI to start. Without it, `run` uses `[run] host`, then the host it runs inside, then the first host, alphabetically, among the tiers in `ktesio.toml` that can run headless. A `[run] cmd` in `ktesio.toml` replaces the host CLI.
-- `--parallel` runs independent tasks in separate Git worktrees and applies passing commits in task order. See [Run](@/docs/run.md).
+- `--parallel` runs independent tasks in separate Git worktrees and applies passing commits in task order. A [focused outcome](@/docs/workflow.md#see-whether-the-outcome-advanced) keeps tasks sequential. See [Run](@/docs/run.md).
 - `--dry-run` starts nothing. It lists each task with its tier and the command it would run.
 
 The second form builds a goal: one headless session for each unfinished intent under it.

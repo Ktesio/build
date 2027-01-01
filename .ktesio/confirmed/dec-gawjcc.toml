@@ -1,0 +1,7 @@
+# `ktb check --confirm dec-gawjcc`: still true for these files as they are.
+id = "dec-gawjcc"
+date = "2027-01-01"
+note = "Reviewed #452. Focused work retains proof across worktrees. A one-use review cannot grant permission or lift a stop. Estimates remain separate from charges, and approved recovery remains available."
+
+[files]
+"crates/ktesio-cli/src/workflow.rs" = "5e6b68a14f398644ea64394e8b04b389c8fb6079"
