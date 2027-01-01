@@ -775,6 +775,34 @@ fn execute(
 
 pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
     let (repo, cfg, mut store) = crate::open(cwd)?;
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "focus" | "close"))
+    {
+        use ktesio_model::outcome;
+        match args {
+            [verb] if verb == "focus" => {}
+            [verb, id] if verb == "focus" => {
+                let (intents, invalid) = repo.load(&[Kind::Intent])?;
+                let parent = intents
+                    .iter()
+                    .find(|r| r.meta.id == *id)
+                    .filter(|_| {
+                        invalid.is_empty()
+                            && !intents.iter().any(|r| r.meta.supersedes.contains(id))
+                    })
+                    .ok_or_else(|| Error::usage("focus requires a current intent"))?;
+                let aliases = ktesio_model::status_aliases(&intents, id);
+                let start = progress::first_plan(&store, &aliases)?.unwrap_or_else(now);
+                outcome::focus(&repo, id, parent.body.trim(), start)?;
+            }
+            [verb, id, evidence] if verb == "close" => outcome::close(&repo, id, evidence)?,
+            _ => return Err(Error::usage("see ktb workflow --help")),
+        }
+        let v = json!({"outcome":outcome::active(&repo)?});
+        crate::emit(json, &v, || format!("{v:#}\n"))?;
+        return Ok(0);
+    }
     if let [verb, id] = args
         && verb == "status"
     {

@@ -79,6 +79,8 @@ Commands
   ktb share                write this clone's routing outcomes for teammates
   ktb workflow status ID     read a protected execution receipt by action ID
   ktb workflow attempts TASK  inspect up to 20 verification receipts, newest first
+  ktb workflow focus [INTENT]  show or select a parent across linked worktrees
+  ktb workflow close INTENT REF  archive the focus with proof or a deferral reason
   ktb workflow progress TASK show outcome evidence, elapsed time and review triggers
   ktb workflow inspect TASK  show the current approval snapshot and blockers
   ktb workflow readiness TASK ACTION TARGET  check a deployment grant without dispatch

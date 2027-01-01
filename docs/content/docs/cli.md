@@ -353,6 +353,8 @@ Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry
 
 ## Controlled work
 
+Select one parent for linked checkouts with `ktb workflow focus INTENT`. Omit INTENT to see it. Use `ktb workflow close INTENT REF` to record why you stopped following it.
+
 Use `ktb workflow progress TASK` for evidence, stalls, timing and cost. Compare receipts with `ktb workflow attempts TASK`. Check live evidence with `ktb workflow readiness TASK ACTION TARGET`. These commands are read-only.
 
 Use `ktb workflow inspect TASK` to review scope and `ktb workflow execute TASK ACTION TARGET` for approved actions. See [the workflow guide](@/docs/workflow.md) before writes. Choose a [work item destination](@/docs/work-items.md), including none. After a timeout, [inspect verification](@/docs/verification-recovery.md) before retrying.

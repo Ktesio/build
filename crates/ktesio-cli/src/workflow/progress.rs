@@ -77,6 +77,20 @@ fn read<T: serde::de::DeserializeOwned + Default>(repo: &Repo, name: &str) -> Re
     }
 }
 
+pub(super) fn first_plan(store: &ktesio_store::Store, aliases: &[String]) -> Result<Option<u64>> {
+    store
+        .conn
+        .query_row(
+            "SELECT MIN(at) FROM slices WHERE intent IN (SELECT value FROM json_each(?1))",
+            [json!(aliases).to_string()],
+            |r| {
+                r.get::<_, Option<i64>>(0)
+                    .map(|v| v.map(|t| t.max(0) as u64))
+            },
+        )
+        .map_err(|e| Error::env(e.to_string()))
+}
+
 // Snapshot absolute deadlines, never a ticking duration. Approvals compare the
 // snapshot again on dispatch, when deadlines are evaluated against the clock.
 pub(super) fn snapshot(
@@ -104,6 +118,7 @@ pub(super) fn snapshot(
     }
     // A status-only join can have several predecessors. Never discard an
     // existing ledger or approve more work from a partial view of spend.
+    let operator = !ledgers.is_empty();
     let id = ledgers
         .first()
         .copied()
@@ -117,14 +132,8 @@ pub(super) fn snapshot(
     let e: Evidence = read(repo, &format!("outcome-{id}.json"))?;
     let last_charge: Option<String> = read(repo, &format!("metered-{id}.json"))?;
     let unreconciled = e.costs.reconciled != last_charge;
-    let planned: u64 = store
-        .conn
-        .query_row(
-            "SELECT MIN(at) FROM slices WHERE intent IN (SELECT value FROM json_each(?1))",
-            [json!(aliases).to_string()],
-            |r| r.get::<_, i64>(0).map(|v| v.max(0) as u64),
-        )
-        .map_err(|e| Error::env(e.to_string()))?;
+    let local = ktesio_model::outcome::active(repo)?;
+    let planned = first_plan(store, aliases)?.unwrap_or_else(now);
     let start = e.started_at.unwrap_or(planned);
     let (warn, pause, limit) = (
         e.warn_s.unwrap_or(1800),
@@ -193,11 +202,23 @@ pub(super) fn snapshot(
     } else {
         e.next_proof.trim()
     };
-    Ok(
-        json!({"ledger":id,"conflicting_ledgers":conflicts,"aliases":aliases,"last_metered":last_charge,"cost_blocked":!conflicts.is_empty() || unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
+    let mut result = json!({"ledger":id,"conflicting_ledgers":conflicts,"aliases":aliases,"last_metered":last_charge,"cost_blocked":!conflicts.is_empty() || unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
         "prerequisites":prerequisites,"misses":misses,"review_after":limit,
-        "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next}),
-    )
+        "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next});
+    result["observation"] = json!(if operator { "operator" } else { "unmeasured" });
+    if let Some(o) = local {
+        result["parent"] = json!(o.parent);
+        result["parent_condition"] = json!(o.condition);
+        result["parent_started_at"] = json!(o.started_at);
+        if !operator {
+            result["condition"] = json!(o.condition);
+            result["started_at"] = json!(o.started_at);
+            result["last_advanced_at"] = json!(o.started_at);
+            result["warn_at"] = json!(o.started_at.saturating_add(warn));
+            result["pause_at"] = json!(o.started_at.saturating_add(pause));
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn merged(dir: &std::path::Path, repo: &Repo, intent: &str, key: &str) -> Result<()> {
@@ -226,6 +247,8 @@ pub(super) fn report(s: &Value, at: u64) -> Value {
         "review"
     } else if at >= p["warn_at"].as_u64().unwrap() {
         "warning"
+    } else if p["observation"] == "unmeasured" {
+        "unmeasured"
     } else {
         "tracking"
     };
