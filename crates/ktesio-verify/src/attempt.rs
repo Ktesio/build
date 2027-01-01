@@ -108,8 +108,15 @@ fn save(repo: &Repo, task: &str, v: &Value) -> Result<()> {
 pub(super) struct Receipt<'a> {
     repo: &'a Repo,
     task: String,
+    parent: Option<String>,
     value: Value,
     _lock: FileLock,
+}
+
+pub(super) struct Launch<'a> {
+    pub planned: Option<&'a ktesio_guard::Task>,
+    pub dispatched: Option<crate::Dispatch<'a>>,
+    pub controlled: bool,
 }
 
 impl<'a> Receipt<'a> {
@@ -119,6 +126,7 @@ impl<'a> Receipt<'a> {
         commit: bool,
         head: Option<&str>,
         files: &[String],
+        launch: Launch<'_>,
     ) -> Result<Self> {
         let lock = take(repo, task)?;
         let prior = read(repo, task)?;
@@ -131,7 +139,33 @@ impl<'a> Receipt<'a> {
             )));
         }
 
+        // A worker and its dispatched verification are one reviewed attempt.
+        // Operator verification is separately gated in controlled_verify.
+        let Launch {
+            planned,
+            dispatched,
+            controlled,
+        } = launch;
+        if controlled != ktesio_model::managed(repo)? {
+            return Err(Error::usage(
+                "verification mode changed. Inspect the current execution policy",
+            ));
+        }
+        let parent = if dispatched.is_some() || controlled {
+            let current = ktesio_model::outcome::active(repo)?.map(|o| o.parent);
+            if dispatched.is_some_and(|d| d.parent != current.as_deref()) {
+                return Err(Error::usage(
+                    "the parent outcome changed while the worker was running. Inspect the worktree and reconcile before verification",
+                ));
+            }
+            current
+        } else {
+            ktesio_model::outcome::before(repo, task, "verify", crate::task_scope(planned)?)?
+        };
         let mut value = json!({"files":files,"id":ktesio_model::new_id("try"),"task":task,"commit":commit,"head":head,"state":"running","safe_to_retry":false,"next":"poll ktb verify --status"});
+        if let Some(id) = &parent {
+            value["parent"] = json!(id);
+        }
         if let Some(old) = prior {
             let path = archive(task, &old["id"])?;
             stays_in_repo(&repo.root, &path)?;
@@ -149,6 +183,7 @@ impl<'a> Receipt<'a> {
         Ok(Self {
             repo,
             task: task.to_string(),
+            parent,
             value,
             _lock: lock,
         })
@@ -198,6 +233,68 @@ impl<'a> Receipt<'a> {
                 self.value["next"] = json!("Inspect Git and the error before retrying.");
             }
         }
-        save(self.repo, &self.task, &self.value)
+        save(self.repo, &self.task, &self.value)?;
+        let Some(parent) = self.parent else {
+            return Ok(());
+        };
+        use ktesio_model::outcome::{Event, Kind, observe};
+        let id = self.value["id"].as_str().unwrap();
+        // Keep free-form tasks and diagnostics out of shared metadata.
+        let task = if self.task.starts_with("tsk-") && ktesio_model::well_formed(&self.task) {
+            &self.task
+        } else {
+            id
+        };
+        let kind = match result {
+            Ok(out) if out.next == "pause" => return Ok(()),
+            Ok(out) if out.pass && !out.sha.is_empty() => Kind::Verified,
+            Ok(out) if out.pass => Kind::Check,
+            _ => Kind::Attempt,
+        };
+        let mut event = Event::new(task, kind, id);
+        if let Ok(out) = result {
+            event.ms = out.ms;
+            event.sha.clone_from(&out.sha);
+        }
+        observe(self.repo, &parent, event)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_late_tracker_choice_does_not_count_as_an_operator_grant() {
+    use std::fs;
+    let path =
+        std::env::temp_dir().join(format!("ktb-verify-mode-{}", ktesio_model::new_id("try")));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    fs::create_dir_all(path.join(".ktesio/cache/attempts")).unwrap();
+    let repo = Repo::new(&path);
+    let task = "tsk-abcdef";
+    let controlled = ktesio_model::controlled_verify(&repo, task).unwrap();
+    assert!(!controlled);
+    fs::write(
+        path.join(ktesio_model::TRACKER_CHOICE),
+        r#"{"provider":"none"}"#,
+    )
+    .unwrap();
+    let result = Receipt::start(
+        &repo,
+        task,
+        false,
+        None,
+        &[],
+        Launch {
+            controlled,
+            planned: None,
+            dispatched: None,
+        },
+    );
+    assert!(result.err().unwrap().to_string().contains("mode changed"));
+    assert!(read(&repo, task).unwrap().is_none());
 }

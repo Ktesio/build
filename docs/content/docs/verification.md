@@ -14,6 +14,8 @@ ktb verify tsk-… --commit
 
 The reply's fields are listed in [Verify output](@/docs/agents.md#verify-output).
 
+If a [focused outcome](@/docs/workflow.md#review-a-paused-action) stalls, a direct verification pauses before creating an attempt or launching checks. Inspect `ktb workflow progress TASK` and the current receipt. An approved review covers one action. It cannot change a previous stop.
+
 ## What verify runs
 
 `ktb verify TASK` runs these, in order:

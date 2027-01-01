@@ -369,3 +369,141 @@ fn live_readiness_stops_before_a_receipt_or_token_reservation() {
     assert_eq!(r.ok(&check, "")["ready"], true);
     assert_eq!(r.ok(&run, "")["receipt"]["action"], "deploy");
 }
+
+#[test]
+fn shared_receipts_survive_the_merge_and_an_unconfirmed_dispatch() {
+    let r = Repo::new("shared-managed");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "scope"]);
+    r.runner();
+    let i = r.ok(&["workflow", "progress", &t], "")["intent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.ok(&["workflow", "focus", &i], "");
+    r.put("src/x.rs", "fn changed() {}\n");
+    r.grant(&t, "verify", "checked");
+    r.ok(&["workflow", "execute", &t, "verify", "staging"], "");
+    let approve = |action: &str, id: &str| {
+        let mut g = r.grant(&t, action, id);
+        g["deployment"] = json!({"environment":"staging","method":"pipeline","approval":"user approved","effect":"update","rollback":"revert"});
+        r.operator("approval.json", &g.to_string());
+    };
+    approve("merge", "merged");
+    r.ok(&["workflow", "execute", &t, "merge", "staging"], "");
+    let progress = || r.ok(&["workflow", "progress", &t], "");
+    assert_eq!(progress()["progress"]["shared"]["prerequisites"], 1);
+    assert_eq!(
+        progress()["progress"]["shared"]["last_event"]["kind"],
+        "merge"
+    );
+    approve("deploy", "unsure");
+    r.operator("failed-deployment", "");
+    assert!(
+        !r.run(&["workflow", "execute", &t, "deploy", "staging"], "")
+            .status
+            .success()
+    );
+    let p = progress();
+    assert_eq!(p["progress"]["shared"]["last_event"]["kind"], "unconfirmed");
+    assert_eq!(p["progress"]["shared"]["misses"], 1);
+    assert!(r.control().join("pending-action").exists());
+}
+
+#[test]
+fn shared_capture_error_cannot_strand_a_confirmed_merge() {
+    let r = Repo::new("shared-collision");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "scope"]);
+    r.runner();
+    let i = r.ok(&["workflow", "progress", &t], "")["intent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.ok(&["workflow", "focus", &i], "");
+    r.ok(
+        &["workflow", "observe", &t, "attempt", "action-example"],
+        "",
+    );
+    r.put("src/x.rs", "fn changed() {}\n");
+    r.grant(&t, "verify", "ready");
+    r.ok(&["workflow", "execute", &t, "verify", "staging"], "");
+    let mut g = r.grant(&t, "merge", "example");
+    g["deployment"] = json!({"environment":"staging","method":"pipeline","approval":"user approved","effect":"update","rollback":"revert"});
+    r.operator("approval.json", &g.to_string());
+    let merged = r.ok(&["workflow", "execute", &t, "merge", "staging"], "");
+    assert_eq!(merged["state"], "merged");
+    assert!(merged["observation_error"].is_string());
+    assert!(!r.control().join("pending-action").exists());
+    assert_eq!(
+        r.ok(&["workflow", "status", "example"], "")["outcome"],
+        merged
+    );
+}
+
+#[test]
+fn mismatched_runner_reply_is_unconfirmed() {
+    let r = Repo::new("mismatched-runner");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    let i = r.ok(&["workflow", "progress", &t], "")["intent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.ok(&["workflow", "focus", &i], "");
+    r.operator("runner", "#!/bin/sh\ncat >/dev/null\necho '{}'\n");
+    r.grant(&t, "edit", "missing");
+    assert!(
+        !r.run(&["workflow", "execute", &t, "edit", "staging"], "")
+            .status
+            .success()
+    );
+    assert_eq!(
+        r.ok(&["workflow", "progress", &t], "")["progress"]["shared"]["last_event"]["kind"],
+        "unconfirmed"
+    );
+}
+
+#[test]
+fn local_decisions_never_replace_a_grant_and_approved_rollback_survives_a_hold() {
+    // int-qpydxq#ac3
+    let r = Repo::new("rollback-hold");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "scope"]);
+    r.runner();
+    let p = r.ok(&["workflow", "progress", &t], "");
+    r.ok(&["workflow", "focus", p["intent"].as_str().unwrap()], "");
+    r.put("src/x.rs", "fn changed() {}\n");
+    for id in ["first", "second"] {
+        r.ok(&["workflow", "observe", &t, "attempt", id], "");
+    }
+    let mut decision = review();
+    decision["decision"] = json!("diagnostic");
+    assert!(
+        !r.run(
+            &["workflow", "review", &t, "verify", "local"],
+            &decision.to_string()
+        )
+        .status
+        .success()
+    );
+    let mut g = r.grant(&t, "verify", "checked");
+    let check = ["workflow", "execute", &t, "verify", "staging"];
+    assert!(!r.run(&check, "").status.success());
+    g["review"] = decision;
+    r.operator("approval.json", &g.to_string());
+    r.ok(&check, "");
+    assert_eq!(r.ok(&["workflow", "progress", &t], "")["state"], "review");
+    let mut g = r.grant(&t, "rollback", "restore");
+    let rollback = ["workflow", "execute", &t, "rollback", "staging"];
+    assert!(!r.run(&rollback, "").status.success());
+    g["deployment"] = json!({"environment":"staging","method":"pipeline","approval":"user approved","effect":"restore","rollback":"cleanup"});
+    r.operator("approval.json", &g.to_string());
+    assert_eq!(r.ok(&rollback, "")["receipt"]["action"], "rollback");
+}

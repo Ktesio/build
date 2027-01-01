@@ -37,31 +37,7 @@ enum Kind {
     Prerequisite,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Review {
-    diagnostic: String,
-    investment: String,
-    defer: String,
-    estimated_seconds: u64,
-    cost: String,
-    decision: String,
-}
-
-impl Review {
-    fn valid(&self) -> bool {
-        self.estimated_seconds > 0
-            && [
-                &self.diagnostic,
-                &self.investment,
-                &self.defer,
-                &self.cost,
-                &self.decision,
-            ]
-            .iter()
-            .all(|v| !v.trim().is_empty())
-    }
-}
+pub(super) use ktesio_model::outcome::Review;
 
 fn read<T: serde::de::DeserializeOwned + Default>(repo: &Repo, name: &str) -> Result<T> {
     if std::env::var_os("KTESIO_CONTROL_DIR").is_none() {
@@ -75,6 +51,20 @@ fn read<T: serde::de::DeserializeOwned + Default>(repo: &Repo, name: &str) -> Re
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e.into()),
     }
+}
+
+pub(super) fn first_plan(store: &ktesio_store::Store, aliases: &[String]) -> Result<Option<u64>> {
+    store
+        .conn
+        .query_row(
+            "SELECT MIN(at) FROM slices WHERE intent IN (SELECT value FROM json_each(?1))",
+            [json!(aliases).to_string()],
+            |r| {
+                r.get::<_, Option<i64>>(0)
+                    .map(|v| v.map(|t| t.max(0) as u64))
+            },
+        )
+        .map_err(|e| Error::env(e.to_string()))
 }
 
 // Snapshot absolute deadlines, never a ticking duration. Approvals compare the
@@ -104,6 +94,7 @@ pub(super) fn snapshot(
     }
     // A status-only join can have several predecessors. Never discard an
     // existing ledger or approve more work from a partial view of spend.
+    let operator = !ledgers.is_empty();
     let id = ledgers
         .first()
         .copied()
@@ -117,14 +108,8 @@ pub(super) fn snapshot(
     let e: Evidence = read(repo, &format!("outcome-{id}.json"))?;
     let last_charge: Option<String> = read(repo, &format!("metered-{id}.json"))?;
     let unreconciled = e.costs.reconciled != last_charge;
-    let planned: u64 = store
-        .conn
-        .query_row(
-            "SELECT MIN(at) FROM slices WHERE intent IN (SELECT value FROM json_each(?1))",
-            [json!(aliases).to_string()],
-            |r| r.get::<_, i64>(0).map(|v| v.max(0) as u64),
-        )
-        .map_err(|e| Error::env(e.to_string()))?;
+    let local = ktesio_model::outcome::active(repo);
+    let planned = first_plan(store, aliases)?.unwrap_or_else(now);
     let start = e.started_at.unwrap_or(planned);
     let (warn, pause, limit) = (
         e.warn_s.unwrap_or(1800),
@@ -193,11 +178,52 @@ pub(super) fn snapshot(
     } else {
         e.next_proof.trim()
     };
-    Ok(
-        json!({"ledger":id,"conflicting_ledgers":conflicts,"aliases":aliases,"last_metered":last_charge,"cost_blocked":!conflicts.is_empty() || unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
+    let mut result = json!({"ledger":id,"conflicting_ledgers":conflicts,"aliases":aliases,"last_metered":last_charge,"cost_blocked":!conflicts.is_empty() || unreconciled || e.costs.blocked(),"costs":e.costs,"condition":condition,"criteria":task.acs,"started_at":start,"last_advanced_at":last,"proof":proof,"stage":high,
         "prerequisites":prerequisites,"misses":misses,"review_after":limit,
-        "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next}),
-    )
+        "warn_at":last.saturating_add(warn),"pause_at":last.saturating_add(pause),"next_proof":next});
+    result["observation"] = json!(if operator { "operator" } else { "unmeasured" });
+    // A broken local journal holds discretionary work but cannot prevent
+    // inspection or an independently approved rollback.
+    if local.is_err() {
+        result["observation_error"] = json!("check the shared journal with ktb workflow focus");
+    }
+    if let Ok(Some(o)) = local {
+        result["parent"] = json!(o.parent);
+        result["parent_condition"] = json!(o.condition);
+        result["parent_started_at"] = json!(o.started_at);
+        let shared = o.summary()?;
+        result["shared"] = json!(shared);
+        result["last_review"] = json!(o.decisions.last());
+        result["model_usage"] = super::pricing::summary(&o.usage);
+        let parent_last = shared.last_advanced_at;
+        let parent_warn = parent_last.saturating_add(1800);
+        let parent_pause = parent_last.saturating_add(5400);
+        if !operator {
+            result["condition"] = json!(o.condition);
+            result["started_at"] = json!(o.started_at);
+            result["proof"] = json!(shared.proof);
+            result["stage"] = json!(shared.stage);
+            if shared.observations > 0 {
+                result["observation"] = json!("shared");
+            }
+        }
+        // Local proof can advance a local clock. A protected clock, even
+        // the plan-time fallback in a managed checkout, stays independent.
+        let child = operator || ktesio_model::managed(repo)?;
+        let earlier = |local: u64, protected: u64| if child { local.min(protected) } else { local };
+        result["last_advanced_at"] = json!(earlier(parent_last, last));
+        result["warn_at"] = json!(earlier(parent_warn, last.saturating_add(warn)));
+        result["pause_at"] = json!(earlier(parent_pause, last.saturating_add(pause)));
+        if !operator {
+            result["prerequisites"] = json!(shared.prerequisites);
+            result["misses"] = json!(shared.misses);
+        }
+    } else if !operator && result["observation_error"].is_null() {
+        result["next_proof"] = json!(
+            "No shared observations. Select the original acceptance intent with ktb workflow focus INTENT before supporting work."
+        );
+    }
+    Ok(result)
 }
 
 pub(super) fn merged(dir: &std::path::Path, repo: &Repo, intent: &str, key: &str) -> Result<()> {
@@ -211,11 +237,15 @@ pub(super) fn merged(dir: &std::path::Path, repo: &Repo, intent: &str, key: &str
 pub(super) fn report(s: &Value, at: u64) -> Value {
     let p = &s["progress"];
     let mut reasons = vec![];
+    if !p["observation_error"].is_null() {
+        reasons.push("observations");
+    }
     if at >= p["pause_at"].as_u64().unwrap() {
         reasons.push("elapsed")
     }
     for k in ["misses", "prerequisites"] {
-        if p[k].as_u64() >= p["review_after"].as_u64() {
+        if p[k].as_u64() >= p["review_after"].as_u64() || p["shared"][k].as_u64().unwrap_or(0) >= 2
+        {
             reasons.push(k)
         }
     }
@@ -226,6 +256,8 @@ pub(super) fn report(s: &Value, at: u64) -> Value {
         "review"
     } else if at >= p["warn_at"].as_u64().unwrap() {
         "warning"
+    } else if p["observation"] == "unmeasured" {
+        "unmeasured"
     } else {
         "tracking"
     };
@@ -236,6 +268,11 @@ pub(super) fn report(s: &Value, at: u64) -> Value {
 pub(super) fn guard(s: &Value, action: &str, review: Option<&Review>) -> Result<()> {
     if matches!(action, "rollback" | "confirm" | "complete") {
         return Ok(());
+    }
+    if !s["progress"]["observation_error"].is_null() {
+        return Err(Error::usage(
+            "repair the shared outcome journal before dispatch",
+        ));
     }
     if s["progress"]["conflicting_ledgers"] != json!([]) {
         return Err(Error::usage(
@@ -421,5 +458,7 @@ pub(super) fn preview(
         "reported_tokens":measured,"estimated_tokens":estimated,"suspect_token_entries":suspect,
         "total_usd_micro":costs.total(),"per_accepted_usd_micro":if costs.accepted{costs.total()}else{None},
         "remaining_usd_micro":costs.limit_usd_micro.zip(costs.total()).zip(costs.cleanup_usd_micro).map(|((l,t),c)|l.saturating_sub(t).saturating_sub(c))});
+    report["usage"]["api_estimate_usd_micro"] =
+        s["progress"]["model_usage"]["estimated_usd_micro"].clone();
     Ok(report)
 }

@@ -16,6 +16,7 @@ mod lock;
 mod moves;
 mod newer;
 mod ops;
+pub mod outcome;
 mod progress;
 mod rec_cache;
 mod record;

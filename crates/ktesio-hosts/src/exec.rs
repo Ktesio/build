@@ -60,6 +60,9 @@ pub const DENY: &[&str] = &[
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Usage {
+    /// Preserve the provider for each request across Codex session changes.
+    #[serde(skip)]
+    pub provider: String,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -90,6 +93,9 @@ pub struct ExecOut {
     /// did not recover from), cut to 500 bytes; empty when none.
     pub error: String,
     pub usage: Usage,
+    /// Separate API model totals when a session used more than one.
+    #[serde(skip)]
+    pub model_usage: Vec<Usage>,
     pub ms: u64,
     /// Ended because ktb caught SIGINT, SIGTERM or SIGHUP
     /// ([`ktesio_model::signal::caught`]) while it ran.
@@ -661,6 +667,7 @@ pub fn parse_claude(stdout: &str) -> (bool, String, Usage) {
     };
     let us = &v["usage"];
     let usage = Usage {
+        provider: String::new(),
         input: u(us, "input_tokens"),
         output: u(us, "output_tokens"),
         cache_read: u(us, "cache_read_input_tokens"),
@@ -686,6 +693,71 @@ pub fn parse_claude(stdout: &str) -> (bool, String, Usage) {
     (ok, reply, usage)
 }
 
+#[cfg(test)]
+#[test]
+fn separate_model_totals_or_leave_unknown() {
+    let line = r#"{"type":"result","modelUsage":{"a":{"inputTokens":7,"outputTokens":2},"b":{"inputTokens":3,"outputTokens":4,"cacheReadInputTokens":5}}}"#;
+    let mut u = Usage {
+        input: 10,
+        output: 6,
+        cache_read: 5,
+        ..Default::default()
+    };
+    let split = claude_models(line, &u);
+    assert_eq!(split.len(), 2);
+    assert_eq!(split.iter().map(Usage::total).sum::<u64>(), 21);
+    u.output += 1;
+    let unknown = claude_models(line, &u);
+    assert_eq!(unknown.len(), 1);
+    assert!(unknown[0].model.is_empty());
+}
+
+// Never price a mixed session at its most frequent model's rate.
+fn claude_models(stdout: &str, total: &Usage) -> Vec<Usage> {
+    let unknown = || {
+        vec![Usage {
+            model: String::new(),
+            ..total.clone()
+        }]
+    };
+    let Some(result) = stdout
+        .lines()
+        .rev()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .find(|v| v["type"] == "result")
+    else {
+        return unknown();
+    };
+    let Some(models) = result["modelUsage"].as_object() else {
+        return unknown();
+    };
+    if models.len() == 1 {
+        return Vec::new();
+    }
+    let split: Vec<_> = models
+        .iter()
+        .map(|(model, v)| Usage {
+            provider: String::new(),
+            input: u(v, "inputTokens"),
+            output: u(v, "outputTokens"),
+            cache_read: u(v, "cacheReadInputTokens"),
+            cache_write: u(v, "cacheCreationInputTokens"),
+            usd: None,
+            model: model.clone(),
+        })
+        .collect();
+    let sum = |f: fn(&Usage) -> u64| split.iter().map(f).try_fold(0_u64, u64::checked_add);
+    if sum(|v| v.input) == Some(total.input)
+        && sum(|v| v.output) == Some(total.output)
+        && sum(|v| v.cache_read) == Some(total.cache_read)
+        && sum(|v| v.cache_write) == Some(total.cache_write)
+    {
+        split
+    } else {
+        unknown()
+    }
+}
+
 /// Codex `exec --json` events: usage is summed over `turn.completed`.
 pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
     let mut usage = Usage::default();
@@ -699,11 +771,11 @@ pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
         match v.get("type").and_then(Value::as_str).unwrap_or("") {
             "turn.completed" => {
                 let us = &v["usage"];
-                let cached = u(us, "cached_input_tokens");
-                usage.input += u(us, "input_tokens").saturating_sub(cached);
-                usage.cache_read += cached;
-                usage.cache_write += u(us, "cache_write_input_tokens");
-                usage.output += u(us, "output_tokens");
+                let part = codex_tokens(us, false);
+                usage.input += part.input;
+                usage.cache_read += part.cache_read;
+                usage.cache_write += part.cache_write;
+                usage.output += part.output;
                 done = true;
             }
             "turn.failed" | "error" => failed = true,
@@ -962,6 +1034,7 @@ fn parse_loose(stdout: &str) -> (String, Usage) {
         };
         let pick = |a: &str, b: &str| u(us, a).max(u(us, b));
         let found = Usage {
+            provider: String::new(),
             input: pick("inputTokens", "input_tokens"),
             output: pick("outputTokens", "output_tokens"),
             cache_read: pick("cacheReadTokens", "cache_read_input_tokens"),
@@ -1016,6 +1089,7 @@ pub fn parse_gemini(stdout: &str) -> (bool, String, Usage) {
             };
             let pick = |a: &str, b: &str| u(st, a).max(u(st, b));
             let found = Usage {
+                provider: String::new(),
                 input: pick("input_tokens", "inputTokens"),
                 output: pick("output_tokens", "outputTokens"),
                 cache_read: pick("cached", "cached_tokens"),
@@ -1120,54 +1194,184 @@ pub fn zcode_cli(env: &crate::Env) -> Option<std::path::PathBuf> {
 /// names) and the last cumulative token count, which a killed run never
 /// reports on stdout.
 pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
+    Some(codex_rollout(stdout, codex_home)?.usage)
+}
+
+fn codex_rollout(stdout: &str, codex_home: &Path) -> Option<CodexTrace> {
     let thread = stdout.lines().find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
         (v["type"] == "thread.started")
             .then(|| v["thread_id"].as_str().map(str::to_string))
             .flatten()
     })?;
-    let file = find_file(&codex_home.join("sessions"), &format!("{thread}.jsonl"), 4)?;
-    let text = std::fs::read_to_string(file).ok()?;
-    let (mut total, mut model) = (None, None);
-    for l in text.lines().rev() {
-        let Ok(v) = serde_json::from_str::<Value>(l) else {
+    let file = codex_usage_file(codex_home, &thread)?;
+    codex_trace(std::io::BufReader::new(std::fs::File::open(file).ok()?), 0).ok()
+}
+
+fn codex_tokens(u: &Value, add_reasoning: bool) -> Usage {
+    let read = u["cached_input_tokens"].as_u64().unwrap_or(0);
+    let write = u["cache_write_input_tokens"].as_u64().unwrap_or(0);
+    let extra = if add_reasoning {
+        u["reasoning_output_tokens"].as_u64().unwrap_or(0)
+    } else {
+        0
+    };
+    Usage {
+        input: u["input_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(read)
+            .saturating_sub(write),
+        cache_read: read,
+        cache_write: write,
+        output: u["output_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(extra),
+        ..Default::default()
+    }
+}
+
+#[derive(Default)]
+pub struct CodexTrace {
+    pub usage: Usage,
+    pub requests: Vec<(u64, Usage)>,
+}
+
+impl CodexTrace {
+    fn reconciles(&self, usage: &Usage) -> bool {
+        let sum = |f: fn(&Usage) -> u64| {
+            self.requests
+                .iter()
+                .map(|(_, r)| f(r))
+                .try_fold(0_u64, u64::checked_add)
+        };
+        !self.requests.is_empty()
+            && sum(|u| u.input) == Some(usage.input)
+            && sum(|u| u.output) == Some(usage.output)
+            && sum(|u| u.cache_read) == Some(usage.cache_read)
+            && sum(|u| u.cache_write) == Some(usage.cache_write)
+    }
+}
+
+/// Read only model and token metadata. The cumulative total identifies a
+/// repeated telemetry event. Individual rows preserve model and context tiers.
+pub fn codex_trace(reader: impl std::io::BufRead, start: u64) -> std::io::Result<CodexTrace> {
+    let since = format!(
+        "{}T{:02}:{:02}:{:02}",
+        ktesio_model::date(start),
+        start / 3600 % 24,
+        start / 60 % 60,
+        start % 60
+    );
+    let mut trace = CodexTrace::default();
+    let mut provider: Option<String> = None;
+    let mut model = String::new();
+    let mut mixed = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for line in reader.lines() {
+        let line = line?;
+        if !["\"turn_context\"", "\"session_meta\"", "\"token_count\""]
+            .iter()
+            .any(|k| line.contains(k))
+        {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let p = &v["payload"];
-        if total.is_none()
-            && p["type"] == "token_count"
-            && p["info"]["total_token_usage"].is_object()
-        {
-            total = Some(p["info"]["total_token_usage"].clone());
-        }
-        if model.is_none() && v["type"] == "turn_context" {
-            model = p["model"].as_str().map(str::to_string);
-        }
-        if total.is_some() && model.is_some() {
-            break;
+        match v["type"].as_str() {
+            Some("session_meta") => {
+                let next = p["model_provider"].as_str().unwrap_or_default();
+                if provider.as_deref().is_some_and(|previous| previous != next) {
+                    mixed = true;
+                    model.clear();
+                }
+                provider = Some(next.into());
+            }
+            Some("turn_context") => {
+                let next = p["model"].as_str().unwrap_or_default();
+                mixed |= !model.is_empty() && model != next;
+                model = next.into();
+            }
+            Some("event_msg") if p["type"] == "token_count" => {
+                let info = &p["info"];
+                let total = &info["total_token_usage"];
+                if !total.is_object() {
+                    continue;
+                }
+                trace.usage = codex_tokens(total, false);
+                let Some(n) = total["total_tokens"].as_u64() else {
+                    continue;
+                };
+                if !seen.insert(n) {
+                    continue;
+                }
+                if start > 0
+                    && v["timestamp"].as_str().is_none_or(|t| {
+                        !t.ends_with('Z') || t.get(..19).is_none_or(|s| s < since.as_str())
+                    })
+                {
+                    continue;
+                }
+                let u = &info["last_token_usage"];
+                let mut row = codex_tokens(u, info["last_usage_includes_reasoning"] == false);
+                if u["input_tokens"].as_u64()
+                    == row
+                        .input
+                        .checked_add(row.cache_read)
+                        .and_then(|v| v.checked_add(row.cache_write))
+                    && u["output_tokens"].is_u64()
+                {
+                    row.model = model.clone();
+                }
+                row.provider = provider.clone().unwrap_or_default();
+                trace.requests.push((n, row));
+            }
+            _ => {}
         }
     }
-    let total = total.unwrap_or(Value::Null);
-    let cached = u(&total, "cached_input_tokens");
-    Some(Usage {
-        input: u(&total, "input_tokens").saturating_sub(cached),
-        cache_read: cached,
-        output: u(&total, "output_tokens"),
-        model: model.unwrap_or_default(),
-        ..Default::default()
-    })
+    if !mixed {
+        trace.usage.model = model;
+        trace.usage.provider = provider.unwrap_or_default();
+    }
+    Ok(trace)
+}
+
+/// Resolve only the requested Codex thread, never a project-supplied path.
+pub fn codex_usage_file(home: &Path, thread: &str) -> Option<std::path::PathBuf> {
+    if thread.len() != 36
+        || !thread.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return None;
+    }
+    let sessions = home.canonicalize().ok()?.join("sessions");
+    if !sessions.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let file = find_file(&sessions, &format!("-{thread}.jsonl"), 4)?;
+    let path = file.canonicalize().ok()?;
+    (path == file && path.starts_with(sessions) && path.is_file()).then_some(path)
 }
 
 fn find_file(dir: &Path, suffix: &str, depth: u32) -> Option<std::path::PathBuf> {
     let mut dirs = Vec::new();
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
             dirs.push(p);
-        } else if p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(suffix))
+        } else if kind.is_file()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(suffix))
         {
             return Some(p);
         }
@@ -1655,16 +1859,18 @@ pub fn exec_watched(
     if let Some(f) = &usage_file {
         let _ = std::fs::remove_file(f);
     }
+    let mut model_usage = Vec::new();
     if matches!(runner, Runner::Codex { .. }) {
         let home = codex_home.or_else(|| crate::Env::from_process().host_home(crate::Host::Codex));
-        if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
+        if let Some(trace) = home.and_then(|h| codex_rollout(&stdout, &h)) {
             if usage.total() == 0 {
-                usage = Usage {
-                    model: String::new(),
-                    ..u.clone()
-                };
+                usage = trace.usage.clone();
             }
-            usage.model = u.model;
+            if trace.reconciles(&usage) {
+                model_usage = trace.requests.into_iter().map(|(_, u)| u).collect();
+            }
+            usage.provider = trace.usage.provider;
+            usage.model = trace.usage.model;
         }
     }
     let mut reply = reply;
@@ -1711,7 +1917,11 @@ pub fn exec_watched(
             }
         }
     }
+    if matches!(runner, Runner::Claude) && usage.total() > 0 {
+        model_usage = claude_models(&stdout, &usage);
+    }
     Ok(ExecOut {
+        model_usage,
         ok,
         stuck: status.is_none() && !lingered && !stopped && !interrupted,
         reply: clip(&reply, 2000),
@@ -2212,7 +2422,7 @@ mod tests {
         let day = home.join("sessions/2026/11/27");
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(
-            day.join("rollout-2026-11-27T08-00-00-th1.jsonl"),
+            day.join("rollout-2026-11-27T08-00-00-01a27d38-0000-7000-8000-000000000001.jsonl"),
             concat!(
                 r#"{"type":"turn_context","payload":{"model":"glm-5.3-flash","effort":"medium"}}"#,
                 "\n",
@@ -2225,14 +2435,32 @@ mod tests {
             ),
         )
         .unwrap();
-        let out =
-            "{\"type\":\"thread.started\",\"thread_id\":\"th1\"}\n{\"type\":\"turn.started\"}\n";
+        let out = "{\"type\":\"thread.started\",\"thread_id\":\"01a27d38-0000-7000-8000-000000000001\"}\n{\"type\":\"turn.started\"}\n";
         let (ok, _, u0) = parse_codex(out);
         assert!(!ok);
         assert_eq!(u0.total(), 0);
         let u = codex_rollout_usage(out, &home).unwrap();
         assert_eq!((u.input, u.cache_read, u.output), (500, 4500, 20));
         assert_eq!(u.model, "glm-5.3-flash");
+        let id = "01a27d38-0000-7000-8000-000000000001";
+        for bad in ["", "000000000001", "glitch"] {
+            assert!(codex_rollout_usage(&out.replace(id, bad), &home).is_none());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let file = codex_usage_file(&home, id).unwrap();
+            let other = home.join("elsewhere");
+            std::fs::rename(&file, &other).unwrap();
+            symlink(&other, &file).unwrap();
+            assert!(codex_rollout_usage(out, &home).is_none());
+            std::fs::remove_file(&file).unwrap();
+            let moved = home.join("moved");
+            std::fs::rename(&day, &moved).unwrap();
+            std::fs::rename(&other, moved.join(file.file_name().unwrap())).unwrap();
+            symlink(&moved, &day).unwrap();
+            assert!(codex_rollout_usage(out, &home).is_none());
+        }
     }
 
     #[test]
@@ -2372,6 +2600,48 @@ mod tests {
         .unwrap();
         assert!(out.ok);
         assert_eq!(out.reply, "-p|");
+    }
+
+    #[test]
+    fn codex_requests_discard_duplicate_events_and_reconcile_nonzero_writes() {
+        let a = serde_json::json!({"input_tokens":20,"cached_input_tokens":9,"cache_write_input_tokens":3,"output_tokens":4});
+        let done = serde_json::json!({"type":"turn.completed","usage":a}).to_string();
+        let (_, _, usage) = parse_codex(&format!("{done}\n{done}"));
+        assert_eq!(
+            (
+                usage.input,
+                usage.cache_read,
+                usage.cache_write,
+                usage.output
+            ),
+            (16, 18, 6, 8)
+        );
+        let turn = |m: &str| serde_json::json!({"type":"turn_context","payload":{"model":m}});
+        let tick = |n: u64| serde_json::json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":24*n,"input_tokens":20*n,"cached_input_tokens":9*n,"cache_write_input_tokens":3*n,"output_tokens":4*n},"last_token_usage":a}}});
+        let meta =
+            |p: &str| serde_json::json!({"type":"session_meta","payload":{"model_provider":p}});
+        let lines = [
+            meta("first"),
+            turn("one"),
+            tick(1),
+            tick(1),
+            meta("second"),
+            turn("two"),
+            tick(2),
+        ]
+        .map(|v| v.to_string())
+        .join("\n");
+        let trace = codex_trace(lines.as_bytes(), 0).unwrap();
+        assert_eq!(trace.requests.len(), 2);
+        assert!(trace.usage.model.is_empty());
+        assert_eq!(trace.usage.total(), 48);
+        assert!(trace.reconciles(&usage));
+        assert_eq!(trace.requests[0].1.model, "one");
+        assert_eq!(trace.requests[1].1.model, "two");
+        assert!(trace.usage.provider.is_empty());
+        assert_eq!(trace.requests[0].1.provider, "first");
+        assert_eq!(trace.requests[1].1.provider, "second");
+        assert!(!trace.reconciles(&Usage::default()));
     }
 
     #[test]

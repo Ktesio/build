@@ -245,11 +245,11 @@ pub struct RunArgs {
 }
 
 /// Ephemeral isolated git worktree under `.ktesio/cache/worktrees/<pid>-<task>`
-/// whose `Drop` always removes the worktree and prunes metadata, leaving no
-/// partial state on success, failure, conflict, signal, or panic.
+/// kept only if a pause leaves edits that cannot be saved.
 struct EphemeralWorktree {
     main_root: PathBuf,
     path: PathBuf,
+    keep: bool,
 }
 
 impl EphemeralWorktree {
@@ -258,11 +258,10 @@ impl EphemeralWorktree {
         std::fs::create_dir_all(&dir).map_err(|e| Error::env(format!("{}: {e}", dir.display())))?;
         let path = dir.join(format!("{}-{task_id}", std::process::id()));
         if path.exists() {
-            let _ = git_write(
-                main_root,
-                &["worktree", "remove", "--force", &path.to_string_lossy()],
-            );
-            let _ = std::fs::remove_dir_all(&path);
+            return Err(Error::usage(format!(
+                "inspect existing worker checkout before reusing {}",
+                path.display()
+            )));
         }
         let wt_str = path.to_string_lossy().into_owned();
         git_write(
@@ -273,12 +272,16 @@ impl EphemeralWorktree {
         Ok(Self {
             main_root: main_root.to_path_buf(),
             path,
+            keep: false,
         })
     }
 }
 
 impl Drop for EphemeralWorktree {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         let wt_str = self.path.to_string_lossy().into_owned();
         let _ = git_write(&self.main_root, &["worktree", "remove", "--force", &wt_str]);
         let _ = std::fs::remove_dir_all(&self.path);
@@ -519,6 +522,20 @@ fn run_task_in_worktree(
             ("KTESIO_TASK", t.id.clone()),
             ("KTESIO_TASK_IDX", row.idx.to_string()),
         ];
+        // The user can set a focus while a parallel batch is already running.
+        let parent = match ktesio_model::outcome::before(
+            &wt_repo,
+            &t.id,
+            "run",
+            ktesio_verify::task_scope(Some(&t))?,
+        ) {
+            Ok(parent) => parent,
+            Err(e) => {
+                tr.status = "paused".into();
+                verify_err = Some(e.to_string());
+                break;
+            }
+        };
         let ex = ktesio_hosts::exec_watched(
             runner,
             wt_path,
@@ -533,6 +550,9 @@ fn run_task_in_worktree(
             &env,
             None,
         );
+        if let Ok(e) = &ex {
+            crate::workflow::pricing::worker(&wt_repo, parent.as_deref(), &t.id, runner, e);
+        }
         let usage: Usage = ex.as_ref().map(|e| e.usage.clone()).unwrap_or_default();
         let tokens = usage.total();
         total_tokens += tokens;
@@ -599,7 +619,10 @@ fn run_task_in_worktree(
                 timeout: None,
                 skip_sync: true,
             },
-            Some(&t),
+            Some(ktesio_verify::Dispatch {
+                task: &t,
+                parent: parent.as_deref(),
+            }),
         ) {
             Ok(v) => v,
             Err(_) if signal::caught().is_some() => {
@@ -838,6 +861,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
     let mut capped = false;
     // Set when a git operation half way in this checkout ends the run.
     let mut unfinished = false;
+    let mut review_pending = false;
     let mut blocked: BTreeSet<i64> = all
         .iter()
         .filter(|r| r.status == "stopped")
@@ -856,7 +880,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
 
         // Try parallel isolated worktree execution when enabled and the group
         // has 2+ runnable tasks on a clean checkout.
-        let runnable_in_group: Vec<&Row> = if use_parallel && !capped && goal.is_none() {
+        let runnable_in_group: Vec<&Row> = if use_parallel && !capped && goal.is_none()
+            // Check every focused task against the outcome of the previous one.
+            && ktesio_model::outcome::active(repo)?.is_none()
+        {
             group
                 .iter()
                 .filter(|r| r.status != "done" && !r.depends.iter().any(|d| blocked.contains(d)))
@@ -981,7 +1008,7 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             // Collect and merge passing commits on main thread in deterministic idx order.
             let mut results: Vec<(i64, TaskRun)> = pre_done;
             let mut landed_any = false;
-            for (slot_idx, p) in prepared.iter().enumerate() {
+            for (slot_idx, p) in prepared.iter_mut().enumerate() {
                 let w = worker_slots[slot_idx]
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1003,11 +1030,28 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     continue;
                 }
                 if let Some(why) = w.verify_err {
+                    review_pending |= tr.status == "paused";
                     if out.stopped.is_empty() {
                         out.stopped = why;
                     }
-                    results.push((w.idx, tr));
-                    continue;
+                    if tr.attempts.is_empty() {
+                        results.push((w.idx, tr));
+                        continue;
+                    }
+                    match stash_work(&p.wt.path, &format!("ktb: paused {}", tr.id)) {
+                        Ok(sha) => tr.stash = sha.unwrap_or_default(),
+                        Err(e) => {
+                            p.wt.keep = true;
+                            out.stopped.push_str(&format!(
+                                ". {e} Worktree retained at {}",
+                                p.wt.path.display()
+                            ));
+                        }
+                    }
+                    if tr.status != "paused" {
+                        results.push((w.idx, tr));
+                        continue;
+                    }
                 }
                 if tr.status == "interrupted" {
                     results.push((w.idx, tr));
@@ -1315,6 +1359,20 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                     ("KTESIO_TASK", t.id.clone()),
                     ("KTESIO_TASK_IDX", row.idx.to_string()),
                 ];
+                let parent = match ktesio_model::outcome::before(
+                    repo,
+                    &t.id,
+                    "run",
+                    ktesio_verify::task_scope(Some(&t))?,
+                ) {
+                    Ok(parent) => parent,
+                    Err(e) => {
+                        review_pending = true;
+                        tr.status = "paused".into();
+                        out.stopped = e.to_string();
+                        break;
+                    }
+                };
                 // Metered before it starts: an attempt killed with this process
                 // stays open, and the goal run counts it as unmetered.
                 let spend_row = match &goal {
@@ -1351,6 +1409,9 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                         Ok(_) => crate::goal::settle(store, row, &usage)?,
                         Err(_) => crate::goal::settle_unstarted(store, row)?,
                     }
+                }
+                if let Ok(e) = &ex {
+                    crate::workflow::pricing::worker(repo, parent.as_deref(), &t.id, &runner, e);
                 }
                 let tokens = usage.total();
                 out.tokens += tokens;
@@ -1436,7 +1497,10 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
                             timeout: None,
                             skip_sync: false,
                         },
-                        Some(&t),
+                        Some(ktesio_verify::Dispatch {
+                            task: &t,
+                            parent: parent.as_deref(),
+                        }),
                     ) {
                         Ok(v) => Some(v),
                         // A check ended by the signal: no outcome was recorded.
@@ -1620,7 +1684,11 @@ pub fn run(repo: &Repo, cfg: &Config, store: &mut Store, a: RunArgs) -> Result<R
             .tasks
             .iter()
             .any(|t| !matches!(t.status.as_str(), "done" | "removed" | "unavailable"));
-    let status = if out.pass {
+    // A reassessment hold changes no slice disposition. In particular
+    // a bare run must still find its open slice after a decision arrives.
+    let status = if review_pending {
+        None
+    } else if out.pass {
         Some("done")
     } else if waits {
         Some("open")

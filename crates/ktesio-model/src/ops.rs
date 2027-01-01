@@ -43,9 +43,10 @@ pub fn managed(repo: &Repo) -> Result<bool> {
 
 /// In managed projects only the runner holding the matching single-use
 /// action can launch checks. The host must isolate its account and environment.
-pub fn controlled_verify(repo: &Repo, task: &str) -> Result<()> {
+/// Return true only after consuming an actual operator grant.
+pub fn controlled_verify(repo: &Repo, task: &str) -> Result<bool> {
     if !managed(repo)? {
-        return Ok(());
+        return Ok(false);
     }
     let denied = || {
         Error::usage(
@@ -76,7 +77,7 @@ pub fn controlled_verify(repo: &Repo, task: &str) -> Result<()> {
         return Err(denied());
     }
     fs::File::create_new(dir.join(format!("verify-{id}.used"))).map_err(|_| denied())?;
-    Ok(())
+    Ok(true)
 }
 
 const LINE_MAX: usize = 120;

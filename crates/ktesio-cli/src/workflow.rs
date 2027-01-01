@@ -1,6 +1,7 @@
 //! Boundary between the unprivileged planner and an operator-owned runner.
 //! The operator controls the environment, approval directory, tool access and
 //! process isolation. No command, credential or executable comes from the plan.
+pub(crate) mod pricing;
 mod progress;
 use crate::work_items::Queue;
 use ktesio_model::{Error, FileLock, Kind, Repo, Result, lock_file, stays_in_repo};
@@ -713,15 +714,45 @@ fn execute(
             json!(g.id).to_string().as_bytes(),
         )?;
     }
-    let result = response?;
-    if result["id"] != g.id
-        || result["action"] != action
-        || result["target"] != target
+    let record = |kind| -> Result<()> {
+        if let Some(parent) = snapshot["progress"]["parent"].as_str() {
+            ktesio_model::outcome::observe(
+                repo,
+                parent,
+                ktesio_model::outcome::Event::new(task, kind, &format!("action-{}", g.id)),
+            )?;
+        }
+        Ok(())
+    };
+    let attempted = matches!(
+        action,
+        "deploy" | "deploy-local" | "merge" | "publish" | "edit"
+    );
+    let result = match response {
+        Ok(v) => v,
+        Err(e) => {
+            if attempted && let Err(other) = record(ktesio_model::outcome::Kind::Unconfirmed) {
+                return Err(Error::env(format!(
+                    "{e}. Reconcile the outcome observation: {other}"
+                )));
+            }
+            return Err(e);
+        }
+    };
+    let matched = result["id"] == g.id && result["action"] == action && result["target"] == target;
+    if !matched
         || result["ok"] != true
         || result["evidence"]
             .as_str()
             .is_none_or(|s| s.trim().is_empty())
     {
+        if attempted {
+            record(if matched && result["ok"] == false {
+                ktesio_model::outcome::Kind::Attempt
+            } else {
+                ktesio_model::outcome::Kind::Unconfirmed
+            })?;
+        }
         return Err(Error::usage(
             "missing runner evidence; inspect the pending operation",
         ));
@@ -738,8 +769,14 @@ fn execute(
             ));
         }
     }
+    // A best-effort local observation must never strand a successful
+    // external operation or interfere with the protected tracker receipt.
+    let mut observation_error = None;
     if action == "merge" {
         progress::merged(&dir, repo, ledger, &g.id)?;
+        observation_error = record(ktesio_model::outcome::Kind::Merge)
+            .err()
+            .map(|e| e.to_string());
     }
     let event = match action {
         "plan" => "planned",
@@ -762,7 +799,10 @@ fn execute(
     } else {
         event
     };
-    let out = json!({"state":state,"receipt":result,"spent":next,"remaining":g.limit-next,"tracker":q.summary(),"sync_error":sync_error});
+    let mut out = json!({"state":state,"receipt":result,"spent":next,"remaining":g.limit-next,"tracker":q.summary(),"sync_error":sync_error});
+    if let Some(e) = observation_error {
+        out["observation_error"] = json!(e);
+    }
     ktesio_model::write_atomic(
         &receipt,
         json!({"request":input,"outcome":out})
@@ -775,6 +815,42 @@ fn execute(
 
 pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
     let (repo, cfg, mut store) = crate::open(cwd)?;
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "focus" | "close"))
+    {
+        use ktesio_model::outcome;
+        match args {
+            [verb] if verb == "focus" => {}
+            [verb, id] if verb == "focus" => {
+                let (intents, invalid) = repo.load(&[Kind::Intent])?;
+                let parent = intents
+                    .iter()
+                    .find(|r| r.meta.id == *id)
+                    .filter(|_| {
+                        invalid.is_empty()
+                            && !intents.iter().any(|r| r.meta.supersedes.contains(id))
+                    })
+                    .ok_or_else(|| Error::usage("focus requires a current intent"))?;
+                let aliases = ktesio_model::status_aliases(&intents, id);
+                let start = progress::first_plan(&store, &aliases)?.unwrap_or_else(now);
+                outcome::focus(&repo, &aliases, parent.body.trim(), start)?;
+            }
+            [verb, id, evidence] if verb == "close" => outcome::close(&repo, id, evidence)?,
+            _ => return Err(Error::usage("see ktb workflow --help")),
+        }
+        let view = if let Some(o) = outcome::active(&repo)? {
+            let end = o.events.len();
+            json!({"parent":o.parent,"started_at":o.started_at,"condition":o.condition,
+                "closure_log":o.closure_log,"shared":o.summary()?,"last_review":o.decisions.last(),
+                "recent":&o.events[end.saturating_sub(20)..],"model_usage":pricing::summary(&o.usage)})
+        } else {
+            Value::Null
+        };
+        let v = json!({"outcome":view});
+        crate::emit(json, &v, || format!("{v:#}\n"))?;
+        return Ok(0);
+    }
     if let [verb, id] = args
         && verb == "status"
     {
@@ -802,8 +878,102 @@ pub fn command(cwd: &Path, args: &[String], json: bool) -> Result<u8> {
         return Err(Error::usage("see ktb workflow --help"));
     };
     ktesio_index::sync(&repo, &cfg, &mut store, false).map_err(|e| Error::env(e.to_string()))?;
+    if let [verb, target, action, id] = args
+        && verb == "review"
+    {
+        use ktesio_model::outcome;
+        let scope = match action.as_str() {
+            "verify" | "run" => {
+                let t = ktesio_guard::runnable_task(&store, target)?;
+                if t.is_none()
+                    && (action == "run"
+                        || (target.starts_with("tsk-")
+                            && ktesio_model::well_formed(target)
+                            && ktesio_model::branch_task(&repo.root, target)?.is_none()))
+                {
+                    return Err(Error::usage("review needs a current task"));
+                }
+                let status = ktesio_verify::verification_status(&repo, target)?;
+                if t.as_ref().is_some_and(|t| t.status == "stopped")
+                    || status["next"] == "stop"
+                    || matches!(status["state"].as_str(), Some("running" | "unknown"))
+                {
+                    return Err(Error::usage(
+                        "resolve the prior stop or interrupted verification with the operator first",
+                    ));
+                }
+                ktesio_verify::task_scope(t.as_ref())?
+            }
+            "goal" => {
+                let (intents, invalid) = repo.load(&[Kind::Intent])?;
+                if !invalid.is_empty()
+                    || !intents.iter().any(|r| r.meta.id == *target)
+                    || intents.iter().any(|r| r.meta.supersedes.contains(target))
+                {
+                    return Err(Error::usage("review needs the current goal part intent"));
+                }
+                None
+            }
+            "close" => None,
+            _ => return Err(Error::usage("review verify, run, goal or close")),
+        };
+        let review = || {
+            let mut buf = Vec::new();
+            std::io::stdin().take(16385).read_to_end(&mut buf)?;
+            if buf.len() > 16384 {
+                return Err(Error::usage("review exceeds 16 KiB"));
+            }
+            if matches!(action.as_str(), "run" | "verify")
+                && scope
+                    != ktesio_verify::task_scope(
+                        ktesio_guard::runnable_task(&store, target)?.as_ref(),
+                    )?
+            {
+                return Err(Error::usage("task changed. Review the current plan"));
+            }
+            serde_json::from_slice(&buf).map_err(|e| Error::usage(format!("invalid review: {e}")))
+        };
+        let v = outcome::review(&repo, target, action, id, scope, review)?;
+        crate::emit(json, &v, || {
+            format!(
+                "{v:#}
+"
+            )
+        })?;
+        return Ok(0);
+    }
     let current = snapshot(&repo, &store, task, &q)?;
     let out = match args {
+        [verb, _, kind, id, rest @ ..] if verb == "observe" => {
+            use ktesio_model::outcome::{Event, Kind, observe};
+            let parent = current["progress"]["parent"].as_str().ok_or_else(|| {
+                Error::usage("select the original intent with ktb workflow focus INTENT")
+            })?;
+            let (kind, stage) = match (kind.as_str(), rest) {
+                ("proof", [stage]) => (
+                    Kind::Proof,
+                    stage
+                        .parse()
+                        .map_err(|_| Error::usage("expected a positive proof stage"))?,
+                ),
+                ("attempt", []) => (Kind::Attempt, 0),
+                ("prerequisite", []) => (Kind::Prerequisite, 0),
+                ("merge", []) => (Kind::Merge, 0),
+                _ => {
+                    return Err(Error::usage(
+                        "expected proof REF STAGE, attempt REF, merge REF or prerequisite REF",
+                    ));
+                }
+            };
+            let mut event = Event::new(task, kind, id);
+            event.stage = stage;
+            observe(&repo, parent, event)?;
+            progress::report(&snapshot(&repo, &store, task, &q)?, now())
+        }
+        [verb, _] if matches!(verb.as_str(), "usage" | "prices") => {
+            pricing::command(&repo, task, verb == "prices")?
+        }
+        [verb, _, host] if verb == "usage" && host == "codex" => pricing::codex(&repo, task)?,
         [verb, _] if verb == "inspect" => current,
         [verb, _] if verb == "progress" => progress::preview(&repo, &store, &cfg, &current)?,
         [verb, _, action, target] if verb == "readiness" => readiness(

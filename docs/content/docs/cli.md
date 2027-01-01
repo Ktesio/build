@@ -353,6 +353,12 @@ Runs the MCP server on stdio, with the nine tools. Hosts start it from the entry
 
 ## Controlled work
 
+Select one parent for linked checkouts with `ktb workflow focus INTENT`. Omit INTENT to see it. Use `ktb workflow close INTENT REF` to record why you stopped following it.
+
+Record an external attempt, merge, prerequisite or advancing proof with `ktb workflow observe TASK KIND REF [STAGE]`. Import a single measured request as JSON on stdin with `ktb workflow usage TASK`, or import the current thread with `ktb workflow usage TASK codex`. Refresh public API rates with `ktb workflow prices TASK`. See [outcome evidence and prices](@/docs/workflow.md#record-progress-across-tasks).
+
+At a stall in an authorized direct checkout, record the owner's one-use decision with `ktb workflow review TARGET ACTION REF` and a [JSON review](@/docs/workflow.md#review-a-paused-action) on stdin. Use a task ID for `verify` or `run`, the next intent for `goal` and the parent intent for `close`. Controlled actions require a fresh operator grant.
+
 Use `ktb workflow progress TASK` for evidence, stalls, timing and cost. Compare receipts with `ktb workflow attempts TASK`. Check live evidence with `ktb workflow readiness TASK ACTION TARGET`. These commands are read-only.
 
 Use `ktb workflow inspect TASK` to review scope and `ktb workflow execute TASK ACTION TARGET` for approved actions. See [the workflow guide](@/docs/workflow.md) before writes. Choose a [work item destination](@/docs/work-items.md), including none. After a timeout, [inspect verification](@/docs/verification-recovery.md) before retrying.
