@@ -92,7 +92,17 @@ fn official(text: &str, s: &Sample) -> Option<Price> {
     } else {
         "## Model pricing"
     };
-    let table = text.split_once(header)?.1.split("\n##").next()?;
+    let (intro, body) = text.split_once(header)?;
+    if ai
+        && !intro
+            .lines()
+            .rev()
+            .take(16)
+            .any(|l| l.trim() == "Prices per 1M tokens.")
+    {
+        return None;
+    }
+    let table = body.split("\n##").next()?;
     let mut columns = "";
     let mut standard = None;
     let mut long = None;
@@ -104,7 +114,7 @@ fn official(text: &str, s: &Sample) -> Option<Price> {
         let c: Vec<_> = line.split('|').skip(1).map(str::trim).collect();
         let name = c[0].split(" (").next()?;
         if ai {
-            if name != s.model {
+            if name != s.model || c[1..].iter().any(|v| v.contains(char::is_whitespace)) {
                 continue;
             }
             if columns == "| Model | Input | Output | Cached input |" && c.len() == 5 {
@@ -276,10 +286,15 @@ pub(super) fn summary(rows: &[Value]) -> Value {
         } else {
             unknown += 1;
         }
-        models.insert(
-            (s.provider.clone(), s.model.clone()),
-            json!({"provider":s.provider,"model":s.model,"price":price}),
+        let key = (
+            s.provider.clone(),
+            s.model.clone(),
+            row["price"].to_string(),
         );
+        let m = models.entry(key).or_insert_with(
+            || json!({"provider":s.provider,"model":s.model,"price":price,"samples":0}),
+        );
+        m["samples"] = json!(m["samples"].as_u64().unwrap_or(0) + 1);
     }
     let complete = !rows.is_empty() && unknown == 0;
     json!({"samples":rows.len(),"unpriced":unknown,
@@ -402,76 +417,22 @@ pub(super) fn command(repo: &Repo, task: &str, refresh: bool) -> Result<Value> {
 // single long-context request, or add reasoning already included in output.
 fn codex_rows(reader: impl std::io::BufRead, thread: &str, start: u64) -> Result<Vec<Sample>> {
     use xxhash_rust::xxh3::xxh3_64;
-    let since = format!(
-        "{}T{:02}:{:02}:{:02}",
-        ktesio_model::date(start),
-        start / 3600 % 24,
-        start / 60 % 60,
-        start % 60
-    );
-    let mut model = String::new();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = Vec::new();
-    for line in reader.lines() {
-        let line = line?;
-        if !line.contains("\"turn_context\"") && !line.contains("\"token_count\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let p = &v["payload"];
-        if v["type"] == "turn_context" {
-            model = p["model"].as_str().unwrap_or_default().into();
-            continue;
-        }
-        if v["type"] != "event_msg" || p["type"] != "token_count" {
-            continue;
-        }
-        let info = &p["info"];
-        let Some(total) = info["total_token_usage"]["total_tokens"].as_u64() else {
-            continue;
-        };
-        let Some(at) = v["timestamp"].as_str() else {
-            continue;
-        };
-        if !seen.insert(total)
-            || !at.ends_with('Z')
-            || at.get(..19).is_none_or(|t| t < since.as_str())
-        {
-            continue;
-        }
-        let u = &info["last_token_usage"];
-        let read = u["cached_input_tokens"].as_u64().unwrap_or(0);
-        let write = u["cache_write_input_tokens"].as_u64().unwrap_or(0);
-        let input = u["input_tokens"]
-            .as_u64()
-            .and_then(|n| n.checked_sub(read)?.checked_sub(write));
-        let reasoning = if info["last_usage_includes_reasoning"] == false {
-            u["reasoning_output_tokens"].as_u64().unwrap_or(0)
-        } else {
-            0
-        };
-        let output = u["output_tokens"]
-            .as_u64()
-            .and_then(|n| n.checked_add(reasoning));
-        result.push(Sample {
+    let trace = ktesio_hosts::codex_trace(reader, start)?;
+    Ok(trace
+        .requests
+        .into_iter()
+        .map(|(total, row)| Sample {
             id: format!("codex-{:016x}-{total}", xxh3_64(thread.as_bytes())),
-            provider: "openai".into(),
-            model: if input.is_some() && output.is_some() {
-                model.clone()
-            } else {
-                String::new()
-            },
-            input: input.unwrap_or(0),
-            cache_read: read,
-            cache_write: write,
+            provider: trace.provider.clone(),
+            model: row.model,
+            input: row.input,
+            output: row.output,
+            cache_read: row.cache_read,
+            cache_write: row.cache_write,
             cache_write_long: 0,
-            output: output.unwrap_or(0),
             aggregate: false,
-        });
-    }
-    Ok(result)
+        })
+        .collect())
 }
 
 pub(super) fn codex(repo: &Repo, task: &str) -> Result<Value> {
@@ -537,7 +498,12 @@ pub(crate) fn worker(repo: &Repo, parent: Option<&str>, task: &str, runner: &Run
             &ex.model_usage
         };
         for u in rows {
-            entries.push(capture(&o, task, sample(runner, u), &mut sources)?);
+            let mut item = sample(runner, u);
+            if matches!(runner, Runner::Codex { .. }) {
+                item.provider = ex.codex_provider.clone();
+                item.aggregate = ex.model_usage.is_empty();
+            }
+            entries.push(capture(&o, task, item, &mut sources)?);
         }
         append(repo, &o, entries)?;
         Ok(())
@@ -584,7 +550,7 @@ mod tests {
     #[test]
     fn official_tiers_require_request_sizes_and_headers() {
         let mut s = measured();
-        let text = "up to 272,000 input tokens\n### Standard pricing data\n| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |\n| example | $1 | $2 | $0.5 | $2 | $4 | $2 | $3 | $1 | $3 | $5 |\n### Fast pricing data\n| example | $200 | $300 | $11 | $30 | $50 | $200 | $300 | $11 | $30 | $50 |";
+        let text = "up to 272,000 input tokens\nPrices per 1M tokens.\n### Standard pricing data\n| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |\n| example | $1 | $2 | $0.5 | $2 | $4 | $2 | $3 | $1 | $3 | $5 |\n### Fast pricing data\n| example | $200 | $300 | $11 | $30 | $50 | $200 | $300 | $11 | $30 | $50 |";
         let p = official(text, &s).unwrap();
         assert_eq!(estimate(&s, &p), Some(19));
         s.cache_read = 271990;
@@ -610,6 +576,7 @@ mod tests {
         let model = |m| json!({"type":"turn_context","payload":{"model":m}});
         let at = "1970-01-01T00:00:11.231Z";
         let text = [
+            json!({"type":"session_meta","payload":{"model_provider":"other"}}),
             model("model-a"),
             usage(15, "1970-01-01T00:00:09Z", true),
             usage(30, at, true),
@@ -621,6 +588,7 @@ mod tests {
         .join("\n");
         let batches = codex_rows(text.as_bytes(), "demo", 10).unwrap();
         assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].provider, "other");
         assert_eq!(batches[0].model, "model-a");
         assert_eq!(batches[0].counts(), [3, 5, 7, 0, 0]);
         assert_eq!(batches[1].model, "model-b");
@@ -652,7 +620,9 @@ mod tests {
     #[test]
     fn api_estimates_are_unknown_when_incomplete() {
         let mut s = measured();
-        let page = "### Standard pricing data\n| Model | Input | Output | Cached input |\n| example | $2 | $10 | $0.5 |";
+        let page = "Prices per 1M tokens.\n### Standard pricing data\n| Model | Input | Output | Cached input |\n| example | $2 | $10 | $0.5 |";
+        assert!(official(&page.replace("$2 ", "$2 / 1K "), &s).is_none());
+        assert!(official(&page.replace("1M tokens", "1K tokens"), &s).is_none());
         let mut sources = Sources::default();
         sources.pages.insert(OPENAI, Some(page.into()));
         let price = sources.lookup(&s);

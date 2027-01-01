@@ -15,8 +15,9 @@ pub use detect::{
 };
 pub use exec::{
     DENY, ExecOut, Left, Limits, PIDS_ENV, Runner, Usage, WATCH_EVERY, Watch, Watcher,
-    codex_rollout_usage, codex_usage_file, copilot_usage, exec, exec_watched, kill_listed,
-    listed_groups, parse_aider, parse_claude, parse_codex, parse_copilot, parse_gemini, zcode_cli,
+    codex_rollout_usage, codex_trace, codex_usage_file, copilot_usage, exec, exec_watched,
+    kill_listed, listed_groups, parse_aider, parse_claude, parse_codex, parse_copilot,
+    parse_gemini, zcode_cli,
 };
 pub use install::{
     AGENTS, CODEX_RESTORE, CODEX_TOML, CodexMcp, MCP_ARGS, MCP_CMD, OLD_CMD, Op, OpencodeMcp,

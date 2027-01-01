@@ -411,3 +411,59 @@ fn shared_receipts_survive_the_merge_and_an_unconfirmed_dispatch() {
     assert_eq!(p["progress"]["shared"]["misses"], 1);
     assert!(r.control().join("pending-action").exists());
 }
+
+#[test]
+fn shared_capture_error_cannot_strand_a_confirmed_merge() {
+    let r = Repo::new("shared-collision");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "scope"]);
+    r.runner();
+    let i = r.ok(&["workflow", "progress", &t], "")["intent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.ok(&["workflow", "focus", &i], "");
+    r.ok(
+        &["workflow", "observe", &t, "attempt", "action-example"],
+        "",
+    );
+    r.put("src/x.rs", "fn changed() {}\n");
+    r.grant(&t, "verify", "ready");
+    r.ok(&["workflow", "execute", &t, "verify", "staging"], "");
+    let mut g = r.grant(&t, "merge", "example");
+    g["deployment"] = json!({"environment":"staging","method":"pipeline","approval":"user approved","effect":"update","rollback":"revert"});
+    r.operator("approval.json", &g.to_string());
+    let merged = r.ok(&["workflow", "execute", &t, "merge", "staging"], "");
+    assert_eq!(merged["state"], "merged");
+    assert!(merged["observation_error"].is_string());
+    assert!(!r.control().join("pending-action").exists());
+    assert_eq!(
+        r.ok(&["workflow", "status", "example"], "")["outcome"],
+        merged
+    );
+}
+
+#[test]
+fn mismatched_runner_reply_is_unconfirmed() {
+    let r = Repo::new("mismatched-runner");
+    r.ok(&["tracker", "choose", "none"], "");
+    let t = r.task();
+    let i = r.ok(&["workflow", "progress", &t], "")["intent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.ok(&["workflow", "focus", &i], "");
+    r.operator("runner", "#!/bin/sh\ncat >/dev/null\necho '{}'\n");
+    r.grant(&t, "edit", "missing");
+    assert!(
+        !r.run(&["workflow", "execute", &t, "edit", "staging"], "")
+            .status
+            .success()
+    );
+    assert_eq!(
+        r.ok(&["workflow", "progress", &t], "")["progress"]["shared"]["last_event"]["kind"],
+        "unconfirmed"
+    );
+}

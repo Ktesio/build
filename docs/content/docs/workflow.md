@@ -84,7 +84,7 @@ Defaults give a warning at 30 minutes and require review at 90 minutes, two miss
 
 ### Record progress across tasks
 
-With a focus, CLI and MCP verification save a receipt reference and duration. A failed check is a missed attempt. A check without a commit is timing evidence only. A successful commit counts once per task as supporting work. A controlled merge for that task does not count it twice. Failed controlled edits, merges, publications and deployments count as misses. If a runner fails to return a result, the event says `unconfirmed`. Inspect the pending operation and resources before doing anything else.
+With a focus, CLI and MCP verification save a receipt reference and duration. A failed check is a missed attempt. A check without a commit is timing evidence only. A successful commit counts once per task as supporting work. A controlled merge for that task does not count it twice. Failed controlled edits, merges, publications and deployments count as misses. If a runner fails to return a matching result, the event says `unconfirmed`. Inspect the pending operation and resources before doing anything else. If a completed merge reports `observation_error`, reconcile the local evidence using its receipt. Do not repeat the merge.
 
 For work outside Ktesio Build, record a shareable reference against a planned task. For example, a test fixture enabled sign-in, a deployment stopped and a later check proved both users could sign in.
 
@@ -99,7 +99,7 @@ Use `merge` for the same task's external PR and `prerequisite` for a separate it
 
 ### Estimate model use from current prices
 
-Focused headless runs collect model usage when a host reports it. For direct Codex work, run `ktb workflow usage TASK codex` at each checkpoint. This explicitly reads the current thread's local usage events since the most recent activation. Import before deferring the outcome. Use a thread dedicated to that outcome. Counts include planning and retries in the same thread. Repeat imports skip previously seen counts. Other hosts can report one text request at a time with a stable ID. Here is an example.
+Focused headless runs collect model usage when a host reports it. For direct Codex work, run `ktb workflow usage TASK codex` at each checkpoint. This explicitly reads the current thread's local usage events since the most recent activation. Import before deferring the outcome. Use a thread dedicated to that outcome. Counts include planning and retries in the same thread. A change of model is priced by request. A headless model split must reconcile with the host totals. A missing provider stays unknown. Repeat imports skip previously seen counts. Other hosts can report one text request at a time with a stable ID. Here is an example.
 
 ```sh
 ktb workflow usage TASK <<'JSON'

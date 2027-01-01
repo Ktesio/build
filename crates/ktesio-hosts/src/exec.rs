@@ -93,6 +93,8 @@ pub struct ExecOut {
     /// Separate API model totals when a session used more than one.
     #[serde(skip)]
     pub model_usage: Vec<Usage>,
+    #[serde(skip)]
+    pub codex_provider: String,
     pub ms: u64,
     /// Ended because ktb caught SIGINT, SIGTERM or SIGHUP
     /// ([`ktesio_model::signal::caught`]) while it ran.
@@ -766,11 +768,11 @@ pub fn parse_codex(stdout: &str) -> (bool, String, Usage) {
         match v.get("type").and_then(Value::as_str).unwrap_or("") {
             "turn.completed" => {
                 let us = &v["usage"];
-                let cached = u(us, "cached_input_tokens");
-                usage.input += u(us, "input_tokens").saturating_sub(cached);
-                usage.cache_read += cached;
-                usage.cache_write += u(us, "cache_write_input_tokens");
-                usage.output += u(us, "output_tokens");
+                let part = codex_tokens(us, false);
+                usage.input += part.input;
+                usage.cache_read += part.cache_read;
+                usage.cache_write += part.cache_write;
+                usage.output += part.output;
                 done = true;
             }
             "turn.failed" | "error" => failed = true,
@@ -1187,6 +1189,10 @@ pub fn zcode_cli(env: &crate::Env) -> Option<std::path::PathBuf> {
 /// names) and the last cumulative token count, which a killed run never
 /// reports on stdout.
 pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
+    Some(codex_rollout(stdout, codex_home)?.usage)
+}
+
+fn codex_rollout(stdout: &str, codex_home: &Path) -> Option<CodexTrace> {
     let thread = stdout.lines().find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
         (v["type"] == "thread.started")
@@ -1194,35 +1200,137 @@ pub fn codex_rollout_usage(stdout: &str, codex_home: &Path) -> Option<Usage> {
             .flatten()
     })?;
     let file = find_file(&codex_home.join("sessions"), &format!("{thread}.jsonl"), 4)?;
-    let text = std::fs::read_to_string(file).ok()?;
-    let (mut total, mut model) = (None, None);
-    for l in text.lines().rev() {
-        let Ok(v) = serde_json::from_str::<Value>(l) else {
+    codex_trace(std::io::BufReader::new(std::fs::File::open(file).ok()?), 0).ok()
+}
+
+fn codex_tokens(u: &Value, add_reasoning: bool) -> Usage {
+    let read = u["cached_input_tokens"].as_u64().unwrap_or(0);
+    let write = u["cache_write_input_tokens"].as_u64().unwrap_or(0);
+    let extra = if add_reasoning {
+        u["reasoning_output_tokens"].as_u64().unwrap_or(0)
+    } else {
+        0
+    };
+    Usage {
+        input: u["input_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(read)
+            .saturating_sub(write),
+        cache_read: read,
+        cache_write: write,
+        output: u["output_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(extra),
+        ..Default::default()
+    }
+}
+
+#[derive(Default)]
+pub struct CodexTrace {
+    pub provider: String,
+    pub usage: Usage,
+    pub requests: Vec<(u64, Usage)>,
+}
+
+impl CodexTrace {
+    fn reconciles(&self, usage: &Usage) -> bool {
+        let sum = |f: fn(&Usage) -> u64| {
+            self.requests
+                .iter()
+                .map(|(_, r)| f(r))
+                .try_fold(0_u64, u64::checked_add)
+        };
+        !self.requests.is_empty()
+            && sum(|u| u.input) == Some(usage.input)
+            && sum(|u| u.output) == Some(usage.output)
+            && sum(|u| u.cache_read) == Some(usage.cache_read)
+            && sum(|u| u.cache_write) == Some(usage.cache_write)
+    }
+}
+
+/// Read only model and token metadata. The cumulative total identifies a
+/// repeated telemetry event. Individual rows preserve model and context tiers.
+pub fn codex_trace(reader: impl std::io::BufRead, start: u64) -> std::io::Result<CodexTrace> {
+    let since = format!(
+        "{}T{:02}:{:02}:{:02}",
+        ktesio_model::date(start),
+        start / 3600 % 24,
+        start / 60 % 60,
+        start % 60
+    );
+    let mut trace = CodexTrace::default();
+    let mut model = String::new();
+    let mut mixed = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for line in reader.lines() {
+        let line = line?;
+        if !["\"turn_context\"", "\"session_meta\"", "\"token_count\""]
+            .iter()
+            .any(|k| line.contains(k))
+        {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let p = &v["payload"];
-        if total.is_none()
-            && p["type"] == "token_count"
-            && p["info"]["total_token_usage"].is_object()
-        {
-            total = Some(p["info"]["total_token_usage"].clone());
-        }
-        if model.is_none() && v["type"] == "turn_context" {
-            model = p["model"].as_str().map(str::to_string);
-        }
-        if total.is_some() && model.is_some() {
-            break;
+        match v["type"].as_str() {
+            Some("session_meta") => {
+                let provider = p["model_provider"].as_str().unwrap_or_default();
+                if !trace.provider.is_empty() && trace.provider != provider {
+                    mixed = true;
+                    trace.provider.clear();
+                    break;
+                }
+                trace.provider = provider.into();
+            }
+            Some("turn_context") => {
+                let next = p["model"].as_str().unwrap_or_default();
+                mixed |= !model.is_empty() && model != next;
+                model = next.into();
+            }
+            Some("event_msg") if p["type"] == "token_count" => {
+                let info = &p["info"];
+                let total = &info["total_token_usage"];
+                if !total.is_object() {
+                    continue;
+                }
+                trace.usage = codex_tokens(total, false);
+                let Some(n) = total["total_tokens"].as_u64() else {
+                    continue;
+                };
+                if !seen.insert(n) {
+                    continue;
+                }
+                if start > 0
+                    && v["timestamp"].as_str().is_none_or(|t| {
+                        !t.ends_with('Z') || t.get(..19).is_none_or(|s| s < since.as_str())
+                    })
+                {
+                    continue;
+                }
+                let u = &info["last_token_usage"];
+                let mut row = codex_tokens(u, info["last_usage_includes_reasoning"] == false);
+                if u["input_tokens"].as_u64()
+                    == row
+                        .input
+                        .checked_add(row.cache_read)
+                        .and_then(|v| v.checked_add(row.cache_write))
+                    && u["output_tokens"].is_u64()
+                {
+                    row.model = model.clone();
+                }
+                trace.requests.push((n, row));
+            }
+            _ => {}
         }
     }
-    let total = total.unwrap_or(Value::Null);
-    let cached = u(&total, "cached_input_tokens");
-    Some(Usage {
-        input: u(&total, "input_tokens").saturating_sub(cached),
-        cache_read: cached,
-        output: u(&total, "output_tokens"),
-        model: model.unwrap_or_default(),
-        ..Default::default()
-    })
+    if !mixed {
+        trace.usage.model = model;
+    }
+    Ok(trace)
 }
 
 /// Resolve only the requested Codex thread, never a project-supplied path.
@@ -1741,16 +1849,19 @@ pub fn exec_watched(
     if let Some(f) = &usage_file {
         let _ = std::fs::remove_file(f);
     }
+    let mut codex_provider = String::new();
+    let mut model_usage = Vec::new();
     if matches!(runner, Runner::Codex { .. }) {
         let home = codex_home.or_else(|| crate::Env::from_process().host_home(crate::Host::Codex));
-        if let Some(u) = home.and_then(|h| codex_rollout_usage(&stdout, &h)) {
+        if let Some(trace) = home.and_then(|h| codex_rollout(&stdout, &h)) {
             if usage.total() == 0 {
-                usage = Usage {
-                    model: String::new(),
-                    ..u.clone()
-                };
+                usage = trace.usage.clone();
             }
-            usage.model = u.model;
+            if trace.reconciles(&usage) {
+                model_usage = trace.requests.into_iter().map(|(_, u)| u).collect();
+            }
+            codex_provider = trace.provider;
+            usage.model = trace.usage.model;
         }
     }
     let mut reply = reply;
@@ -1797,13 +1908,12 @@ pub fn exec_watched(
             }
         }
     }
-    let model_usage = if matches!(runner, Runner::Claude) && usage.total() > 0 {
-        claude_models(&stdout, &usage)
-    } else {
-        Vec::new()
-    };
+    if matches!(runner, Runner::Claude) && usage.total() > 0 {
+        model_usage = claude_models(&stdout, &usage);
+    }
     Ok(ExecOut {
         model_usage,
+        codex_provider,
         ok,
         stuck: status.is_none() && !lingered && !stopped && !interrupted,
         reply: clip(&reply, 2000),
@@ -2464,6 +2574,35 @@ mod tests {
         .unwrap();
         assert!(out.ok);
         assert_eq!(out.reply, "-p|");
+    }
+
+    #[test]
+    fn codex_requests_discard_duplicate_events_and_reconcile_nonzero_writes() {
+        let a = serde_json::json!({"input_tokens":20,"cached_input_tokens":9,"cache_write_input_tokens":3,"output_tokens":4});
+        let done = serde_json::json!({"type":"turn.completed","usage":a}).to_string();
+        let (_, _, usage) = parse_codex(&format!("{done}\n{done}"));
+        assert_eq!(
+            (
+                usage.input,
+                usage.cache_read,
+                usage.cache_write,
+                usage.output
+            ),
+            (16, 18, 6, 8)
+        );
+        let turn = |m: &str| serde_json::json!({"type":"turn_context","payload":{"model":m}});
+        let tick = |n: u64| serde_json::json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":24*n,"input_tokens":20*n,"cached_input_tokens":9*n,"cache_write_input_tokens":3*n,"output_tokens":4*n},"last_token_usage":a}}});
+        let lines = [turn("one"), tick(1), tick(1), turn("two"), tick(2)]
+            .map(|v| v.to_string())
+            .join("\n");
+        let trace = codex_trace(lines.as_bytes(), 0).unwrap();
+        assert_eq!(trace.requests.len(), 2);
+        assert!(trace.usage.model.is_empty());
+        assert_eq!(trace.usage.total(), 48);
+        assert!(trace.reconciles(&usage));
+        assert_eq!(trace.requests[0].1.model, "one");
+        assert_eq!(trace.requests[1].1.model, "two");
+        assert!(!trace.reconciles(&Usage::default()));
     }
 
     #[test]

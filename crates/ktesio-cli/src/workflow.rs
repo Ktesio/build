@@ -728,26 +728,31 @@ fn execute(
         action,
         "deploy" | "deploy-local" | "merge" | "publish" | "edit"
     );
-    if attempted && response.is_err() {
-        record(ktesio_model::outcome::Kind::Unconfirmed)?;
-    }
-    let result = response?;
-    if attempted
-        && result["id"] == g.id
-        && result["action"] == action
-        && result["target"] == target
-        && result["ok"] == false
-    {
-        record(ktesio_model::outcome::Kind::Attempt)?;
-    }
-    if result["id"] != g.id
-        || result["action"] != action
-        || result["target"] != target
+    let result = match response {
+        Ok(v) => v,
+        Err(e) => {
+            if attempted && let Err(other) = record(ktesio_model::outcome::Kind::Unconfirmed) {
+                return Err(Error::env(format!(
+                    "{e}. Reconcile the outcome observation: {other}"
+                )));
+            }
+            return Err(e);
+        }
+    };
+    let matched = result["id"] == g.id && result["action"] == action && result["target"] == target;
+    if !matched
         || result["ok"] != true
         || result["evidence"]
             .as_str()
             .is_none_or(|s| s.trim().is_empty())
     {
+        if attempted {
+            record(if matched && result["ok"] == false {
+                ktesio_model::outcome::Kind::Attempt
+            } else {
+                ktesio_model::outcome::Kind::Unconfirmed
+            })?;
+        }
         return Err(Error::usage(
             "missing runner evidence; inspect the pending operation",
         ));
@@ -764,9 +769,14 @@ fn execute(
             ));
         }
     }
+    // A best-effort local observation must never strand a successful
+    // external operation or interfere with the protected tracker receipt.
+    let mut observation_error = None;
     if action == "merge" {
         progress::merged(&dir, repo, ledger, &g.id)?;
-        record(ktesio_model::outcome::Kind::Merge)?;
+        observation_error = record(ktesio_model::outcome::Kind::Merge)
+            .err()
+            .map(|e| e.to_string());
     }
     let event = match action {
         "plan" => "planned",
@@ -789,7 +799,10 @@ fn execute(
     } else {
         event
     };
-    let out = json!({"state":state,"receipt":result,"spent":next,"remaining":g.limit-next,"tracker":q.summary(),"sync_error":sync_error});
+    let mut out = json!({"state":state,"receipt":result,"spent":next,"remaining":g.limit-next,"tracker":q.summary(),"sync_error":sync_error});
+    if let Some(e) = observation_error {
+        out["observation_error"] = json!(e);
+    }
     ktesio_model::write_atomic(
         &receipt,
         json!({"request":input,"outcome":out})

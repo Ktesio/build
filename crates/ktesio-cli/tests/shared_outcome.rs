@@ -362,7 +362,7 @@ cat "$HOME/rates"
         assert!(out.status.success(), "{args:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    let page = "### Standard pricing data\n| Model | Input | Output | Cached input |\n| measured-id | $2 | $10 | $0.5 |";
+    let page = "Prices per 1M tokens.\n### Standard pricing data\n| Model | Input | Output | Cached input |\n| measured-id | $2 | $10 | $0.5 |";
     std::fs::write(&rates, page).unwrap();
     let sample = json!({"id":"request-example","provider":"openai","model":"measured-id","input":10,"output":4,"cache_read":2,"cache_write":0});
     let report = || r.ok(&["workflow", "progress", &t], "");
@@ -390,7 +390,7 @@ cat "$HOME/rates"
     let info = json!({"total_token_usage":{"total_tokens":999},"last_token_usage":{"input_tokens":12,"cached_input_tokens":2,"output_tokens":4}});
     let tick =
         json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count","info":info}});
-    std::fs::write(&trace,format!("{}\n{tick}\n{tick}\n",json!({"type":"turn_context","payload":{"model":"measured-id","message":"fixture-private"}}))).unwrap();
+    std::fs::write(&trace,format!("{}\n{}\n{tick}\n{tick}\n",json!({"type":"session_meta","payload":{"model_provider":"openai"}}),json!({"type":"turn_context","payload":{"model":"measured-id","message":"fixture-private"}}))).unwrap();
     let import = || cmd(&["workflow", "usage", &t, "codex"], "");
     assert_eq!(import()["estimated_usd_micro"], 122);
     assert_eq!(import()["added"], 0);
