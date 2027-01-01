@@ -181,3 +181,52 @@ fn git_overrides_cannot_redirect_focus() {
     }
     assert!(!other.root().join(".git/ktb-outcomes.json").exists());
 }
+
+#[test]
+fn older_checkout_recognizes_parent_first_selected_after_status_move() {
+    let r = Repo::new("earlier-parent");
+    let i = r.ok(
+        &["record", "intent", "--title", "Parent on old main"],
+        "Get a reply.",
+    );
+    let id = i["id"].as_str().unwrap();
+    r.git(&["add", ".ktesio/intents"]);
+    r.git(&["commit", "-qm", "original"]);
+    r.git(&["worktree", "add", "--detach", "../older", "HEAD"]);
+    let moved = r.ok(
+        &[
+            "record",
+            "intent",
+            "--supersedes",
+            id,
+            "--state",
+            "in-progress",
+        ],
+        "",
+    );
+    let live = moved["id"].as_str().unwrap();
+    let focused = r.ok(&["workflow", "focus", live], "");
+    r.ok(&["workflow", "close", live, "change checkout"], "");
+    let out = Command::new(env!("CARGO_BIN_EXE_ktb"))
+        .args(["workflow", "focus", id])
+        .current_dir(r.root().parent().unwrap().join("older"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", r.root().parent().unwrap().join("home"))
+        .env("KTESIO_NO_UPDATE_CHECK", "1")
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resumed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(resumed["outcome"]["parent"], live);
+    assert_eq!(resumed["outcome"]["closure_log"][0][1], "change checkout");
+    assert_eq!(
+        resumed["outcome"]["started_at"],
+        focused["outcome"]["started_at"]
+    );
+}

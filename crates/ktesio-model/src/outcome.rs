@@ -17,6 +17,7 @@ pub fn now() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct Outcome {
     pub parent: String,
+    pub aliases: Vec<String>,
     pub condition: String,
     pub started_at: u64,
     pub closed: bool,
@@ -56,9 +57,12 @@ fn read(p: &Path) -> Result<Journal> {
     let j: Journal = serde_json::from_slice(&fs::read(p)?)
         .map_err(|e| Error::usage(format!("invalid outcome journal: {e}")))?;
     if j.outcomes.iter().filter(|o| !o.closed).count() > 1
-        || j.outcomes
-            .iter()
-            .any(|o| !crate::valid_id(&o.parent) || o.started_at > now())
+        || j.outcomes.iter().any(|o| {
+            !crate::valid_id(&o.parent)
+                || !o.aliases.contains(&o.parent)
+                || !o.aliases.iter().all(|id| crate::valid_id(id))
+                || o.started_at > now()
+        })
     {
         return Err(Error::usage("invalid parent outcome or clock"));
     }
@@ -85,31 +89,27 @@ pub fn focus(repo: &Repo, aliases: &[String], condition: &str, started_at: u64) 
         let parent = aliases
             .first()
             .ok_or_else(|| Error::usage("missing parent intent"))?;
-        if j.outcomes
-            .iter()
-            .filter(|o| aliases.contains(&o.parent))
-            .count()
-            > 1
-        {
+        let matches = |o: &Outcome| o.aliases.iter().any(|a| aliases.contains(a));
+        if j.outcomes.iter().filter(|o| matches(o)).count() > 1 {
             return Err(Error::usage(
                 "multiple parent histories for this intent. Reconcile them before resuming",
             ));
         }
-        if let Some(other) = j
-            .outcomes
-            .iter()
-            .find(|o| !o.closed && !aliases.contains(&o.parent))
-        {
+        if let Some(other) = j.outcomes.iter().find(|o| !o.closed && !matches(o)) {
             return Err(Error::usage(format!(
                 "already following {}. Close it explicitly before switching outcomes",
                 other.parent
             )));
         }
-        if let Some(existing) = j.outcomes.iter_mut().find(|o| aliases.contains(&o.parent)) {
+        if let Some(existing) = j.outcomes.iter_mut().find(|o| matches(o)) {
             existing.closed = false;
+            existing.aliases.extend_from_slice(aliases);
+            existing.aliases.sort();
+            existing.aliases.dedup();
         } else {
             j.outcomes.push(Outcome {
                 parent: parent.into(),
+                aliases: aliases.to_vec(),
                 condition: condition.into(),
                 started_at,
                 closed: false,
@@ -130,7 +130,7 @@ pub fn close(repo: &Repo, parent: &str, evidence: &str) -> Result<()> {
         let o = j
             .outcomes
             .iter_mut()
-            .find(|o| o.parent == parent && !o.closed)
+            .find(|o| o.aliases.iter().any(|a| a == parent) && !o.closed)
             .ok_or_else(|| Error::usage("expected the current parent intent"))?;
         o.closure_log.push((now(), evidence.trim().into()));
         o.closed = true;
